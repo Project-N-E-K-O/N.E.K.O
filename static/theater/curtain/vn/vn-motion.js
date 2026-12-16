@@ -129,13 +129,32 @@
     return (m && m.internalModel) ? m.internalModel.coreModel : null;
   }
 
+  function schedulePacedFrame(callback) {
+    var pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+      return pacing.requestPacedFrame(callback);
+    }
+    var id = requestAnimationFrame(callback);
+    return function () { cancelAnimationFrame(id); };
+  }
+
+  function cancelFrameToken(token) {
+    if (!token) return;
+    token.cancelled = true;
+    if (typeof token.cancelFrame === 'function') {
+      var cancel = token.cancelFrame;
+      token.cancelFrame = null;
+      try { cancel(); } catch (e) { /* ignore */ }
+    }
+  }
+
   // ---------------------------------------------------------------- Tween pool
 
   var activeTweens = [];
   var relayoutPending = false;   // a resize landed during an animation; re-lay out once it ends
 
   function stopTweens() {
-    for (var i = 0; i < activeTweens.length; i++) activeTweens[i].cancelled = true;
+    for (var i = 0; i < activeTweens.length; i++) cancelFrameToken(activeTweens[i]);
     activeTweens.length = 0;
   }
 
@@ -154,11 +173,12 @@
     }
 
     return new Promise(function (resolve) {
-      var token = { cancelled: false };
+      var token = { cancelled: false, cancelFrame: null };
       activeTweens.push(token);
       var t0 = now();
 
       function frame() {
+        token.cancelFrame = null;
         if (token.cancelled) { resolve(false); return; }
         var p = clamp01((now() - t0) / ms);
         try { onUpdate(ease(p)); } catch (e) { /* keep going after a single-frame failure */ }
@@ -171,9 +191,9 @@
           resolve(true);
           return;
         }
-        requestAnimationFrame(frame);
+        token.cancelFrame = schedulePacedFrame(frame);
       }
-      requestAnimationFrame(frame);
+      token.cancelFrame = schedulePacedFrame(frame);
     });
   }
 
@@ -316,16 +336,17 @@
   }
   var faceOwnToken = null;
   function setFaceOwn(target, ms) {
-    if (faceOwnToken) faceOwnToken.cancelled = true;
-    var token = { cancelled: false }; faceOwnToken = token;
+    if (faceOwnToken) cancelFrameToken(faceOwnToken);
+    var token = { cancelled: false, cancelFrame: null }; faceOwnToken = token;
     var from = faceOwn, dur = (ms === undefined) ? 400 : ms;
     if (dur <= 0) { faceOwn = target; return; }
     var t0 = now();
     (function step() {
+      token.cancelFrame = null;
       if (token.cancelled) return;
       var p = clamp01((now() - t0) / dur);
       faceOwn = lerp(from, target, easeInOutSine(p));
-      if (p < 1) requestAnimationFrame(step);
+      if (p < 1) token.cancelFrame = schedulePacedFrame(step);
     })();
   }
   function applyFaceOwnership(coreModel) {
@@ -1036,8 +1057,8 @@
     var old = switchTarget[slot] || null;
     if (old === param) return Promise.resolve(true);
     switchTarget[slot] = param || null;
-    if (switchTweens[slot]) switchTweens[slot].cancelled = true;
-    var token = { cancelled: false };
+    if (switchTweens[slot]) cancelFrameToken(switchTweens[slot]);
+    var token = { cancelled: false, cancelFrame: null };
     switchTweens[slot] = token;
     var owned = slotParams[slot] || (slotParams[slot] = Object.create(null));
     if (param) owned[param] = true;
@@ -1052,6 +1073,7 @@
     return new Promise(function (resolve) {
       var t0 = now();
       function step() {
+        token.cancelFrame = null;
         if (token.cancelled) { resolve(false); return; }
         var p = dur > 0 ? clamp01((now() - t0) / dur) : 1;
         var e = easeInOutSine(p);
@@ -1062,14 +1084,14 @@
           resolve(true);
           return;
         }
-        requestAnimationFrame(step);
+        token.cancelFrame = schedulePacedFrame(step);
       }
-      if (dur <= 0) step(); else requestAnimationFrame(step);
+      if (dur <= 0) step(); else token.cancelFrame = schedulePacedFrame(step);
     });
   }
 
   function clearSwitches() {
-    for (var k in switchTweens) if (switchTweens[k]) switchTweens[k].cancelled = true;
+    for (var k in switchTweens) if (switchTweens[k]) cancelFrameToken(switchTweens[k]);
     for (var a in switchVals) delete switchVals[a];
     for (var b in switchTarget) delete switchTarget[b];
     for (var c in slotParams) delete slotParams[c];
@@ -1769,12 +1791,13 @@
     var amp = (opts.amp === undefined) ? 0.004 : opts.amp;
     return api.ready().then(function (ok) {
       if (!ok || !requireStaging('handheld') || !calib) return false;
-      if (shakeToken) shakeToken.cancelled = true;
-      var token = { cancelled: false }; shakeToken = token;
+      if (shakeToken) cancelFrameToken(shakeToken);
+      var token = { cancelled: false, cancelFrame: null }; shakeToken = token;
       var s = getStage();
       var t0 = now();
       return new Promise(function (resolve) {
         function step() {
+          token.cancelFrame = null;
           if (token.cancelled || !s) { resolve(false); return; }
           var H = window.innerHeight || 720, W = window.innerWidth || 1280;
           var t = now() - t0, p = clamp01(t / ms);
@@ -1783,9 +1806,9 @@
           var oy = (Math.cos(t / 83) + Math.sin(t / 41) * 0.5) * amp * H * fade;
           try { s.position.set(FACE_X * W + view.dx + ox, view.eye * H + oy); } catch (e) { /* ignore */ }
           if (p >= 1) { resolve(true); return; }
-          requestAnimationFrame(step);
+          token.cancelFrame = schedulePacedFrame(step);
         }
-        requestAnimationFrame(step);
+        token.cancelFrame = schedulePacedFrame(step);
       });
     }).catch(function () { return false; });
   };
@@ -1949,18 +1972,24 @@
    * Waiting one rAF for the next rendered frame reads the real post-relayout coordinates.
    */
   var resizeTimer = null;
+  var cancelResizeFrame = null;
 
   function rescheduleForResize() {
     if (!started) return;
     if (!getStage()) return;
     if (resizeTimer) clearTimeout(resizeTimer);
-    // belt and braces: rAF waits for a rendered frame, plus a short delay to absorb the engine's debounced relayout
+    if (cancelResizeFrame) {
+      try { cancelResizeFrame(); } catch (e) { /* ignore */ }
+      cancelResizeFrame = null;
+    }
+    // belt and braces: paced frame waits for a rendered frame, plus a short delay to absorb the engine's debounced relayout
     resizeTimer = setTimeout(function () {
       resizeTimer = null;
       if (!started) return;
       // running animations are not interrupted; they finish on their own, then the re-layout runs
       if (activeTweens.length > 0) { relayoutPending = true; return; }
-      requestAnimationFrame(function () {
+      cancelResizeFrame = schedulePacedFrame(function () {
+        cancelResizeFrame = null;
         if (!started || !getStage()) return;
         if (activeTweens.length > 0) { relayoutPending = true; return; }
         // the engine has relaid out the model for the new viewport, so calibration must be redone

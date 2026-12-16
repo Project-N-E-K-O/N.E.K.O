@@ -27,6 +27,23 @@
     let manualMoveStartedFromPresentation = false;
     let lastRunnerFailure = null;
 
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return window.requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        window.cancelAnimationFrame(handle);
+    }
+
     function canStart(button) {
         if (!button
             || _normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier')) !== _NEKO_IDLE_TIER_CAT1) {
@@ -638,7 +655,7 @@
     function finish(state, options) {
         if (!state || currentAction !== state) return false;
         const settings = options || {};
-        if (state.frame) window.cancelAnimationFrame(state.frame);
+        if (state.frame) cancelPacedFrame(state.frame);
         if (removalObserver) removalObserver.disconnect();
         removalObserver = null;
         clearClip(state);
@@ -685,7 +702,7 @@
     }
 
     function schedule(state) {
-        state.frame = window.requestAnimationFrame((timestamp) => {
+        state.frame = schedulePacedFrame((timestamp) => {
             state.frame = 0;
             try {
                 step(state, timestamp);

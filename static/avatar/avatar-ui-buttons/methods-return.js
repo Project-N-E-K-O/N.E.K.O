@@ -809,7 +809,11 @@ Object.assign(AvatarButtonMixin.methods, {
                 dragCursorPollInFlight = false;
                 dragCursorPollToken += 1;
                 if (dragCursorPollFrame) {
-                    cancelAnimationFrame(dragCursorPollFrame);
+                    if (typeof dragCursorPollFrame === 'function') {
+                        try { dragCursorPollFrame(); } catch (_) {}
+                    } else {
+                        cancelAnimationFrame(dragCursorPollFrame);
+                    }
                     dragCursorPollFrame = 0;
                 }
             };
@@ -1070,7 +1074,8 @@ Object.assign(AvatarButtonMixin.methods, {
             const scheduleDragCursorPollFrame = () => {
                 if (dragCursorPollStopped || dragCursorPollFrame || !isDragging) return;
                 const pollToken = dragCursorPollToken;
-                dragCursorPollFrame = requestAnimationFrame(() => {
+                const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                const runPoll = () => {
                     dragCursorPollFrame = 0;
                     if (pollToken !== dragCursorPollToken ||
                         dragCursorPollStopped || !isDragging || !canPollNiriDragCursor()) {
@@ -1097,7 +1102,10 @@ Object.assign(AvatarButtonMixin.methods, {
                             });
                     }
                     scheduleDragCursorPollFrame();
-                });
+                };
+                dragCursorPollFrame = (pacing && typeof pacing.requestPacedFrame === 'function')
+                    ? pacing.requestPacedFrame(runPoll)
+                    : requestAnimationFrame(runPoll);
             };
 
             const startDragCursorPolling = () => {
@@ -1233,11 +1241,20 @@ Object.assign(AvatarButtonMixin.methods, {
                     // Let the final virtual position paint while the full carrier
                     // is still active. Releasing the crop hold in the same frame
                     // can make shape collection observe the previous kitten rect.
-                    requestAnimationFrame(() => {
+                    const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                    if (!pacing || typeof pacing.requestPacedFrame !== 'function') {
                         requestAnimationFrame(() => {
-                            finishDragState(true, safetyToken);
+                            requestAnimationFrame(() => {
+                                finishDragState(true, safetyToken);
+                            });
                         });
-                    });
+                    } else {
+                        pacing.requestPacedFrame(() => {
+                            pacing.requestPacedFrame(() => {
+                                finishDragState(true, safetyToken);
+                            });
+                        });
+                    }
                 } else {
                     finishDragState(movedPastThreshold, safetyToken);
                 }
@@ -1364,11 +1381,20 @@ Object.assign(AvatarButtonMixin.methods, {
                             dragPointerType = '';
                             dragUsesGlobalCursor = false;
                             container.style.cursor = 'grab';
-                            requestAnimationFrame(() => {
+                            const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                            if (!pacing || typeof pacing.requestPacedFrame !== 'function') {
                                 requestAnimationFrame(() => {
-                                    finishDragState(true, safetyToken);
+                                    requestAnimationFrame(() => {
+                                        finishDragState(true, safetyToken);
+                                    });
                                 });
-                            });
+                            } else {
+                                pacing.requestPacedFrame(() => {
+                                    pacing.requestPacedFrame(() => {
+                                        finishDragState(true, safetyToken);
+                                    });
+                                });
+                            }
                         }
                     };
                     const fallbackPoint = dragPendingPoint;

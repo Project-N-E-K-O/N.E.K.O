@@ -15,6 +15,14 @@
     let hover = null;
     let previousPointer = null;
 
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return requestAnimationFrame(callback);
+    }
+
     function endHover() {
         if (!hover) return;
         const { layer, edgeEntryTimer, sampleTimer } = hover;
@@ -279,7 +287,7 @@
         const finishTouch = event => {
             if (event.targetTouches.length) return;
             touchActive = false;
-            if (disposed) requestAnimationFrame(() => surface.remove());
+            if (disposed) schedulePacedFrame(() => surface.remove());
         };
         shape.addEventListener('touchend', finishTouch, { passive: true });
         shape.addEventListener('touchcancel', finishTouch, { passive: true });
@@ -497,7 +505,7 @@
         });
         const resize = new ResizeObserver(schedule);
         function schedule() {
-            if (!animation) animation = requestAnimationFrame(update);
+            if (!animation) animation = schedulePacedFrame(update);
         }
         function update() {
             animation = 0;

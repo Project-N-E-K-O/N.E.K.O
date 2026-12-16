@@ -28,6 +28,23 @@
     const insets = Object.freeze({ left: 89 / 512, top: 49 / 512, right: 118 / 512, bottom: 19 / 512 });
     let current = null;
     let latest = null;
+
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return window.requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        window.cancelAnimationFrame(handle);
+    }
     let lastFreeDesktopSceneAt = 0;
     // Only an explicit pointer release may hand the cat to a window.
     // A held drag is free, while a throw and a fresh native scene must never
@@ -560,7 +577,7 @@
             }
             return;
         }
-        state.frame = window.requestAnimationFrame((timestamp) => tick(state, timestamp));
+        state.frame = schedulePacedFrame((timestamp) => tick(state, timestamp));
     }
 
     function advancePhysics(state, timestamp) {
@@ -612,7 +629,7 @@
         const state = current;
         if (!state || (button && state.button !== button)) return false;
         current = null;
-        if (state.frame) window.cancelAnimationFrame(state.frame);
+        if (state.frame) cancelPacedFrame(state.frame);
         if (removalObserver) removalObserver.disconnect();
         removalObserver = null;
         state.button.classList.remove(ACTIVE_CLASS);
@@ -1105,7 +1122,13 @@
         if (!state || container !== state.container) return;
         if (reason === 'return-ball-drag-start') {
             state.pointerHeld = true;
-            if (state.frame) window.cancelAnimationFrame(state.frame);
+            if (state.frame) {
+                if (typeof state.frame === 'function') {
+                    try { state.frame(); } catch (_) {}
+                } else {
+                    window.cancelAnimationFrame(state.frame);
+                }
+            }
             state.frame = 0;
             publishMovementState(state);
         } else if (reason === 'return-ball-drag-active') {

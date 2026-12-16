@@ -28,6 +28,23 @@
     const PLAYGROUND_EVENT = 'neko:idle-cat1-playground-state';
     const ACTIVE_CLASS = 'is-cat1-desktop-window-top-edge-active';
     const WALKING_CLASS = 'is-cat1-desktop-window-top-edge-walking';
+
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return window.requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        window.cancelAnimationFrame(handle);
+    }
     const FACING_RIGHT_CLASS = 'is-cat1-desktop-window-top-edge-facing-right';
     const DROPPING_CLASS = 'is-cat1-desktop-window-top-edge-dropping';
     const TARGET_OPPORTUNITY_NONE = 'none';
@@ -290,7 +307,7 @@
     function stopFramesAndTimer(state) {
         if (!state) return;
         if (state.frame) {
-            window.cancelAnimationFrame(state.frame);
+            cancelPacedFrame(state.frame);
             state.frame = 0;
         }
         if (state.dropTimer) {
@@ -365,7 +382,7 @@
         const nextLeft = rect.left + dx * ratio;
         const nextTop = rect.top + dy * ratio;
         setContainerPosition(state.container, nextLeft, nextTop);
-        state.frame = window.requestAnimationFrame((nextTimestamp) => {
+        state.frame = schedulePacedFrame((nextTimestamp) => {
             state.frame = 0;
             stepWalk(state, nextTimestamp);
         });

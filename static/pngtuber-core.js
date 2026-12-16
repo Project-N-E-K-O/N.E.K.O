@@ -187,6 +187,11 @@
             this.layeredLayerById = new Map();
             this.layeredAnimationFrame = null;
             this.layeredAnimationStart = 0;
+            this._idleTickMode = false;
+            this._idleTickFps = null;
+            this._layeredBreathingTickFps = null;
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
             this.layeredCanvasPadding = 0;
             this.layeredCanvasLogicalWidth = 1;
             this.layeredCanvasLogicalHeight = 1;
@@ -483,7 +488,10 @@
                 this.clickTimer = null;
             }
             this.clearLayeredTransientSlot('click');
-            if (this.lipSyncFrame) {
+            if (typeof this.lipSyncFrame === 'function') {
+                try { this.lipSyncFrame(); } catch (_) {}
+                this.lipSyncFrame = null;
+            } else if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
             }
@@ -535,6 +543,9 @@
                 this.layeredAnimationFrame = null;
             }
             this._layeredAnimationDriveMode = null;
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            this._syncIdleTickStateFromLoops();
         }
 
         attachLayeredHotkeys() {
@@ -588,10 +599,18 @@
             }
             const rect = this.canvasElement.getBoundingClientRect();
             if (!rect.width || !rect.height) return;
-            const targetX = ((event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2));
-            const targetY = ((event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2));
-            this.layeredPointer.targetX = Math.max(-1, Math.min(1, targetX));
-            this.layeredPointer.targetY = Math.max(-1, Math.min(1, targetY));
+            const targetX = Math.max(-1, Math.min(1, ((event.clientX - (rect.left + rect.width / 2)) / (rect.width / 2))));
+            const targetY = Math.max(-1, Math.min(1, ((event.clientY - (rect.top + rect.height / 2)) / (rect.height / 2))));
+            // 桌面壳穿透态会定时派发坐标不变的合成 pointermove：只有坐标或归一化目标真的变了才续命升帧
+            if (this.layeredPointer.active
+                && this.layeredPointer.clientX === event.clientX
+                && this.layeredPointer.clientY === event.clientY
+                && Math.abs(targetX - (Number(this.layeredPointer.targetX) || 0)) < 0.0001
+                && Math.abs(targetY - (Number(this.layeredPointer.targetY) || 0)) < 0.0001) {
+                return;
+            }
+            this.layeredPointer.targetX = targetX;
+            this.layeredPointer.targetY = targetY;
             this.layeredPointer.clientX = event.clientX;
             this.layeredPointer.clientY = event.clientY;
             this.layeredPointer.active = true;
@@ -2649,16 +2668,174 @@
             return false;
         }
 
+        // ═══════ 帧率总闸与空闲低频 tick 模式（对齐 live2d-core / vrm-manager / mmd-core）═══════
+
+        // 排一帧辅助动画：Electron Pet 走 frame-pacing.requestPacedFrame（返回取消函数），
+        // 其它页面或未加载 frame-pacing 时退回原生 requestAnimationFrame（返回数字句柄）。
+        _schedulePacedFrame(callback) {
+            const pacing = window.nekoFramePacing;
+            if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                return pacing.requestPacedFrame(callback);
+            }
+            return requestAnimationFrame(callback);
+        }
+
+        _cancelPacedFrame(handle) {
+            if (!handle) return;
+            if (typeof handle === 'function') {
+                try { handle(); } catch (_) {}
+                return;
+            }
+            cancelAnimationFrame(handle);
+        }
+
+        // 用户配置的目标帧率；负数/非法值一律按 60，0 = 不限帧（跟随 VSync）
+        _resolveConfiguredTargetFps() {
+            const raw = typeof window.targetFrameRate === 'number' ? Number(window.targetFrameRate) : 60;
+            return Number.isFinite(raw) && raw >= 0 ? raw : 60;
+        }
+
+        // 静止地板帧率：不超过用户配置；配置为 0（不限帧）时仍压到地板省 CPU
+        _resolveIdleFps() {
+            const configured = this._resolveConfiguredTargetFps();
+            return configured === 0 ? PNGTUBER_ANIMATION_IDLE_FPS : Math.min(PNGTUBER_ANIMATION_IDLE_FPS, configured);
+        }
+
+        // 活动态应改用定时器驱动的帧率（Pet 窗口且配置帧率明显低于显示器刷新率时由
+        // frame-pacing.js 给出）；null = 留在 rAF 驱动
+        _resolveActiveTimerTickFps() {
+            const pacing = window.nekoFramePacing;
+            if (!pacing || typeof pacing.activeTimerTickFps !== 'function') return null;
+            const fps = Number(pacing.activeTimerTickFps(this._resolveConfiguredTargetFps()));
+            return Number.isFinite(fps) && fps > 0 ? fps : null;
+        }
+
+        // rAF 驱动下实际执行的帧率上限（与 live2d / vrm / mmd 的同名方法对称）
+        _resolveRafCapFps(fps) {
+            const requested = Number(fps);
+            const pacing = window.nekoFramePacing;
+            if (!pacing || typeof pacing.rafCapFps !== 'function') return requested;
+            const capped = Number(pacing.rafCapFps(requested));
+            return Number.isFinite(capped) && capped >= 0 ? capped : requested;
+        }
+
+        _syncIdleTickStateFromLoops() {
+            if (this.layeredAnimationFrame) {
+                if (this._layeredAnimationDriveMode === 'timer' && this._idleTickFps > 0) {
+                    this._idleTickMode = true;
+                } else {
+                    this._idleTickMode = false;
+                    this._idleTickFps = null;
+                }
+                return;
+            }
+            if (this.layeredBreathingFrame && this._layeredBreathingDriveMode === 'timer' && this._layeredBreathingTickFps > 0) {
+                this._idleTickMode = true;
+                this._idleTickFps = this._layeredBreathingTickFps;
+                return;
+            }
+            this._idleTickMode = false;
+            this._idleTickFps = null;
+        }
+
+        _scheduleLayeredAnimationTimer(tick, fps) {
+            const requested = Number(fps);
+            const tickFps = Number.isFinite(requested) && requested > 0 ? requested : this._resolveIdleFps();
+            this._layeredAnimationDriveMode = 'timer';
+            this._idleTickMode = true;
+            this._idleTickFps = tickFps;
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            const intervalMs = Math.max(4, Math.round(1000 / Math.max(1, tickFps)));
+            this.layeredAnimationFrame = setTimeout(() => tick(performance.now()), intervalMs);
+        }
+
+        _enterIdleTickMode(fps) {
+            const requested = Number(fps);
+            const tickFps = Number.isFinite(requested) && requested > 0 ? requested : this._resolveIdleFps();
+            if (this._idleTickMode && this._layeredAnimationDriveMode === 'timer' && this.layeredAnimationFrame) {
+                if (this._idleTickFps === tickFps) return;
+                clearTimeout(this.layeredAnimationFrame);
+                this.layeredAnimationFrame = null;
+                if (this._layeredAnimationTick) {
+                    this._scheduleLayeredAnimationTimer(this._layeredAnimationTick, tickFps);
+                } else {
+                    this._syncIdleTickStateFromLoops();
+                }
+                return;
+            }
+            if (this._renderingPaused || this._reviewedHidden || !this.isLayeredActive()) return;
+            if (!this.layeredAnimationFrame || !this._layeredAnimationTick) return;
+            if (this._layeredAnimationDriveMode === 'timer') {
+                clearTimeout(this.layeredAnimationFrame);
+            } else {
+                cancelAnimationFrame(this.layeredAnimationFrame);
+            }
+            this.layeredAnimationFrame = null;
+            this._scheduleLayeredAnimationTimer(this._layeredAnimationTick, tickFps);
+        }
+
+        _exitIdleTickMode(restartRaf = true) {
+            if (!this._idleTickMode && this._layeredAnimationDriveMode !== 'timer') return;
+            if (this._layeredAnimationDriveMode === 'timer' && this.layeredAnimationFrame) {
+                clearTimeout(this.layeredAnimationFrame);
+                this.layeredAnimationFrame = null;
+                this._layeredAnimationDriveMode = null;
+            }
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            if (restartRaf && !this._renderingPaused && !this._reviewedHidden &&
+                this.isLayeredActive() && this._layeredAnimationTick &&
+                !this.layeredAnimationFrame && this.hasMotionLayersForCurrentState()) {
+                this._layeredAnimationDriveMode = 'raf';
+                this._idleTickMode = false;
+                this._idleTickFps = null;
+                this.layeredAnimationFrame = requestAnimationFrame(this._layeredAnimationTick);
+                return;
+            }
+            this._syncIdleTickStateFromLoops();
+        }
+
+        // 帧率设置变更：有活动按新配置（Pet 高刷屏可留在定时器驱动）重排；空闲按新地板换周期
+        applyTargetFrameRate() {
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
+            if (this._renderingPaused || this._reviewedHidden || !this.isLayeredActive()) return;
+            if (this.layeredBreathingFrame && this._layeredBreathingDriveMode === 'timer') {
+                const configured = this._resolveConfiguredTargetFps();
+                this._layeredBreathingTickFps = configured === 0
+                    ? PNGTUBER_BREATHING_IDLE_FPS
+                    : Math.min(PNGTUBER_BREATHING_IDLE_FPS, configured);
+            }
+            if (!this.layeredAnimationFrame || !this._layeredAnimationTick) {
+                this._syncIdleTickStateFromLoops();
+                return;
+            }
+            if (this._layeredAnimationNeedsFullRate(performance.now())) {
+                const timerFps = this._resolveActiveTimerTickFps();
+                if (timerFps != null) {
+                    this._enterIdleTickMode(timerFps);
+                } else {
+                    this._exitIdleTickMode(true);
+                }
+            } else {
+                this._enterIdleTickMode(this._resolveIdleFps());
+            }
+        }
+
         startLayeredAnimationLoop(options = {}) {
             if (this._renderingPaused || this._reviewedHidden || this._trackedPlayback?.entryPending) return;
             this.startLayeredBreathingLoop();
             if (this.layeredAnimationFrame) {
-                // 已在低频定时器驱动中且此刻需要满帧：立即升频，不等下一拍
+                // 已在低频定时器驱动中且此刻需要满帧：立即升频（Pet 高刷屏改换配置帧率周期，否则切 rAF）
                 if (this._layeredAnimationDriveMode === 'timer' && this._layeredAnimationTick &&
                     this._layeredAnimationNeedsFullRate(performance.now())) {
-                    clearTimeout(this.layeredAnimationFrame);
-                    this._layeredAnimationDriveMode = 'raf';
-                    this.layeredAnimationFrame = requestAnimationFrame(this._layeredAnimationTick);
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._enterIdleTickMode(activeTimerFps);
+                    } else {
+                        this._exitIdleTickMode(true);
+                    }
                 }
                 return;
             }
@@ -2666,6 +2843,8 @@
             if (!options.preserveTimeline || !this.layeredAnimationStart) {
                 this.layeredAnimationStart = performance.now();
             }
+            this._lastLayeredRenderTime = 0;
+            this._nextLayeredRenderTime = 0;
             const tick = (timestamp) => {
                 if (!this.isLayeredActive()) {
                     this.stopLayeredAnimationLoop();
@@ -2674,26 +2853,70 @@
                 // 隐藏标签页跳过 canvas 绘制但保持链条（timer 驱动路径专用；
                 // rAF 路径在隐藏标签页本身就会被浏览器暂停）
                 if (!(typeof document !== 'undefined' && document.hidden)) {
-                    this.drawLayeredState(this.state || 'idle', timestamp);
+                    let shouldDraw = true;
+                    if (this._layeredAnimationDriveMode === 'raf') {
+                        const configuredFps = this._resolveConfiguredTargetFps();
+                        const capFps = this._resolveRafCapFps(configuredFps);
+                        const loosened = capFps !== configuredFps;
+                        if (capFps > 0) {
+                            const frameInterval = 1000 / capFps;
+                            if (loosened) {
+                                if (this._nextLayeredRenderTime <= 0 || timestamp - this._nextLayeredRenderTime > frameInterval * 4) {
+                                    this._nextLayeredRenderTime = timestamp;
+                                }
+                                if (timestamp < this._nextLayeredRenderTime) {
+                                    shouldDraw = false;
+                                } else {
+                                    this._nextLayeredRenderTime += frameInterval;
+                                    this._lastLayeredRenderTime = timestamp;
+                                }
+                            } else {
+                                this._nextLayeredRenderTime = 0;
+                                if (this._lastLayeredRenderTime > 0 &&
+                                    timestamp >= this._lastLayeredRenderTime &&
+                                    timestamp - this._lastLayeredRenderTime < frameInterval * 0.9) {
+                                    shouldDraw = false;
+                                } else {
+                                    this._lastLayeredRenderTime = timestamp;
+                                }
+                            }
+                        } else {
+                            this._nextLayeredRenderTime = 0;
+                            this._lastLayeredRenderTime = timestamp;
+                        }
+                    }
+                    if (shouldDraw) {
+                        this.drawLayeredState(this.state || 'idle', timestamp);
+                    }
                 }
                 if (!this.hasMotionLayersForCurrentState()) {
                     this.stopLayeredAnimationLoop();
                     return;
                 }
                 if (this._layeredAnimationNeedsFullRate(timestamp)) {
-                    this._layeredAnimationDriveMode = 'raf';
-                    this.layeredAnimationFrame = requestAnimationFrame(tick);
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._scheduleLayeredAnimationTimer(tick, activeTimerFps);
+                    } else {
+                        this._layeredAnimationDriveMode = 'raf';
+                        this._idleTickMode = false;
+                        this._idleTickFps = null;
+                        this.layeredAnimationFrame = requestAnimationFrame(tick);
+                    }
                 } else {
-                    this._layeredAnimationDriveMode = 'timer';
-                    this.layeredAnimationFrame = setTimeout(
-                        () => tick(performance.now()),
-                        Math.round(1000 / (this.hasReviewedActions() ? 30 : PNGTUBER_ANIMATION_IDLE_FPS))
-                    );
+                    this._scheduleLayeredAnimationTimer(tick, this._resolveIdleFps());
                 }
             };
             this._layeredAnimationTick = tick;
-            this._layeredAnimationDriveMode = 'raf';
-            this.layeredAnimationFrame = requestAnimationFrame(tick);
+            const activeTimerFps = this._resolveActiveTimerTickFps();
+            if (activeTimerFps != null) {
+                this._scheduleLayeredAnimationTimer(tick, activeTimerFps);
+            } else {
+                this._layeredAnimationDriveMode = 'raf';
+                this._idleTickMode = false;
+                this._idleTickFps = null;
+                this.layeredAnimationFrame = requestAnimationFrame(tick);
+            }
         }
 
         restartLayeredAnimationLoop(options = {}) {
@@ -2748,7 +2971,12 @@
             // 呼吸是 0.32Hz 正弦（峰值速度 ~2.6px/s），全程用 20fps 定时器驱动即可：
             // 视觉与满帧 rAF 无差，且不会让 Blink 以显示器刷新率空跑主帧。
             // 拖拽/说话等高频视觉各自的路径会直接调 applyTransform，不依赖本循环。
-            const breathingIntervalMs = Math.round(1000 / PNGTUBER_BREATHING_IDLE_FPS);
+            const resolveBreathingFps = () => {
+                const configured = this._resolveConfiguredTargetFps();
+                return configured === 0
+                    ? PNGTUBER_BREATHING_IDLE_FPS
+                    : Math.min(PNGTUBER_BREATHING_IDLE_FPS, configured);
+            };
             // 页面级豁免（demo/模型管理器等）：保持原 rAF 满帧驱动
             const breathingUsesTimer = window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ !== true;
             const tick = (timestamp) => {
@@ -2763,17 +2991,30 @@
                     this.updateOverlayPositionsForAnimation(timestamp);
                 }
                 if (breathingUsesTimer) {
-                    this.layeredBreathingFrame = setTimeout(() => tick(performance.now()), breathingIntervalMs);
+                    const breathingFps = resolveBreathingFps();
+                    this._layeredBreathingTickFps = breathingFps;
+                    this._syncIdleTickStateFromLoops();
+                    this.layeredBreathingFrame = setTimeout(
+                        () => tick(performance.now()),
+                        Math.max(4, Math.round(1000 / Math.max(1, breathingFps)))
+                    );
                 } else {
-                    this.layeredBreathingFrame = requestAnimationFrame(tick);
+                    this.layeredBreathingFrame = this._schedulePacedFrame(tick);
                 }
             };
             if (breathingUsesTimer) {
+                const breathingFps = resolveBreathingFps();
                 this._layeredBreathingDriveMode = 'timer';
-                this.layeredBreathingFrame = setTimeout(() => tick(performance.now()), breathingIntervalMs);
+                this._layeredBreathingTickFps = breathingFps;
+                this.layeredBreathingFrame = setTimeout(
+                    () => tick(performance.now()),
+                    Math.max(4, Math.round(1000 / Math.max(1, breathingFps)))
+                );
+                this._syncIdleTickStateFromLoops();
             } else {
                 this._layeredBreathingDriveMode = 'raf';
-                this.layeredBreathingFrame = requestAnimationFrame(tick);
+                this._layeredBreathingTickFps = null;
+                this.layeredBreathingFrame = this._schedulePacedFrame(tick);
             }
         }
 
@@ -2782,12 +3023,14 @@
                 if (this._layeredBreathingDriveMode === 'timer') {
                     clearTimeout(this.layeredBreathingFrame);
                 } else {
-                    cancelAnimationFrame(this.layeredBreathingFrame);
+                    this._cancelPacedFrame(this.layeredBreathingFrame);
                 }
                 this.layeredBreathingFrame = null;
             }
             this._layeredBreathingDriveMode = null;
+            this._layeredBreathingTickFps = null;
             this.layeredBreathingStart = 0;
+            this._syncIdleTickStateFromLoops();
         }
 
         remixTick(timestamp = performance.now()) {
@@ -4112,6 +4355,7 @@
             let hasEnteredHoverRange = false;
             let stationaryFadeTimer = null;
             let pendingFrame = null;
+            let pendingFrameCancel = null;
 
             const getContainer = () => this.container
                 || document.getElementById(this.containerId || 'pngtuber-container');
@@ -4147,6 +4391,10 @@
             this._resetPngtuberLockedHoverFade = () => {
                 clearFadeActiveState();
                 isCtrlPressed = false;
+                if (pendingFrameCancel) {
+                    try { pendingFrameCancel(); } catch (_) {}
+                    pendingFrameCancel = null;
+                }
                 if (pendingFrame !== null) {
                     cancelAnimationFrame(pendingFrame);
                     pendingFrame = null;
@@ -4189,6 +4437,7 @@
 
             const evaluate = () => {
                 pendingFrame = null;
+                pendingFrameCancel = null;
                 const x = this._fadePointerX;
                 const y = this._fadePointerY;
                 if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -4207,6 +4456,10 @@
                                 stationaryFadeActive = true;
                                 // 定时期间视口可能已变(窗口最大化挪走模型、平板转到移动宽度),
                                 // 按最后指针位置重判一次;不再满足条件时 evaluate 会撤掉刚置上的静止淡化
+                                if (pendingFrameCancel) {
+                                    try { pendingFrameCancel(); } catch (_) {}
+                                    pendingFrameCancel = null;
+                                }
                                 if (pendingFrame !== null) {
                                     cancelAnimationFrame(pendingFrame);
                                 }
@@ -4242,8 +4495,13 @@
                 }
                 this._fadePointerX = event.clientX;
                 this._fadePointerY = event.clientY;
-                if (pendingFrame === null) {
-                    pendingFrame = requestAnimationFrame(evaluate);
+                if (pendingFrame === null && !pendingFrameCancel) {
+                    const pacing = window.nekoFramePacing;
+                    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                        pendingFrameCancel = pacing.requestPacedFrame(evaluate);
+                    } else {
+                        pendingFrame = requestAnimationFrame(evaluate);
+                    }
                 }
             };
             const onKeyDown = (event) => {
@@ -4253,8 +4511,13 @@
                 // 指针静止时按下 Ctrl 也要立即重算淡化,否则 ctrlFadeActive
                 // 要等下一次 pointermove 或 1s 静止定时器才生效,与 onKeyUp
                 // 的即时 applyFade 不对称(wasPressed 挡掉按住时的自动重复)
-                if (!wasPressed && pendingFrame === null) {
-                    pendingFrame = requestAnimationFrame(evaluate);
+                if (!wasPressed && pendingFrame === null && !pendingFrameCancel) {
+                    const pacing = window.nekoFramePacing;
+                    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                        pendingFrameCancel = pacing.requestPacedFrame(evaluate);
+                    } else {
+                        pendingFrame = requestAnimationFrame(evaluate);
+                    }
                 }
             };
             const onKeyUp = (event) => {
@@ -4283,8 +4546,13 @@
             };
             const onResize = () => {
                 // 视口变化会挪动模型,指针不动也要按最后位置重判(含已经淡化的情况)
-                if (pendingFrame === null) {
-                    pendingFrame = requestAnimationFrame(evaluate);
+                if (pendingFrame === null && !pendingFrameCancel) {
+                    const pacing = window.nekoFramePacing;
+                    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                        pendingFrameCancel = pacing.requestPacedFrame(evaluate);
+                    } else {
+                        pendingFrame = requestAnimationFrame(evaluate);
+                    }
                 }
             };
             const onPointerOut = (event) => {
@@ -4299,6 +4567,10 @@
                     || window.__LANLAN_IS_ELECTRON_PET__) return;
                 this._fadePointerX = NaN;
                 this._fadePointerY = NaN;
+                if (pendingFrameCancel) {
+                    try { pendingFrameCancel(); } catch (_) {}
+                    pendingFrameCancel = null;
+                }
                 if (pendingFrame !== null) {
                     cancelAnimationFrame(pendingFrame);
                     pendingFrame = null;
@@ -4630,7 +4902,7 @@
 
         cancelEdgeSnapAnimation() {
             if (this._edgeSnapAnimationFrame !== null) {
-                cancelAnimationFrame(this._edgeSnapAnimationFrame);
+                this._cancelPacedFrame(this._edgeSnapAnimationFrame);
                 this._edgeSnapAnimationFrame = null;
             }
             if (this._edgeSnapResolve) {
@@ -4716,7 +4988,7 @@
                         startOffsetY + (target.offsetY - startOffsetY) * eased
                     );
                     if (progress < 1) {
-                        this._edgeSnapAnimationFrame = requestAnimationFrame(step);
+                        this._edgeSnapAnimationFrame = this._schedulePacedFrame(step);
                         return;
                     }
                     this._edgeSnapAnimationFrame = null;
@@ -4724,7 +4996,7 @@
                     this.applyEdgeSnapOffsets(target.offsetX, target.offsetY);
                     resolve(true);
                 };
-                this._edgeSnapAnimationFrame = requestAnimationFrame(step);
+                this._edgeSnapAnimationFrame = this._schedulePacedFrame(step);
             });
         }
 
@@ -4862,8 +5134,8 @@
                     ? switchScreenY - targetOriginY + (Number(pointerOffset.y) || 0)
                     : modelScreenY - targetOriginY;
 
-                await new Promise((resolve) => requestAnimationFrame(resolve));
-                await new Promise((resolve) => requestAnimationFrame(resolve));
+                await new Promise((resolve) => this._schedulePacedFrame(resolve));
+                await new Promise((resolve) => this._schedulePacedFrame(resolve));
                 if (this.isDragCompletionCurrent(state)) {
                     this.moveModelCenterToWindowPoint(desiredCenterX, desiredCenterY);
                 }
@@ -6100,7 +6372,7 @@
 
         stopSpeakingBounceAnimation() {
             if (this.speakingBounceFrame) {
-                cancelAnimationFrame(this.speakingBounceFrame);
+                this._cancelPacedFrame(this.speakingBounceFrame);
                 this.speakingBounceFrame = null;
             }
             this.speakingBounceStart = 0;
@@ -6122,7 +6394,7 @@
             this.speakingBounceAmplitude = config.amplitude;
             this.speakingBounceSquish = config.squish;
             if (this.speakingBounceFrame) {
-                cancelAnimationFrame(this.speakingBounceFrame);
+                this._cancelPacedFrame(this.speakingBounceFrame);
                 this.speakingBounceFrame = null;
             }
             const tick = (timestamp = performance.now()) => {
@@ -6135,9 +6407,9 @@
                 }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.speakingBounceFrame = requestAnimationFrame(tick);
+                this.speakingBounceFrame = this._schedulePacedFrame(tick);
             };
-            this.speakingBounceFrame = requestAnimationFrame(tick);
+            this.speakingBounceFrame = this._schedulePacedFrame(tick);
         }
 
         currentTalkingHopTransform(timestamp = performance.now()) {
@@ -6161,6 +6433,14 @@
             this.talkingHopStart = performance.now();
             this.talkingHopAmplitude = 4.5;
             this.talkingHopPeriodMs = 260;
+            const scheduleNext = () => {
+                const pacing = window.nekoFramePacing;
+                if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                    this.talkingHopFrame = pacing.requestPacedFrame(tick);
+                    return;
+                }
+                this.talkingHopFrame = requestAnimationFrame(tick);
+            };
             const tick = (timestamp = performance.now()) => {
                 if (!this.isSpeaking || !this.container || this.container.style.display === 'none') {
                     this.stopTalkingHopAnimation();
@@ -6168,9 +6448,9 @@
                 }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.talkingHopFrame = requestAnimationFrame(tick);
+                scheduleNext();
             };
-            this.talkingHopFrame = requestAnimationFrame(tick);
+            scheduleNext();
         }
 
         startCostumeChangeHopAnimation() {
@@ -6188,13 +6468,16 @@
                 }
                 this.applyAnimationTransform(timestamp);
                 this.updateOverlayPositionsForAnimation(timestamp);
-                this.talkingHopFrame = requestAnimationFrame(tick);
+                this.talkingHopFrame = this._schedulePacedFrame(tick);
             };
-            this.talkingHopFrame = requestAnimationFrame(tick);
+            this.talkingHopFrame = this._schedulePacedFrame(tick);
         }
 
         stopTalkingHopAnimation() {
-            if (this.talkingHopFrame) {
+            if (typeof this.talkingHopFrame === 'function') {
+                try { this.talkingHopFrame(); } catch (_) {}
+                this.talkingHopFrame = null;
+            } else if (this.talkingHopFrame) {
                 cancelAnimationFrame(this.talkingHopFrame);
                 this.talkingHopFrame = null;
             }
@@ -6220,7 +6503,10 @@
                 this.startSpeakingMouthAnimation();
                 return false;
             }
-            if (this.lipSyncFrame) {
+            if (typeof this.lipSyncFrame === 'function') {
+                try { this.lipSyncFrame(); } catch (_) {}
+                this.lipSyncFrame = null;
+            } else if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
             }
@@ -6241,6 +6527,22 @@
             this.lipSyncPulseCloseAt = 0;
             const sampleSize = Math.max(32, Number(analyser.fftSize) || 2048);
             const dataArray = new Uint8Array(sampleSize);
+            const scheduleNext = () => {
+                const pacing = window.nekoFramePacing;
+                const pacedByTimer = !!(
+                    pacing
+                    && typeof pacing.requestPacedFrame === 'function'
+                    && (
+                        (typeof pacing.currentTimerTickFps === 'function' && pacing.currentTimerTickFps() != null)
+                        || (typeof pacing.activeTimerTickFps === 'function' && pacing.activeTimerTickFps() != null)
+                    )
+                );
+                if (pacedByTimer) {
+                    this.lipSyncFrame = pacing.requestPacedFrame(tick);
+                    return;
+                }
+                this.lipSyncFrame = requestAnimationFrame(tick);
+            };
             const tick = (timestamp = performance.now()) => {
                 if (!this.isSpeaking || !analyser || typeof analyser.getByteTimeDomainData !== 'function') {
                     this.stopLipSync();
@@ -6261,7 +6563,7 @@
                 if (this._trackedPlayback) {
                     // Continuous amplitude is rendered separately from the legacy binary pulse.
                     this.speakingMouthOpen = this.lipSyncMouthOpen >= 0.07;
-                    this.lipSyncFrame = requestAnimationFrame(tick);
+                    scheduleNext();
                     return;
                 }
                 const activeThreshold = 0.16;
@@ -6278,9 +6580,9 @@
                     this.applyLipSyncMouthState(false);
                     this.lipSyncNextPulseAt = timestamp + pulseGapMs;
                 }
-                this.lipSyncFrame = requestAnimationFrame(tick);
+                scheduleNext();
             };
-            this.lipSyncFrame = requestAnimationFrame(tick);
+            scheduleNext();
             return true;
         }
 
@@ -6288,7 +6590,10 @@
             this._trackedVisemeTimeline = null;
             this._trackedViseme = 'closed';
             this._trackedVisemeVote = null;
-            if (this.lipSyncFrame) {
+            if (typeof this.lipSyncFrame === 'function') {
+                try { this.lipSyncFrame(); } catch (_) {}
+                this.lipSyncFrame = null;
+            } else if (this.lipSyncFrame) {
                 cancelAnimationFrame(this.lipSyncFrame);
                 this.lipSyncFrame = null;
             }
@@ -6631,7 +6936,7 @@
                 this._pngtuberHideButtonsTimer = null;
             }
             if (this._pngtuberPointerEvaluateFrame) {
-                cancelAnimationFrame(this._pngtuberPointerEvaluateFrame);
+                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
                 this._pngtuberPointerEvaluateFrame = null;
             }
             if (typeof this.cleanupFloatingButtons === 'function') {
@@ -6747,7 +7052,7 @@
                 this._pngtuberHideButtonsTimer = null;
             }
             if (this._pngtuberPointerEvaluateFrame) {
-                cancelAnimationFrame(this._pngtuberPointerEvaluateFrame);
+                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
                 this._pngtuberPointerEvaluateFrame = null;
             }
             this._pngtuberFloatingControlsVisible = true;
@@ -6936,6 +7241,14 @@
             };
             const schedulePointerEvaluation = () => {
                 if (this._pngtuberPointerEvaluateFrame) return;
+                const pacing = window.nekoFramePacing;
+                if (pacing && typeof pacing.requestPacedFrame === 'function') {
+                    this._pngtuberPointerEvaluateFrame = pacing.requestPacedFrame(() => {
+                        this._pngtuberPointerEvaluateFrame = null;
+                        evaluatePointerForFloatingControls();
+                    });
+                    return;
+                }
                 this._pngtuberPointerEvaluateFrame = requestAnimationFrame(() => {
                     this._pngtuberPointerEvaluateFrame = null;
                     evaluatePointerForFloatingControls();
@@ -7085,7 +7398,7 @@
                         const isVisible = popup.style.display === 'flex' && popup.style.opacity === '1';
                         this.showPopup(config.id, popup);
                         if (isVisible) return;
-                        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                        await new Promise((resolve) => this._schedulePacedFrame(() => this._schedulePacedFrame(resolve)));
                         if (config.id === 'mic' && typeof window.renderFloatingMicList === 'function') {
                             await window.renderFloatingMicList(popup);
                         } else if (config.id === 'screen') {
@@ -7127,7 +7440,7 @@
                 this.setupLockedHoverFade();
             }
 
-            const scheduleLayout = () => requestAnimationFrame(() => {
+            const scheduleLayout = () => this._schedulePacedFrame(() => {
                 this.applyTransform();
                 applyResponsiveFloatingLayout();
                 this.updateLockIconPosition();
@@ -7324,4 +7637,14 @@
     window.loadPNGTuberAvatar = loadPNGTuberAvatar;
     window.playPNGTuberAnimation = playPNGTuberAnimation;
     window.cancelPNGTuberAvatarLoads = cancelPNGTuberAvatarLoads;
+
+    // 监听帧率变更事件（与 live2d-core.js / vrm-manager.js / mmd-core.js 同名事件对齐）
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('neko-frame-rate-changed', () => {
+            const manager = window.pngtuberManager;
+            if (manager && typeof manager.applyTargetFrameRate === 'function') {
+                try { manager.applyTargetFrameRate(); } catch (_) {}
+            }
+        });
+    }
 })();

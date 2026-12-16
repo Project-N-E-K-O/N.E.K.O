@@ -80,8 +80,9 @@ def _top_level_selectors(selector: str) -> list[str]:
 
 
 def _live_full_surface_source() -> str:
-    """FullChatSurface without the unreachable compact copies (only full is mounted)."""
+    """Return FullChatSurface source (only the full surface lives in this file)."""
     source = FULL_SURFACE_PATH.read_text(encoding="utf-8")
+    assert "isCompactSurface" not in source
     return source
 
 
@@ -129,7 +130,7 @@ def test_full_composer_keeps_theme_package_priority() -> None:
 def test_full_composer_tool_buttons_use_line_icons_and_own_classes() -> None:
     source = _live_full_surface_source()
     # The tool nodes shared by the expanded row and the overflow menu, and the live bottom bar.
-    tool_nodes = source.split("const translateButtonNode = (", 1)[1].split("const compactFanCloseOnAction", 1)[0]
+    tool_nodes = source.split("const translateButtonNode = (", 1)[1].split("const choiceLayerNode = (", 1)[0]
     bottom_bar = source.split('className="composer-bottom-bar"', 1)[1]
     live_composer = tool_nodes + bottom_bar
     for suffix, icon in FULL_TOOL_BUTTONS:

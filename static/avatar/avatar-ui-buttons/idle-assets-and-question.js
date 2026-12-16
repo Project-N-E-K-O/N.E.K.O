@@ -325,7 +325,11 @@ function _isNekoIdleThoughtBubbleEventHit(button, event) {
 
 function _stopNekoIdleSoundAudio(state) {
     if (state && state.fadeFrame) {
-        cancelAnimationFrame(state.fadeFrame);
+        if (typeof state.fadeFrame === 'function') {
+            try { state.fadeFrame(); } catch (_) {}
+        } else {
+            cancelAnimationFrame(state.fadeFrame);
+        }
         state.fadeFrame = 0;
     }
     if (state) {
@@ -345,7 +349,11 @@ function _fadeOutNekoIdleSoundAudio(state, durationMs, { stopAtEnd = true } = {}
     if (!state || !audio) return;
 
     if (state.fadeFrame) {
-        cancelAnimationFrame(state.fadeFrame);
+        if (typeof state.fadeFrame === 'function') {
+            try { state.fadeFrame(); } catch (_) {}
+        } else {
+            cancelAnimationFrame(state.fadeFrame);
+        }
         state.fadeFrame = 0;
     }
     const token = (state.fadeToken || 0) + 1;
@@ -361,6 +369,14 @@ function _fadeOutNekoIdleSoundAudio(state, durationMs, { stopAtEnd = true } = {}
         return;
     }
 
+    const scheduleFrame = (cb) => {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(cb);
+        }
+        return requestAnimationFrame(cb);
+    };
+
     const step = (timestamp) => {
         if (state.fadeToken !== token || state.audio !== audio) return;
         const now = Number.isFinite(Number(timestamp)) ? Number(timestamp) : Date.now();
@@ -373,13 +389,19 @@ function _fadeOutNekoIdleSoundAudio(state, durationMs, { stopAtEnd = true } = {}
             if (stopAtEnd) _stopNekoIdleSoundAudio(state);
             return;
         }
-        state.fadeFrame = requestAnimationFrame(step);
+        state.fadeFrame = scheduleFrame(step);
     };
 
-    state.fadeFrame = requestAnimationFrame(step);
+    state.fadeFrame = scheduleFrame(step);
     return () => {
         if (state.fadeToken !== token) return;
-        if (state.fadeFrame) cancelAnimationFrame(state.fadeFrame);
+        if (state.fadeFrame) {
+            if (typeof state.fadeFrame === 'function') {
+                try { state.fadeFrame(); } catch (_) {}
+            } else {
+                cancelAnimationFrame(state.fadeFrame);
+            }
+        }
         state.fadeFrame = 0;
         state.fadeToken += 1;
         if (state.audio === audio) audio.volume = startVolume;

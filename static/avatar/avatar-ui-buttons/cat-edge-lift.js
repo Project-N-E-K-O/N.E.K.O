@@ -10,6 +10,23 @@
     let expressionPreparation;
     let retryHandAt = 0;
 
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        cancelAnimationFrame(handle);
+    }
+
     async function loadHeldExpression() {
         if (!window.ImageDecoder) return null;
         let decoder;
@@ -358,7 +375,8 @@
             if (stage === 'stopped') return;
             const liftingCat = stage === 'lifting';
             stage = 'stopped';
-            cancelAnimationFrame(frame);
+            cancelPacedFrame(frame);
+            frame = 0;
             canvas.remove();
             if (liftingCat) container.removeAttribute(lifting);
             onStop();
@@ -369,7 +387,7 @@
             reachFrom = reach;
             elapsed = 0;
             lastTime = undefined;
-            if (!frame) frame = requestAnimationFrame(step);
+            if (!frame) frame = schedulePacedFrame(step);
         }
 
         function resume() {
@@ -421,7 +439,7 @@
             }
             draw();
             if (elapsed < duration) {
-                frame = requestAnimationFrame(step);
+                frame = schedulePacedFrame(step);
             } else if (stage === 'lifting') {
                 try {
                     onFinish(end, crown);
@@ -435,7 +453,7 @@
 
         container.prepend(canvas);
         draw();
-        frame = requestAnimationFrame(step);
+        frame = schedulePacedFrame(step);
         return { resume, grabCat, retreat, stop };
     }
 

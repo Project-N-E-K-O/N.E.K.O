@@ -28,6 +28,23 @@
     const LEAVE_DURATION_MS = 360;
     const LEAVE_COOLDOWN_MS = 30000;
     const CUE_DURATION_MS = 700;
+
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return window.requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        window.cancelAnimationFrame(handle);
+    }
     const PEEK_CYCLE_DELAY_MIN_MS = 6000;
     const PEEK_CYCLE_DELAY_MAX_MS = 12000;
     const PEEK_CYCLE_DURATION_MIN_MS = 700;
@@ -431,7 +448,7 @@
     function stopFramesAndTimers(state) {
         if (!state) return;
         if (state.frame) {
-            window.cancelAnimationFrame(state.frame);
+            cancelPacedFrame(state.frame);
             state.frame = 0;
         }
         if (state.leaveTimer) {
@@ -477,7 +494,7 @@
     function finishPeekArrival(state) {
         if (!state || currentAction !== state || state.phase !== 'walking') return;
         if (state.frame) {
-            window.cancelAnimationFrame(state.frame);
+            cancelPacedFrame(state.frame);
             state.frame = 0;
         }
         setContainerPosition(state.container, state.target.left, state.target.top);
@@ -516,7 +533,7 @@
         const nextLeft = rect.left + dx * ratio;
         const nextTop = rect.top + dy * ratio;
         setContainerPosition(state.container, nextLeft, nextTop);
-        state.frame = window.requestAnimationFrame((nextTimestamp) => {
+        state.frame = schedulePacedFrame((nextTimestamp) => {
             state.frame = 0;
             stepWalk(state, nextTimestamp);
         });
