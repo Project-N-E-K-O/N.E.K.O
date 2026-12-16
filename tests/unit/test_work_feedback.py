@@ -65,6 +65,29 @@ def test_declining_more_openings_cannot_raise_a_quiet_level(leisure, cause):
     assert work.read()["initiative"] == "quiet"
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_declining_more_openings_preserves_an_existing_quiet_window(leisure, resume):
+    owner, work, now = leisure
+    _say(owner, "先别打扰我")
+    now[0] = 2
+    _say(owner, "不要更频繁")
+    now[0] = 3
+    assert work.read()["initiative"] == "quiet"
+    assert not Opportunity.capture(owner.manager).allowed()
+    if resume:
+        _say(owner, "可以主动找我了")
+        assert Opportunity.capture(owner.manager).allowed()
+        return
+
+    now[0] = 89
+    assert not Opportunity.capture(owner.manager).allowed()
+    now[0] = 90
+    assert Opportunity.capture(owner.manager).allowed()
+    work.observe("playful")
+    _say(owner, "不要更频繁")
+    assert work.read()["initiative"] == "steady"
+
+
 def test_feedback_expiry_is_independent_and_manual_choice_wins(leisure):
     owner, work, now = leisure
     _say(owner, "你插话太多了")

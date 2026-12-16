@@ -32,7 +32,8 @@ _FREQUENCY = re.compile(
     r"(?:我|的|得|有[点點]|也|又|[实實]在|次数|次數|次|了){0,4}(?:太|太[过過]|好|真|有[點点])"
     r"(?:多|[频頻]繁|[频頻]密|勤|密)|太(?:[频頻]繁|常)[地的]?(?:搭|插|打[断斷扰擾]|找我)|"
     r"\b(?:talk|interrupt|chime in|speak up|message me|keep interrupting)(?: me)? (?:way )?too (?:often|much)\b|"
-    r"話しかけすぎ|割り込みすぎ|너무 자주 (?:말을 걸|끼어)|"
+    r"(?:話しかけ|割り込み)すぎ(?:る|ます|です)?|"
+    r"너무 자주 (?:말을 걸(?:어요?|다)?|끼어(?:들어요?|든다)?)|"
     r"interrumpes demasiado|interrompe demais|слишком часто (?:перебиваешь|пишешь)",
     re.I,
 )
@@ -40,9 +41,10 @@ _LENGTH = re.compile(
     r"(?:回[复覆答應应]|答[案复覆]|[说說]得?|每句[话話]?|一句[话話]?|句子|消息)"
     r"(?:的|得|也|都|又|[实實]在|有[点點]){0,4}(?:太|好|有[点點]|真)[长長]|"
     r"\b(?:repl(?:y|ies)|answers?|responses?|messages?)(?: are| is)? (?:way )?too (?:long|verbose)\b|"
-    r"(?:返事|返信|回答)[はがも]?長すぎ|(?:답변|대답|답장)[이가은는]? 너무 길|"
+    r"(?:返事|返信|回答)[はがも]?長すぎ(?:る|ます|です)?|"
+    r"(?:답변|대답|답장)[이가은는]? 너무 길(?:어요?|다)?|"
     r"respuestas? (?:es |son )?demasiado largas?|respostas? (?:são |é )?muito longas?|"
-    r"ответы? слишком длинн",
+    r"ответ слишком длин(?:ный|ен)|ответы слишком длинны(?:е)?",
     re.I,
 )
 
@@ -171,7 +173,9 @@ class Feedback:
         if pace == "resume":
             self.clear_level()
         elif pace == "decline":
-            level = "steady"
+            # A ceiling cannot lift a quieter request or restart its expiry.
+            if self.current(now)[0] != "quiet":
+                level = "steady"
         elif pace == "less" or request == "less_expanded" or "less" in axes:
             level = "quiet"
         elif request == "active":
