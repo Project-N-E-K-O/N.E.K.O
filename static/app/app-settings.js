@@ -1927,16 +1927,20 @@
                 }
             } finally {
                 _queuedSyncCount = Math.max(0, _queuedSyncCount - 1);
-                if (syncFailed) {
-                    if (_hasPendingServerSync()) {
-                        _hasFailedServerSync = true;
-                        if (_queuedSyncCount === 0) {
-                            _scheduleFailedSyncRetry();
-                        }
-                    }
-                } else if (!_hasPendingServerSync()) {
+                if (!_hasPendingServerSync()) {
                     _hasFailedServerSync = false;
                     _cancelFailedSyncRetry(true);
+                } else {
+                    if (syncFailed) {
+                        _hasFailedServerSync = true;
+                    }
+                    // Reschedule whenever a failed sync still has pending keys
+                    // and the queue drained — including an early return (e.g.
+                    // home tutorial suppression during a retry) where
+                    // syncFailed stayed false.
+                    if (_hasFailedServerSync && _queuedSyncCount === 0) {
+                        _scheduleFailedSyncRetry();
+                    }
                 }
             }
         };
