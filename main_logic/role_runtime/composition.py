@@ -48,6 +48,8 @@ def install(owner: RoleRuntime) -> None:
     """Called once after publishing the manager's owner, before its first use."""
     from . import (
         expression,
+        supervisor,
     )
 
     expression.install(owner)
+    supervisor.install(owner)
