@@ -686,8 +686,19 @@
         }
 
         if (S.isSwitchingCatgirl) {
+            const queuedSwitch = S._pendingCatgirlSwitch;
+            if (rename) {
+                // A verified rename follows its predecessor even after the role
+                // stops being the default and no longer has a global revision.
+                S._pendingCatgirlSwitch = {
+                    newCatgirl,
+                    oldCatgirl: queuedSwitch?.rename ? queuedSwitch.oldCatgirl : oldCatgirl,
+                    switchRevision,
+                    rename,
+                };
+                return false;
+            }
             if (newCatgirl) {
-                const queuedSwitch = S._pendingCatgirlSwitch;
                 if (!switchRevision && queuedSwitch?.switchRevision > 0) {
                     console.log('[猫娘切换] 保留已排队的带版本目标，忽略无版本回执:', newCatgirl);
                     return false;
@@ -703,11 +714,9 @@
                     || (queuedSwitch?.newCatgirl === newCatgirl && !!queuedSwitch.recoveryRetry);
                 S._pendingCatgirlSwitch = {
                     newCatgirl,
-                    // Collapse B -> C -> D into one B -> D replay after A -> B.
-                    oldCatgirl: queuedSwitch?.rename ? queuedSwitch.oldCatgirl : oldCatgirl,
+                    oldCatgirl,
                     switchRevision,
                     forceReload: requiresReload,
-                    ...(rename ? { rename } : {}),
                     recoveryRetry: queuedRecoveryRetry,
                     retryId: queuedRetryId,
                 };

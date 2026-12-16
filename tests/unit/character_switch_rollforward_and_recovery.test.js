@@ -502,8 +502,13 @@ function pinnedRenameWindow(pathname, revision, scenario) {
     return { h, uid, role, card, profiles, urls, renamed_role };
 }
 
-for (const [revision, finish] of [[12, 'CatC'], [0, 'CatD'], [0, 'replacement']]) {
-    test('window role accepts only same-ID rename chains during display and rechecks ' + finish, async () => {
+for (const [revision, finish, lastRevision, otherUid] of [
+    [12, 'CatC'], [0, 'CatD'], [0, 'replacement'],
+    [0, 'CatD', 15], [12, 'CatD', 0], [12, 'CatC', 0, true],
+]) {
+    const middleRevision = revision && revision + 1;
+    const suffix = lastRevision === undefined ? '' : ' (' + middleRevision + ' -> ' + lastRevision + (otherUid ? ', other UID' : '') + ')';
+    test('window role accepts only same-ID rename chains during display and rechecks ' + finish + suffix, async () => {
         const { h, uid, role, card, profiles, urls, renamed_role } = pinnedRenameWindow('/', revision);
         // Two edits can share the timestamp used by generic UI deduplication.
         card.Date = { now: () => 12345 };
@@ -514,9 +519,9 @@ for (const [revision, finish] of [[12, 'CatC'], [0, 'CatD'], [0, 'replacement']]
             if (++draws === 1) await wait;
             return this.currentModel = { name: h.win.lanlan_config.lanlan_name };
         };
-        const rename = (from, to, id = uid) => card._broadcastCommittedRename({
+        const rename = (from, to, id = uid, stamp = middleRevision) => card._broadcastCommittedRename({
             success: true,
-            renamed_role: { old_catgirl: from, new_catgirl: to, character_uid: id, switch_revision: revision && revision + 1 },
+            renamed_role: { old_catgirl: from, new_catgirl: to, character_uid: id, switch_revision: stamp },
         });
         card._broadcastCommittedRename({ success: true, renamed_role });
         await new Promise(resolve => setImmediate(resolve));
@@ -525,7 +530,11 @@ for (const [revision, finish] of [[12, 'CatC'], [0, 'CatD'], [0, 'replacement']]
         const target = finish === 'CatD' ? 'CatD' : 'CatC';
         profiles[target] = { model_type: 'live2d', _reserved: { character_uid: finish === 'replacement' ? 'd'.repeat(32) : uid } };
         rename('CatB', 'CatC');
-        if (finish === 'CatD') rename('CatC', 'CatD');
+        if (lastRevision !== undefined) {
+            // A change of default between edits changes whether the rename is stamped.
+            card._broadcastCatgirlSwitched(lastRevision ? 'CatC' : 'Elsewhere', lastRevision ? 'Elsewhere' : 'CatC', 14);
+        }
+        if (finish === 'CatD' || otherUid) rename('CatC', 'CatD', otherUid ? 'f'.repeat(32) : uid, lastRevision);
         rename(target, 'Stranger', 'e'.repeat(32));
         rename('Unrelated', 'Stranger');
         card._broadcastCatgirlSwitched('CatA', 'Unrelated', 99);
@@ -539,6 +548,15 @@ for (const [revision, finish] of [[12, 'CatC'], [0, 'CatD'], [0, 'replacement']]
         assert.equal(h.appState._switchAttemptCounter, 2);
         assert.deepEqual(h.agentResets, finish === 'replacement' ? ['CatB'] : ['CatB', target]);
         assert.equal(new URL(urls.at(-1), 'https://example.invalid').searchParams.get('lanlan_name'), expected);
+        if (lastRevision !== undefined) {
+            // Match the current pin so the stale receipt must be stopped by commit order.
+            const previous = h.win.lanlan_config.switch_revision;
+            const stale = Math.max(middleRevision, lastRevision) - 1;
+            assert.equal(await h.win.handleCatgirlSwitch(expected, 'Elsewhere', { switchRevision: stale }), false);
+            assert.equal(h.win.lanlan_config.switch_revision, previous);
+            assert.equal(h.appState._switchAttemptCounter, 2);
+            assert.equal(role.pinnedName, expected);
+        }
     });
 }
 
