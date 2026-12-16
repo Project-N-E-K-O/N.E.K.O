@@ -262,32 +262,70 @@ function loadDomainDirectoryPartPaths(directory, options = {}) {
         }
         resolved.push(absSource);
     }
-    return { paths: resolved, manifest, repoRoot };
+    return { relKey, paths: resolved, manifest, repoRoot };
 }
 
 
-function loadRemainingUnmigratedDiskJsParts(directory, repoRoot, manifestFiles) {
+function loadRemainingUnmigratedDiskJsParts(
+    directory,
+    dirKey,
+    repoRoot,
+    manifestFiles,
+    migratedPaths
+) {
     if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {
         return [];
     }
-    return fs.readdirSync(directory)
+    const migratedSet = new Set(migratedPaths.map((p) => path.resolve(p)));
+    const remaining = [];
+    const diskFiles = fs.readdirSync(directory)
         .filter((name) => name.endsWith('.js'))
         .sort()
-        .map((name) => path.join(directory, name))
-        .filter((fullPath) => {
-            const rel = toPosixRelative(fullPath, repoRoot);
-            return !(rel && Object.prototype.hasOwnProperty.call(manifestFiles, rel));
-        });
+        .map((name) => path.join(directory, name));
+    for (const fullPath of diskFiles) {
+        const rel = toPosixRelative(fullPath, repoRoot);
+        if (rel && Object.prototype.hasOwnProperty.call(manifestFiles, rel)) {
+            const mapped = manifestFiles[rel];
+            if (typeof mapped !== 'string' || !mapped.trim()) {
+                throw new Error(`invalid migrated file mapping for ${JSON.stringify(rel)}`);
+            }
+            const absMapped = assertPathInsideRepoRoot(
+                path.resolve(repoRoot, mapped),
+                repoRoot,
+                `migrated file mapping for ${rel}`
+            );
+            if (!fs.existsSync(absMapped)) {
+                throw new Error(`migrated part file missing on disk for ${rel}: ${absMapped}`);
+            }
+            if (!migratedSet.has(path.resolve(absMapped))) {
+                throw new Error(
+                    `coexisting legacy file ${JSON.stringify(rel)} is mapped in domain-sources.json["files"] `
+                    + `to ${JSON.stringify(mapped)}, which is not listed in directories[${JSON.stringify(dirKey)}].sources`
+                );
+            }
+            // Coexistence window (e.g. 1B-C4b): legacy .js is verified to be represented
+            // by an active entry in directories[dirKey].sources.
+            continue;
+        }
+        remaining.push(fullPath);
+    }
+    return remaining;
 }
 
 
-function jsPartPaths(directory, options = {}) {
+function domainSourcePaths(directory, options = {}) {
     const migrated = loadDomainDirectoryPartPaths(directory, options);
     const manifestPaths = loadManifestPartPaths(directory);
     if (migrated !== null) {
         const remainingPaths = manifestPaths !== null
             ? manifestPaths
-            : loadRemainingUnmigratedDiskJsParts(directory, migrated.repoRoot, migrated.manifest.files);
+            : loadRemainingUnmigratedDiskJsParts(
+                directory,
+                migrated.relKey,
+                migrated.repoRoot,
+                migrated.manifest.files,
+                migrated.paths
+            );
         const seen = new Set();
         const combined = [];
         for (const p of [...migrated.paths, ...remainingPaths]) {
@@ -313,8 +351,22 @@ function jsPartPaths(directory, options = {}) {
 }
 
 
+function jsPartPaths(directory, options = {}) {
+    const migrated = loadDomainDirectoryPartPaths(directory, options);
+    if (migrated !== null) {
+        throw new Error(
+            `Directory ${JSON.stringify(migrated.relKey)} is registered in domain-sources.json; `
+            + 'jsPartPaths() only returns legacy .js files. Use domainSourcePaths() for source '
+            + 'listing, readJsParts() for static text contracts, or runJsPartsInNewContext() for '
+            + 'Node VM execution.'
+        );
+    }
+    return domainSourcePaths(directory, options);
+}
+
+
 function readJsParts(directory, options = {}) {
-    const source = jsPartPaths(directory, options)
+    const source = domainSourcePaths(directory, options)
         .map((partPath) => fs.readFileSync(partPath, 'utf8'))
         .join('\n');
     if (options.contractView === false) return source;
@@ -384,18 +436,18 @@ function executeFileInVmContext(filePath, vmContext, options = {}, { forceCjsWra
         return vm.runInContext(rawSource, vmContext, { filename: filePath });
     }
 
+    // Match frontend/app-shell/tsconfig.json ("moduleDetection": "force") and Vite/Rollup:
+    // every TypeScript file executes in its own isolated module scope even without import/export.
     const compiled = transpileTsSource(rawSource, filePath, { ...options, format: 'cjs' });
-    const isCjsModule = forceCjsWrapper
-        || compiled !== transpileTsSource(rawSource, filePath, { ...options, format: 'esm' });
-    if (!isCjsModule) {
-        return vm.runInContext(compiled, vmContext, { filename: filePath });
-    }
     return runCjsModuleInVmContext(filePath, compiled, vmContext, options);
 }
 
 
 function runCjsModuleInVmContext(filePath, compiledCode, vmContext, options = {}) {
     const repoRoot = path.resolve(options.repoRoot || REPO_ROOT);
+    const appShellPkg = options.appShellPackageJson
+        ? path.resolve(options.appShellPackageJson)
+        : path.join(repoRoot, 'frontend', 'app-shell', 'package.json');
     let cache = contextModuleCaches.get(vmContext);
     if (!cache) {
         cache = new Map();
@@ -408,10 +460,14 @@ function runCjsModuleInVmContext(filePath, compiledCode, vmContext, options = {}
     const moduleObj = { exports: {} };
     cache.set(cacheKey, moduleObj);
 
+    let bareRequire = null;
     const sandboxRequire = (specifier) => {
         const resolved = resolveRelativeModuleFile(filePath, specifier, repoRoot);
         if (!resolved) {
-            return require(specifier);
+            if (!bareRequire) {
+                bareRequire = fs.existsSync(appShellPkg) ? createRequire(appShellPkg) : require;
+            }
+            return bareRequire(specifier);
         }
         const resolvedKey = path.resolve(resolved);
         if (cache.has(resolvedKey)) {
@@ -434,7 +490,7 @@ function runCjsModuleInVmContext(filePath, compiledCode, vmContext, options = {}
 
 function runJsPartsInNewContext(directory, context, options = {}) {
     const vmContext = vm.isContext(context) ? context : vm.createContext(context);
-    for (const partPath of jsPartPaths(directory, options)) {
+    for (const partPath of domainSourcePaths(directory, options)) {
         executeFileInVmContext(partPath, vmContext, options);
     }
 }
@@ -488,6 +544,7 @@ function runMigratedPartInContext(legacyPath, context, options = {}) {
 
 
 module.exports = {
+    domainSourcePaths,
     jsPartPaths,
     readJsParts,
     runJsPartsInNewContext,

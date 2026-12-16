@@ -16,6 +16,7 @@ from tests.node_harness import run_node_script
 from tests.static_app_parts import (
     add_js_parts,
     add_migrated_domain_bundle,
+    domain_source_paths,
     js_part_paths,
     load_domain_sources_manifest,
     read_js_parts,
@@ -105,8 +106,11 @@ def test_python_resolver_reads_migrated_ts_sources_even_after_legacy_dir_removed
     legacy_dir = tmp_path / "static" / "app" / "app-interpage"
     assert not legacy_dir.exists()
 
-    paths = js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    paths = domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
     assert paths == (part_a.resolve(), part_b.resolve())
+
+    with pytest.raises(AssertionError, match="only returns legacy .js files"):
+        js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
 
     combined = read_js_parts(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
     assert "export interface Alpha" in combined
@@ -161,8 +165,10 @@ def test_python_resolver_supports_hybrid_migrated_and_manifest_parts(
         encoding="utf-8",
     )
 
-    paths = js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    paths = domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
     assert paths == (ts_file.resolve(), remaining_js)
+    with pytest.raises(AssertionError, match="only returns legacy .js files"):
+        js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
 
 
 def test_add_js_parts_injects_built_bundle_and_refuses_missing_or_ts_sources(
@@ -282,6 +288,35 @@ def test_node_test_utils_esbuild_three_tier_fallback_and_single_file_helpers(
         "window.__hint = misleadingHint;\n",
         encoding="utf-8",
     )
+    # Two side-effect-only TS files without import/export declaring identical top-level const/function
+    # names must not collide and must not leak module-private symbols across files (moduleDetection: force).
+    (ts_dir / "isolated-a.ts").write_text(
+        "const sharedLocal = 'A';\n"
+        "function privateHelper(): string { return sharedLocal; }\n"
+        "window.__isolated = (window.__isolated || []).concat([privateHelper()]);\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "isolated-b.ts").write_text(
+        "const sharedLocal = 'B';\n"
+        "function privateHelper(): string { return sharedLocal; }\n"
+        "window.__isolated = (window.__isolated || []).concat([privateHelper()]);\n"
+        "window.__leakedPickBox = typeof (globalThis as Record<string, unknown>).pickBox;\n",
+        encoding="utf-8",
+    )
+    # Synthetic bare dependency installed under frontend/app-shell/node_modules.
+    synth_app_shell_pkg = tmp_path / "frontend" / "app-shell" / "package.json"
+    synth_app_shell_pkg.write_text('{"name":"synth-app-shell","private":true}\n', encoding="utf-8")
+    fake_dep_dir = tmp_path / "frontend" / "app-shell" / "node_modules" / "fake-app-shell-dep"
+    fake_dep_dir.mkdir(parents=True)
+    (fake_dep_dir / "package.json").write_text(
+        '{"name":"fake-app-shell-dep","version":"1.0.0","main":"index.js"}\n', encoding="utf-8"
+    )
+    (fake_dep_dir / "index.js").write_text("module.exports = { fromAppShell: 42 };\n", encoding="utf-8")
+    (ts_dir / "bare-import.ts").write_text(
+        "import dep from 'fake-app-shell-dep';\n"
+        "export const depValue: number = dep.fromAppShell;\n",
+        encoding="utf-8",
+    )
 
     manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
     manifest_path.write_text(
@@ -297,11 +332,20 @@ def test_node_test_utils_esbuild_three_tier_fallback_and_single_file_helpers(
                             "frontend/app-shell/src/sample/helper.ts",
                             "frontend/app-shell/src/sample/main.ts",
                         ],
-                    }
+                    },
+                    "static/app/isolated-domain": {
+                        "domain": "isolated",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": [
+                            "frontend/app-shell/src/sample/isolated-a.ts",
+                            "frontend/app-shell/src/sample/isolated-b.ts",
+                        ],
+                    },
                 },
                 "files": {
                     "static/app/sample-domain/main.js": "frontend/app-shell/src/sample/main.ts",
                     "static/app/sample-domain/script-style.js": "frontend/app-shell/src/sample/script-style.ts",
+                    "static/app/sample-domain/bare-import.js": "frontend/app-shell/src/sample/bare-import.ts",
                 },
             }
         ),
@@ -386,13 +430,41 @@ const exportsObj = utils.runMigratedPartInContext('static/app/sample-domain/main
 assert.equal(exportsObj.compute(10), 51);
 assert.equal(singleModCtx.__computed, 36);
 
-// Plain script-style TS file preserves top-level bindings + window writes,
-// even when string literals contain "require(".
+// Side-effect-only TS file without import/export still executes in isolated module scope
+// (matching tsconfig moduleDetection: force) while preserving window.* writes.
 const scriptCtx = { window: {} };
 utils.runMigratedPartInContext('static/app/sample-domain/script-style.js', scriptCtx, opts);
 assert.equal(scriptCtx.window.__scriptResult, 24);
 assert.equal(scriptCtx.window.__hint, "require('not-a-module')");
-assert.equal(scriptCtx.pickBox({ n: 2 }), 22);
+assert.equal(scriptCtx.pickBox, undefined);
+
+// Two TS files without import/export sharing identical top-level const/function names must
+// not collide or leak private bindings across files in runJsPartsInNewContext.
+const isoCtx = { window: {} };
+utils.runJsPartsInNewContext(
+  path.join(tmpRoot, 'static', 'app', 'isolated-domain'),
+  isoCtx,
+  opts
+);
+assert.deepEqual(Array.from(isoCtx.window.__isolated), ['A', 'B']);
+assert.equal(isoCtx.privateHelper, undefined);
+assert.equal(isoCtx.window.__leakedPickBox, 'undefined');
+
+// Bare package imports resolve via frontend/app-shell/package.json (app-shell/node_modules)
+// rather than static/.
+const bareCtx = { window: {} };
+const bareExports = utils.runMigratedPartInContext(
+  'static/app/sample-domain/bare-import.js',
+  bareCtx,
+  {
+    repoRoot: tmpRoot,
+    manifestPath,
+    appShellPackageJson: path.join(tmpRoot, 'frontend', 'app-shell', 'package.json'),
+    reactChatPackageJson: existingPkg,
+    nodePath: '',
+  }
+);
+assert.equal(bareExports.depValue, 42);
 """
         .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
         .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
@@ -438,9 +510,27 @@ def test_app_shell_five_bundle_manifest_aligned_across_build_packaging_and_route
     assert len(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == len(EXPECTED_APP_SHELL_BUNDLES)
 
 
-def test_app_shell_packaging_guards_and_workflows_contract() -> None:
+def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> None:
     maintain = _load_module("maintain_local_1bc0", "scripts/maintain_local.py")
     assert "static/dist/app-shell" in maintain.BUILD_OUTPUTS
+    assert tuple(maintain.APP_SHELL_REQUIRED_FILES) == EXPECTED_APP_SHELL_BUNDLES
+
+    # Partial static/dist/app-shell directory (missing init.js) must be rejected by output_hashes.
+    for rel in ("static/react/neko-chat/a.js", "frontend/plugin-manager/dist/a.js"):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("ok", encoding="utf-8")
+    for bundle_name in EXPECTED_APP_SHELL_BUNDLES[:-1]:
+        target = tmp_path / "static" / "dist" / "app-shell" / bundle_name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("(function(){})();\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="static/dist/app-shell/init.js"):
+        maintain.output_hashes(tmp_path)
+    (tmp_path / "static" / "dist" / "app-shell" / "init.js").write_text(
+        "(function(){})();\n", encoding="utf-8"
+    )
+    hashes = maintain.output_hashes(tmp_path)
+    assert "static/dist/app-shell/init.js" in hashes
 
     from scripts.dev_launcher import frontend as dev_frontend
 
@@ -479,6 +569,27 @@ def test_app_shell_packaging_guards_and_workflows_contract() -> None:
     assert "frontend/app-shell/**" in on_cfg["pull_request"]["paths"]
     assert "frontend/shared-contracts/**" in on_cfg["pull_request"]["paths"]
 
+    for dockerfile_name in ("Dockerfile", "Dockerfile.full"):
+        dockerfile_text = (REPO_ROOT / "docker" / dockerfile_name).read_text(encoding="utf-8")
+        assert "COPY frontend/shared-contracts /src/frontend/shared-contracts" in dockerfile_text, (
+            f"docker/{dockerfile_name} must copy frontend/shared-contracts into frontend-builder"
+        )
+        assert "COPY frontend/app-shell /src/frontend/app-shell" in dockerfile_text, (
+            f"docker/{dockerfile_name} must copy frontend/app-shell into frontend-builder"
+        )
+        assert "WORKDIR /src/frontend/app-shell\nRUN npm ci && npm run build" in dockerfile_text, (
+            f"docker/{dockerfile_name} must build frontend/app-shell in frontend-builder"
+        )
+        assert (
+            "COPY --from=frontend-builder /src/static/dist/app-shell /app/static/dist/app-shell"
+            in dockerfile_text
+        ), f"docker/{dockerfile_name} must copy built static/dist/app-shell into runtime image"
+
+    docker_ctx_test = _load_module(
+        "docker_ctx_1bc0", "tests/unit/test_docker_frontend_builder_context.py"
+    )
+    assert "app-shell" in docker_ctx_test.FRONTENDS
+
 
 def test_domain_sources_rejects_path_traversal(tmp_path: Path) -> None:
     manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
@@ -503,7 +614,7 @@ def test_domain_sources_rejects_path_traversal(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     with pytest.raises(AssertionError, match="escapes repository root"):
-        js_part_paths(
+        domain_source_paths(
             tmp_path / "static" / "app" / "escape",
             repo_root=tmp_path,
             manifest_path=manifest_path,
@@ -734,10 +845,13 @@ def test_partial_migration_without_parts_manifest_keeps_remaining_sorted_js_and_
         encoding="utf-8",
     )
 
-    # 1. Python js_part_paths & read_js_parts include migrated TS + remaining sorted .js,
-    # skipping the coexisting .js that is already mapped in manifest["files"].
-    py_paths = js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    # 1. Python domain_source_paths & read_js_parts include migrated TS + remaining sorted .js,
+    # skipping the coexisting .js that is already mapped in manifest["files"];
+    # js_part_paths explicitly rejects migrated directories.
+    py_paths = domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
     assert py_paths == (ts_file.resolve(), legacy_a, legacy_b)
+    with pytest.raises(AssertionError, match="only returns legacy .js files"):
+        js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
 
     # 2. Python add_js_parts injects built bundle + initDomain + remaining sorted unmigrated .js.
     page = _FakePlaywrightPage()
@@ -745,7 +859,40 @@ def test_partial_migration_without_parts_manifest_keeps_remaining_sorted_js_and_
     assert page.script_tags == [str(bundle.resolve()), str(legacy_a), str(legacy_b)]
     assert [arg for _, arg in page.evaluations] == ["avatar-ui-buttons-home-extras"]
 
-    # 3. Node jsPartPaths & runJsPartsInNewContext mirror Python exactly.
+    # 3. Misconfigured files[rel] pointing to an existing .ts NOT in directories[dir].sources
+    # must fail loudly in Python (both domain_source_paths & add_js_parts without mutating page)
+    # and in Node (domainSourcePaths & runJsPartsInNewContext).
+    orphan_ts = tmp_path / "frontend" / "app-shell" / "src" / "avatar" / "orphan.ts"
+    orphan_ts.write_text("export const orphan = true;\n", encoding="utf-8")
+    bad_manifest_path = tmp_path / "frontend" / "app-shell" / "bad-domain-sources.json"
+    bad_manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/avatar/avatar-ui-buttons": {
+                        "domain": "avatar-ui-buttons-home-extras",
+                        "bundle": "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+                        "sources": ["frontend/app-shell/src/avatar/migrated.ts"],
+                    }
+                },
+                "files": {
+                    "static/avatar/avatar-ui-buttons/migrated.js": "frontend/app-shell/src/avatar/orphan.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="not listed in directories"):
+        domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=bad_manifest_path)
+    bad_page = _FakePlaywrightPage()
+    with pytest.raises(AssertionError, match="not listed in directories"):
+        add_js_parts(bad_page, legacy_dir, repo_root=tmp_path, manifest_path=bad_manifest_path)
+    assert bad_page.script_tags == []
+
+    # 4. Node domainSourcePaths, jsPartPaths rejection, runJsPartsInNewContext, and bad mapping guard
+    # mirror Python exactly.
     node_script = (
         """
 const assert = require('node:assert/strict');
@@ -760,16 +907,22 @@ const opts = {
   nodePath: '',
 };
 const legacyDir = __LEGACY_DIR__;
-const actualPaths = utils.jsPartPaths(legacyDir, opts).map((p) => path.basename(p));
+const actualPaths = utils.domainSourcePaths(legacyDir, opts).map((p) => path.basename(p));
 assert.deepEqual(actualPaths, ['migrated.ts', 'a-legacy.js', 'b-legacy.js']);
+assert.throws(() => utils.jsPartPaths(legacyDir, opts), /only returns legacy \\.js files/);
 
 const ctx = { window: {} };
 utils.runJsPartsInNewContext(legacyDir, ctx, opts);
 assert.deepEqual(Array.from(ctx.__order), ['migrated-ts', 'a-legacy', 'b-legacy']);
+
+const badOpts = { ...opts, manifestPath: __BAD_MANIFEST__ };
+assert.throws(() => utils.domainSourcePaths(legacyDir, badOpts), /not listed in directories/);
+assert.throws(() => utils.runJsPartsInNewContext(legacyDir, { window: {} }, badOpts), /not listed in directories/);
 """
         .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
         .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
         .replace("__MANIFEST__", json.dumps(str(manifest_path)))
+        .replace("__BAD_MANIFEST__", json.dumps(str(bad_manifest_path)))
         .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
         .replace("__LEGACY_DIR__", json.dumps(str(legacy_dir)))
     )

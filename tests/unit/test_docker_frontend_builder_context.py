@@ -38,7 +38,11 @@ BUILD_ROOT = PurePosixPath("/src")
 #    file are not followed (see the known limits below).
 #  - react-neko-chat runs `tsc -b && vite build`; tsconfig.app.json includes the
 #    *.test.ts(x) files, so tests and type-only imports must resolve as well.
+#  - app-shell runs `tsc --noEmit && node scripts/build.mjs`; tsconfig.json
+#    includes src/**/*.ts (including *.test.ts), ../shared-contracts/**/*.ts,
+#    and vite.config.ts, so tests and type-only imports must resolve as well.
 FRONTENDS = {
+    "app-shell": {"include_tests": True, "include_type_imports": True, "runs_tsc": True},
     "plugin-manager": {"include_tests": False, "include_type_imports": False, "runs_tsc": False},
     "react-neko-chat": {"include_tests": True, "include_type_imports": True, "runs_tsc": True},
 }

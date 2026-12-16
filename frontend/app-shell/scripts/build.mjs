@@ -119,24 +119,31 @@ export async function buildAllEntries({ watch = false, outDir = OUT_DIR, logLeve
     return watchers;
   }
 
-  for (let index = 0; index < APP_SHELL_ENTRIES.length; index += 1) {
-    const spec = APP_SHELL_ENTRIES[index];
-    await build(
-      createEntryViteConfig(spec, { emptyOutDir: index === 0, watch: false, outDir, logLevel }),
-    );
-  }
-
-  const missing = [];
-  for (const spec of APP_SHELL_ENTRIES) {
-    const outPath = path.join(outDir, spec.fileName);
-    if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
-      missing.push(outPath);
+  try {
+    for (let index = 0; index < APP_SHELL_ENTRIES.length; index += 1) {
+      const spec = APP_SHELL_ENTRIES[index];
+      await build(
+        createEntryViteConfig(spec, { emptyOutDir: index === 0, watch: false, outDir, logLevel }),
+      );
     }
-  }
-  if (missing.length > 0) {
-    throw new Error(
-      `[app-shell] Build completed with missing or empty output(s): ${missing.join(', ')}`,
-    );
+
+    const missing = [];
+    for (const spec of APP_SHELL_ENTRIES) {
+      const outPath = path.join(outDir, spec.fileName);
+      if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+        missing.push(outPath);
+      }
+    }
+    if (missing.length > 0) {
+      throw new Error(
+        `[app-shell] Build completed with missing or empty output(s): ${missing.join(', ')}`,
+      );
+    }
+  } catch (error) {
+    // Never leave a half-populated static/dist/app-shell directory behind so
+    // directory-level readiness checks cannot mistake partial output for a full build.
+    fs.rmSync(outDir, { recursive: true, force: true });
+    throw error;
   }
   return APP_SHELL_ENTRIES.map((spec) => path.join(outDir, spec.fileName));
 }
