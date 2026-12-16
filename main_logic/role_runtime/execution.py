@@ -6,7 +6,7 @@ from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
 from main_logic.tool_calling import ToolResult
 
 from .partitions import Partition
-from .runtime import get_runtime
+from .runtime import SessionScope, get_runtime, unavailable
 from .sessions import SessionError
 
 
@@ -14,13 +14,27 @@ _QUERY = Partition("task_query", priority=75, ttl=TASK_TOOL_TIMEOUT_SECONDS, max
 _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 
 
-async def _read_turn(host, slot, request, project, *, version, current, pending=None, preemptible=False):
-    """Keep the original result local. Only the bounded view crosses the fork."""
+def _capture_current(host, current, *, allow_start=False):
+    """Pin the role before a wait bubble or a partition can yield."""
     parent = host.root
+    scope = SessionScope(host)
+    revision, generation = host.input_revision, host.reload_generation
 
     def live():
-        return host.current() and host.root is parent and host.input_revision == version and current()
+        return (
+            host.root is parent
+            and scope.current(host, revision, generation, allow_start=allow_start)
+            and current()
+        )
 
+    return live
+
+
+async def _read_turn(host, slot, request, project, *, live, pending=None, preemptible=False):
+    """Keep the original result local. Only the bounded view crosses the fork."""
+    if not live():
+        return None
+    parent = host.root
     try:
         with slot.work(host, preemptible=preemptible) as branch:
             if not live():
@@ -52,10 +66,19 @@ def capture_query(manager, session, call):
     tool = manager.tool_registry.get(call.name)
     if tool is None or tool.handler is None:
         return None
-    host = get_runtime(manager)
+
+    async def decline():
+        return ToolResult(
+            call_id=call.call_id, name=call.name, is_error=True,
+            output={"error": "task_query_unavailable", "retry": False},
+        )
+
+    try:
+        host = get_runtime(manager)
+    except Exception:
+        return decline
     if host is None:
-        return None
-    version = host.input_revision
+        return decline if unavailable(manager) else None
 
     def current():
         return (
@@ -63,29 +86,29 @@ def capture_query(manager, session, call):
             and manager.tool_registry.get(call.name) is tool
         )
 
+    live = _capture_current(host, current)
+
     async def invoke():
         result = await _read_turn(
             host, _QUERY, lambda: manager.tool_registry.execute(call), _query_view,
-            version=version, current=current,
+            live=live,
             pending={"detail": isinstance(call.arguments, dict) and "id" in call.arguments},
         )
-        if result is None:
-            return ToolResult(
-                call_id=call.call_id, name=call.name, is_error=True,
-                output={"error": "task_query_unavailable", "retry": False},
-            )
-        return result
+        return await decline() if result is None else result
 
     return invoke
 
 
 async def read_messenger(manager, request, *, preempted):
     """Return an existing draft or its original fallback status, never send it."""
-    host = get_runtime(manager)
+    try:
+        host = get_runtime(manager)
+    except Exception:
+        return None
     if host is None:
-        return await request()
+        return None if unavailable(manager) else await request()
     return await _read_turn(
         host, _MESSENGER, request,
         lambda outcome: {"text": outcome.text} if outcome.succeeded else {"fallback": True},
-        version=host.input_revision, current=lambda: not preempted(), preemptible=True,
+        live=_capture_current(host, lambda: not preempted(), allow_start=True), preemptible=True,
     )

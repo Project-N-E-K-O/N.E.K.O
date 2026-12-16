@@ -1,7 +1,7 @@
 """Local-only checks at the ordinary query handler and messenger candidate."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -43,6 +43,28 @@ def draft(mgr, monkeypatch, request, *, preempted=lambda: False):
 
 def branches(host):
     return {s.kind for s in host.kernel.list_sessions() if s.parent_id == host.root.session_id}
+
+
+async def test_registered_task_lookup_reads_once_without_marking_action(manager, monkeypatch):
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
+    manager.user_language = "en"
+    manager.input_mode = "text"
+    host = get_runtime(manager)
+
+    async def answer(*_):
+        assert branches(host) == {"task_query"}
+        return {"text": "in progress"}, True
+
+    manager._post_to_task_system = AsyncMock(side_effect=answer)
+    manager._register_task_tools()
+    call = ToolCall(QUERY_TOOL_NAME, {"question": "status", "id": "abc123"}, "q1")
+    result = await manager._make_tool_call_handler(manager.session)(call)
+    assert result.output == "in progress" and not result.is_error
+    manager._post_to_task_system.assert_awaited_once_with(
+        "/nekopower/query", {"text": "status", "id": "abc123", "language": "en", "lanlan_name": "Test"},
+    )
+    assert not getattr(manager, "_turn_acted_through_tools", False) and not branches(host)
 
 
 async def test_same_role_query_and_draft_have_separate_receipts(manager, monkeypatch):
@@ -109,6 +131,48 @@ async def test_interruption_during_lookup_suppresses_old_result(manager):
     assert not branches(get_runtime(manager))
 
 
+@pytest.mark.parametrize("when", ["bubble", "lookup"])
+async def test_completed_reload_invalidates_same_session_query(manager, monkeypatch, when):
+    host = get_runtime(manager)
+    publish = Mock(wraps=host.kernel.publish)
+    monkeypatch.setattr(host.kernel, "publish", publish)
+
+    async def bubble(_):
+        if when == "bubble":
+            manager._reload_generation = 1
+
+    async def lookup(_):
+        if when == "lookup":
+            manager._reload_generation = 1
+        return "obsolete"
+
+    manager._push_focus_thinking = bubble
+    handler = AsyncMock(side_effect=lookup)
+    result = await query(manager, handler)
+    assert result.is_error and result.output == {"error": "task_query_unavailable", "retry": False}
+    assert handler.await_count == publish.call_count == int(when == "lookup")
+    assert not getattr(manager, "_turn_acted_through_tools", False) and not branches(host)
+
+
+async def test_paused_role_does_not_fall_back_and_resumes_after_reload(manager, monkeypatch):
+    host = get_runtime(manager)
+    manager._reload_pending = True
+    handler = AsyncMock(return_value="current")
+    candidate = AsyncMock(return_value=MessengerTurnOutcome(True, text="draft"))
+    result = await query(manager, handler)
+    assert result.is_error and result.output == {"error": "task_query_unavailable", "retry": False}
+    assert await draft(manager, monkeypatch, candidate) is None
+    handler.assert_not_awaited()
+    candidate.assert_not_awaited()
+    manager._reload_pending = False
+    assert get_runtime(manager) is host
+    assert (await query(manager, handler)).output == "current"
+    assert (await draft(manager, monkeypatch, candidate)).text == "draft"
+    handler.assert_awaited_once()
+    candidate.assert_awaited_once()
+    assert not branches(host)
+
+
 async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monkeypatch):
     host = get_runtime(manager)
     fallback = MessengerTurnOutcome(False, fallback=True, reason="empty")
@@ -123,8 +187,12 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
     assert not branches(host)
 
 
-async def test_disabled_runtime_runs_each_original_once(manager, monkeypatch):
-    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+@pytest.mark.parametrize("mode", ["disabled", "no_profile"])
+async def test_legacy_runtime_runs_each_original_once(manager, monkeypatch, mode):
+    if mode == "disabled":
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    else:
+        manager.lanlan_basic_config = {}
     lookup = AsyncMock(return_value="10 min")
     candidate = AsyncMock(return_value=MessengerTurnOutcome(True, text="draft"))
     assert (await query(manager, lookup)).output == "10 min"
