@@ -395,9 +395,10 @@
             if (incomingEpoch && state.retiredSnapshotEpochs[incomingEpoch] === true) {
                 return { applied: false, reason: 'stale-epoch', state: getState() };
             }
-            var epochChanged = !!(incomingEpoch && state.lastSnapshotEpoch && incomingEpoch !== state.lastSnapshotEpoch);
+            var epochChanged = !!(incomingEpoch && state.lastSnapshotSeq >= 0 && incomingEpoch !== state.lastSnapshotEpoch);
             if (
                 epochChanged
+                && state.lastSnapshotEpoch
                 && Number.isFinite(Number(incomingEpoch))
                 && Number.isFinite(Number(state.lastSnapshotEpoch))
                 && Number(incomingEpoch) < Number(state.lastSnapshotEpoch)

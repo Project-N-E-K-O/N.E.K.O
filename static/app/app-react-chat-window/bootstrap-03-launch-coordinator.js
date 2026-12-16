@@ -505,6 +505,9 @@
                     return { opened: false, reason: 'mount-failed', intent: intent };
                 }
                 initialMinimizedHandled = true;
+                // ChatSurfaceCommandV1: request-open.source uses the launch-source enum
+                // ('auto'|'user'|'theater'|'tutorial'|'nekopower-ask'|'audio'|'interpage'),
+                // distinct from request-surface-mode.source.
                 var openCmd = {
                     protocolVersion: 1,
                     clientSeq: machine.nextClientSeq(),
@@ -768,7 +771,8 @@
             return bootPromise;
         }
 
-        function notifyClosed(reason) {
+        function notifyClosed(reason, notifyOptions) {
+            var closeOpts = notifyOptions && typeof notifyOptions === 'object' ? notifyOptions : {};
             launchGeneration += 1;
             pendingDeferredIntent = null;
             pendingIntent = null;
@@ -779,7 +783,8 @@
             var machine = getMachine();
             if (!machine) return;
             if (
-                typeof machine.isAuthoritativeSnapshotDriven === 'function'
+                closeOpts.skipHostCommand !== true
+                && typeof machine.isAuthoritativeSnapshotDriven === 'function'
                 && machine.isAuthoritativeSnapshotDriven()
                 && typeof machine.dispatchAuthoritativeCommand === 'function'
             ) {

@@ -265,7 +265,7 @@
 
         // 最小化状态下，未发生拖拽移动 → 视为点击，恢复窗口
         // 但 suppressClick=true（如教程接管强制中断）时不触发，避免误展开
-        if (isMinimized && !wasMoved && !opts.suppressClick) {
+        if ((isMinimized || isShellBall) && !wasMoved && !opts.suppressClick) {
             if (changedTouch && I.isMobileWidth()) {
                 I.armMobileExpandClickGuard(changedTouch.clientX, changedTouch.clientY);
             }
@@ -776,7 +776,15 @@
         if (tutorialLockActive) {
             I.setHomeTutorialInputLocked(true, 'tutorial-startup');
         }
-        I.resetCompactChatState();
+        var hasConvergedAuthoritativeSnapshot = !!(
+            I.shellStateMachine
+            && typeof I.shellStateMachine.getState === 'function'
+            && I.shellStateMachine.getState().authoritativeSnapshotActive
+            && I.shellStateMachine.getState().lastSnapshotSeq >= 0
+        );
+        if (!hasConvergedAuthoritativeSnapshot) {
+            I.resetCompactChatState();
+        }
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),
             compactChatState: I.getCurrentCompactChatState(),
@@ -1130,6 +1138,9 @@
         }
         init();
         applyInitialComposerHiddenState();
+        if (typeof I.flushPendingAuthoritativeSnapshotReconcile === 'function') {
+            I.flushPendingAuthoritativeSnapshotReconcile();
+        }
     }
 
     if (document.readyState === 'loading') {

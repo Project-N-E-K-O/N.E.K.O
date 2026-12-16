@@ -224,6 +224,10 @@
                 I.pendingChatSurfaceMode = pendingSurfaceMode;
                 pendingMinimizedSurfaceCommit = pendingSurfaceCommit;
             }
+            var prevWidth = latestShell.style.width;
+            var prevHeight = latestShell.style.height;
+            var prevRight = latestShell.style.right;
+            var prevBottom = latestShell.style.bottom;
             shellMinimizedApplied = true;
             latestShell.classList.remove('is-collapsing', 'is-expanding');
             latestShell.style.transform = 'none';
@@ -239,6 +243,15 @@
             if (!isSurfaceMinimized() || I.getCurrentChatSurfaceMode() !== 'minimized') {
                 shellMinimizedApplied = false;
                 latestShell.classList.remove('is-minimized');
+                if (prevWidth) latestShell.style.width = prevWidth;
+                if (prevHeight) latestShell.style.height = prevHeight;
+                if (prevRight) latestShell.style.right = prevRight;
+                if (prevBottom) latestShell.style.bottom = prevBottom;
+                if (I.getCurrentChatSurfaceMode() === 'compact' && typeof I.syncCompactSurfaceAnchor === 'function') {
+                    I.syncCompactSurfaceAnchor();
+                } else if (I.getCurrentChatSurfaceMode() === 'full' && typeof I.restoreFullPosition === 'function') {
+                    I.restoreFullPosition();
+                }
                 I.syncChatSurfaceModeUI();
                 I.clearIdleDockState();
                 return;
@@ -2866,89 +2879,6 @@
         setMinimized(nextMinimized, opts);
     };
 
-    var authoritativeMountPending = false;
-
-    function reconcileAuthoritativeSnapshotToDom(change) {
-        if (!change || change.kind !== 'authoritative-snapshot') return;
-        var overlay = I.getOverlay();
-        var nextVisible = change.visible === true;
-        var nextMode = change.mode;
-        var nextMinimized = nextMode === 'minimized';
-        var wasOverlayHidden = overlay ? !!overlay.hidden : true;
-
-        if (!nextVisible) {
-            cancelActiveAnimation();
-            I.isMinimizeTransitioning = false;
-            if (shellMinimizedApplied !== nextMinimized) {
-                I.applyMinimizedShellState(nextMinimized, {
-                    forceReconcile: true,
-                    skipShellCollapseAnimation: true,
-                    skipShellExpandAnimation: true
-                });
-            }
-            if (overlay) overlay.hidden = true;
-            if (document.body && document.body.classList) {
-                document.body.classList.remove('react-chat-window-open');
-            }
-            if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
-            return;
-        }
-
-        if (!I.mounted && typeof I.mountWindow === 'function') {
-            if (!I.mountWindow() && !I.mounted) {
-                if (!authoritativeMountPending && typeof I.ensureBundleLoaded === 'function') {
-                    authoritativeMountPending = true;
-                    Promise.resolve(I.ensureBundleLoaded()).then(function () {
-                        authoritativeMountPending = false;
-                        var latest = I.shellStateMachine ? I.shellStateMachine.getState() : null;
-                        if (latest && latest.authoritativeSnapshotActive && latest.lastSnapshotSeq >= 0) {
-                            reconcileAuthoritativeSnapshotToDom({
-                                kind: 'authoritative-snapshot',
-                                previousVisible: false,
-                                visible: latest.visible,
-                                mode: latest.surfaceMode,
-                                state: latest
-                            });
-                        }
-                    }).catch(function () {
-                        authoritativeMountPending = false;
-                    });
-                }
-                return;
-            }
-        }
-        if (overlay) overlay.hidden = false;
-        if (document.body && document.body.classList) {
-            document.body.classList.add('react-chat-window-open');
-        }
-        if (shellMinimizedApplied !== nextMinimized || I.isMinimizeTransitioning) {
-            I.applyMinimizedShellState(nextMinimized, {
-                forceReconcile: true,
-                skipShellCollapseAnimation: true,
-                skipShellExpandAnimation: true
-            });
-        }
-        if (nextMode === 'compact') {
-            if (typeof I.seedCompactSurfaceAnchorForRender === 'function') I.seedCompactSurfaceAnchorForRender();
-            if (typeof I.syncCompactSurfaceAnchor === 'function') I.syncCompactSurfaceAnchor();
-            if (typeof I.scheduleCompactMinimizeBallTracking === 'function') I.scheduleCompactMinimizeBallTracking();
-        } else if (nextMode === 'full') {
-            if (typeof I.restoreFullPosition === 'function') I.restoreFullPosition();
-        }
-        if (typeof I.renderWindow === 'function') I.renderWindow();
-        if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
-        if (typeof I.scheduleMobileContentLayout === 'function') I.scheduleMobileContentLayout();
-
-        if (wasOverlayHidden) {
-            if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeVisibleOpened === 'function') {
-                I.launchCoordinator.notifyAuthoritativeVisibleOpened(true);
-            } else {
-                window.dispatchEvent(new Event('react-chat-window:opened'));
-                refetchGalgameOptionsAfterOpen();
-            }
-        }
-    }
-
     I.syncChatSurfaceModeUI = function syncChatSurfaceModeUI() {
         var shell = I.getShell();
         var button = I.getMinimizeButton();
@@ -2998,7 +2928,13 @@
             stopIdleDockMinimizeObserver();
         }
         if (wasMinimized && !isSurfaceMinimized() && shellMinimizedApplied) {
-            I.applyMinimizedShellState(false);
+            var compactSplitRestore = I.getCurrentChatSurfaceMode() === 'compact';
+            if (compactSplitRestore && typeof I.seedCompactSurfaceAnchorForRender === 'function') {
+                I.seedCompactSurfaceAnchorForRender();
+            }
+            I.applyMinimizedShellState(false, compactSplitRestore ? { skipShellExpandAnimation: true } : null);
+            if (typeof I.renderWindow === 'function') I.renderWindow();
+            I.syncChatSurfaceModeUI();
             return true;
         }
         I.cycleChatSurfaceMode();
@@ -3123,11 +3059,135 @@
         }
     });
 
-    // Subscribe and replay any cached startup snapshot only after all part methods
-    // (I.syncChatSurfaceModeUI, I.openWindow, I.closeWindow, I.refetchGalgameOptionsAfterOpen)
-    // have been assigned so cached snapshots never throw during script initialization.
-    if (I.shellStateMachine && typeof I.shellStateMachine.subscribe === 'function') {
-        I.shellStateMachine.subscribe(reconcileAuthoritativeSnapshotToDom);
+    var authoritativeMountPending = false;
+    I.authoritativeDomReady = false;
+
+    function performAuthoritativeHideTeardown(overlay) {
+        if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
+            I.launchCoordinator.notifyClosed('programmatic', { skipHostCommand: true });
+        }
+        if (typeof I.invalidatePendingGalgameRequest === 'function') {
+            I.invalidatePendingGalgameRequest();
+        }
+        I.compactMinimizeCancelSeq += 1;
+        if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
+        I.pendingChatSurfaceMode = null;
+        if (typeof I.clearIdleDockState === 'function') I.clearIdleDockState();
+        I.idleDockParkedRestore = null;
+        I.electronIdleDockParkedRestoreBounds = null;
+        if (typeof I.deactivateAvatarTool === 'function') I.deactivateAvatarTool();
+        if (typeof I.hideIdleCat1CompactMirror === 'function') I.hideIdleCat1CompactMirror('authoritative-hide');
+        if (overlay) overlay.hidden = true;
+        window.dispatchEvent(new Event('react-chat-window:closed'));
+        if (typeof I.resetCompactChatState === 'function') I.resetCompactChatState();
+        if (document.body && document.body.classList) {
+            document.body.classList.remove('react-chat-window-open');
+        }
+        if (typeof I.stopCompactMinimizeBallTracking === 'function') I.stopCompactMinimizeBallTracking();
+        if (typeof I.clearMobileContentCap === 'function') I.clearMobileContentCap();
+        if (typeof I.handleAvatarToolStateChange === 'function') {
+            I.handleAvatarToolStateChange({
+                active: false,
+                toolId: null,
+                tool: null,
+                timestamp: Date.now()
+            });
+        }
+    }
+
+    function reconcileAuthoritativeSnapshotToDom(change) {
+        if (!change || change.kind !== 'authoritative-snapshot') return;
+        // Defer DOM mount/reveal until initAfterStorageBarrier() finishes restoring
+        // font presets, tutorial locks, and initial viewProps.
+        if (!I.authoritativeDomReady) return;
+        var overlay = I.getOverlay();
+        var nextVisible = change.visible === true;
+        var nextMode = change.mode;
+        var nextMinimized = nextMode === 'minimized';
+        var wasOverlayHidden = overlay ? !!overlay.hidden : true;
+
+        if (!nextVisible) {
+            cancelActiveAnimation();
+            I.isMinimizeTransitioning = false;
+            if (shellMinimizedApplied !== nextMinimized) {
+                I.applyMinimizedShellState(nextMinimized, {
+                    forceReconcile: true,
+                    skipShellCollapseAnimation: true,
+                    skipShellExpandAnimation: true
+                });
+            }
+            if (!wasOverlayHidden) {
+                performAuthoritativeHideTeardown(overlay);
+            } else {
+                if (overlay) overlay.hidden = true;
+                if (document.body && document.body.classList) {
+                    document.body.classList.remove('react-chat-window-open');
+                }
+            }
+            if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
+            return;
+        }
+
+        var justMounted = false;
+        if (!I.mounted && typeof I.mountWindow === 'function') {
+            if (!I.mountWindow() && !I.mounted) {
+                if (!authoritativeMountPending && typeof I.ensureBundleLoaded === 'function') {
+                    authoritativeMountPending = true;
+                    Promise.resolve(I.ensureBundleLoaded()).then(function () {
+                        authoritativeMountPending = false;
+                        var latest = I.shellStateMachine ? I.shellStateMachine.getState() : null;
+                        if (latest && latest.authoritativeSnapshotActive && latest.lastSnapshotSeq >= 0) {
+                            reconcileAuthoritativeSnapshotToDom({
+                                kind: 'authoritative-snapshot',
+                                previousVisible: false,
+                                visible: latest.visible,
+                                mode: latest.surfaceMode,
+                                state: latest
+                            });
+                        }
+                    }).catch(function () {
+                        authoritativeMountPending = false;
+                    });
+                }
+                return;
+            }
+            justMounted = true;
+        }
+        if (overlay) overlay.hidden = false;
+        if (document.body && document.body.classList) {
+            document.body.classList.add('react-chat-window-open');
+        }
+        if (shellMinimizedApplied !== nextMinimized || I.isMinimizeTransitioning) {
+            I.applyMinimizedShellState(nextMinimized, {
+                forceReconcile: true,
+                skipShellCollapseAnimation: true,
+                skipShellExpandAnimation: true
+            });
+        }
+        if (nextMode === 'compact') {
+            if (typeof I.seedCompactSurfaceAnchorForRender === 'function') I.seedCompactSurfaceAnchorForRender();
+            if (typeof I.syncCompactSurfaceAnchor === 'function') I.syncCompactSurfaceAnchor();
+            if (typeof I.scheduleCompactMinimizeBallTracking === 'function') I.scheduleCompactMinimizeBallTracking();
+        } else if (nextMode === 'full') {
+            if (typeof I.restoreFullPosition === 'function') I.restoreFullPosition();
+        }
+        if (!justMounted && typeof I.renderWindow === 'function') I.renderWindow();
+        if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
+        if (typeof I.scheduleMobileContentLayout === 'function') I.scheduleMobileContentLayout();
+
+        if (wasOverlayHidden) {
+            if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeVisibleOpened === 'function') {
+                I.launchCoordinator.notifyAuthoritativeVisibleOpened(true);
+            } else {
+                window.dispatchEvent(new Event('react-chat-window:opened'));
+                refetchGalgameOptionsAfterOpen();
+            }
+        }
+    }
+
+    I.flushPendingAuthoritativeSnapshotReconcile = function flushPendingAuthoritativeSnapshotReconcile() {
+        I.authoritativeDomReady = true;
+        if (!I.shellStateMachine || typeof I.shellStateMachine.getState !== 'function') return false;
         var bootShellState = I.shellStateMachine.getState();
         if (bootShellState && bootShellState.authoritativeSnapshotActive && bootShellState.lastSnapshotSeq >= 0) {
             reconcileAuthoritativeSnapshotToDom({
@@ -3137,7 +3197,15 @@
                 mode: bootShellState.surfaceMode,
                 state: bootShellState
             });
+            return true;
         }
+        return false;
+    };
+
+    // Subscribe after all part methods are assigned; DOM replay waits for
+    // resize-drag-and-api.js:initAfterStorageBarrier() to call flushPendingAuthoritativeSnapshotReconcile().
+    if (I.shellStateMachine && typeof I.shellStateMachine.subscribe === 'function') {
+        I.shellStateMachine.subscribe(reconcileAuthoritativeSnapshotToDom);
     }
 
 })();

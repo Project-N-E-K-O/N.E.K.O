@@ -1286,3 +1286,121 @@ test('deferred explicit open under model-manager hidden is not dropped by a subs
   assert.equal(page.props.compactChatState, 'input');
   assert.equal(host.getLaunchCoordinatorState().pendingDeferredIntent, null);
 });
+
+test('authoritative visible:true -> false snapshot runs full local close teardown without echoing request-close', async (t) => {
+  const dispatchedCommands = [];
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        hostSession: 'host-s1',
+        seq: 10,
+        visible: true,
+        renderActive: true,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: { owner: 'theater', desiredPresentation: 'expanded', desiredCompactState: 'input' },
+        hostKind: 'pet',
+      }),
+      dispatchCommand: async (command) => {
+        dispatchedCommands.push(command);
+        return { accepted: true };
+      },
+    },
+  };
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+  let closedEvents = 0;
+  page.w.addEventListener('react-chat-window:closed', () => {
+    closedEvents += 1;
+  });
+
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(host.getShellState().compactChatState, 'input');
+  const genBefore = host.getLaunchCoordinatorState().launchGeneration;
+  const galgameSeqBefore = page.parts.state._galgameRequestSeq;
+  const cancelSeqBefore = page.parts.compactMinimizeCancelSeq;
+
+  // Main process hides chat directly (e.g. tray / F8 / drawing-guess) without renderer calling closeWindow().
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      hostSession: 'host-s1',
+      seq: 11,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['hide-all'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
+  assert.equal(closedEvents, 1, 'react-chat-window:closed must fire so voice recorder & preview bubble stop');
+  assert.equal(host.getLaunchCoordinatorState().launchGeneration, genBefore + 1);
+  assert.ok(page.parts.state._galgameRequestSeq > galgameSeqBefore, 'in-flight galgame request must be invalidated');
+  assert.equal(page.parts.compactMinimizeCancelSeq, cancelSeqBefore + 1);
+  assert.equal(host.getShellState().compactChatState, 'default');
+  assert.equal(
+    dispatchedCommands.filter((cmd) => cmd.kind === 'request-close').length,
+    0,
+    'authoritative host hide must not echo a duplicate request-close back to main process'
+  );
+});
+
+test('cached authoritative visible:true snapshot waits for storage startup barrier before mounting, and epoch-less -> epoch transition resets seq', async (t) => {
+  const barrier = deferred();
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 10,
+        visible: true,
+        renderActive: true,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: async () => ({ accepted: true }),
+    },
+  };
+  const page = await createHostPage(t, { sameWindow: true, desktopHost, barrier: barrier.promise });
+  const host = page.w.reactChatWindowHost;
+
+  // Storage barrier is still pending -> state machine already converged seq=10,
+  // but React must NOT mount or reveal overlay before initAfterStorageBarrier() finishes!
+  assert.equal(host.getShellState().lastSnapshotSeq, 10);
+  assert.equal(page.log.filter((entry) => entry === 'mount').length, 0);
+  assert.equal(page.overlay.hidden, true);
+
+  // Resolve storage barrier -> init() restores font/tutorial locks/viewProps, then flushes authoritative DOM reconcile once.
+  barrier.resolve();
+  await flush();
+  assert.equal(page.log.filter((entry) => entry === 'mount').length, 1);
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(page.openedCount, 1);
+
+  // Transition from epoch-less startup snapshot (seq=10) to first hostSession epoch (seq=1) is accepted!
+  const epochInit = host.applyAuthoritativeSurfaceSnapshot({
+    protocolVersion: 1,
+    hostSession: 'epoch-1',
+    seq: 1,
+    visible: true,
+    renderActive: true,
+    surfaceMode: 'compact',
+    effectiveSurfaceMode: 'minimized',
+    suppressions: [],
+    ownerLease: null,
+    hostKind: 'pet',
+  });
+  assert.equal(epochInit.applied, true);
+  assert.equal(host.getShellState().lastSnapshotEpoch, 'epoch-1');
+  assert.equal(host.getShellState().lastSnapshotSeq, 1);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+});
