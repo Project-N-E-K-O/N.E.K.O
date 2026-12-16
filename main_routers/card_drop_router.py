@@ -958,11 +958,27 @@ async def _social_session_refresh_lock(path: Path):
             heartbeat_task.cancel()
             with suppress(asyncio.CancelledError):
                 await heartbeat_task
-        try:
-            await asyncio.shield(asyncio.to_thread(_release_file_lock, lock_path, token))
-        except asyncio.CancelledError:
-            _release_file_lock(lock_path, token)
-            raise
+        release_future = asyncio.get_running_loop().run_in_executor(
+            None,
+            _release_file_lock,
+            lock_path,
+            token,
+        )
+        release_cancelled = False
+        while not release_future.done():
+            try:
+                await asyncio.shield(release_future)
+                break
+            except asyncio.CancelledError:
+                release_cancelled = True
+            except Exception:
+                if release_cancelled:
+                    break
+                raise
+        if release_cancelled:
+            if not release_future.cancelled():
+                release_future.exception()
+            raise asyncio.CancelledError
 
 
 @contextmanager

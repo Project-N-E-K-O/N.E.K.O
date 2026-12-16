@@ -3012,6 +3012,51 @@ def test_try_acquire_file_lock_treats_existing_permission_error_as_contention(
 
 
 @pytest.mark.unit
+async def test_refresh_lock_cancellation_during_release_waits_for_single_worker(
+    tmp_path, monkeypatch,
+):
+    """Cancellation while releasing .refresh.lock must await the existing worker instead of spawning a second release."""
+    social = tmp_path / "social_session.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.0)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC", 0.0)
+
+    release_started = threading.Event()
+    allow_release_finish = threading.Event()
+    release_calls = 0
+    real_release = C._release_file_lock
+
+    def slow_release(path, token):
+        nonlocal release_calls
+        release_calls += 1
+        release_started.set()
+        assert allow_release_finish.wait(timeout=5)
+        return real_release(path, token)
+
+    monkeypatch.setattr(C, "_release_file_lock", slow_release)
+
+    async def holder():
+        async with C._social_session_refresh_lock(social):
+            pass
+
+    task = asyncio.create_task(holder())
+    assert await asyncio.to_thread(release_started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    # Must wait for the in-flight worker without starting a duplicate release.
+    assert release_calls == 1
+    assert not task.done()
+    assert lock_path.exists()
+
+    allow_release_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert release_calls == 1
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("refresh_outcome", ["ok", "rejected"])
 async def test_refresh_lock_held_until_persist_and_cleanup_threads_finish_on_cancel(
     tmp_path, monkeypatch, refresh_outcome,
