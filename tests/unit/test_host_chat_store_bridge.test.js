@@ -126,6 +126,18 @@ function createInstrumentedChatStore(options = {}) {
     return changed;
   }
 
+  function mergeCleanSlice(prev, patch) {
+    const out = { ...prev };
+    for (const key of Object.keys(patch || {})) {
+      if (patch[key] === undefined) {
+        delete out[key];
+      } else {
+        out[key] = patch[key];
+      }
+    }
+    return Object.freeze(out);
+  }
+
   const store = {
     counts,
     calls,
@@ -187,45 +199,115 @@ function createInstrumentedChatStore(options = {}) {
     patchSurface(patch) {
       counts.patchSurface += 1;
       calls.push({ op: 'patchSurface' });
-      commitSlice('surface', Object.freeze({ ...snapshot.surface, ...patch }));
+      commitSlice('surface', mergeCleanSlice(snapshot.surface, patch));
     },
     patchComposer(patch) {
       counts.patchComposer += 1;
       calls.push({ op: 'patchComposer' });
-      commitSlice('composer', Object.freeze({ ...snapshot.composer, ...patch }));
+      commitSlice('composer', mergeCleanSlice(snapshot.composer, patch));
     },
     patchExtensions(patch) {
       counts.patchExtensions += 1;
       calls.push({ op: 'patchExtensions' });
       const nextReqs = patch && patch.avatarToolRequests
-        ? Object.freeze({ ...snapshot.extensions.avatarToolRequests, ...patch.avatarToolRequests })
+        ? mergeCleanSlice(snapshot.extensions.avatarToolRequests, patch.avatarToolRequests)
         : snapshot.extensions.avatarToolRequests;
+      const mergedExt = mergeCleanSlice(snapshot.extensions, patch);
       commitSlice(
         'extensions',
-        Object.freeze({ ...snapshot.extensions, ...patch, avatarToolRequests: nextReqs }),
+        Object.freeze({ ...mergedExt, avatarToolRequests: nextReqs }),
       );
     },
     patchChrome(patch) {
       counts.patchChrome += 1;
       calls.push({ op: 'patchChrome' });
-      commitSlice('chrome', Object.freeze({ ...snapshot.chrome, ...patch }));
+      commitSlice('chrome', mergeCleanSlice(snapshot.chrome, patch));
     },
     setHandlers(patch) {
       counts.setHandlers += 1;
       calls.push({ op: 'setHandlers' });
-      commitSlice('handlers', Object.freeze({ ...snapshot.handlers, ...patch }));
+      commitSlice('handlers', mergeCleanSlice(snapshot.handlers, patch));
     },
     ingestLegacyProps(rawProps) {
       counts.ingestLegacyProps += 1;
       calls.push({ op: 'ingestLegacyProps' });
-      const next = [];
-      if (rawProps && Array.isArray(rawProps.messages)) {
-        for (const item of rawProps.messages) {
+      const src = rawProps && typeof rawProps === 'object' ? rawProps : {};
+      const pick = (keys) => {
+        const out = {};
+        for (const k of keys) {
+          if (src[k] !== undefined) out[k] = src[k];
+        }
+        return Object.freeze(out);
+      };
+      const nextSurface = pick([
+        'chatSurfaceMode', 'compactChatState', 'compactMinimizeCancelSeq',
+        'compactUnfoldFrom', 'compactInputLocked', 'catLocalTextOnly',
+      ]);
+      const nextComposer = pick([
+        'composerHidden', 'goodbyeComposerHidden', 'composerDisabled',
+        'composerAttachments', 'inputPlaceholder', 'inputHint',
+        'audioMessageTarget', 'rollbackDraft', '_rollbackKey', '_avatarToolDeactivationKey',
+      ]);
+      const nextReqs = pick([
+        'avatarToolMenuOpenRequest', 'compactToolFanOpenRequest',
+        'compactHistoryOpenRequest', 'compactToolWheelRotateRequest',
+        'compactToolWheelIndexRequest',
+      ]);
+      const nextExtTop = pick([
+        'translateEnabled', 'galgameModeEnabled', 'galgameOptions',
+        'galgameOptionsLoading', 'choicePrompt', 'theaterPresentation', 'visitBar',
+      ]);
+      const nextExtensions = Object.freeze({ ...nextExtTop, avatarToolRequests: nextReqs });
+      const nextChrome = pick([
+        'title', 'iconSrc', 'userName', 'assistantName', 'sendButtonLabel',
+        'chatWindowAriaLabel', 'messageListAriaLabel', 'composerToolsAriaLabel',
+        'composerAttachmentsAriaLabel', 'importImageButtonLabel', 'screenshotButtonLabel',
+        'importImageButtonAriaLabel', 'screenshotButtonAriaLabel', 'removeAttachmentButtonAriaLabel',
+        'failedStatusLabel', 'jukeboxButtonLabel', 'jukeboxButtonAriaLabel',
+        'avatarGeneratorButtonLabel', 'avatarGeneratorButtonAriaLabel',
+        'exportConversationButtonLabel', 'exportConversationButtonAriaLabel',
+        'translateButtonLabel', 'translateButtonAriaLabel',
+        'galgameToggleButtonLabel', 'galgameToggleButtonAriaLabel', 'galgameLoadingLabel',
+      ]);
+      const nextHandlers = pick([
+        'onComposerAudioMessage', 'onAudioMessageActiveChange', 'onNekoPowerAskWaitingChange',
+        'onMinimizedChatMessageChange', 'onCompactChatStateChange', 'onCompactMinimizeRequest',
+        'onCompactUnfoldPainted', 'onMessageAction', 'onComposerImportImage',
+        'onComposerScreenshot', 'onComposerRemoveAttachment', 'onComposerSubmit',
+        'onAvatarInteraction', 'onAvatarToolStateChange', 'onJukeboxClick',
+        'onAvatarGeneratorClick', 'onExportConversationClick', 'onTranslateToggle',
+        'onGalgameModeToggle', 'onGalgameOptionSelect', 'onTheaterSubmit',
+        'onTheaterSuggestedInputSelect', 'onTheaterEnd', 'onVisitBarAction',
+        'onChoiceSelect', 'onOpenPowerDetail', 'onMiniGameLaunch',
+        'onWatchTogetherLaunch', 'onStickerOptimisticUpdate',
+        'onStickerOptimisticDiscard', 'onStickerBatchSubmit',
+      ]);
+      const nextMessages = [];
+      if (Array.isArray(src.messages)) {
+        for (const item of src.messages) {
           const validated = stripHostOnlyFields(item);
-          if (validated) next.push(validated);
+          if (validated) nextMessages.push(validated);
         }
       }
-      commitSlice('messages', Object.freeze(next), true);
+      const nextSnapshot = {
+        ...snapshot,
+        messages: deepEqualData(snapshot.messages, nextMessages) ? snapshot.messages : Object.freeze(nextMessages),
+        surface: deepEqualData(snapshot.surface, nextSurface) ? snapshot.surface : nextSurface,
+        composer: deepEqualData(snapshot.composer, nextComposer) ? snapshot.composer : nextComposer,
+        extensions: deepEqualData(snapshot.extensions, nextExtensions) ? snapshot.extensions : nextExtensions,
+        chrome: deepEqualData(snapshot.chrome, nextChrome) ? snapshot.chrome : nextChrome,
+        handlers: deepEqualData(snapshot.handlers, nextHandlers) ? snapshot.handlers : nextHandlers,
+      };
+      const anyChanged = nextSnapshot.messages !== snapshot.messages
+        || nextSnapshot.surface !== snapshot.surface
+        || nextSnapshot.composer !== snapshot.composer
+        || nextSnapshot.extensions !== snapshot.extensions
+        || nextSnapshot.chrome !== snapshot.chrome
+        || nextSnapshot.handlers !== snapshot.handlers;
+      if (anyChanged) {
+        snapshot = Object.freeze(nextSnapshot);
+      }
+      errorResetSeq += 1;
     },
     dispose() {
       counts.dispose += 1;
@@ -792,9 +874,12 @@ test('host I.state.messages stays isolated from deeply frozen store ReadonlyChat
     h.host.setMessages([storeMsg]);
     h.window.appChatAvatar = { getCurrentAvatarDataUrl: () => 'data:image/png;base64,CUSTOM' };
     h.I.refreshAssistantAvatarUrls();
-    h.host.restoreSwitchSnapshot({ messages: [storeMsg] });
   });
   assert.equal(store.counts.ingestLegacyProps, 0);
+  assert.doesNotThrow(() => {
+    h.host.restoreSwitchSnapshot({ messages: [storeMsg] });
+  });
+  assert.equal(store.getSnapshot().messages.length, 1);
 });
 
 test('yui-guide-* direct host.appendMessage / updateMessage never fabricates turnId in host or store', () => {
@@ -1308,6 +1393,16 @@ test('hintless renderWindow with unchanged data advances errorResetSeq for ChatE
   assert.equal(h.I.mountWindow(), true);
   const store = h.createdStores[0];
 
+  // Seed non-default composer placeholder and custom handler so recovery ingest proves
+  // buildErrorResetLegacyProps rebuilds every non-message slice faithfully without wiping fields.
+  const customPowerDetailHandler = () => {};
+  h.host.setViewProps({
+    inputPlaceholder: 'Custom placeholder text',
+    onOpenPowerDetail: customPowerDetailHandler,
+  });
+  assert.equal(store.getSnapshot().composer.inputPlaceholder, 'Custom placeholder text');
+  assert.equal(store.getSnapshot().handlers.onOpenPowerDetail, customPowerDetailHandler);
+
   h.host.appendMessage({
     id: 'm-recover-1',
     role: 'assistant',
@@ -1321,7 +1416,7 @@ test('hintless renderWindow with unchanged data advances errorResetSeq for ChatE
   assert.equal(store.counts.ingestLegacyProps, 0, 'streaming hot paths must never call ingestLegacyProps');
 
   // 1) Transient non-data render error recovery: hintless renderWindow() with unchanged data
-  //    must still bump errorResetSeq while keeping messages and slices intact.
+  //    must still bump errorResetSeq while preserving messages, composer placeholder, and handlers.
   const seqBeforeRecovery = store.getErrorResetSeq();
   const replaceBeforeRecovery = store.counts.replaceMessages;
   h.I.renderWindow();
@@ -1329,20 +1424,40 @@ test('hintless renderWindow with unchanged data advances errorResetSeq for ChatE
   assert.equal(store.counts.replaceMessages, replaceBeforeRecovery, 'unchanged hintless renderWindow must not re-run replaceMessages');
   assert.equal(store.counts.ingestLegacyProps, 1);
   assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m-recover-1']);
+  assert.equal(store.getSnapshot().composer.inputPlaceholder, 'Custom placeholder text');
+  assert.equal(store.getSnapshot().handlers.onOpenPowerDetail, customPowerDetailHandler);
+
+  // 1b) Explicit patchSlices refresh with unchanged values (setViewProps({}) or same scalar)
+  //     must also advance errorResetSeq without re-importing messages or dropping non-message slices.
+  const seqBeforeEmptyPatchSlices = store.getErrorResetSeq();
+  const replaceBeforeEmptyPatchSlices = store.counts.replaceMessages;
+  h.host.setViewProps({});
+  assert.equal(store.getErrorResetSeq(), seqBeforeEmptyPatchSlices + 1, 'setViewProps({}) must bump errorResetSeq');
+  assert.equal(store.counts.replaceMessages, replaceBeforeEmptyPatchSlices, 'unchanged setViewProps({}) must not re-run replaceMessages');
+  assert.equal(store.getSnapshot().composer.inputPlaceholder, 'Custom placeholder text');
+  assert.equal(store.getSnapshot().handlers.onOpenPowerDetail, customPowerDetailHandler);
+
+  const seqBeforeSameValuePatch = store.getErrorResetSeq();
+  h.host.setViewProps({ chatSurfaceMode: store.getSnapshot().surface.chatSurfaceMode });
+  assert.equal(store.getErrorResetSeq(), seqBeforeSameValuePatch + 1, 'unchanged known-key setViewProps must bump errorResetSeq');
+  assert.equal(store.counts.replaceMessages, replaceBeforeEmptyPatchSlices);
+  assert.equal(store.getSnapshot().composer.inputPlaceholder, 'Custom placeholder text');
+  assert.equal(store.getSnapshot().handlers.onOpenPowerDetail, customPowerDetailHandler);
 
   // 2) Hintless renderWindow() when a slice actually changed advances errorResetSeq via slice patch
   //    alone — zero extra ingestLegacyProps calls.
+  const ingestBeforeChangedHintless = store.counts.ingestLegacyProps;
   h.I.state.compactChatState = 'input';
   const seqBeforeSliceChange = store.getErrorResetSeq();
   h.I.renderWindow();
   assert.equal(store.getErrorResetSeq(), seqBeforeSliceChange + 1);
-  assert.equal(store.counts.ingestLegacyProps, 1, 'changed hintless renderWindow must not call ingestLegacyProps');
+  assert.equal(store.counts.ingestLegacyProps, ingestBeforeChangedHintless, 'changed hintless renderWindow must not call ingestLegacyProps');
 
   // 3) Cat-local mode with unchanged cat messages: replaceMessages is a no-op on equal list,
   //    so unchanged hintless renderWindow() must still bump errorResetSeq.
   h.setCatLocal(true, [{ id: 'cat-1', role: 'assistant', author: 'Cat', time: '10:00', blocks: [{ type: 'text', text: 'meow' }] }]);
   h.I.renderWindow(); // changes catLocalTextOnly + adds cat-1 -> slice change bumps errorResetSeq without ingestLegacyProps
-  assert.equal(store.counts.ingestLegacyProps, 1);
+  assert.equal(store.counts.ingestLegacyProps, ingestBeforeChangedHintless);
   const seqBeforeCatUnchanged = store.getErrorResetSeq();
   h.I.renderWindow(); // identical cat-local state -> must still bump errorResetSeq
   assert.equal(store.getErrorResetSeq(), seqBeforeCatUnchanged + 1);
@@ -1362,8 +1477,8 @@ test('hintless renderWindow with unchanged data advances errorResetSeq for ChatE
     status: 'streaming',
     blocks: [{ type: 'text', text: 'stream AB' }],
   });
-  h.host.setViewProps({ galgameModeEnabled: true });
-  assert.equal(store.counts.ingestLegacyProps, ingestBeforeStream, 'incremental hot paths must never trigger ingestLegacyProps');
+  h.host.setViewProps({ translateEnabled: true });
+  assert.equal(store.counts.ingestLegacyProps, ingestBeforeStream, 'incremental hot paths and changing setViewProps must never trigger ingestLegacyProps');
 });
 
 test('syncChatStore marks messagesDirty and nonMessageDirty on mid-render throw so next render self-heals', () => {
@@ -1521,4 +1636,112 @@ test('invalid createStore fallback caches rejected api without repeatedly creati
   assert.equal(h.I.state.audioMessageActive, false, 'real transition to new store must release legacy audio lease');
   assert.equal(h.audioLeaseSyncs.length, activeSyncsBeforeStream + 1);
   assert.equal(h.audioLeaseSyncs[h.audioLeaseSyncs.length - 1].active, false);
+});
+
+test('initial createStore/init/mountWithStore failures fall back to legacy mount without breaking already-mounted sync throws', () => {
+  // 1) createStore() throws -> falls back to legacy mount() and returns true.
+  const h1 = createHostHarness({ storeMode: 'legacy-mount' });
+  let createThrowsCalls = 0;
+  h1.window.NekoChatWindow = {
+    createStore() {
+      createThrowsCalls += 1;
+      throw new Error('createStore boom');
+    },
+    mountWithStore() {
+      throw new Error('should not reach mountWithStore');
+    },
+    mount(root, props) {
+      h1.mountCalls.push({ root, props });
+    },
+  };
+  assert.equal(h1.I.mountWindow(), true);
+  assert.equal(createThrowsCalls, 1);
+  assert.equal(h1.mountCalls.length, 1);
+  assert.equal(h1.I.chatStore || null, null);
+  // Cached rejected API avoids retrying broken createStore() on subsequent renders.
+  h1.host.appendMessage({ id: 'fallback-after-create-throw', role: 'user', blocks: [{ type: 'text', text: 'ok' }] });
+  assert.equal(createThrowsCalls, 1);
+  assert.equal(h1.mountCalls.length, 2);
+
+  // 2) Initial mountWithStore() throws -> disposes created store, falls back to legacy mount().
+  const h2 = createHostHarness({ storeMode: 'legacy-mount' });
+  const disposedStore = createInstrumentedChatStore();
+  let mountWithStoreThrowsCalls = 0;
+  h2.window.NekoChatWindow = {
+    createStore() {
+      return disposedStore;
+    },
+    mountWithStore() {
+      mountWithStoreThrowsCalls += 1;
+      throw new Error('mountWithStore boom');
+    },
+    mount(root, props) {
+      h2.mountCalls.push({ root, props });
+    },
+  };
+  assert.equal(h2.I.mountWindow(), true);
+  assert.equal(mountWithStoreThrowsCalls, 1);
+  assert.equal(disposedStore.isDisposed(), true, 'failed mountWithStore must dispose store');
+  assert.equal(h2.mountCalls.length, 1);
+  assert.equal(h2.I.chatStore || null, null);
+
+  // 3) Initial store init throws and NO legacy mount() exists -> returns false cleanly (no uncaught throw).
+  const h3 = createHostHarness({ storeMode: 'none' });
+  const initFailStore = createInstrumentedChatStore();
+  initFailStore.patchSurface = () => { throw new Error('init patchSurface boom'); };
+  h3.window.NekoChatWindow = {
+    createStore() {
+      return initFailStore;
+    },
+    mountWithStore() {},
+  };
+  assert.equal(h3.I.mountWindow(), false);
+  assert.equal(initFailStore.isDisposed(), true);
+  assert.equal(h3.I.mounted, false);
+
+  // 4) Already-mounted store sync throw MUST propagate and MUST NOT fall back to legacy mount().
+  const h4 = createHostHarness({ storeMode: 'store' });
+  assert.equal(h4.I.mountWindow(), true);
+  const liveStore = h4.createdStores[0];
+  const origAppend = liveStore.appendMessage;
+  let throwOnce = true;
+  liveStore.appendMessage = (raw) => {
+    if (throwOnce) {
+      throwOnce = false;
+      throw new Error('mounted sync boom');
+    }
+    return origAppend(raw);
+  };
+  assert.throws(() => {
+    h4.host.appendMessage({ id: 'sync-err-1', role: 'user', blocks: [{ type: 'text', text: 'boom' }] });
+  }, /mounted sync boom/);
+  assert.equal(h4.mountCalls.length, 0, 'ordinary sync throw on mounted store must NOT switch to legacy mount()');
+  assert.equal(h4.I.chatStore, liveStore);
+  assert.equal(h4.I.mounted, true);
+});
+
+test('waitForAssistantBubblesFlushed still resolves cancelled result even if cancelled renderWindow throws', async () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: true });
+  assert.equal(h.I.mountWindow(), true);
+
+  h.I.state.galgameModeEnabled = true;
+  h.I.state.galgameOptionsLoading = true;
+  const seqBefore = h.I.state._galgameRequestSeq;
+
+  const origRenderWindow = h.I.renderWindow;
+  h.I.renderWindow = () => {
+    throw new Error('render boom during cancel');
+  };
+
+  h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-throw' });
+  h.window._realisticGeminiQueue.push({ text: 'Pending', turnId: 'turn-cancel-throw' });
+  const waitPromise = h.I.waitForAssistantBubblesFlushed(4000);
+
+  h.window.AssistantTurnPipeline.reset('character-switch');
+  const result = await waitPromise;
+  h.I.renderWindow = origRenderWindow;
+
+  assert.deepEqual({ ...result }, { drained: false, cancelled: true });
+  assert.equal(h.I.state._galgameRequestSeq, seqBefore + 1, 'galgame seq must still advance');
+  assert.equal(h.I.state.galgameOptionsLoading, false, 'galgame loading must still clear');
 });

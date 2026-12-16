@@ -343,26 +343,30 @@
         );
     }
 
+    function createEmptyStoreSyncState() {
+        return {
+            messagesDirty: true,
+            nonMessageDirty: true,
+            extensionsDirty: false,
+            hadCatMessages: false,
+            lastHostMessagesRef: null,
+            chatSurfaceMode: undefined,
+            compactChatState: undefined,
+            catLocalTextOnly: false,
+            compactInputLocked: undefined,
+            userName: undefined,
+            assistantName: undefined,
+            compactUnfoldFrom: null,
+            compactMinimizeCancelSeq: 0,
+            rollbackDraft: '',
+            rollbackKey: '',
+            avatarToolDeactivationKey: ''
+        };
+    }
+
     function ensureStoreSyncState() {
         if (!I._chatStoreSyncState) {
-            I._chatStoreSyncState = {
-                messagesDirty: true,
-                nonMessageDirty: true,
-                extensionsDirty: false,
-                hadCatMessages: false,
-                lastHostMessagesRef: null,
-                chatSurfaceMode: undefined,
-                compactChatState: undefined,
-                catLocalTextOnly: false,
-                compactInputLocked: undefined,
-                userName: undefined,
-                assistantName: undefined,
-                compactUnfoldFrom: null,
-                compactMinimizeCancelSeq: 0,
-                rollbackDraft: '',
-                rollbackKey: '',
-                avatarToolDeactivationKey: ''
-            };
+            I._chatStoreSyncState = createEmptyStoreSyncState();
         }
         return I._chatStoreSyncState;
     }
@@ -449,30 +453,30 @@
         syncState.assistantName = chrome.assistantName;
     }
 
-    function syncAllNonMessageSlices(store, syncState) {
+    function buildAllNonMessageSlices() {
         var visitView = typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null;
-        var surface = I.buildSurfaceSlice();
-        var composer = I.buildComposerSlice(visitView);
-        var extensions = I.buildExtensionsSlice(visitView);
-        var chrome = I.buildChromeSlice();
-        var handlers = I.buildHandlersSlice();
-        store.patchSurface(surface);
-        store.patchComposer(composer);
-        store.patchExtensions(extensions);
-        store.patchChrome(chrome);
-        store.setHandlers(handlers);
+        return {
+            surface: I.buildSurfaceSlice(),
+            composer: I.buildComposerSlice(visitView),
+            extensions: I.buildExtensionsSlice(visitView),
+            chrome: I.buildChromeSlice(),
+            handlers: I.buildHandlersSlice()
+        };
+    }
+
+    function syncAllNonMessageSlices(store, syncState) {
+        var slices = buildAllNonMessageSlices();
+        store.patchSurface(slices.surface);
+        store.patchComposer(slices.composer);
+        store.patchExtensions(slices.extensions);
+        store.patchChrome(slices.chrome);
+        store.setHandlers(slices.handlers);
         syncState.nonMessageDirty = false;
         syncState.extensionsDirty = false;
-        recordSurfaceScalars(syncState, surface);
-        recordComposerScalars(syncState, composer);
-        recordChromeScalars(syncState, chrome);
-        return {
-            surface: surface,
-            composer: composer,
-            extensions: extensions,
-            chrome: chrome,
-            handlers: handlers
-        };
+        recordSurfaceScalars(syncState, slices.surface);
+        recordComposerScalars(syncState, slices.composer);
+        recordChromeScalars(syncState, slices.chrome);
+        return slices;
     }
 
     function buildErrorResetLegacyProps(syncedSlices, store, fallbackMessages) {
@@ -495,6 +499,20 @@
         );
         delete props.avatarToolRequests;
         return props;
+    }
+
+    function triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedSlices, fallbackMessages) {
+        if (errorResetSeqBefore === null
+                || store.getErrorResetSeq() !== errorResetSeqBefore
+                || typeof store.ingestLegacyProps !== 'function') {
+            return;
+        }
+        // Unchanged host renders do not mutate any slice, so errorResetSeq stays flat.
+        // Re-ingesting the current raw slices with store.getSnapshot().messages
+        // preserves slice identities (zero slice wakeups) while forcing errorResetSeq += 1
+        // so ChatErrorBoundary recovers from transient non-data render errors.
+        var slices = syncedSlices || buildAllNonMessageSlices();
+        store.ingestLegacyProps(buildErrorResetLegacyProps(slices, store, fallbackMessages));
     }
 
     function syncDriftedScalarsToStore(store, syncState, skipSlices) {
@@ -609,6 +627,9 @@
     }
 
     function syncChatStoreBody(store, renderHint, syncState) {
+        var errorResetSeqBefore = typeof store.getErrorResetSeq === 'function'
+            ? store.getErrorResetSeq()
+            : null;
         var catMessages = typeof I.getCatLocalDisplayMessages === 'function'
             ? I.getCatLocalDisplayMessages()
             : [];
@@ -616,9 +637,6 @@
         var hostMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
 
         if (!renderHint || typeof renderHint !== 'object') {
-            var errorResetSeqBefore = typeof store.getErrorResetSeq === 'function'
-                ? store.getErrorResetSeq()
-                : null;
             var syncedSlices = syncAllNonMessageSlices(store, syncState);
             var effectiveMessages = hasCatMessages ? hostMessages.concat(catMessages) : hostMessages;
             if (syncState.messagesDirty
@@ -630,22 +648,14 @@
                 syncState.lastHostMessagesRef = hostMessages;
                 syncState.messagesDirty = false;
             }
-            if (errorResetSeqBefore !== null
-                    && store.getErrorResetSeq() === errorResetSeqBefore
-                    && typeof store.ingestLegacyProps === 'function') {
-                // Unhinted renderWindow() with unchanged data did not mutate any slice,
-                // so errorResetSeq stayed flat. Re-ingesting the already-synced slices
-                // with store.getSnapshot().messages preserves slice identities while
-                // forcing errorResetSeq += 1 so ChatErrorBoundary recovers from
-                // transient non-data render errors without touching streaming hot paths.
-                store.ingestLegacyProps(buildErrorResetLegacyProps(syncedSlices, store, effectiveMessages));
-            }
+            triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedSlices, effectiveMessages);
             return;
         }
 
         var syncedAllNonMessage = false;
+        var syncedAllSlices = null;
         if (syncState.nonMessageDirty) {
-            syncAllNonMessageSlices(store, syncState);
+            syncedAllSlices = syncAllNonMessageSlices(store, syncState);
             syncedAllNonMessage = true;
         } else {
             syncDriftedScalarsToStore(
@@ -762,11 +772,13 @@
             if (!syncedAllNonMessage) {
                 applySlicePatches(store, renderHint.slices, syncState);
             }
+            var patchSlicesMessages = hasCatMessages ? hostMessages.concat(catMessages) : hostMessages;
             if (syncState.lastHostMessagesRef !== hostMessages || hasCatMessages || syncState.hadCatMessages) {
-                store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+                store.replaceMessages(patchSlicesMessages);
                 syncState.hadCatMessages = hasCatMessages;
                 syncState.lastHostMessagesRef = hostMessages;
             }
+            triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedAllSlices, patchSlicesMessages);
             return;
         }
 
@@ -784,7 +796,14 @@
             return true;
         }
 
-        var store = api.createStore();
+        var store = null;
+        try {
+            store = api.createStore();
+        } catch (error) {
+            console.warn('[ReactChatWindow] createStore failed; falling back to legacy mount:', error);
+            I.rejectedChatStoreApi = api;
+            return false;
+        }
         if (!isValidChatStore(store)) {
             I.rejectedChatStoreApi = api;
             if (store && typeof store.dispose === 'function') {
@@ -793,36 +812,43 @@
             return false;
         }
 
-        I.rejectedChatStoreApi = null;
-        if (I.chatStore) {
-            teardownOwnedChatStore(true);
-        } else if (I.mounted) {
-            releaseAudioMessageLeaseForStoreSwitch();
-            I.mounted = false;
-        }
-
-        var syncState = ensureStoreSyncState();
+        var nextSyncState = createEmptyStoreSyncState();
         var catMessages = typeof I.getCatLocalDisplayMessages === 'function'
             ? I.getCatLocalDisplayMessages()
             : [];
         var hasCatMessages = catMessages.length > 0;
         var hostMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
+        var reachedMountWithStore = false;
         try {
-            syncAllNonMessageSlices(store, syncState);
+            syncAllNonMessageSlices(store, nextSyncState);
             store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
-            syncState.hadCatMessages = hasCatMessages;
-            syncState.lastHostMessagesRef = hostMessages;
-            syncState.messagesDirty = false;
+            nextSyncState.hadCatMessages = hasCatMessages;
+            nextSyncState.lastHostMessagesRef = hostMessages;
+            nextSyncState.messagesDirty = false;
+            if (I.chatStore) {
+                teardownOwnedChatStore(true);
+            } else if (I.mounted) {
+                releaseAudioMessageLeaseForStoreSwitch();
+                I.mounted = false;
+            }
+            reachedMountWithStore = true;
             api.mountWithStore(root, store);
         } catch (error) {
-            syncState.messagesDirty = true;
-            syncState.nonMessageDirty = true;
+            var currentSyncState = ensureStoreSyncState();
+            currentSyncState.messagesDirty = true;
+            currentSyncState.nonMessageDirty = true;
             if (typeof store.dispose === 'function') {
                 try { store.dispose(); } catch (_) {}
             }
-            throw error;
+            if (reachedMountWithStore) {
+                I.rejectedChatStoreApi = api;
+            }
+            console.warn('[ReactChatWindow] store mount failed; falling back to legacy mount:', error);
+            return false;
         }
 
+        I._chatStoreSyncState = nextSyncState;
+        I.rejectedChatStoreApi = null;
         I.chatStore = store;
         I.chatStoreRoot = root;
         I.chatStoreApi = api;
@@ -1862,7 +1888,11 @@
                     && I.state._galgameRequestSeq === waitGalgameSeq
                     && typeof I.invalidatePendingGalgameRequest === 'function') {
                 if (I.invalidatePendingGalgameRequest() && typeof I.renderWindow === 'function') {
-                    I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+                    try {
+                        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+                    } catch (error) {
+                        console.warn('[ReactChatWindow] renderWindow failed during cancelled wait:', error);
+                    }
                 }
             }
         }
@@ -1889,7 +1919,11 @@
                             timeoutId = null;
                         }
                         if (result && result.cancelled === true) {
-                            handleCancelledWait();
+                            try {
+                                handleCancelledWait();
+                            } catch (error) {
+                                console.warn('[ReactChatWindow] handleCancelledWait failed:', error);
+                            }
                         }
                         resolve(result);
                     }
