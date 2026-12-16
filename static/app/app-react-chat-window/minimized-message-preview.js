@@ -330,18 +330,74 @@
         return wait;
     }
 
+    function deriveSnapshotEffectiveMode(snapshot) {
+        if (!snapshot || typeof snapshot !== 'object') return null;
+        if (
+            snapshot.effectiveSurfaceMode === 'compact'
+            || snapshot.effectiveSurfaceMode === 'full'
+            || snapshot.effectiveSurfaceMode === 'minimized'
+        ) {
+            return snapshot.effectiveSurfaceMode;
+        }
+        if (
+            snapshot.compactPresentation === 'minimized-self-ball'
+            || snapshot.compactPresentation === 'minimized-external-ball'
+            || snapshot.compactPresentation === 'minimizing'
+        ) {
+            return 'minimized';
+        }
+        if (
+            snapshot.surfaceMode === 'compact'
+            || snapshot.surfaceMode === 'full'
+            || snapshot.surfaceMode === 'minimized'
+        ) {
+            return snapshot.surfaceMode;
+        }
+        return null;
+    }
+
     function requestPreviewClosedShrink() {
         if (!isSameWindowHost() || !I.minimized) {
             pendingDragShrinkCleanup = false;
-            return;
+            return false;
         }
         if (isHostDragActive()) {
             pendingDragShrinkCleanup = true;
-            return;
+            return false;
         }
         pendingDragShrinkCleanup = false;
-        fitSameWindowView('preview-closed');
+        const result = fitSameWindowView('preview-closed');
+        if (!result.applied && isHostDragActive() && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
+            pendingDragShrinkCleanup = true;
+            return false;
+        }
+        return result.applied;
     }
+
+    I.resumeDeferredMinimizedPreviewShrink = function resumeDeferredMinimizedPreviewShrink() {
+        if (!pendingDragShrinkCleanup) return false;
+        if (!isSameWindowHost() || !I.minimized || isPreviewShowing()) {
+            pendingDragShrinkCleanup = false;
+            return false;
+        }
+        if (panel && !panel.hidden) {
+            return false;
+        }
+        if (isHostDragActive()) {
+            return false;
+        }
+        if (isAuthoritativeSurfaceHidden()) {
+            pendingDragShrinkCleanup = false;
+            return false;
+        }
+        pendingDragShrinkCleanup = false;
+        const result = fitSameWindowView('preview-closed');
+        if (!result.applied && isHostDragActive() && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
+            pendingDragShrinkCleanup = true;
+            return false;
+        }
+        return result.applied;
+    };
 
     function closePreview() {
         window.clearTimeout(dismissTimer);
@@ -501,7 +557,6 @@
                 height: Math.max(1, Math.ceil((maxBottom - minTop + SAME_WINDOW_VIEW_PAD_PX * 2) * zoomBefore)),
             };
             let reply = null;
-            let syncThrew = false;
             syncingSameWindowBounds = true;
             try {
                 if (proto && typeof proto.syncBounds === 'function') {
@@ -511,16 +566,13 @@
                 }
             } catch (_) {
                 reply = null;
-                syncThrew = true;
             } finally {
                 syncingSameWindowBounds = false;
             }
-            const syncFailed = syncThrew
-                || !reply
-                || typeof reply !== 'object'
-                || reply.ok === false
-                || reply.accepted === false;
-            if (!syncFailed) {
+            const isObjectReply = Boolean(reply && typeof reply === 'object');
+            const explicitlyRejected = reply === false
+                || (isObjectReply && (reply.ok === false || reply.accepted === false));
+            if (isObjectReply && !explicitlyRejected) {
                 pendingDragShrinkCleanup = false;
                 if (api && typeof api.refreshMinimizedInputRects === 'function') {
                     try { api.refreshMinimizedInputRects(reason); } catch (_) {}
@@ -554,7 +606,9 @@
                     snapshot: reply.snapshot || null,
                 };
             }
-            if (isHostDragActive()) return emptyResult;
+            if (explicitlyRejected || isHostDragActive() || !I.minimized || isAuthoritativeSurfaceHidden()) {
+                return emptyResult;
+            }
         }
 
         if (!api || typeof api.fitMinimized !== 'function') return emptyResult;
@@ -902,7 +956,8 @@
     function handleAuthoritativeSnapshot(snapshot) {
         if (!snapshot || typeof snapshot !== 'object') return;
         syncCommittedHostSession(extractHostSessionKey(snapshot));
-        if (snapshot.surfaceMode && snapshot.surfaceMode !== 'minimized') {
+        const effectiveMode = deriveSnapshotEffectiveMode(snapshot);
+        if (effectiveMode && effectiveMode !== 'minimized') {
             pendingDragShrinkCleanup = false;
         }
         if (snapshot.visible === false || snapshot.hostDragActive === true) {
@@ -912,17 +967,8 @@
             }
             return;
         }
-        if (snapshot.hostDragActive === false && pendingDragShrinkCleanup) {
-            pendingDragShrinkCleanup = false;
-            if (
-                isSameWindowHost()
-                && I.minimized
-                && !isPreviewShowing()
-                && (!panel || panel.hidden)
-                && !isHostDragActive()
-            ) {
-                fitSameWindowView('preview-closed');
-            }
+        if (snapshot.hostDragActive === false) {
+            I.resumeDeferredMinimizedPreviewShrink();
         }
     }
 

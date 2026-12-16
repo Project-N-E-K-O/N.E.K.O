@@ -121,9 +121,9 @@ function makeSnapshot(overrides = {}) {
       reason: 'init',
       visible: true,
       renderActive: true,
-      surfaceMode: 'minimized',
-      basePresentation: 'minimized',
-      compactPresentation: 'minimized',
+      surfaceMode: 'compact',
+      basePresentation: 'minimized-self-ball',
+      compactPresentation: 'minimized-self-ball',
       effectiveSurfaceMode: 'minimized',
       minimizedImplementation: 'same-window-page-ball',
       suppressions: [],
@@ -1500,8 +1500,8 @@ test('adv-backend #712-3: Quadrant-3 legacy watchSameWindowPreviewHidden schedul
 // 11. PR #4945 Round 3 review regression guards
 // =========================================================================
 
-test('PR #4945 review: syncBounds throw or rejected reply aborts opening without squishing or marking read, and falls back to fitMinimized when present', async (t) => {
-  // 11a: syncBounds throws -> stays closed and unread (does NOT open into 92x92 ball bounds).
+test('PR #4945 review: syncBounds rejection fails closed without bypassing to fitMinimized; transport throw falls back only when surface is active', async (t) => {
+  // 11a: syncBounds throws with no legacy fitMinimized -> stays closed and unread.
   const throwPage = await createWeb5Harness(t, {
     forceSyncBoundsNoChange: true,
     onSyncBounds: () => {
@@ -1514,21 +1514,56 @@ test('PR #4945 review: syncBounds throw or rejected reply aborts opening without
   assert.equal(throwPage.setOpenTrueCalls, 0);
   assert.equal(throwPage.shell.hasAttribute('data-minimized-message-unread'), true, 'message must stay unread');
 
-  // 11b: syncBounds returns { accepted: false } -> stays closed and unread.
+  // 11b: real dual-export environment (__nekoSameWindowChat exposes BOTH syncBounds & legacy fitMinimized).
+  // Authoritative { accepted: false } MUST fail closed and NEVER fall through to legacy fitMinimized!
   const rejectPage = await createWeb5Harness(t, {
     forceSyncBoundsNoChange: true,
     onSyncBounds: () => ({ accepted: false, reason: 'busy' }),
   });
+  let rejectLegacyCalls = 0;
+  rejectPage.w.__nekoSameWindowChat.fitMinimized = () => {
+    rejectLegacyCalls += 1;
+    rejectPage.state.bounds = { x: 600, y: 400, width: 390, height: 390 };
+    return { ...rejectPage.state.bounds };
+  };
   rejectPage.setMessage({ key: 'sync-reject', text: 'must stay unread on accepted=false' });
   await rejectPage.hoverBall();
+  assert.equal(rejectLegacyCalls, 0, 'explicit accepted:false must never bypass to legacy fitMinimized');
   assert.equal(rejectPage.isOpen(), false, 'must stay closed when syncBounds returns accepted:false');
   assert.equal(rejectPage.setOpenTrueCalls, 0);
   assert.equal(rejectPage.shell.hasAttribute('data-minimized-message-unread'), true, 'message must stay unread');
 
-  // 11c: syncBounds fails while legacy api.fitMinimized is available -> falls back cleanly.
+  // 11c: dual-export with authoritative rejection carrying visible:false snapshot -> zero fitMinimized calls
+  // (neither preview-room nor preview-closed).
+  const hiddenRejectPage = await createWeb5Harness(t, {
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: ({ state, buildCurrentSnapshot }) => {
+      state.seq += 1;
+      state.visible = false;
+      return {
+        accepted: false,
+        reason: 'suppressed',
+        snapshot: buildCurrentSnapshot('hide-all'),
+      };
+    },
+  });
+  let hiddenLegacyCalls = [];
+  hiddenRejectPage.w.__nekoSameWindowChat.fitMinimized = ({ reason }) => {
+    hiddenLegacyCalls.push(reason);
+    return { ...hiddenRejectPage.state.bounds };
+  };
+  hiddenRejectPage.setMessage({ key: 'sync-hidden-reject', text: 'must not expand hidden window' });
+  await hiddenRejectPage.hoverBall();
+  assert.deepEqual(hiddenLegacyCalls, [], 'suppressed visible:false rejection must trigger zero fitMinimized calls');
+  assert.equal(hiddenRejectPage.isOpen(), false);
+  assert.equal(hiddenRejectPage.shell.hasAttribute('data-minimized-message-unread'), true);
+
+  // 11d: syncBounds transport throw while surface is still visible/minimized/not dragging -> falls back to legacy fitMinimized.
   const fallbackPage = await createWeb5Harness(t, {
     forceSyncBoundsNoChange: true,
-    onSyncBounds: () => ({ ok: false }),
+    onSyncBounds: () => {
+      throw new Error('syncBounds transport error');
+    },
   });
   let legacyCalls = 0;
   fallbackPage.w.__nekoSameWindowChat.fitMinimized = ({ reason }) => {
@@ -1538,9 +1573,9 @@ test('PR #4945 review: syncBounds throw or rejected reply aborts opening without
     }
     return { ...fallbackPage.state.bounds };
   };
-  fallbackPage.setMessage({ key: 'sync-fallback', text: 'legacy fallback succeeds' });
+  fallbackPage.setMessage({ key: 'sync-fallback', text: 'legacy fallback succeeds on transport throw' });
   await fallbackPage.hoverBall();
-  assert.equal(legacyCalls, 1, 'should fall back to api.fitMinimized when syncBounds fails');
+  assert.equal(legacyCalls, 1, 'should fall back to api.fitMinimized when syncBounds throws on active surface');
   await fallbackPage.deliverViewportResizeObserver();
   assert.equal(fallbackPage.isOpen(), true, 'preview opens via legacy fitMinimized fallback');
 });
@@ -1633,18 +1668,23 @@ test('PR #4945 review: reportViewportCommitted only caches lastCommittedViewport
   assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 5, 'stale reply from session A must not cache rev 2 for session B');
 });
 
-test('PR #4945 review (Architecture): hostDragActive cancelling expanded preview defers preview-closed shrink until hostDragActive returns false', async (t) => {
+test('PR #4945 review (Architecture): deferred preview-closed shrink works with real lanlan_frd v1 schema, dual hostDrag release order, and concurrent preview-closed rejection', async (t) => {
+  // Case A: Real lanlan_frd v1 schema (surfaceMode:'compact', compactPresentation:'minimized-self-ball',
+  // effectiveSurfaceMode:'minimized') preserves pendingDragShrinkCleanup and shrinks when hostDragActive turns false.
   const page = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
   const initialBounds = { ...page.state.bounds };
   page.setMessage({ key: 'drag-shrink-1', text: 'expanded before drag' });
 
-  // Expand view and enter pendingViewportWait (viewport not yet matched).
   await page.hoverBall();
   assert.deepEqual(page.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
   assert.ok(page.state.bounds.height > initialBounds.height, 'view expanded for preview room');
 
-  // Host drag begins mid-wait: preview cancels, V3-9 blocks preview-closed while dragging.
-  page.pushSnapshot({ hostDragActive: true });
+  page.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    hostDragActive: true,
+  });
   assert.equal(page.isOpen(), false);
   assert.deepEqual(
     page.syncBoundsCalls.map((c) => c.reason),
@@ -1652,25 +1692,126 @@ test('PR #4945 review (Architecture): hostDragActive cancelling expanded preview
     'V3-9: must not call preview-closed while hostDragActive=true',
   );
 
-  // Host drag ends: deferred cleanup automatically shrinks view back to ball bounds!
-  page.pushSnapshot({ hostDragActive: false });
+  page.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    hostDragActive: false,
+  });
   assert.deepEqual(
     page.syncBoundsCalls.map((c) => c.reason),
     ['preview-room', 'preview-closed'],
-    'deferred preview-closed shrink must run once hostDragActive returns false',
+    'deferred preview-closed shrink must run on real lanlan_frd minimized schema once hostDragActive returns false',
   );
   assert.equal(page.state.bounds.width, initialBounds.width);
   assert.equal(page.state.bounds.height, initialBounds.height);
 
-  // If surface leaves minimized before hostDragActive ends, deferred shrink must NOT fire.
+  // Case B (#741): I.dragState.hostDrag=true when STATE_SNAPSHOT { hostDragActive: false } arrives FIRST,
+  // followed by I.stopDrag({}) -> snapshot must NOT swallow pending flag, and stopDrag triggers preview-closed!
+  page.syncBoundsCalls.length = 0;
+  page.setMessage({ key: 'drag-shrink-dual', text: 'dual-signal release ordering' });
+  await page.hoverBall();
+  assert.deepEqual(page.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  assert.ok(page.state.bounds.height > initialBounds.height);
+
+  page.parts.dragState = { hostDrag: true, moved: true };
+  page.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    hostDragActive: true,
+  });
+  // Snapshot clears hostDragActive BEFORE stopDrag clears I.dragState.hostDrag:
+  page.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    hostDragActive: false,
+  });
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'must not call preview-closed while I.dragState.hostDrag is still true',
+  );
+  // Now stopDrag releases I.dragState.hostDrag -> symmetric resume shrinks view back to ball size!
+  page.parts.stopDrag({});
+  assert.deepEqual(
+    page.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed'],
+    'stopDrag releasing hostDrag must resume deferred preview-closed shrink',
+  );
+  assert.equal(page.state.bounds.width, initialBounds.width);
+  assert.equal(page.state.bounds.height, initialBounds.height);
+
+  // Case C (#754-3): Escape triggers preview-closed while host concurrently enters hostDragActive ->
+  // syncBounds rejects with hostDragActive:true -> must re-arm and retry when hostDragActive returns false!
+  let rejectCloseOnce = true;
+  const racePage = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-closed' && rejectCloseOnce) {
+        rejectCloseOnce = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        state.seq += 1;
+        state.hostDragActive = true;
+        return {
+          accepted: false,
+          reason: 'host-drag-active',
+          snapshot: buildCurrentSnapshot('host-drag-start'),
+        };
+      }
+      return null;
+    },
+  });
+  const raceInit = { ...racePage.state.bounds };
+  racePage.setMessage({ key: 'drag-shrink-race', text: 'concurrent drag during preview-closed' });
+  await racePage.hoverBall();
+  assert.deepEqual(racePage.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  // Escape while waiting -> triggers preview-closed, rejected concurrently with hostDragActive:true!
+  racePage.w.dispatchEvent(new racePage.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.deepEqual(racePage.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed']);
+  assert.equal(racePage.state.bounds.height, 411, 'host rejected first preview-closed during concurrent drag');
+  // Drag finishes -> re-armed pendingDragShrinkCleanup retries preview-closed and shrinks cleanly!
+  racePage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    hostDragActive: false,
+  });
+  assert.deepEqual(
+    racePage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-closed'],
+    're-armed cleanup must retry preview-closed once concurrent hostDragActive finishes',
+  );
+  assert.equal(racePage.state.bounds.width, raceInit.width);
+  assert.equal(racePage.state.bounds.height, raceInit.height);
+
+  // Case D: If surface leaves minimized (effectiveSurfaceMode:'compact', compactPresentation:'expanded')
+  // before hostDragActive ends, deferred shrink must NOT fire.
   page.syncBoundsCalls.length = 0;
   page.setMessage({ key: 'drag-shrink-2', text: 'unminimized during drag' });
   await page.hoverBall();
   assert.deepEqual(page.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
-  page.pushSnapshot({ hostDragActive: true });
-  page.pushSnapshot({ surfaceMode: 'compact', hostDragActive: true });
+  page.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    hostDragActive: true,
+  });
+  page.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'expanded',
+    effectiveSurfaceMode: 'compact',
+    hostDragActive: true,
+  });
   page.parts.minimized = false;
-  page.pushSnapshot({ surfaceMode: 'compact', hostDragActive: false });
+  page.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'expanded',
+    effectiveSurfaceMode: 'compact',
+    hostDragActive: false,
+  });
   assert.deepEqual(
     page.syncBoundsCalls.map((c) => c.reason),
     ['preview-room'],

@@ -363,6 +363,9 @@
                 I.reopenMinimizedMessageAfterDrag?.(opts.clientX, opts.clientY);
             }
         }
+        if (completedDragState.hostDrag && typeof I.resumeDeferredMinimizedPreviewShrink === 'function') {
+            I.resumeDeferredMinimizedPreviewShrink();
+        }
 
         // 最小化状态下，未发生拖拽移动 → 视为点击，恢复窗口
         // 但 suppressClick=true（如教程接管强制中断）时不触发，避免误展开
