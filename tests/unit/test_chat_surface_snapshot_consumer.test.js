@@ -1988,7 +1988,7 @@ function mountRealWsGameRouteReconcileHelpers(w) {
     extractBracedFunctionFromSource(wsSource, 'function readCurrentGameRouteLanlanName() {'),
     extractBracedFunctionFromSource(wsSource, 'function pruneRecentlyEndedGameRouteIdentities() {'),
     extractBracedFunctionFromSource(wsSource, 'function rememberEndedGameRouteIdentity(gameType, sessionId, routeInstanceId) {'),
-    extractBracedFunctionFromSource(wsSource, 'function repairGameRouteAppStateFromSnapshot(data, lan) {'),
+    extractBracedFunctionFromSource(wsSource, 'function repairGameRouteAppStateFromSnapshot(data, lan, options) {'),
     'window.nekoRepairGameRouteAppStateFromSnapshot = repairGameRouteAppStateFromSnapshot;',
     extractBracedFunctionFromSource(wsSource, 'function syncGameWindowStateOnWsConnect() {'),
     'window.__testSyncGameWindowStateOnWsConnect = syncGameWindowStateOnWsConnect;',
@@ -2119,38 +2119,73 @@ test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRou
   assert.equal(scheduleProactiveCount, 1);
 
   // 3) Direction B (cloud-pr-review R5): GameRouteSync starts FIRST (seq=5), WS reconnect starts SECOND (seq=6).
-  // Older GameRouteSync resolves FIRST with stale active: true -> MUST BE DROPPED so newer WS reconnect finishes cleanly.
-  const staleSyncPromise = w.nekoGameRouteSync.reconcileNow('stale-first');
+  // Older GameRouteSync resolves FIRST with active: false (while newer WS reconnect is still in flight):
+  // GameRouteSync applies immediately WITHOUT advancing gameRouteStateRevision (so newer WS reconnect is NEVER blocked or invalidated),
+  // and then newer WS reconnect resolves SECOND and cleanly overwrites with the latest server state!
+  const earlierSyncPromise = w.nekoGameRouteSync.reconcileNow('earlier-first');
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(pendingFetches.length, 6);
 
+  const revBeforeEarlier = w.appState.gameRouteStateRevision;
   pendingFetches[4]({
+    ok: true,
+    json: async () => ({ active: false }),
+  });
+  await earlierSyncPromise;
+  await flush();
+  assert.equal(w.appState.gameRouteStateRevision, revBeforeEarlier, 'earlier active:false while newer query is in flight must NOT advance gameRouteStateRevision');
+  assert.equal(dispatched.length, 3);
+  assert.equal(dispatched[2].active, false);
+
+  pendingFetches[5]({
     ok: true,
     json: async () => ({
       active: true,
       lanlan_name: 'xiao8',
       game_type: 'soccer',
-      session_id: 's-stale',
-      sdk_route_instance_id: 'r-stale',
+      session_id: 's-newer-ws',
+      sdk_route_instance_id: 'r-newer-ws',
     }),
   });
-  const staleResult = await staleSyncPromise;
   await flush();
-  assert.equal(staleResult, null, 'older GameRouteSync read superseded by newer WS reconnect must return null');
-  assert.equal(dispatched.length, 2, 'superseded GameRouteSync must NOT upload stale state');
+  assert.equal(dispatched.length, 4, 'newer WS reconnect must succeed and overwrite earlier result on desktop host');
+  assert.equal(dispatched[3].active, true);
+  assert.equal(dispatched[3].roundKey, 'r-newer-ws');
+  assert.equal(w.appState.gameRouteActive, true);
+  assert.equal(stopProactiveCount, 2, 'newer WS reconnect must complete proactive chat pause');
 
-  pendingFetches[5]({
+  // 4) Symmetric reverse: WS reconnect (seq=7) starts FIRST, GameRouteSync (seq=8) starts SECOND.
+  // WS reconnect (seq=7) resolves FIRST while GameRouteSync (seq=8) is still in flight ->
+  // WS reconnect applies immediately WITHOUT cancelling newer GameRouteSync (seq=8) or advancing revision,
+  // and GameRouteSync (seq=8) still wins when it arrives!
+  w.__testSyncGameWindowStateOnWsConnect();
+  const newerSyncAfterWs = w.nekoGameRouteSync.reconcileNow('newer-after-ws');
+  assert.equal(pendingFetches.length, 8);
+
+  pendingFetches[6]({
+    ok: true,
+    json: async () => ({ active: false }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 5);
+  assert.equal(dispatched[4].active, false);
+
+  pendingFetches[7]({
     ok: true,
     json: async () => ({
-      active: false,
-      ended_route: { game_type: 'drawing-guess', session_id: 's-new', sdk_route_instance_id: 'r-new' },
+      active: true,
+      lanlan_name: 'xiao8',
+      game_type: 'drawing-guess',
+      session_id: 's-after-ws',
+      sdk_route_instance_id: 'r-after-ws',
     }),
   });
+  await newerSyncAfterWs;
   await flush();
-  assert.equal(dispatched.length, 3, 'newer WS reconnect must succeed and forward active:false to desktop host');
-  assert.equal(dispatched[2].active, false);
-  assert.equal(w.appState.gameRouteActive, false);
-  assert.equal(scheduleProactiveCount, 2, 'newer WS reconnect must complete proactive chat restoration');
+  assert.equal(dispatched.length, 6, 'newer GameRouteSync must NOT be cancelled by an older WS reconnect reply arriving first');
+  assert.equal(dispatched[5].active, true);
+  assert.equal(dispatched[5].roundKey, 'r-after-ws');
+  assert.equal(w.appState.gameRouteActive, true);
 });
 
 test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer WS reconnect query fails, and drops it only when a newer result actually applies', async (t) => {
@@ -2218,10 +2253,41 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
   assert.equal(repairCalls, 1, 'appState repair must run when queued bootstrap flushes after failed newer query');
   assert.equal(w.appState.gameRouteActive, true);
 
-  // 4) Conversely, when a newer WS query ACTUALLY APPLIES before DOMContentLoaded, queued bootstrap IS dropped.
+  // 4) Queued `closed` during loading while a newer WS reconnect is STILL IN FLIGHT at DOMContentLoaded
+  // (CodeRabbit Arch #1): `closed` flushes immediately WITHOUT advancing gameRouteStateRevision, so Pet UI
+  // stays synced even if the in-flight WS reconnect later fails, AND a succeeding WS reconnect still applies!
+  fakeReadyState = 'loading';
+  w.appState.gameRouteActive = true;
+  const closePromise = w.nekoGameRouteSync.reconcileNow('loading-close');
+  pendingFetches[2]({
+    ok: true,
+    json: async () => ({ active: false }),
+  });
+  await closePromise;
+  await flush();
+  assert.equal(localEvents.length, 1, 'loading-phase closed should wait for DOMContentLoaded');
+
+  // Newer WS reconnect starts and stays in flight across DOMContentLoaded, then fails with 503.
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(pendingFetches.length, 4);
+  const revBeforeFlush = w.appState.gameRouteStateRevision;
+  fakeReadyState = 'interactive';
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  await flush();
+
+  assert.equal(localEvents.length, 2, 'queued closed must flush on DOMContentLoaded even while a newer query is still in flight');
+  assert.equal(localEvents[1].action, 'closed');
+  assert.equal(repairCalls, 2);
+  assert.equal(w.appState.gameRouteActive, false);
+  assert.equal(w.appState.gameRouteStateRevision, revBeforeFlush, 'flushed closed must not advance revision while newer query is in flight');
+  pendingFetches[3]({ ok: false, status: 503 });
+  await flush();
+  assert.equal(w.appState.gameRouteActive, false);
+
+  // 5) Conversely, when a newer WS query ACTUALLY APPLIES before DOMContentLoaded, queued bootstrap IS dropped.
   fakeReadyState = 'loading';
   const nextPromise = w.nekoGameRouteSync.reconcileNow('re-check');
-  pendingFetches[2]({
+  pendingFetches[4]({
     ok: true,
     json: async () => ({ active: true, lanlan_name: 'xiao8', game_type: 'soccer', session_id: 's-q2', sdk_route_instance_id: 'r-q2' }),
   });
@@ -2234,12 +2300,12 @@ test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer 
   w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
   await flush();
 
-  assert.equal(localEvents.length, 1, 'queued bootstrap superseded by an applied newer query must NOT flush');
-  assert.equal(repairCalls, 1);
+  assert.equal(localEvents.length, 2, 'queued bootstrap superseded by an applied newer query must NOT flush');
+  assert.equal(repairCalls, 2);
   assert.equal(w.nekoGameRouteSync.getActiveRouteDetail(), null);
 });
 
-test('GameRouteSync recovers parked valid startup result when a newer WS reconnect query fails (both timings), and WS reconnect drops late previous-character replies', async (t) => {
+test('Symmetric applied-watermark never blocks or drops valid replies when a newer WS or GameRouteSync query hangs/fails, and WS reconnect drops late previous-character replies', async (t) => {
   const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
@@ -2277,7 +2343,8 @@ test('GameRouteSync recovers parked valid startup result when a newer WS reconne
   w.eval(read('static/app/game-route-sync.js'));
   assert.equal(pendingFetches.length, 1, 'startup fetch seq=1');
 
-  // 1) Startup (seq=1) starts, WS reconnect (seq=2) starts, startup succeeds FIRST (parked), then WS reconnect FAILS (HTTP 503).
+  // 1) Startup (seq=1) starts, WS reconnect (seq=2) starts and HANGS / later fails 503 (CodeRabbit #4945762929 & #4945424545):
+  // Startup (seq=1) MUST apply IMMEDIATELY without waiting on hanging seq=2!
   w.__testSyncGameWindowStateOnWsConnect();
   assert.equal(pendingFetches.length, 2, 'WS reconnect fetch seq=2');
 
@@ -2286,43 +2353,48 @@ test('GameRouteSync recovers parked valid startup result when a newer WS reconne
     json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'soccer', session_id: 's-recover-1', sdk_route_instance_id: 'r-recover-1' }),
   });
   await flush();
-  assert.equal(dispatched.length, 0, 'startup result stays parked while newer WS reconnect is still in flight');
-
-  pendingFetches[1].resolve({ ok: false, status: 503 });
-  await flush();
-  assert.equal(dispatched.length, 1, 'HTTP 503 on newer WS reconnect must recover valid parked startup result');
+  assert.equal(dispatched.length, 1, 'valid startup result must apply immediately without blocking on a hanging newer WS reconnect');
   assert.equal(dispatched[0].active, true);
   assert.equal(dispatched[0].roundKey, 'r-recover-1');
   assert.equal(localEvents.length, 1);
-  assert.equal(localEvents[0].action, 'opened');
   assert.equal(w.appState.gameRouteActive, true);
   assert.equal(stopProactiveCount, 1);
 
-  // 2) Reverse timing: startup (seq=3) starts, WS reconnect (seq=4) starts, WS reconnect REJECTS FIRST, then startup (seq=3) succeeds SECOND.
-  const secondPromise = w.nekoGameRouteSync.reconcileNow('recheck');
+  // Even when a 3rd reconcileNow() (seq=3) fails AND hanging seq=2 fails 503 (CodeRabbit #4945762938), seq=1 stays cleanly applied.
+  const failedThird = w.nekoGameRouteSync.reconcileNow('third-fails');
+  assert.equal(pendingFetches.length, 3);
+  pendingFetches[2].resolve({ ok: false, status: 503 });
+  pendingFetches[1].resolve({ ok: false, status: 503 });
+  await failedThird;
+  await flush();
+  assert.equal(dispatched.length, 1, 'HTTP 503 must NEVER synthesize active:false');
+  assert.equal(w.appState.gameRouteActive, true);
+
+  // 2) Symmetric direction (CodeRabbit #4945762918): WS reconnect (seq=4) starts, GameRouteSync (seq=5) starts and FAILS 503,
+  // WS reconnect (seq=4) returns valid active:true -> MUST APPLY and repair appState!
+  w.appState.gameRouteActive = false;
   w.__testSyncGameWindowStateOnWsConnect();
-  assert.equal(pendingFetches.length, 4);
+  const failingSync = w.nekoGameRouteSync.reconcileNow('later-fails');
+  assert.equal(pendingFetches.length, 5);
 
-  pendingFetches[3].reject(new Error('network down'));
-  await flush();
-  assert.equal(dispatched.length, 1, 'network failure alone must NEVER synthesize active:false');
-
-  pendingFetches[2].resolve({
+  pendingFetches[4].reject(new Error('network down'));
+  await failingSync;
+  pendingFetches[3].resolve({
     ok: true,
-    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'drawing-guess', session_id: 's-recover-2', sdk_route_instance_id: 'r-recover-2' }),
+    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'drawing-guess', session_id: 's-ws-survives', sdk_route_instance_id: 'r-ws-survives' }),
   });
-  await secondPromise;
   await flush();
-  assert.equal(dispatched.length, 2, 'valid startup response arriving after newer WS reconnect already failed must apply');
+  assert.equal(dispatched.length, 2, 'WS reconnect reply must apply when later GameRouteSync query failed');
   assert.equal(dispatched[1].active, true);
-  assert.equal(dispatched[1].roundKey, 'r-recover-2');
+  assert.equal(dispatched[1].roundKey, 'r-ws-survives');
+  assert.equal(w.appState.gameRouteActive, true);
 
   // 3) Previous-character guard in WS reconnect (CodeRabbit #4945424560):
   // WS reconnect starts for charA, character switches to charB during reconnect delay, late charA HTTP 200 arrives -> DROPPED.
   w.__testSyncGameWindowStateOnWsConnect();
-  assert.equal(pendingFetches.length, 5);
+  assert.equal(pendingFetches.length, 6);
   w.appState.lanlan_name = 'charB';
-  pendingFetches[4].resolve({
+  pendingFetches[5].resolve({
     ok: true,
     json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'soccer', session_id: 's-old-charA', sdk_route_instance_id: 'r-old-charA' }),
   });
@@ -2395,6 +2467,18 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
   assert.equal(replyB.cached, true);
   assert.ok(replyB.snapshot && replyB.snapshot.seq === 1, 'cached:true must always return a non-null snapshot');
 
+  // Case B2 (CodeRabbit #4945762911): machine advances to seq:2 AFTER pre-connect requestInitialSnapshotIfMissing()
+  // -> because requestInitialSnapshotIfMissing() subscribed before hydrating, getLatestSnapshot() reflects seq:2!
+  realMachine.applyAuthoritativeSnapshot({
+    protocolVersion: 1,
+    seq: 2,
+    hostKind: 'standalone',
+    minimizedImplementation: 'external-ball-opacity-carrier',
+    presentation: 'expanded',
+    compactChatState: 'input',
+  });
+  assert.equal(protoWithRealMachine.getLatestSnapshot().seq, 2, 'pre-connect hydration must stay synced with subsequent machine snapshots');
+
   // Case C: Stale unsubscribe handle from before destroy() must NOT remove a new subscription with the same callback after connect().
   const seenSeqs = [];
   const sharedListener = (snap) => seenSeqs.push(snap.seq);
@@ -2407,25 +2491,56 @@ test('surfaceProtocol never reports cached:true with snapshot:null and isolates 
   unsubOld();
   protoWithRealMachine.ingestSnapshot({
     protocolVersion: 1,
-    seq: 2,
+    seq: 3,
     hostKind: 'standalone',
     minimizedImplementation: 'external-ball-opacity-carrier',
     presentation: 'expanded',
     compactChatState: 'input',
   });
-  assert.deepEqual(seenSeqs, [2], 'stale unsubscribe from pre-destroy must not remove re-registered listener');
+  assert.deepEqual(seenSeqs, [3], 'stale unsubscribe from pre-destroy must not remove re-registered listener');
 
   // Calling current unsubNew properly unsubscribes.
   unsubNew();
   protoWithRealMachine.ingestSnapshot({
     protocolVersion: 1,
-    seq: 3,
+    seq: 4,
     hostKind: 'standalone',
     minimizedImplementation: 'external-ball-opacity-carrier',
     presentation: 'expanded',
     compactChatState: 'default',
   });
-  assert.deepEqual(seenSeqs, [2], 'active unsubscribe handle must still remove its own subscription');
+  assert.deepEqual(seenSeqs, [3], 'active unsubscribe handle must still remove its own subscription');
+
+  // Case D (CodeRabbit Arch #2): explicit supportsSurfaceSnapshot:false takes precedence over getLatestSnapshot presence.
+  const domOptOut = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://127.0.0.1:48911/chat',
+    runScripts: 'outside-only',
+  });
+  t.after(() => domOptOut.window.close());
+  const wOpt = domOptOut.window;
+  let optOutDispatches = 0;
+  wOpt.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: false },
+      getLatestSnapshot: () => null,
+      dispatchCommand: async () => {
+        optOutDispatches += 1;
+        return { accepted: false };
+      },
+    },
+  };
+  wOpt.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  wOpt.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  assert.equal(wOpt.__appReactChatWindowParts.shellStateMachine.isAuthoritativeSnapshotDriven(), false, 'explicit supportsSurfaceSnapshot:false must disable snapshot delegation even when getLatestSnapshot exists');
+  const localLease = wOpt.__appReactChatWindowParts.shellStateMachine.acquireLease({
+    owner: 'theater',
+    leaseId: 'theater:local-optout',
+    desiredPresentation: 'expanded',
+    desiredCompactState: 'input',
+  });
+  assert.equal(localLease.accepted, true, 'theater lease must succeed locally when supportsSurfaceSnapshot is explicitly false');
+  assert.equal(localLease.delegatedToHost, undefined);
+  assert.equal(optOutDispatches, 0, 'explicit supportsSurfaceSnapshot:false must not delegate lease commands to host');
 });
 
 test('app-theater-runtime keeps theater lease on beforeunload, releases on pagehide, and reacquires on BFCache pageshow restore', async (t) => {

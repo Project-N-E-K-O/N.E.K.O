@@ -7670,8 +7670,9 @@
     // GameRouteSync (static/app/game-route-sync.js) so whichever HTTP reader
     // started latest always preserves appState / proactive-chat / ended_route
     // tombstone consistency when an older concurrent read is dropped.
-    function repairGameRouteAppStateFromSnapshot(data, lan) {
+    function repairGameRouteAppStateFromSnapshot(data, lan, options) {
         if (!data || typeof data !== 'object') return;
+        var skipRevisionAdvance = !!(options && options.skipRevisionAdvance === true);
         var action = data.active ? 'opened' : 'closed';
         try {
             if (action === 'opened') {
@@ -7694,7 +7695,12 @@
                 // never the page's own: this read can disagree with
                 // the socket, and tombstoning a live route rejects
                 // its real gate for the rest of the round.
-                advanceGameRouteStateRevision();
+                // Only advance the shared revision when no newer HTTP query
+                // is already in flight; older reads are already rejected by
+                // gameRouteAppliedQueryGeneration.
+                if (!skipRevisionAdvance) {
+                    advanceGameRouteStateRevision();
+                }
                 var reconciledEnded = data.ended_route || null;
                 if (reconciledEnded && reconciledEnded.session_id) {
                     rememberEndedGameRouteIdentity(
@@ -7729,27 +7735,14 @@
         var reconciliationGeneration = _gameRouteReconciliationGeneration;
         var sharedQueryGeneration = advanceSharedGameRouteQueryGeneration();
         var routeRevisionAtRequest = gameRouteStateRevision();
-        function notifyExternalQueryFailed() {
-            try {
-                if (
-                    window.nekoGameRouteSync
-                    && typeof window.nekoGameRouteSync.onExternalQueryFailed === 'function'
-                ) {
-                    window.nekoGameRouteSync.onExternalQueryFailed(sharedQueryGeneration);
-                }
-            } catch (_) {}
-        }
         fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
             .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
             .then(function (data) {
-                if (!data || typeof data !== 'object') {
-                    notifyExternalQueryFailed();
-                    return;
-                }
+                if (!data || typeof data !== 'object') return;
                 var currentLan = readCurrentGameRouteLanlanName();
                 if (
                     reconciliationGeneration !== _gameRouteReconciliationGeneration
-                    || readSharedGameRouteQueryGeneration() !== sharedQueryGeneration
+                    || sharedQueryGeneration <= readAppliedGameRouteQueryGeneration()
                     || gameRouteStateRevision() !== routeRevisionAtRequest
                     || (currentLan && currentLan !== lan)
                 ) {
@@ -7765,7 +7758,8 @@
                             lanlanName: data.lanlan_name || lan,
                             gameType: data.game_type || '',
                             sessionId: data.session_id || '',
-                            routeInstanceId: data.sdk_route_instance_id || ''
+                            routeInstanceId: data.sdk_route_instance_id || '',
+                            __fromWsReconnectQueryGen: sharedQueryGeneration
                         }
                     }));
                 } catch (_) {}
@@ -7777,11 +7771,12 @@
                 // directions after a reconnect or reload. Runs after the
                 // dispatch so index.html keeps today's ordering and this
                 // is an idempotent rewrite there.
-                repairGameRouteAppStateFromSnapshot(data, lan);
+                var hasNewerQueryInFlight = readSharedGameRouteQueryGeneration() > sharedQueryGeneration;
+                repairGameRouteAppStateFromSnapshot(data, lan, {
+                    skipRevisionAdvance: hasNewerQueryInFlight
+                });
             })
-            .catch(function () {
-                notifyExternalQueryFailed();
-            });
+            .catch(function () {});
     }
 
     // Called by app-terminal-control.js when this terminal gains control after

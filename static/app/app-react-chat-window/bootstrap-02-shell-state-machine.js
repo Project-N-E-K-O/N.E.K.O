@@ -123,10 +123,23 @@
     function defaultSupportsAuthoritativeSurfaceSnapshot() {
         try {
             var chatSurface = defaultGetDesktopChatSurface();
-            if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
-                return true;
+            if (chatSurface) {
+                if (chatSurface.capabilities && typeof chatSurface.capabilities.supportsSurfaceSnapshot === 'boolean') {
+                    return chatSurface.capabilities.supportsSurfaceSnapshot === true;
+                }
+                if (typeof chatSurface.supportsSurfaceSnapshot === 'boolean') {
+                    return chatSurface.supportsSurfaceSnapshot === true;
+                }
             }
-            if (window.nekoChatWindow && window.nekoChatWindow.supportsSurfaceSnapshot === true) {
+            if (window.nekoChatWindow) {
+                if (window.nekoChatWindow.capabilities && typeof window.nekoChatWindow.capabilities.supportsSurfaceSnapshot === 'boolean') {
+                    return window.nekoChatWindow.capabilities.supportsSurfaceSnapshot === true;
+                }
+                if (typeof window.nekoChatWindow.supportsSurfaceSnapshot === 'boolean') {
+                    return window.nekoChatWindow.supportsSurfaceSnapshot === true;
+                }
+            }
+            if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
                 return true;
             }
         } catch (_) {}

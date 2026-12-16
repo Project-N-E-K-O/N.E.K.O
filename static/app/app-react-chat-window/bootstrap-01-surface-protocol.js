@@ -357,11 +357,34 @@
             recordSnapshotCache(Object.freeze(cloneSnapshot(snap)), incomingEpoch, snapSeq, true);
         }
 
+        function syncFromMachineIfNewer(shouldNotify) {
+            if (destroyed || isElectronPetHost()) return null;
+            var machine = getMachine();
+            if (!machine || typeof machine.getLastSnapshot !== 'function') return null;
+            var machineSnap = null;
+            try {
+                machineSnap = machine.getLastSnapshot();
+            } catch (_) {
+                machineSnap = null;
+            }
+            if (!isValidIncomingSnapshot(machineSnap)) return null;
+            var mSeq = Number(machineSnap.seq);
+            var mEpoch = extractSnapshotEpochKey(machineSnap);
+            if (latestSnapshot && mSeq === lastSeenSeq && mEpoch === lastSeenEpochKey) {
+                return latestSnapshot;
+            }
+            if (!latestSnapshot || mEpoch !== lastSeenEpochKey || mSeq > lastSeenSeq) {
+                recordSnapshotCache(Object.freeze(cloneSnapshot(machineSnap)), mEpoch, mSeq, !!shouldNotify);
+            }
+            return latestSnapshot;
+        }
+
         function ensureMachineSubscription() {
             if (destroyed || isElectronPetHost() || machineUnsubscribe) return false;
             var machine = getMachine();
             if (!machine || typeof machine.subscribe !== 'function') return false;
             machineUnsubscribe = machine.subscribe(handleMachineEvent);
+            syncFromMachineIfNewer(false);
             return true;
         }
 
@@ -537,26 +560,15 @@
         }
 
         function requestInitialSnapshotIfMissing() {
-            if (latestSnapshot) {
-                return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
-            }
             if (destroyed) {
                 return Promise.resolve({ accepted: false, reason: 'destroyed', snapshot: null });
             }
-            var machine = getMachine();
-            if (machine && typeof machine.getLastSnapshot === 'function') {
-                var machineSnap = null;
-                try {
-                    machineSnap = machine.getLastSnapshot();
-                } catch (_) {
-                    machineSnap = null;
-                }
-                if (isValidIncomingSnapshot(machineSnap)) {
-                    var mSeq = Number(machineSnap.seq);
-                    var mEpoch = extractSnapshotEpochKey(machineSnap);
-                    recordSnapshotCache(Object.freeze(cloneSnapshot(machineSnap)), mEpoch, mSeq, false);
-                    return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
-                }
+            ensureMachineSubscription();
+            if (latestSnapshot) {
+                return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
+            }
+            if (syncFromMachineIfNewer(false)) {
+                return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
             }
             if (!isSnapshotDriven()) {
                 return Promise.resolve({ accepted: false, reason: 'snapshot-protocol-unsupported', snapshot: null });
