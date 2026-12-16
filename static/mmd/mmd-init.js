@@ -1163,9 +1163,24 @@ function createMMDAvatarAdapter() {
                 const rawPath = spec.modelPath || window.mmdModel || '';
                 if (rawPath && typeof mgr.loadModel === 'function') {
                     const resolvedPath = window._mmdConvertPath ? window._mmdConvertPath(rawPath) : rawPath;
-                    await mgr.loadModel(resolvedPath, spec.loadOptions || {});
+                    const loadOptions = spec.loadOptions || {};
+                    const loadPromise = mgr.loadModel(resolvedPath, loadOptions);
+                    const mountLoadToken = mgr._activeLoadToken;
+                    const loadedResult = await loadPromise;
                     if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                         return { stale: true };
+                    }
+                    if (window.mmdManager !== mgr || mgr._isDisposed
+                        || (mountLoadToken !== undefined && mountLoadToken !== null && mgr._activeLoadToken !== mountLoadToken)
+                        || (typeof loadOptions.ownsLoad === 'function' && loadOptions.ownsLoad() === false)) {
+                        return { stale: true };
+                    }
+                    if (loadedResult === null) {
+                        return {
+                            mounted: false,
+                            manager: mgr,
+                            model: null
+                        };
                     }
                     const canvas = document.getElementById('mmd-canvas');
                     if (canvas) {

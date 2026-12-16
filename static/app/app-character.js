@@ -634,6 +634,37 @@
             // 旧实例继续作为 active mmdManager；不再 commit 时 dispose。
             _mmdDeferredDispose = null;
         };
+        // 恢复尚未退役的旧 VRM 实例可见性与浮动按钮（例如 switch-pending-commit 仅暂停渲染、
+        // 隐藏容器并拆除了浮动按钮，随后 PNGTuber 加载失败或超时回滚回旧角色时调用）。
+        const _restoreDeferredVrmUi = (options = {}) => {
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) return;
+            if (mgr._goodbyeClicked || mgr._isInReturnState) return;
+            try {
+                const vrmContainer = document.getElementById('vrm-container');
+                if (vrmContainer) {
+                    vrmContainer.classList.remove('hidden');
+                    vrmContainer.style.display = 'block';
+                }
+                if (mgr.renderer && mgr.renderer.domElement && mgr.renderer.domElement.style?.display === 'none') {
+                    mgr.renderer.domElement.style.display = 'block';
+                }
+                if (!options.skipResume && !mgr._animationFrameId) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    } else if (typeof mgr.startAnimation === 'function') {
+                        mgr.startAnimation();
+                    }
+                }
+                if (typeof mgr.setupFloatingButtons === 'function'
+                    && !document.getElementById('vrm-floating-buttons')
+                    && !window.nekoYuiGuideSuppressFloatingToolbar) {
+                    mgr.setupFloatingButtons();
+                }
+            } catch (recoveryErr) {
+                console.warn('[猫娘切换] VRM UI 恢复出错:', recoveryErr);
+            }
+        };
         // dispose 延后保留的旧 MMD 实例，commit / finally 兜底 / watchdog 错配三个路径
         // 都用这个 helper（避免 dispose 调用 + window.mmdManager null 化 + 引用清空的
         // 三步散在多处出现数字后缀的代码重复）。
@@ -1049,6 +1080,7 @@
                     // isFailedNoRecovery 因 isCurrentAttempt=false 不触发——这里不显式 dispose
                     // 就漏（与连接态正常 commit 后的 connected-replaced 边界 case 同源）。
                     if (_switchOldSocket && S.socket === _switchOldSocket) {
+                        _restoreDeferredVrmUi();
                         _restoreDeferredMmdUi();
                     } else {
                         _disposeDeferredMmd();
@@ -1561,7 +1593,9 @@
                 if (window.lanlan_config) {
                     window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                 }
-                await window.loadPNGTuberAvatar(pngtuberConfig);
+                await window.loadPNGTuberAvatar(pngtuberConfig, {
+                    isCurrent: () => S._currentSwitchAttemptId === myAttemptId
+                });
                 throwIfStale();
                 // 清除 goodbyeClicked 标志，确保新模型可以正常显示（与 VRM/MMD 分支对称）
                 if (window.pngtuberManager) {
@@ -2669,6 +2703,9 @@
                         }
                     }
                 } catch (_e) { /* ignore */ }
+                // VRM rollback 恢复：若旧 VRM 仍持有已加载模型（例如 switch-pending-commit
+                // 期间隐藏了 #vrm-container 并拆除了浮动按钮），恢复其容器可见性与浮动按钮。
+                _restoreDeferredVrmUi({ skipResume: true });
                 // MMD rollback 恢复：清理阶段为防 MMD→非 MMD 切换中途失败让模型区空白，
                 // 把旧 mmdManager.dispose 延后到了 commit 之后。这里 commit 没到，旧实例
                 // 还活着；helper 恢复 mmd-container + canvas 可见性 + 浮动按钮，让用户看到

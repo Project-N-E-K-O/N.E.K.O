@@ -282,6 +282,9 @@
         }
 
         function checkStale(options) {
+            if (isDestroyed) {
+                return true;
+            }
             if (options && options.guard && typeof options.guard.isStale === 'function' && options.guard.isStale()) {
                 return true;
             }
@@ -305,6 +308,9 @@
                         return { stale: true };
                     }
                     const adapter = others[i];
+                    if (adapters.get(adapter.kind) !== adapter) {
+                        continue;
+                    }
                     const wasActive = activeKind === adapter.kind;
                     const wasMounted = Boolean(safeCall(() => adapter.isMounted(), `${adapter.kind}.isMounted`));
                     const wasInFlight = isInFlight(adapter.kind);
@@ -316,7 +322,7 @@
                         res = adapter.unmount(reason, {
                             nextKind: normalizedTarget,
                             token: unmountOptions.guard ? unmountOptions.guard.token : switchToken,
-                            isStale: () => checkStale(unmountOptions)
+                            isStale: () => checkStale(unmountOptions) || adapters.get(adapter.kind) !== adapter
                         });
                     } catch (err) {
                         console.warn(`[AvatarRuntimeHost] unmount("${adapter.kind}", "${reason}") failed:`, err);
@@ -324,12 +330,14 @@
                     }
                     const finalizeItem = () => {
                         const staleNow = checkStale(unmountOptions);
-                        if (!staleNow && activeKind === adapter.kind) {
+                        const adapterCurrent = adapters.get(adapter.kind) === adapter;
+                        if (!staleNow && adapterCurrent && activeKind === adapter.kind) {
                             activeKind = null;
                             activeMeta = null;
                         }
-                        if ((wasActive || wasMounted || wasInFlight)
-                            && (!staleNow || (activeKind !== adapter.kind && latestRequestedKind !== adapter.kind))) {
+                        if (!isDestroyed
+                            && (wasActive || wasMounted || wasInFlight)
+                            && (!staleNow || (adapterCurrent && activeKind !== adapter.kind && latestRequestedKind !== adapter.kind))) {
                             emit({
                                 type: 'unmounted',
                                 kind: adapter.kind,
@@ -355,7 +363,7 @@
                     }
                     finalizeItem();
                 }
-                return { stale: false };
+                return checkStale(unmountOptions) ? { stale: true } : { stale: false };
             }
 
             return runStep(0);
@@ -510,9 +518,20 @@
 
             addInFlight(targetKind, token);
 
-            const finishStale = (result) => {
+            const finishStale = (result, adapterReportedStale = false) => {
                 removeInFlight(targetKind, token);
-                cleanupStaleWinner(adapter, token, targetKind);
+                if (adapterReportedStale) {
+                    // 适配器自行报告过期（例如直接 loadPNGTuberAvatar / VRMManager.loadModel 推进了各自
+                    // 加载令牌但尚未推进宿主 switchToken）：不调用 cleanupStaleWinner（避免误杀在途直接加载），
+                    // 并在宿主仍指向本令牌时回滚 latestRequestedKind，防止挂在过期的目标类型上。
+                    if (!isDestroyed && switchToken === token && latestRequestedKind === targetKind) {
+                        latestRequestedKind = (activeKind && adapters.has(activeKind))
+                            ? activeKind
+                            : resolveMountedKind(targetKind);
+                    }
+                } else {
+                    cleanupStaleWinner(adapter, token, targetKind);
+                }
                 return {
                     ok: false,
                     stale: true,
@@ -523,8 +542,9 @@
             };
 
             const commitMountResult = (result) => {
-                if (guard.isStale() || (result && result.stale === true)) {
-                    return finishStale(result);
+                const guardStale = guard.isStale();
+                if (guardStale || (result && result.stale === true)) {
+                    return finishStale(result, !guardStale);
                 }
                 removeInFlight(targetKind, token);
                 if (result && result.aborted === true) {
@@ -707,6 +727,7 @@
             const adapter = adapters.get(targetKind);
             if (!adapter) return false;
             const token = ++switchToken;
+            const isAdapterCurrent = () => adapters.get(targetKind) === adapter;
             if (latestRequestedKind === targetKind) {
                 latestRequestedKind = null;
             }
@@ -714,22 +735,23 @@
                 const res = adapter.unmount(reason, {
                     token,
                     nextKind: null,
-                    isStale: () => isDestroyed || switchToken !== token
+                    isStale: () => isDestroyed || switchToken !== token || !isAdapterCurrent()
                 });
                 if (isThenable(res)) await res;
             } catch (err) {
-                if (!isDestroyed && switchToken === token && activeKind === targetKind && latestRequestedKind === null) {
+                if (!isDestroyed && switchToken === token && isAdapterCurrent() && activeKind === targetKind && latestRequestedKind === null) {
                     latestRequestedKind = targetKind;
                 }
                 console.warn(`[AvatarRuntimeHost] deactivate("${targetKind}", "${reason}") failed:`, err);
                 throw err;
             }
-            const isCurrent = !isDestroyed && switchToken === token;
+            const adapterCurrent = isAdapterCurrent();
+            const isCurrent = !isDestroyed && switchToken === token && adapterCurrent;
             if (isCurrent && activeKind === targetKind) {
                 activeKind = null;
                 activeMeta = null;
             }
-            if (isCurrent || (activeKind !== targetKind && latestRequestedKind !== targetKind)) {
+            if (!isDestroyed && (isCurrent || (adapterCurrent && activeKind !== targetKind && latestRequestedKind !== targetKind))) {
                 emit({
                     type: 'unmounted',
                     kind: targetKind,

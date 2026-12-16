@@ -2409,13 +2409,32 @@ Live2DManager.prototype.setEmotion = async function(emotion, options = {}) {
 
 // 同步服务器端的情绪映射（可仅替换"常驻"表情组）
 Live2DManager.prototype.syncEmotionMappingWithServer = async function(options = {}) {
-    const { replacePersistentOnly = true } = options;
+    const { replacePersistentOnly = true, loadToken, targetModel } = options;
+    const expectedToken = (loadToken !== undefined && loadToken !== null) ? loadToken : this._activeLoadToken;
+    const expectedModel = targetModel !== undefined ? targetModel : this.currentModel;
+    const expectedModelName = this.modelName;
+    const expectedModelPath = this._lastLoadedModelPath;
+    const isStillCurrent = () => {
+        if (expectedToken !== undefined && expectedToken !== null) {
+            const tokenActive = typeof this._isLoadTokenActive === 'function'
+                ? this._isLoadTokenActive(expectedToken)
+                : expectedToken === this._activeLoadToken;
+            if (!tokenActive) return false;
+        }
+        if (expectedModel !== undefined && expectedModel !== null && this.currentModel !== expectedModel) {
+            return false;
+        }
+        if (expectedModelName && this.modelName !== expectedModelName) {
+            return false;
+        }
+        return true;
+    };
     try {
-        if (!this.modelName) return;
-        const resp = await fetch(Live2DManager.emotionMappingUrl(this.modelName, this._lastLoadedModelPath));
-        if (!resp.ok) return;
+        if (!expectedModelName || !isStillCurrent()) return;
+        const resp = await fetch(Live2DManager.emotionMappingUrl(expectedModelName, expectedModelPath));
+        if (!isStillCurrent() || !resp.ok) return;
         const data = await resp.json();
-        if (!data || !data.success || !data.config) return;
+        if (!isStillCurrent() || !data || !data.success || !data.config) return;
 
         const serverMapping = data.config || { motions: {}, expressions: {} };
         if (!this.emotionMapping) this.emotionMapping = { motions: {}, expressions: {} };

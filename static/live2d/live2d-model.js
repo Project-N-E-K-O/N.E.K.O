@@ -1685,7 +1685,18 @@ Live2DManager.prototype._preTickPhysics = async function(model, simulatedMs, ste
 Live2DManager.prototype.resolveMouthParameterId = function() { return null; };
 
 // 加载 DisplayInfo 文件（包含额外的模型显示信息）
-Live2DManager.prototype._loadDisplayInfo = async function(settings) {
+Live2DManager.prototype._loadDisplayInfo = async function(settings, loadToken) {
+    const expectedToken = (loadToken !== undefined && loadToken !== null) ? loadToken : this._activeLoadToken;
+    const isStillCurrent = () => {
+        if (expectedToken === undefined || expectedToken === null) return true;
+        if (typeof this._isLoadTokenActive === 'function') {
+            return this._isLoadTokenActive(expectedToken);
+        }
+        return expectedToken === this._activeLoadToken;
+    };
+    if (!isStillCurrent()) {
+        return null;
+    }
     this._displayInfo = null;
 
     const displayInfoPath = settings?.FileReferences?.DisplayInfo;
@@ -1700,14 +1711,23 @@ Live2DManager.prototype._loadDisplayInfo = async function(settings) {
 
     try {
         const response = await fetch(resolvedPath);
+        if (!isStillCurrent()) {
+            return null;
+        }
         if (!response.ok) {
             throw new Error(`HTTP ${response.status}`);
         }
-        this._displayInfo = await response.json();
+        const parsed = await response.json();
+        if (!isStillCurrent()) {
+            return null;
+        }
+        this._displayInfo = parsed;
         return this._displayInfo;
     } catch (error) {
         console.warn('[Live2D] 加载 DisplayInfo 失败:', displayInfoPath, error);
-        this._displayInfo = null;
+        if (isStillCurrent()) {
+            this._displayInfo = null;
+        }
         return null;
     }
 };
@@ -2780,7 +2800,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     }
     if (settings && !minimalEmbed) {
         try {
-            await this._loadDisplayInfo(settings);
+            await this._loadDisplayInfo(settings, loadToken);
         } catch (_) {}
         if (!this._isLoadTokenActive(loadToken)) return;
     } else {
@@ -2900,7 +2920,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             this._persistentParamsBackup = {};
         }
     } else {
-        try { await this.syncEmotionMappingWithServer({ replacePersistentOnly: true }); } catch(_) {}
+        try { await this.syncEmotionMappingWithServer({ replacePersistentOnly: true, loadToken, targetModel: model }); } catch(_) {}
         if (!this._isLoadTokenActive(loadToken)) return;
         await this.setupPersistentExpressions();
         if (!this._isLoadTokenActive(loadToken)) return;

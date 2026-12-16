@@ -7747,13 +7747,24 @@
 
     async function hideOtherAvatarRuntimesForPNGTuber(options = {}) {
         const loadToken = Number(options.loadToken) || 0;
-        // 过期判定：本次加载已被更新的序列号/取消作废，或模型管理页已切走类型。
-        // removeModel 的 await 之后必须复查——挂起期间用户可能已切到 live2d
-        // （离开块作废了本次 token、live2d 分支已显示容器并加载模型），过期调用
-        // 若继续写 DOM 会把刚显示的 Live2D 容器与画布隐藏掉。主 app 调用方不传
-        // loadToken，行为与既往一致。
+        const startedDuringCatgirlSwitch = options.startedDuringCatgirlSwitch !== undefined
+            ? Boolean(options.startedDuringCatgirlSwitch)
+            : Boolean(window.appState?.isSwitchingCatgirl);
+        const capturedSwitchAttemptId = options.capturedSwitchAttemptId !== undefined
+            ? options.capturedSwitchAttemptId
+            : (startedDuringCatgirlSwitch ? window.appState?._currentSwitchAttemptId : null);
+        // 过期判定：本次加载已被更新的序列号/取消作废、原角色切换尝试已超时或被新切换取代，
+        // 或模型管理页已切走类型。removeModel / unmountOthers 的 await 之后必须复查，
+        // 防止过期调用误隐藏/退役后继形象。
         const isStaleCall = () => {
             if (typeof options.isCurrent === 'function' && !options.isCurrent()) return true;
+            if (startedDuringCatgirlSwitch) {
+                if (!window.appState?.isSwitchingCatgirl) return true;
+                if (capturedSwitchAttemptId !== null && capturedSwitchAttemptId !== undefined
+                    && window.appState?._currentSwitchAttemptId !== capturedSwitchAttemptId) {
+                    return true;
+                }
+            }
             if (loadToken && loadToken !== pngtuberLoadSequence) return true;
             return !!(document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
@@ -7764,8 +7775,13 @@
         }
 
         if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.unmountOthers === 'function') {
-            const unmountReason = window.appState?.isSwitchingCatgirl ? 'switch-pending-commit' : 'switch';
-            await window.AvatarRuntimeHost.unmountOthers('pngtuber', unmountReason, { isStale: isStaleCall });
+            const unmountReason = (startedDuringCatgirlSwitch || window.appState?.isSwitchingCatgirl)
+                ? 'switch-pending-commit'
+                : 'switch';
+            await window.AvatarRuntimeHost.unmountOthers('pngtuber', unmountReason, {
+                isStale: isStaleCall,
+                forceAllOthers: options.forceAllOthers !== false
+            });
             return;
         }
 
@@ -7816,16 +7832,37 @@
     async function loadPNGTuberAvatar(config, options = {}) {
         const loadToken = ++pngtuberLoadSequence;
         const resultTarget = options && typeof options.resultTarget === 'object' ? options.resultTarget : null;
+        const startedDuringCatgirlSwitch = Boolean(window.appState?.isSwitchingCatgirl);
+        const capturedSwitchAttemptId = startedDuringCatgirlSwitch
+            ? window.appState?._currentSwitchAttemptId
+            : null;
+        const isSwitchScopeStillActive = () => {
+            if (!startedDuringCatgirlSwitch) return true;
+            if (!window.appState?.isSwitchingCatgirl) return false;
+            if (capturedSwitchAttemptId !== null && capturedSwitchAttemptId !== undefined) {
+                return window.appState?._currentSwitchAttemptId === capturedSwitchAttemptId;
+            }
+            return true;
+        };
         const isCurrentLoad = () => loadToken === pngtuberLoadSequence
+            && isSwitchScopeStillActive()
             && (typeof options.isCurrent !== 'function' || options.isCurrent());
         const unmountConcurrentOthers = async () => {
             if (options.skipHostUnmount !== true) {
-                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+                await hideOtherAvatarRuntimesForPNGTuber({
+                    loadToken,
+                    isCurrent: isCurrentLoad,
+                    startedDuringCatgirlSwitch,
+                    capturedSwitchAttemptId,
+                    forceAllOthers: false
+                });
                 return;
             }
             const host = window.AvatarRuntimeHost;
             if (host && typeof host.unmountOthers === 'function') {
-                const unmountReason = window.appState?.isSwitchingCatgirl ? 'switch-pending-commit' : 'switch';
+                const unmountReason = (startedDuringCatgirlSwitch || window.appState?.isSwitchingCatgirl)
+                    ? 'switch-pending-commit'
+                    : 'switch';
                 await host.unmountOthers('pngtuber', unmountReason, {
                     guard: options.hostGuard || null,
                     isStale: () => !isCurrentLoad(),
@@ -7845,7 +7882,12 @@
         }));
         try {
             if (options.skipHostUnmount !== true) {
-                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+                await hideOtherAvatarRuntimesForPNGTuber({
+                    loadToken,
+                    isCurrent: isCurrentLoad,
+                    startedDuringCatgirlSwitch,
+                    capturedSwitchAttemptId
+                });
                 if (!isCurrentLoad()) {
                     if (resultTarget) {
                         resultTarget.stale = true;

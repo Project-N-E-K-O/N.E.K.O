@@ -1327,9 +1327,22 @@ function createVRMAvatarAdapter() {
                 if (rawPath && typeof mgr.loadModel === 'function') {
                     const converted = window.convertVRMModelPath ? window.convertVRMModelPath(rawPath) : rawPath;
                     const modelUrl = encodeLocalVRMAssetPath(converted);
-                    await mgr.loadModel(modelUrl, spec.loadOptions || {});
+                    const loadPromise = mgr.loadModel(modelUrl, spec.loadOptions || {});
+                    const mountLoadToken = mgr._activeLoadToken;
+                    const loadedResult = await loadPromise;
                     if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                         return { stale: true };
+                    }
+                    if (window.vrmManager !== mgr || mgr._isDisposed
+                        || (mountLoadToken !== undefined && mountLoadToken !== null && mgr._activeLoadToken !== mountLoadToken)) {
+                        return { stale: true };
+                    }
+                    if (loadedResult === null) {
+                        return {
+                            mounted: false,
+                            manager: mgr,
+                            model: null
+                        };
                     }
                 }
                 if (!mgr._isDisposed && mgr.currentModel?.vrm) {

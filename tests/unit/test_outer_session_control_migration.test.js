@@ -502,6 +502,7 @@ test('4. live2d-core _syncButtonStatesWithGlobalState reads canonical isScreenSh
         const instance = new DummyClass();
         instance._floatingButtons = { mic: { button: {} }, screen: { button: {} } };
         instance._syncButtonStatesWithGlobalState();
+        assert.deepEqual(doc.queriedLegacyIds, [], '_syncButtonStatesWithGlobalState must never query legacy sidebar DOM IDs');
         return { activeCalls, queriedLegacyIds: doc.queriedLegacyIds };
     }
 

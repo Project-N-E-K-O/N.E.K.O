@@ -1224,8 +1224,14 @@ function createLive2DAvatarAdapter() {
                         mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
                         mgr._isLoadingModel = false;
                     }
-                    await mgr.loadModel(targetPath, loadOptions);
+                    const loadPromise = mgr.loadModel(targetPath, loadOptions);
+                    const mountLoadToken = mgr._activeLoadToken;
+                    await loadPromise;
                     if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                        return { stale: true };
+                    }
+                    if (getManager() !== mgr
+                        || (mountLoadToken !== undefined && mountLoadToken !== null && mgr._activeLoadToken !== mountLoadToken)) {
                         return { stale: true };
                     }
                     if (window.LanLan1) {
@@ -1250,6 +1256,10 @@ function createLive2DAvatarAdapter() {
         },
         unmount(reason = 'switch', ctx = null) {
             const unmountToken = ++live2dLifecycleToken;
+            const startHost = window.AvatarRuntimeHost || null;
+            const startHostToken = (startHost && typeof startHost.getSwitchToken === 'function')
+                ? startHost.getSwitchToken()
+                : null;
             const mgr = getManager();
             let mgrUnmountToken = 0;
             if (mgr) {
@@ -1271,7 +1281,9 @@ function createLive2DAvatarAdapter() {
                 if (fromAsync) {
                     if (hasMountedLive2D()) return true;
                     const host = window.AvatarRuntimeHost;
-                    if (host) {
+                    if (host && typeof host.getSwitchToken === 'function'
+                        && startHostToken !== null
+                        && host.getSwitchToken() !== startHostToken) {
                         if (typeof host.getActiveKind === 'function' && host.getActiveKind() === 'live2d') return true;
                         if (typeof host.getLatestRequestedKind === 'function' && host.getLatestRequestedKind() === 'live2d') return true;
                     }
