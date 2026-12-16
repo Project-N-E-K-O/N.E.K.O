@@ -1365,3 +1365,160 @@ test('hintless renderWindow with unchanged data advances errorResetSeq for ChatE
   h.host.setViewProps({ galgameModeEnabled: true });
   assert.equal(store.counts.ingestLegacyProps, ingestBeforeStream, 'incremental hot paths must never trigger ingestLegacyProps');
 });
+
+test('syncChatStore marks messagesDirty and nonMessageDirty on mid-render throw so next render self-heals', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  h.host.appendMessage({
+    id: 'm0',
+    role: 'user',
+    sortKey: 1,
+    blocks: [{ type: 'text', text: 'baseline' }],
+  });
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m0']);
+
+  // 1) Transient throw inside patchSurface during drifted-scalar sync before store.appendMessage.
+  const origPatchSurface = store.patchSurface;
+  let failPatchSurfaceOnce = true;
+  store.patchSurface = (patch) => {
+    if (failPatchSurfaceOnce) {
+      failPatchSurfaceOnce = false;
+      throw new Error('simulated transient zod surface parse error');
+    }
+    return origPatchSurface(patch);
+  };
+
+  h.I.state.compactChatState = 'input';
+  assert.throws(() => {
+    h.host.appendMessage({
+      id: 'm1',
+      role: 'assistant',
+      sortKey: 2,
+      blocks: [{ type: 'text', text: 'lost without dirty mark' }],
+    });
+  }, /simulated transient zod surface parse error/);
+  assert.deepEqual(h.I.state.messages.map((m) => m.id), ['m0', 'm1']);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m0']);
+
+  // Next incremental append must self-heal m1 + surface state via replaceMessages + syncAllNonMessageSlices.
+  const replaceBeforeHeal = store.counts.replaceMessages;
+  h.host.appendMessage({
+    id: 'm2',
+    role: 'assistant',
+    sortKey: 3,
+    blocks: [{ type: 'text', text: 'heals m1 too' }],
+  });
+  assert.equal(store.counts.replaceMessages, replaceBeforeHeal + 1, 'recovery render must reconcile full list');
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m0', 'm1', 'm2']);
+  assert.equal(store.getSnapshot().surface.compactChatState, 'input');
+
+  // Subsequent append returns to O(1) incremental store.appendMessage.
+  const appendBeforeSteady = store.counts.appendMessage;
+  h.host.appendMessage({
+    id: 'm3',
+    role: 'user',
+    sortKey: 4,
+    blocks: [{ type: 'text', text: 'back to incremental' }],
+  });
+  assert.equal(store.counts.replaceMessages, replaceBeforeHeal + 1);
+  assert.equal(store.counts.appendMessage, appendBeforeSteady + 1);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m0', 'm1', 'm2', 'm3']);
+
+  // 2) Transient throw inside store.appendMessage itself also self-heals on the next render.
+  const origAppendMessage = store.appendMessage;
+  let failAppendOnce = true;
+  store.appendMessage = (raw) => {
+    if (failAppendOnce) {
+      failAppendOnce = false;
+      throw new Error('simulated transient append failure');
+    }
+    return origAppendMessage(raw);
+  };
+  assert.throws(() => {
+    h.host.appendMessage({
+      id: 'm4',
+      role: 'assistant',
+      sortKey: 5,
+      blocks: [{ type: 'text', text: 'failed append' }],
+    });
+  }, /simulated transient append failure/);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m0', 'm1', 'm2', 'm3']);
+
+  h.host.appendMessage({
+    id: 'm5',
+    role: 'assistant',
+    sortKey: 6,
+    blocks: [{ type: 'text', text: 'heals m4 too' }],
+  });
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m0', 'm1', 'm2', 'm3', 'm4', 'm5']);
+  assert.equal(store.counts.ingestLegacyProps, 0);
+});
+
+test('invalid createStore fallback caches rejected api without repeatedly creating stores or releasing active audio lease', () => {
+  const h = createHostHarness({ storeMode: 'invalid-store' });
+  let invalidCreateCalls = 0;
+  let invalidDisposeCalls = 0;
+  const origApi = h.window.NekoChatWindow;
+  const brokenApi = {
+    createStore() {
+      invalidCreateCalls += 1;
+      return {
+        invalid: true,
+        dispose() { invalidDisposeCalls += 1; },
+      };
+    },
+    mountWithStore: origApi.mountWithStore,
+    mount: origApi.mount,
+  };
+  h.window.NekoChatWindow = brokenApi;
+
+  assert.equal(h.I.mountWindow(), true);
+  assert.equal(invalidCreateCalls, 1);
+  assert.equal(invalidDisposeCalls, 1);
+  assert.equal(h.mountCalls.length, 1);
+  assert.equal(h.mountWithStoreCalls.length, 0);
+
+  // Start an active voice recording lease, then stream multiple updates on the legacy fallback.
+  h.I.handleAudioMessageActiveChange(true, 'recording');
+  const activeSyncsBeforeStream = h.audioLeaseSyncs.length;
+  h.host.appendMessage({
+    id: 'stream-fallback-1',
+    role: 'assistant',
+    status: 'streaming',
+    blocks: [{ type: 'text', text: 'chunk 1' }],
+  });
+  h.host.updateMessage('stream-fallback-1', {
+    status: 'streaming',
+    blocks: [{ type: 'text', text: 'chunk 1 + 2' }],
+  });
+  h.host.updateMessage('stream-fallback-1', {
+    status: 'sent',
+    blocks: [{ type: 'text', text: 'chunk 1 + 2 + 3' }],
+  });
+  assert.equal(invalidCreateCalls, 1, 'rejected store api must not recreate invalid store on subsequent renders');
+  assert.equal(h.audioLeaseSyncs.length, activeSyncsBeforeStream, 'legacy fallback streaming must NEVER release active audio recording lease');
+  assert.equal(h.I.state.audioMessageActive, true);
+
+  // Swapping to a brand-new healthy store API clears the rejection, releases the legacy lease once, and mounts via mountWithStore.
+  const healthyStore = createInstrumentedChatStore();
+  let healthyCreateCalls = 0;
+  h.window.NekoChatWindow = {
+    createStore() {
+      healthyCreateCalls += 1;
+      return healthyStore;
+    },
+    mountWithStore(root, store) {
+      h.mountWithStoreCalls.push({ root, store });
+    },
+    mount: origApi.mount,
+  };
+  assert.equal(h.I.mountWindow(), true);
+  assert.equal(healthyCreateCalls, 1);
+  assert.equal(h.mountWithStoreCalls.length, 1);
+  assert.equal(h.I.chatStore, healthyStore);
+  assert.equal(h.I.state.audioMessageActive, false, 'real transition to new store must release legacy audio lease');
+  assert.equal(h.audioLeaseSyncs.length, activeSyncsBeforeStream + 1);
+  assert.equal(h.audioLeaseSyncs[h.audioLeaseSyncs.length - 1].active, false);
+});

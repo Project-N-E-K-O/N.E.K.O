@@ -599,6 +599,16 @@
 
     function syncChatStore(store, renderHint) {
         var syncState = ensureStoreSyncState();
+        try {
+            syncChatStoreBody(store, renderHint, syncState);
+        } catch (error) {
+            syncState.messagesDirty = true;
+            syncState.nonMessageDirty = true;
+            throw error;
+        }
+    }
+
+    function syncChatStoreBody(store, renderHint, syncState) {
         var catMessages = typeof I.getCatLocalDisplayMessages === 'function'
             ? I.getCatLocalDisplayMessages()
             : [];
@@ -774,19 +784,21 @@
             return true;
         }
 
+        var store = api.createStore();
+        if (!isValidChatStore(store)) {
+            I.rejectedChatStoreApi = api;
+            if (store && typeof store.dispose === 'function') {
+                try { store.dispose(); } catch (_) {}
+            }
+            return false;
+        }
+
+        I.rejectedChatStoreApi = null;
         if (I.chatStore) {
             teardownOwnedChatStore(true);
         } else if (I.mounted) {
             releaseAudioMessageLeaseForStoreSwitch();
             I.mounted = false;
-        }
-
-        var store = api.createStore();
-        if (!isValidChatStore(store)) {
-            if (store && typeof store.dispose === 'function') {
-                try { store.dispose(); } catch (_) {}
-            }
-            return false;
         }
 
         var syncState = ensureStoreSyncState();
@@ -823,11 +835,12 @@
         if (!root) return false;
 
         var api = window.NekoChatWindow;
-        if (hasReactChatStoreApi(api)) {
+        if (hasReactChatStoreApi(api) && I.rejectedChatStoreApi !== api) {
             if (mountOrSyncWithStore(root, api, renderHint)) {
                 return true;
             }
-        } else if (I.chatStore) {
+        }
+        if (I.chatStore) {
             teardownOwnedChatStore(true);
         }
 
