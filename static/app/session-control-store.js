@@ -175,18 +175,28 @@
     function createSessionControlStore(options) {
         var opts = options && typeof options === 'object' ? options : {};
         var mirrorDom = opts.mirrorDom !== false;
+        var enforceTerminalControl = opts.enforceTerminalControl !== false;
         var hasCustomDoc = Object.prototype.hasOwnProperty.call(opts, 'document');
         var customDoc = hasCustomDoc ? opts.document : undefined;
+        var hasCustomWindow = Object.prototype.hasOwnProperty.call(opts, 'window');
+        var customWindow = hasCustomWindow ? opts.window : undefined;
 
         var state = createDefaultState();
         var seq = 0;
         var actions = Object.create(null);
+        var actionGuards = [];
         var listeners = [];
         var screenShareListeners = [];
+        var notificationQueue = [];
+        var isNotifying = false;
 
         function getDoc() {
             if (!mirrorDom) return null;
             return resolveDocument(customDoc);
+        }
+
+        function getHostWindow() {
+            return hasCustomWindow ? customWindow : root;
         }
 
         if (mirrorDom && opts.hydrateFromDom !== false) {
@@ -212,30 +222,59 @@
             return snapshotState(state, seq);
         }
 
-        function notifyListeners(nextSnapshot, prevSnapshot, changedFields, metaObj) {
-            var snapshotListeners = listeners.slice();
-            for (var i = 0; i < snapshotListeners.length; i += 1) {
-                try {
-                    snapshotListeners[i](nextSnapshot, prevSnapshot, changedFields.slice(), metaObj);
-                } catch (err) {
-                    if (typeof console !== 'undefined' && typeof console.error === 'function') {
-                        console.error('[SessionControlStore] subscriber error:', err);
+        function flushNotifications() {
+            if (isNotifying) return;
+            isNotifying = true;
+            try {
+                while (notificationQueue.length > 0) {
+                    var entry = notificationQueue.shift();
+                    var snapshotListeners = listeners.slice();
+                    for (var i = 0; i < snapshotListeners.length; i += 1) {
+                        try {
+                            snapshotListeners[i](
+                                snapshotState(entry.nextSnapshot, entry.nextSnapshot.seq),
+                                snapshotState(entry.prevSnapshot, entry.prevSnapshot.seq),
+                                entry.changedFields.slice(),
+                                Object.assign({}, entry.metaObj)
+                            );
+                        } catch (err) {
+                            if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                                console.error('[SessionControlStore] subscriber error:', err);
+                            }
+                        }
                     }
-                }
-            }
 
-            if (changedFields.indexOf('screen.active') !== -1 && screenShareListeners.length > 0) {
-                var shareSnapshotListeners = screenShareListeners.slice();
-                for (var j = 0; j < shareSnapshotListeners.length; j += 1) {
-                    try {
-                        shareSnapshotListeners[j](nextSnapshot.screenSharing, nextSnapshot, metaObj);
-                    } catch (shareErr) {
-                        if (typeof console !== 'undefined' && typeof console.error === 'function') {
-                            console.error('[SessionControlStore] screenShare subscriber error:', shareErr);
+                    if (entry.changedFields.indexOf('screen.active') !== -1 && screenShareListeners.length > 0) {
+                        var shareSnapshotListeners = screenShareListeners.slice();
+                        for (var j = 0; j < shareSnapshotListeners.length; j += 1) {
+                            try {
+                                var shareSnap = snapshotState(entry.nextSnapshot, entry.nextSnapshot.seq);
+                                shareSnapshotListeners[j](
+                                    shareSnap.screenSharing,
+                                    shareSnap,
+                                    Object.assign({}, entry.metaObj)
+                                );
+                            } catch (shareErr) {
+                                if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                                    console.error('[SessionControlStore] screenShare subscriber error:', shareErr);
+                                }
+                            }
                         }
                     }
                 }
+            } finally {
+                isNotifying = false;
             }
+        }
+
+        function enqueueNotification(nextSnapshot, prevSnapshot, changedFields, metaObj) {
+            notificationQueue.push({
+                nextSnapshot: nextSnapshot,
+                prevSnapshot: prevSnapshot,
+                changedFields: changedFields,
+                metaObj: metaObj
+            });
+            flushNotifications();
         }
 
         function patch(updates, meta) {
@@ -280,7 +319,7 @@
 
             seq += 1;
             var nextSnapshot = snapshotState(state, seq);
-            notifyListeners(nextSnapshot, prevSnapshot, changedFields, normalizeMeta(meta));
+            enqueueNotification(nextSnapshot, prevSnapshot, changedFields, normalizeMeta(meta));
             return true;
         }
 
@@ -377,24 +416,119 @@
             return typeof actions[actionName] === 'function';
         }
 
+        function addActionGuard(guard) {
+            if (typeof guard !== 'function') {
+                return function noop() {};
+            }
+            actionGuards.push(guard);
+            var active = true;
+            return function removeGuard() {
+                if (!active) return;
+                active = false;
+                var idx = actionGuards.indexOf(guard);
+                if (idx !== -1) {
+                    actionGuards.splice(idx, 1);
+                }
+            };
+        }
+
+        function removeActionGuard(guard) {
+            var idx = actionGuards.indexOf(guard);
+            if (idx === -1) return false;
+            actionGuards.splice(idx, 1);
+            return true;
+        }
+
+        function runActionGuards(actionName, triggerOpts) {
+            if (enforceTerminalControl) {
+                var hostWin = getHostWindow();
+                if (hostWin) {
+                    var tc = hostWin.nekoTerminalControl;
+                    if (tc) {
+                        try {
+                            if (typeof tc.canExecuteSessionAction === 'function') {
+                                if (tc.canExecuteSessionAction(actionName, triggerOpts) === false) {
+                                    return false;
+                                }
+                            } else if (typeof tc.isReadonly === 'function' && tc.isReadonly()) {
+                                return false;
+                            }
+                        } catch (tcErr) {
+                            if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                                console.error('[SessionControlStore] terminal control guard error:', tcErr);
+                            }
+                            return false;
+                        }
+                    }
+                    var lock = hostWin.nekoReadonlyLock;
+                    if (lock && typeof lock.isLocked === 'function') {
+                        try {
+                            if (lock.isLocked()) {
+                                return false;
+                            }
+                        } catch (lockErr) {
+                            if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                                console.error('[SessionControlStore] readonly lock guard error:', lockErr);
+                            }
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            if (actionGuards.length > 0) {
+                var snapshotGuards = actionGuards.slice();
+                var stateSnap = getState();
+                for (var i = 0; i < snapshotGuards.length; i += 1) {
+                    try {
+                        if (snapshotGuards[i](actionName, triggerOpts, stateSnap) === false) {
+                            return false;
+                        }
+                    } catch (guardErr) {
+                        if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                            console.error('[SessionControlStore] action guard error:', guardErr);
+                        }
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
         function triggerAction(actionName, triggerOptions) {
             var controlKey = ACTION_TO_CONTROL[actionName];
             if (!controlKey) {
                 return false;
             }
             var triggerOpts = triggerOptions && typeof triggerOptions === 'object' ? triggerOptions : {};
-            if (triggerOpts.forceEnable === true) {
-                var enablePatch = {};
-                enablePatch[controlKey] = { disabled: false };
-                patch(enablePatch, triggerOpts.reason || (actionName + ':force-enable'));
-            }
-            if (state[controlKey].disabled && triggerOpts.force !== true) {
-                return false;
-            }
             var handler = actions[actionName];
             if (typeof handler !== 'function') {
                 return false;
             }
+            if (state[controlKey].disabled && triggerOpts.force !== true && triggerOpts.forceEnable !== true) {
+                return false;
+            }
+            if (!runActionGuards(actionName, triggerOpts)) {
+                return false;
+            }
+
+            var preUpdates = null;
+            if (triggerOpts.prePatch && typeof triggerOpts.prePatch === 'object') {
+                preUpdates = Object.assign({}, triggerOpts.prePatch);
+            }
+            if (triggerOpts.forceEnable === true) {
+                preUpdates = preUpdates || {};
+                preUpdates[controlKey] = Object.assign({}, preUpdates[controlKey], { disabled: false });
+            }
+            if (preUpdates) {
+                patch(preUpdates, triggerOpts.reason || (actionName + ':force-enable'));
+                handler = actions[actionName];
+                if (typeof handler !== 'function') {
+                    return false;
+                }
+            }
+
             handler(triggerOpts);
             return true;
         }
@@ -440,6 +574,8 @@
             registerAction: registerAction,
             unregisterAction: unregisterAction,
             hasAction: hasAction,
+            addActionGuard: addActionGuard,
+            removeActionGuard: removeActionGuard,
             triggerAction: triggerAction,
             startVoice: startVoice,
             stopVoice: stopVoice,

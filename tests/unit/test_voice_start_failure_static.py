@@ -941,10 +941,10 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
     assert "sessionControl.startVoice(" in mic_toggle
     assert "micButton.click()" not in mic_toggle
     pending_guard = "if (S.voiceStartPending || window.isMicStarting) {"
-    stale_cleanup = "sessionControl.setMicState("
+    stale_cleanup = "prePatch: { mic: { active: false, recording: false, disabled: false } }"
     assert pending_guard in mic_toggle
     assert mic_toggle.index(pending_guard) < mic_toggle.index(stale_cleanup)
-    assert "{ active: false, recording: false, disabled: false }" in mic_toggle
+    assert "if (startResult !== false) {" in mic_toggle
     assert "window.startMicCapture()" not in mic_toggle
 
 

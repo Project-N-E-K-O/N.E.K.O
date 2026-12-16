@@ -531,3 +531,442 @@ test('templates load session-control-store.js before app-state/app-buttons and 4
         assert.equal(/resetSessionButton\.click\(/.test(src), false, `${rel} must not synthesize resetSessionButton.click()`);
     }
 });
+
+test('forceEnable and prePatch do not mutate disabled, state, seq, or DOM when handler is missing or guard rejects', () => {
+    const { buttons, doc } = makeFakeSidebarDoc();
+    const store = createSessionControlStore({ document: doc });
+    const notifications = [];
+    store.subscribe((next) => notifications.push(next.seq));
+
+    store.setResetState({ disabled: true }, 'lock-reset');
+    assert.equal(store.isResetDisabled(), true);
+    assert.equal(buttons.get('resetSessionButton').disabled, true);
+    const seqBeforeUnregistered = store.getState().seq;
+    const notifBeforeUnregistered = notifications.length;
+
+    // 1) Unregistered handler + forceEnable must fail cleanly with zero mutation.
+    assert.equal(store.resetSession({ forceEnable: true, reason: 'no-handler' }), false);
+    assert.equal(store.isResetDisabled(), true);
+    assert.equal(buttons.get('resetSessionButton').disabled, true);
+    assert.equal(store.getState().seq, seqBeforeUnregistered);
+    assert.equal(notifications.length, notifBeforeUnregistered);
+
+    // 2) Registered handler + rejecting guard + forceEnable/prePatch must fail cleanly with zero mutation.
+    let resetCalls = 0;
+    store.registerAction(ACTIONS.RESET_SESSION, () => { resetCalls += 1; });
+    let guardCalls = 0;
+    const removeRejectGuard = store.addActionGuard(() => {
+        guardCalls += 1;
+        return false;
+    });
+
+    assert.equal(
+        store.resetSession({
+            forceEnable: true,
+            prePatch: { mic: { active: false, disabled: false } },
+            reason: 'blocked-by-guard'
+        }),
+        false
+    );
+    assert.equal(guardCalls, 1);
+    assert.equal(resetCalls, 0);
+    assert.equal(store.isResetDisabled(), true);
+    assert.equal(buttons.get('resetSessionButton').disabled, true);
+    assert.equal(store.getState().seq, seqBeforeUnregistered);
+    assert.equal(notifications.length, notifBeforeUnregistered);
+
+    // 3) Throwing guard fails closed with zero mutation.
+    removeRejectGuard();
+    const origError = console.error;
+    console.error = () => {};
+    let removeThrowGuard;
+    try {
+        removeThrowGuard = store.addActionGuard(() => {
+            throw new Error('guard crash');
+        });
+        assert.equal(store.resetSession({ forceEnable: true, reason: 'throwing-guard' }), false);
+        assert.equal(resetCalls, 0);
+        assert.equal(store.isResetDisabled(), true);
+        assert.equal(store.getState().seq, seqBeforeUnregistered);
+    } finally {
+        console.error = origError;
+        if (removeThrowGuard) removeThrowGuard();
+    }
+
+    // 4) Once guards allow, forceEnable atomically enables and invokes handler.
+    assert.equal(store.resetSession({ forceEnable: true, reason: 'allowed-now' }), true);
+    assert.equal(resetCalls, 1);
+    assert.equal(store.isResetDisabled(), false);
+    assert.equal(buttons.get('resetSessionButton').disabled, false);
+    assert.equal(store.getState().seq, seqBeforeUnregistered + 1);
+});
+
+test('synchronous re-entrant patch delivers snapshots in strict monotonic FIFO seq order', () => {
+    const store = createSessionControlStore({ document: null });
+    const seenByA = [];
+    const seenByB = [];
+    const seenByScreen = [];
+
+    store.subscribe((next, prev) => {
+        seenByA.push({ seq: next.seq, prevSeq: prev.seq, mic: next.mic.active, screen: next.screen.active });
+        // Mutating received snapshot must not leak to downstream subscriber B.
+        next.mic.active = false;
+        if (next.seq === 1) {
+            store.patch({ screen: { active: true } }, 'reentrant-from-A');
+        }
+    });
+
+    store.subscribe((next, prev) => {
+        seenByB.push({ seq: next.seq, prevSeq: prev.seq, mic: next.mic.active, screen: next.screen.active });
+    });
+
+    store.subscribeScreenSharing((sharing, snap) => {
+        seenByScreen.push({ sharing, seq: snap.seq });
+        if (snap.seq === 2) {
+            store.setScreenState({ active: false }, 'reentrant-from-screen-sub');
+        }
+    });
+
+    assert.equal(store.patch({ mic: { active: true } }, 'outer'), true);
+
+    assert.deepEqual(seenByA.map((e) => e.seq), [1, 2, 3]);
+    assert.deepEqual(seenByB.map((e) => e.seq), [1, 2, 3]);
+    assert.deepEqual(seenByB.map((e) => e.prevSeq), [0, 1, 2]);
+    // B still sees unmodified mic=true on seq=1 despite A mutating its snapshot arg.
+    assert.equal(seenByB[0].mic, true);
+    assert.equal(seenByB[0].screen, false);
+    assert.equal(seenByB[1].screen, true);
+    assert.equal(seenByB[2].screen, false);
+    assert.deepEqual(seenByScreen, [
+        { sharing: true, seq: 2 },
+        { sharing: false, seq: 3 }
+    ]);
+});
+
+test('multi-terminal readonly and handoverPending gate all SessionControlStore programmatic actions', () => {
+    const sent = [];
+    const toasts = [];
+    const storage = new Map();
+    const timeouts = new Set();
+    const S = {
+        voiceChatActive: false,
+        isRecording: false,
+        voiceStartPending: false,
+        socket: { readyState: 1, send: (raw) => sent.push(JSON.parse(raw)) }
+    };
+    const win = {
+        appState: S,
+        location: { pathname: '/', href: 'http://127.0.0.1/' },
+        sessionStorage: {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => storage.set(k, String(v))
+        },
+        showStatusToast: (msg) => toasts.push(msg),
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {},
+        nekoReadonlyLock: {
+            _locked: false,
+            lock() { this._locked = true; },
+            unlock() { this._locked = false; },
+            isLocked() { return this._locked; }
+        }
+    };
+    const doc = {
+        body: null,
+        head: { appendChild() {} },
+        documentElement: {},
+        getElementById: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({ setAttribute() {}, appendChild() {}, addEventListener() {}, querySelector: () => null })
+    };
+    const ctx = {
+        window: win,
+        document: doc,
+        WebSocket: { OPEN: 1 },
+        URL,
+        Promise,
+        console: { log() {}, warn() {}, error() {}, info() {} },
+        setTimeout: (fn, ms, ...args) => {
+            const id = setTimeout(() => { timeouts.delete(id); fn(...args); }, ms);
+            timeouts.add(id);
+            return id;
+        },
+        clearTimeout: (id) => { timeouts.delete(id); clearTimeout(id); },
+        setInterval: () => 0,
+        clearInterval() {}
+    };
+    ctx.globalThis = ctx;
+    vm.createContext(ctx);
+
+    const terminalControlSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
+    const storeSrc = fs.readFileSync(STORE_PATH, 'utf8');
+    // Match exact <head> load order: app-terminal-control.js -> session-control-store.js
+    vm.runInContext(terminalControlSrc, ctx, { filename: 'static/app/app-terminal-control.js' });
+    vm.runInContext(storeSrc, ctx, { filename: 'static/app/session-control-store.js' });
+
+    const store = win.nekoSessionControl;
+    const tc = win.nekoTerminalControl;
+    const called = [];
+    for (const action of Object.values(ACTIONS)) {
+        store.registerAction(action, () => called.push(action));
+    }
+
+    try {
+        // 1) Readonly terminal refuses EVERY action without mutating disabled/seq or stealing focus.
+        tc.receive({ event: 'role', role: 'readonly' });
+        toasts.length = 0;
+        sent.length = 0;
+        const seqReadonly = store.getState().seq;
+
+        assert.equal(store.startVoice({ reason: 'game_voice_control' }), false);
+        assert.equal(store.startVoice({ forceEnable: true, prePatch: { mic: { active: false } } }), false);
+        assert.equal(store.resetSession({ forceEnable: true, reason: 'goodbye' }), false);
+        assert.equal(store.returnSession({ forceEnable: true, reason: 'return' }), false);
+        assert.equal(store.stopVoice({ forceEnable: true }), false);
+        assert.equal(store.startScreenShare({ forceEnable: true }), false);
+        assert.equal(store.stopScreenShare({ forceEnable: true }), false);
+        assert.deepEqual(called, []);
+        assert.equal(store.getState().seq, seqReadonly);
+        assert.equal(store.isResetDisabled(), true);
+        assert.deepEqual(sent, [], 'programmatic readonly rejection must not send requestControl(false)');
+        // Verify app-terminal-control.js gate independently (without nekoReadonlyLock defense-in-depth).
+        assert.equal(tc.canExecuteSessionAction('startVoice'), false);
+        assert.equal(tc.canExecuteSessionAction('resetSession'), false);
+
+        // 2) Promotion back to controller restores actions; handoverPending blocks new turns with toast.
+        tc.receive({ event: 'role', role: 'controller' });
+        store.patch({
+            mic: { disabled: false, active: false, recording: false },
+            mute: { disabled: false },
+            stop: { disabled: false },
+            reset: { disabled: true },
+            returnSession: { disabled: false }
+        }, 'controller-ready');
+        toasts.length = 0;
+
+        tc.receive({ event: 'handover_pending' });
+        const seqHandover = store.getState().seq;
+
+        // New voice turn (!voiceActive) and returnSession are blocked with handoverBlocked toast.
+        assert.equal(store.startVoice({ reason: 'memory-edited-reconnect' }), false);
+        assert.equal(
+            store.startVoice({
+                reason: 'floating-mic-stale-recovery',
+                forceEnable: true,
+                prePatch: { mic: { active: false, disabled: false } }
+            }),
+            false
+        );
+        assert.equal(store.returnSession({ reason: 'return' }), false);
+        assert.deepEqual(called, []);
+        assert.equal(store.getState().seq, seqHandover);
+        assert.equal(toasts.filter((m) => m === '即将交给其他终端').length, 3);
+
+        // Ending / stopping controls remain allowed during handoverPending.
+        assert.equal(store.stopVoice(), true);
+        assert.equal(store.stopScreenShare(), true);
+        assert.equal(store.resetSession({ forceEnable: true, reason: 'goodbye' }), true);
+        assert.deepEqual(called, ['stopVoice', 'stopScreenShare', 'resetSession']);
+
+        // When voice is already active, startVoice is not treated as starting a new turn.
+        called.length = 0;
+        S.voiceChatActive = true;
+        assert.equal(store.startVoice({ reason: 'active-voice-check' }), true);
+        assert.deepEqual(called, ['startVoice']);
+        S.voiceChatActive = false;
+
+        // 3) handover_cleared re-allows startVoice and returnSession.
+        called.length = 0;
+        tc.receive({ event: 'handover_cleared' });
+        assert.equal(store.startVoice({ reason: 'after-clear' }), true);
+        assert.equal(store.returnSession({ reason: 'after-clear' }), true);
+        assert.deepEqual(called, ['startVoice', 'returnSession']);
+
+        // 4) Fallback: nekoReadonlyLock alone (even without nekoTerminalControl) still blocks actions.
+        const lockedWin = { nekoReadonlyLock: { isLocked: () => true } };
+        const fallbackStore = createSessionControlStore({ document: null, window: lockedWin });
+        let fallbackCalls = 0;
+        fallbackStore.registerAction(ACTIONS.START_VOICE, () => { fallbackCalls += 1; });
+        assert.equal(fallbackStore.startVoice({ forceEnable: true }), false);
+        assert.equal(fallbackCalls, 0);
+    } finally {
+        timeouts.forEach((id) => clearTimeout(id));
+    }
+});
+
+test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty state when startVoice is rejected', async () => {
+    const src = fs.readFileSync(
+        path.join(REPO_ROOT, 'static', 'app', 'app-ui', 'surface-floating-controls.js'),
+        'utf8'
+    );
+    const startIdx = src.indexOf('let catReturnInProgress = false;');
+    const endIdx = src.indexOf('// 屏幕分享按钮（toggle模式）');
+    assert.ok(startIdx !== -1 && endIdx > startIdx, 'live2d-mic-toggle slice found');
+    const slice = src.slice(startIdx, endIdx);
+
+    const listeners = new Map();
+    const waitCalls = [];
+    const syncedMicStates = [];
+    let allowAction = false;
+    let voiceHandlerCalls = 0;
+
+    const win = {
+        isMicStarting: false,
+        nekoTerminalControl: {
+            canExecuteSessionAction: () => allowAction
+        },
+        syncFloatingMicButtonState: (active) => syncedMicStates.push(active),
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, []);
+            listeners.get(type).push(fn);
+        },
+        removeEventListener() {}
+    };
+    const store = createSessionControlStore({ document: null, window: win });
+    win.nekoSessionControl = store;
+    store.registerAction(ACTIONS.START_VOICE, () => {
+        voiceHandlerCalls += 1;
+        store.setMicState({ active: true, disabled: true }, 'handler-started');
+    });
+
+    const I = { S: { isRecording: false, voiceStartPending: false } };
+    const ctx = {
+        window: win,
+        I,
+        voiceAutoScreenEnabled: () => false,
+        startScreenSharingFromVoiceButton: async () => {},
+        stopScreenSharingFromVoiceButton: async () => {},
+        waitForVoiceRecordingReady: async (ms) => { waitCalls.push(ms); },
+        setTimeout,
+        clearTimeout,
+        Promise,
+        console: { log() {}, warn() {}, error() {} }
+    };
+    vm.createContext(ctx);
+    vm.runInContext(`(function () {\n${slice}\n})();`, ctx, { filename: 'surface-floating-controls-mic-slice.js' });
+
+    const micToggleListeners = listeners.get('live2d-mic-toggle') || [];
+    assert.equal(micToggleListeners.length, 1);
+    const fireMicToggle = (active) => micToggleListeners[0]({ detail: { active } });
+
+    // 1) Normal branch rejected by guard: zero 5s wait, zero handler calls, immediate reconcile.
+    allowAction = false;
+    await fireMicToggle(true);
+    assert.equal(voiceHandlerCalls, 0);
+    assert.deepEqual(waitCalls, []);
+    assert.deepEqual(syncedMicStates, [false]);
+
+    // 2) Stale-active branch rejected by guard: zero 5s wait AND mic state is NOT dirtied.
+    store.setMicState({ active: true, recording: false, disabled: true }, 'stale-active');
+    const seqBeforeStaleReject = store.getState().seq;
+    await fireMicToggle(true);
+    assert.equal(voiceHandlerCalls, 0);
+    assert.deepEqual(waitCalls, []);
+    assert.equal(store.isMicActive(), true);
+    assert.equal(store.isMicDisabled(), true);
+    assert.equal(store.getState().seq, seqBeforeStaleReject);
+
+    // 3) Once guard allows, stale-active recovery atomically clears+triggers and awaits ready.
+    allowAction = true;
+    await fireMicToggle(true);
+    assert.equal(voiceHandlerCalls, 1);
+    assert.deepEqual(waitCalls, [5000]);
+});
+
+test('early <head> patches reconcile into late-mounted #sidebar DOM when appButtons.init calls syncToDom()', () => {
+    // Phase 1: simulate <head> script execution before <body>/#sidebar exists.
+    let mountedButtons = null;
+    const lateDoc = {
+        body: {
+            classList: { add() {}, remove() {}, contains: () => false },
+            appendChild() {}
+        },
+        documentElement: {},
+        getElementById(id) {
+            return mountedButtons ? (mountedButtons.get(id) || null) : null;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        createElement: () => ({
+            style: {},
+            dataset: {},
+            children: [],
+            classList: { add() {}, remove() {}, contains: () => false },
+            addEventListener() {},
+            appendChild() {}
+        })
+    };
+
+    const store = createSessionControlStore({ document: lateDoc });
+    store.patch({
+        mic: { disabled: true, active: true, recording: true },
+        mute: { disabled: false },
+        screen: { disabled: false, active: true },
+        stop: { disabled: false },
+        reset: { disabled: true },
+        returnSession: { disabled: true }
+    }, 'early-pre-body-patch');
+
+    // Phase 2: <body>/#sidebar mounts later with raw HTML template defaults.
+    const { buttons } = makeFakeSidebarDoc();
+    mountedButtons = buttons;
+    assert.equal(buttons.get('micButton').disabled, false);
+    assert.equal(buttons.get('screenButton').classList.contains('active'), false);
+    assert.equal(buttons.get('resetSessionButton').disabled, false);
+
+    // Phase 3: appButtons.init() registers actions and reconciles via syncToDom().
+    const win = {
+        appState: { dom: {} },
+        appConst: {},
+        appUtils: { isMobile: () => false },
+        nekoSessionControl: store,
+        location: { pathname: '/', origin: 'http://localhost:48911' },
+        t: (k) => k,
+        showStatusToast() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {},
+        setTimeout: () => 0,
+        clearTimeout() {},
+        setInterval: () => 0,
+        clearInterval() {}
+    };
+    win.document = lateDoc;
+    const ctx = {
+        window: win,
+        document: lateDoc,
+        console: { log() {}, warn() {}, error() {}, debug() {} },
+        WebSocket: { OPEN: 1 },
+        CustomEvent: class CustomEvent {
+            constructor(type, init = {}) {
+                this.type = type;
+                this.detail = init.detail;
+            }
+        },
+        Promise,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        clearInterval() {},
+        localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+        navigator: { userAgent: '' },
+        Object, Array, Date, Math, Number, String, JSON, Error, Set, Map, encodeURIComponent
+    };
+    ctx.globalThis = ctx;
+    vm.createContext(ctx);
+
+    const buttonsSrc = fs.readFileSync(path.join(REPO_ROOT, 'static', 'app', 'app-buttons.js'), 'utf8');
+    vm.runInContext(buttonsSrc, ctx, { filename: 'static/app/app-buttons.js' });
+    win.appButtons.init();
+
+    assert.equal(buttons.get('micButton').disabled, true);
+    assert.deepEqual(buttons.get('micButton').classList.toArray(), ['active', 'recording']);
+    assert.equal(buttons.get('muteButton').disabled, false);
+    assert.equal(buttons.get('screenButton').disabled, false);
+    assert.deepEqual(buttons.get('screenButton').classList.toArray(), ['active']);
+    assert.equal(buttons.get('stopButton').disabled, false);
+    assert.equal(buttons.get('resetSessionButton').disabled, true);
+    assert.equal(buttons.get('returnSessionButton').disabled, true);
+});

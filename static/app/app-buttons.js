@@ -3709,6 +3709,11 @@
             initSessionControl.registerAction('stopVoice', handleStopVoiceAction);
             initSessionControl.registerAction('resetSession', handleResetSessionAction);
             initSessionControl.registerAction('returnSession', handleReturnSessionAction);
+            // One-shot reconciliation after <body>/#sidebar mounts so any patches
+            // written before DOM parsing finished stay mirrored for WEB-PR-1b readers.
+            if (typeof initSessionControl.syncToDom === 'function') {
+                initSessionControl.syncToDom();
+            }
         }
 
         // Transition bridge: keep legacy #sidebar click listeners wired when DOM exists

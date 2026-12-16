@@ -382,16 +382,16 @@
                 }
                 const sessionControl = window.nekoSessionControl;
                 if (sessionControl && typeof sessionControl.startVoice === 'function') {
-                    if (!sessionControl.isMicActive()) {
-                        sessionControl.startVoice({ reason: 'floating-mic-toggle' });
-                        await waitForVoiceRecordingReady(5000);
-                    } else {
-                        // 按钮卡在 active 但未真正录音：清状态后重试
-                        sessionControl.setMicState(
-                            { active: false, recording: false, disabled: false },
-                            'floating-mic-stale-recovery'
-                        );
-                        sessionControl.startVoice({ reason: 'floating-mic-stale-recovery' });
+                    // 按钮卡在 active 但未真正录音时，通过原子 prePatch+forceEnable 在
+                    // 门控放行后再清状态重试，避免被 readonly/handover 拒绝时脏改状态或空等 5s。
+                    const startResult = !sessionControl.isMicActive()
+                        ? sessionControl.startVoice({ reason: 'floating-mic-toggle' })
+                        : sessionControl.startVoice({
+                            reason: 'floating-mic-stale-recovery',
+                            forceEnable: true,
+                            prePatch: { mic: { active: false, recording: false, disabled: false } }
+                        });
+                    if (startResult !== false) {
                         await waitForVoiceRecordingReady(5000);
                     }
                 }

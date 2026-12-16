@@ -324,13 +324,17 @@
         var receipt = createStartReceipt();
         var canAttribute = typeof window.offerVoiceStartReceipt === 'function';
         if (canAttribute) window.offerVoiceStartReceipt(receipt);
+        var startResult;
         try {
-            sessionControl.startVoice({ reason: 'game_voice_control' });
+            startResult = sessionControl.startVoice({ reason: 'game_voice_control' });
         } finally {
             // startVoice() dispatches synchronously and the handler takes the
             // receipt before its first await; clear an untaken one so it can
             // never attach to a later, unrelated press.
             if (canAttribute) window.offerVoiceStartReceipt(null);
+        }
+        if (startResult === false) {
+            return false;
         }
         if (!canAttribute) {
             attempt.attribution = 'command';

@@ -224,6 +224,29 @@
         return false;
     }
 
+    // Programmatic gate for SessionControlStore actions: mirrors onInputCapture
+    // so JS-triggered actions (`startVoice`, `resetSession`, `returnSession`, ...)
+    // cannot bypass readonly lock or handover-pending protection. Programmatic
+    // callers are refused silently while read-only (never auto-calling
+    // requestControl(false) to avoid hijacking focus from the active terminal).
+    function canExecuteSessionAction(actionName, options) {
+        var silent = !!(options && options.silent === true);
+        if (role === 'readonly') return false;
+        if (!handoverPending) return true;
+        if (actionName === 'startVoice') {
+            if (!voiceActive()) {
+                if (!silent) toast('handoverBlocked', '即将交给其他终端');
+                return false;
+            }
+            return true;
+        }
+        if (actionName === 'returnSession') {
+            if (!silent) toast('handoverBlocked', '即将交给其他终端');
+            return false;
+        }
+        return true;
+    }
+
     function onInputCapture(event) {
         if (role !== 'readonly' && !handoverPending) return;
         if (role === 'readonly') {
@@ -1235,6 +1258,8 @@
         fromOtherTerminal: fromOtherTerminal,
         receive: receive,
         isReadonly: function () { return role === 'readonly'; },
+        isHandoverPending: function () { return handoverPending; },
+        canExecuteSessionAction: canExecuteSessionAction,
         confirmRole: confirmRole,
         // Proactive chat: neither a read-only terminal nor a controller about
         // to hand over may lead.
