@@ -59,6 +59,29 @@ async def collect(host):
     await asyncio.wait_for(asyncio.gather(*tuple(host._tasks)), 1)
 
 
+async def test_unconsumed_voice_observation_does_not_request_a_judgment(create):
+    owner, host, reason = create()
+    question = "我还有5分钟就得走，一局要12分钟，还来得及吗？"
+    expression.observe_voice(owner.manager, question)
+    await asyncio.sleep(0)  # The transcript is observed on the next loop turn.
+    await collect(host)
+    assert host.last is None
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 0
+    reason.assert_not_called()
+
+    readers = []
+    expression.observe_voice(owner.manager, question, on_role_advice=readers.append)
+    await asyncio.sleep(0)
+    reader, = readers
+    await collect(host)
+    assert json.loads(reader())["advice"]["suggestion"] == "Wait"
+    expression.observe_voice(owner.manager, "不玩了")
+    await asyncio.sleep(0)
+    assert reader() is None and host.last is None
+    assert say(owner, "刚才的建议呢？") is None
+    reason.assert_awaited_once()
+
+
 @pytest.mark.parametrize("first", ["expression", "specialist", "brainstem"])
 async def test_fork_one_shared_judgment_and_read_current_only(create, first):
     owner, host, reason = create()

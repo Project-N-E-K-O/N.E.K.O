@@ -269,7 +269,9 @@ class Reviews:
         """Resolve the new input synchronously. Never await a ticket here."""
         from .review_input import follow_up, render
 
-        if not turn.current() or not settings.deliberation_enabled():
+        # A native observation has no reader. The ordinary input interrupt
+        # still retires unclaimed work, without opening a fresh judgment here.
+        if not turn.can_read_advice or not turn.current() or not settings.deliberation_enabled():
             return None
         bindings = tuple(self.resolvers.values())
         if turn.source == "text":
