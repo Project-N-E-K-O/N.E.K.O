@@ -90,7 +90,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.dragState = null;
     I.suppressDragReleaseClick = false;
     I.resizeState = null;
-    I.minimized = false;
+    if (!I.shellStateMachine) {
+        I.minimized = false;
+    }
     I.idleCatPlaygroundActive = false;
     I.idleCatPlaygroundYarnSkinActive = false;
     I.savedShellSize = null;
@@ -200,6 +202,10 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         _launchedMiniGameSessionIds: Object.create(null)
     };
 
+    if (I.shellStateMachine && typeof I.shellStateMachine.bindHostParts === 'function') {
+        I.shellStateMachine.bindHostParts(I);
+    }
+
     function normalizeChatSurfaceMode(mode) {
         return CHAT_SURFACE_MODES.indexOf(mode) >= 0 ? mode : 'compact';
     }
@@ -241,6 +247,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     }
 
     I.getCurrentChatSurfaceMode = function getCurrentChatSurfaceMode() {
+        if (I.shellStateMachine && typeof I.shellStateMachine.getSurfaceMode === 'function') {
+            return I.shellStateMachine.getSurfaceMode();
+        }
         return I.coerceChatSurfaceModeForHost(I.state.chatSurfaceMode);
     }
 
@@ -719,7 +728,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             I.isHomeCompactSurfaceRoute()
             && overlay
             && !overlay.hidden
-            && !I.minimized
+            && I.getCurrentChatSurfaceMode() !== 'minimized'
         );
     }
 

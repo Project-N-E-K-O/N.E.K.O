@@ -30,6 +30,29 @@
     }
     I.pendingChatSurfaceMode = null;
     var pendingMinimizedSurfaceCommit = null;
+    var shellMinimizedApplied = false;
+
+    function isSurfaceMinimized() {
+        if (I.shellStateMachine && typeof I.shellStateMachine.isMinimized === 'function') {
+            return I.shellStateMachine.isMinimized();
+        }
+        if (typeof I.isSurfaceMinimized === 'function') {
+            return I.isSurfaceMinimized();
+        }
+        if (typeof I.getCurrentChatSurfaceMode === 'function' && I.getCurrentChatSurfaceMode() === 'minimized') {
+            return true;
+        }
+        return !!I.minimized;
+    }
+
+    function commitSurfaceMode(mode, options) {
+        if (I.shellStateMachine && typeof I.shellStateMachine.commitLocalSurfaceMode === 'function') {
+            return I.shellStateMachine.commitLocalSurfaceMode(mode, options);
+        }
+        if (I.state) I.state.chatSurfaceMode = mode;
+        I.minimized = mode === 'minimized';
+        return { accepted: true, mode: mode };
+    }
     // A user request queued first must never grant Playground chat-restore ownership.
     var playgroundEntryMinimizeRejected = false;
     // 从小球回到条：等条画出第一帧（onCompactUnfoldPainted）再放开形态锁；没等到就按这个时长兜底。
@@ -150,7 +173,7 @@
     }
 
     function applyIdleDockPosition() {
-        if (!I.minimized || I.isElectronChatWindow()) return;
+        if (!isSurfaceMinimized() || I.isElectronChatWindow()) return;
         var shell = I.getShell();
         var target = getIdleDockTarget();
         if (!shell || !target) return;
@@ -201,7 +224,11 @@
                 I.pendingChatSurfaceMode = pendingSurfaceMode;
                 pendingMinimizedSurfaceCommit = pendingSurfaceCommit;
             }
-            I.minimized = true;
+            var prevWidth = latestShell.style.width;
+            var prevHeight = latestShell.style.height;
+            var prevRight = latestShell.style.right;
+            var prevBottom = latestShell.style.bottom;
+            shellMinimizedApplied = true;
             latestShell.classList.remove('is-collapsing', 'is-expanding');
             latestShell.style.transform = 'none';
             latestShell.style.removeProperty('width');
@@ -212,7 +239,20 @@
             I.syncChatSurfaceModeUI();
             commitPendingMinimizedSurfaceMode();
             flushPendingChatSurfaceModeIfNeeded();
-            if (!I.minimized || I.getCurrentChatSurfaceMode() !== 'minimized') {
+            commitPendingMinimizedSurfaceMode();
+            if (!isSurfaceMinimized() || I.getCurrentChatSurfaceMode() !== 'minimized') {
+                shellMinimizedApplied = false;
+                latestShell.classList.remove('is-minimized');
+                if (prevWidth) latestShell.style.width = prevWidth;
+                if (prevHeight) latestShell.style.height = prevHeight;
+                if (prevRight) latestShell.style.right = prevRight;
+                if (prevBottom) latestShell.style.bottom = prevBottom;
+                if (I.getCurrentChatSurfaceMode() === 'compact' && typeof I.syncCompactSurfaceAnchor === 'function') {
+                    I.syncCompactSurfaceAnchor();
+                } else if (I.getCurrentChatSurfaceMode() === 'full' && typeof I.restoreFullPosition === 'function') {
+                    I.restoreFullPosition();
+                }
+                I.syncChatSurfaceModeUI();
                 I.clearIdleDockState();
                 return;
             }
@@ -1118,11 +1158,13 @@
         if (I.getCurrentChatSurfaceMode() === 'full' || isLegacyFullMinimizedBall()) return;
         // setChatSurfaceMode would reject this minimize, but the fallback below
         // would still force the shell into its minimized look.
-        if (!I.minimized && isAudioMessageActive()) return;
+        if (!isSurfaceMinimized() && (I.shellStateMachine && typeof I.shellStateMachine.canOwnerCollapse === 'function'
+            ? !I.shellStateMachine.canOwnerCollapse('idle-dock')
+            : isAudioMessageActive())) return;
 
         var parkedRestore = I.idleDockParkedRestore;
         I.idleDockParkedRestore = null;
-        if (I.minimized) {
+        if (isSurfaceMinimized()) {
             // Already minimized — save current position and dock immediately.
             var shell = I.getShell();
             if (shell) {
@@ -1153,7 +1195,7 @@
             I.idleDockMinimizeObserver = observer;
             I.idleDockMinimizeObserver.observe(shell, { attributes: true, attributeFilter: ['class'] });
 
-            I.setChatSurfaceMode('minimized');
+            I.setChatSurfaceMode('minimized', { owner: 'idle-dock' });
             scheduleIdleDockMinimizeFallback(shell);
         }
     }
@@ -1181,7 +1223,7 @@
         if (!wasActive && parkedRestore) {
             // The cat already woke up and left the chat minimized; this is the
             // return it was waiting for.
-            if (!preserveCurrentPosition && I.minimized) {
+            if (!preserveCurrentPosition && isSurfaceMinimized()) {
                 if (shell && parkedRestore.position) {
                     shell.style.left = parkedRestore.position.left + 'px';
                     shell.style.top = parkedRestore.position.top + 'px';
@@ -1201,7 +1243,7 @@
 
         if (triggered && !wasActive && wasTransitioning) {
             cancelActiveAnimation();
-            I.minimized = false;
+            shellMinimizedApplied = false;
             if (shell) {
                 shell.classList.remove('is-minimized', 'is-collapsing', 'is-idle-docked');
                 shell.style.transform = 'none';
@@ -1216,14 +1258,17 @@
             }
             I.savedShellSize = null;
             I.savedShellPosition = null;
-            I.state.chatSurfaceMode = I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode);
+            commitSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode), {
+                source: 'idle-dock-cancel',
+                preserveRestorable: true
+            });
             I.renderWindow();
             syncMinimizeUI();
             I.syncChatSurfaceModeUI();
             return;
         }
 
-        if (wasActive && triggered && I.minimized && preserveCurrentPosition) {
+        if (wasActive && triggered && isSurfaceMinimized() && preserveCurrentPosition) {
             if (parkRestoreForReturn) {
                 I.idleDockParkedRestore = { position: saved || null };
             }
@@ -1231,7 +1276,7 @@
             return;
         }
 
-        if (wasActive && triggered && I.minimized) {
+        if (wasActive && triggered && isSurfaceMinimized()) {
             I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
         }
     }
@@ -1956,7 +2001,7 @@
     };
 
     I.syncNekoPowerAskBadge = function syncNekoPowerAskBadge() {
-        if (!I.minimized) {
+        if (!isSurfaceMinimized()) {
             markBallBadgeSeenInternal();
         }
         var state = computeBallBadgeState();
@@ -2100,7 +2145,13 @@
 
         var commit = pendingMinimizedSurfaceCommit;
         pendingMinimizedSurfaceCommit = null;
-        I.state.chatSurfaceMode = commit.mode;
+        commitSurfaceMode(commit.mode, {
+            source: 'commit-pending-minimized',
+            owner: commit.owner,
+            roundKey: commit.roundKey,
+            userAction: commit.userAction,
+            preserveRestorable: true
+        });
         I.resetCompactChatState();
         I.renderWindow();
         I.syncChatSurfaceModeUI();
@@ -2118,11 +2169,25 @@
         var previousMode = I.getCurrentChatSurfaceMode();
         var nextMinimized = normalized === 'minimized';
         var previousMinimized = previousMode === 'minimized';
-        if (nextMinimized && !previousMinimized && transitionOptions.fromCompactMinimizeButton !== true
-                && isAudioMessageActive()) {
+
+        if (I.shellStateMachine && typeof I.shellStateMachine.isAuthoritativeSnapshotDriven === 'function'
+                && I.shellStateMachine.isAuthoritativeSnapshotDriven()) {
+            I.shellStateMachine.requestSurfaceMode(normalized, transitionOptions);
             return previousMode;
         }
-        if (previousMode === normalized) {
+
+        if (nextMinimized && !previousMinimized) {
+            var collapseBlocked = I.shellStateMachine && typeof I.shellStateMachine.canOwnerCollapse === 'function'
+                ? !I.shellStateMachine.canOwnerCollapse(transitionOptions.owner, transitionOptions)
+                : (transitionOptions.fromCompactMinimizeButton !== true && isAudioMessageActive());
+            if (collapseBlocked) {
+                return previousMode;
+            }
+        }
+        var effectiveCurrentMode = (I.isMinimizeTransitioning && pendingMinimizedSurfaceCommit)
+            ? pendingMinimizedSurfaceCommit.mode
+            : previousMode;
+        if (effectiveCurrentMode === normalized) {
             if (I.isMinimizeTransitioning) {
                 I.pendingChatSurfaceMode = null;
             }
@@ -2160,9 +2225,13 @@
         }
 
         // 同窗：收着期间小剧场可能已经要求了输入态（setViewProps），放出条时照它来。其他时候展开都是默认态。
-        var requestedCompactState = previousMinimized && isSameWindowHost() && I.isTheaterPresentationActive()
-            ? I.getCurrentCompactChatState()
-            : 'default';
+        var explicitDesiredCompactState = transitionOptions.desiredCompactState
+            ? I.normalizeCompactChatState(transitionOptions.desiredCompactState)
+            : null;
+        var requestedCompactState = explicitDesiredCompactState
+            || (previousMinimized && isSameWindowHost() && I.isTheaterPresentationActive()
+                ? I.getCurrentCompactChatState()
+                : 'default');
         I.resetCompactChatState();
         I.syncGoodbyeComposerHidden('chat-surface-mode-change', { localOnly: true });
         I.requestGoodbyeComposerHiddenState('chat-surface-mode-change');
@@ -2170,7 +2239,10 @@
         if (!previousMinimized && nextMinimized && previousMode === 'full' && !I.isElectronChatWindow() && I.getShell()) {
             pendingMinimizedSurfaceCommit = {
                 mode: normalized,
-                previousMode: previousMode
+                previousMode: previousMode,
+                owner: transitionOptions.owner,
+                roundKey: transitionOptions.roundKey,
+                userAction: transitionOptions.userAction
             };
             setMinimized(true);
             return normalized;
@@ -2198,7 +2270,13 @@
                 I.compactUnfoldFrom = { x: pinnedBall.x, y: pinnedBall.y, seq: compactUnfoldSeq };
             }
         }
-        I.state.chatSurfaceMode = normalized;
+        commitSurfaceMode(normalized, {
+            source: transitionOptions.source || 'set-chat-surface-mode',
+            owner: transitionOptions.owner,
+            roundKey: transitionOptions.roundKey,
+            userAction: transitionOptions.userAction,
+            preserveRestorable: true
+        });
         I.persistChatSurfaceModePreference(normalized);
         if (normalized === 'compact') {
             I.seedCompactSurfaceAnchorForRender();
@@ -2351,13 +2429,13 @@
         var shell = I.getShell();
         if (!shell) return;
 
-        var wasMinimized = I.minimized;
+        var wasMinimized = shellMinimizedApplied;
         var willMinimize = !!nextMinimized;
         if (wasMinimized === willMinimize) return;
         if (I.isMinimizeTransitioning) return; // 防止动画期间重复触发
         I.isMinimizeTransitioning = true;
 
-        I.minimized = willMinimize;
+        shellMinimizedApplied = willMinimize;
 
         if (I.isElectronChatWindow() && !isSameWindowHost()) {
             shell.classList.remove('is-collapsing', 'is-expanding', 'is-minimized');
@@ -2569,6 +2647,9 @@
                 shell.style.transform = 'none';
                 shell.style.removeProperty('transform-origin');
                 pendingMinimizedSurfaceCommit = null;
+                if (!handled && !shell.classList.contains('is-minimized')) {
+                    shellMinimizedApplied = false;
+                }
                 handled = true;
             };
 
@@ -2766,18 +2847,85 @@
         var button = I.getMinimizeButton();
         var btnIcon = I.getMinimizeIcon();
         var ballIcon = ensureMinimizedBallIcon();
+        var minimizedNow = isSurfaceMinimized();
         if (button) {
-            button.setAttribute('aria-label', I.minimized ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框') : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框'));
-            button.title = I.minimized ? I.getI18nText('chat.reactWindowRestoreShort', '恢复') : I.getI18nText('chat.reactWindowMinimizeShort', '最小化');
+            button.setAttribute('aria-label', minimizedNow ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框') : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框'));
+            button.title = minimizedNow ? I.getI18nText('chat.reactWindowRestoreShort', '恢复') : I.getI18nText('chat.reactWindowMinimizeShort', '最小化');
         }
         if (btnIcon) {
-            btnIcon.src = I.minimized ? '/static/icons/expand_icon_on.png' : '/static/icons/expand_icon_off.png';
-            btnIcon.alt = I.minimized ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框') : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框');
+            btnIcon.src = minimizedNow ? '/static/icons/expand_icon_on.png' : '/static/icons/expand_icon_off.png';
+            btnIcon.alt = minimizedNow ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框') : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框');
         }
         // 重置悬浮球图标到默认态（清除可能残留的 hover 图标），并按 restorable 形态
         // 选皮肤：compact=毛线球 / full=呼吸灯旧球。
         I.applyMinimizedBallSkin(ballIcon);
     }
+
+    I.isShellMinimized = function isShellMinimized() {
+        var shell = I.getShell();
+        return !!(
+            shellMinimizedApplied
+            || pendingMinimizedSurfaceCommit
+            || (shell && shell.classList && typeof shell.classList.contains === 'function' && shell.classList.contains('is-minimized'))
+        );
+    };
+
+    I.applyMinimizedShellState = function applyMinimizedShellState(nextMinimized, options) {
+        var opts = options && typeof options === 'object' ? options : null;
+        if (opts && opts.forceReconcile === true) {
+            cancelActiveAnimation();
+            I.isMinimizeTransitioning = false;
+        } else if (!nextMinimized && I.isMinimizeTransitioning && pendingMinimizedSurfaceCommit) {
+            var shell = I.getShell();
+            cancelActiveAnimation();
+            I.isMinimizeTransitioning = false;
+            I.pendingChatSurfaceMode = null;
+            if (shell && !shell.classList.contains('is-minimized')) {
+                if (I.getCurrentChatSurfaceMode() === 'compact') {
+                    shell.style.removeProperty('width');
+                    shell.style.removeProperty('height');
+                    shell.style.removeProperty('left');
+                    shell.style.removeProperty('top');
+                    shell.style.removeProperty('right');
+                    shell.style.removeProperty('bottom');
+                    shell.classList.remove('is-mobile-content-capped');
+                    I.savedShellSize = null;
+                    I.savedShellPosition = null;
+                    I.syncCompactSurfaceAnchor();
+                    I.scheduleCompactMinimizeBallTracking();
+                } else {
+                    if (I.isMobileWidth()) {
+                        shell.style.removeProperty('width');
+                        var mobileMaxH = I.getMobileMaxHeight();
+                        var savedHeightPx = I.savedShellSize ? parseFloat(I.savedShellSize.height) : NaN;
+                        var restoreHeight;
+                        if (I.mobileUserHeight > 0) {
+                            restoreHeight = Math.min(I.mobileUserHeight, mobileMaxH);
+                        } else if (isFinite(savedHeightPx) && savedHeightPx > 0) {
+                            restoreHeight = Math.min(savedHeightPx, mobileMaxH);
+                        } else {
+                            restoreHeight = mobileMaxH;
+                        }
+                        if (restoreHeight > 0) shell.style.height = restoreHeight + 'px';
+                    } else if (I.savedShellSize) {
+                        if (I.savedShellSize.width) shell.style.width = I.savedShellSize.width;
+                        if (I.savedShellSize.height) shell.style.height = I.savedShellSize.height;
+                    }
+                    if (I.savedShellPosition) {
+                        shell.style.left = I.savedShellPosition.left + 'px';
+                        shell.style.top = I.savedShellPosition.top + 'px';
+                    }
+                    shell.style.removeProperty('right');
+                    shell.style.removeProperty('bottom');
+                    I.savedShellSize = null;
+                    I.savedShellPosition = null;
+                }
+                I.syncChatSurfaceModeUI();
+                return;
+            }
+        }
+        setMinimized(nextMinimized, opts);
+    };
 
     I.syncChatSurfaceModeUI = function syncChatSurfaceModeUI() {
         var shell = I.getShell();
@@ -2785,12 +2933,13 @@
         var btnIcon = I.getMinimizeIcon();
         var ballIcon = ensureMinimizedBallIcon();
         var surfaceMode = I.getCurrentChatSurfaceMode();
+        var minimizedNow = surfaceMode === 'minimized';
         // full 与 compact 点头部按钮的真实动作都是「最小化」（getNextChatSurfaceMode
         // 对二者都返回 'minimized'），所以 full 态也用最小化文案，别再写「切换到紧凑」。
-        var ariaLabel = surfaceMode === 'minimized'
+        var ariaLabel = minimizedNow
             ? I.getI18nText('chat.reactWindowRestore', '恢复聊天框')
             : I.getI18nText('chat.reactWindowMinimize', '最小化聊天框');
-        var shortLabel = surfaceMode === 'minimized'
+        var shortLabel = minimizedNow
             ? I.getI18nText('chat.reactWindowRestoreShort', '恢复')
             : I.getI18nText('chat.reactWindowMinimizeShort', '最小化');
         if (button) {
@@ -2798,7 +2947,7 @@
             button.title = shortLabel;
         }
         if (btnIcon) {
-            btnIcon.src = I.minimized ? '/static/icons/expand_icon_on.png' : '/static/icons/expand_icon_off.png';
+            btnIcon.src = minimizedNow ? '/static/icons/expand_icon_on.png' : '/static/icons/expand_icon_off.png';
             btnIcon.alt = ariaLabel;
         }
         I.applyMinimizedBallSkin(ballIcon);
@@ -2813,8 +2962,8 @@
 
     I.toggleMinimized = function toggleMinimized() {
         if (I.isMinimizeTransitioning) return false;
-        var wasMinimized = !!I.minimized;
-        if (I.minimized && I.idleDockActive && I.idleDockSavedPosition) {
+        var wasMinimized = isSurfaceMinimized() || shellMinimizedApplied;
+        if (wasMinimized && I.idleDockActive && I.idleDockSavedPosition) {
             var shell = I.getShell();
             if (shell) {
                 shell.style.left = I.idleDockSavedPosition.left + 'px';
@@ -2826,8 +2975,18 @@
             I.idleDockTier = I.IDLE_DOCK_TIER_NONE;
             stopIdleDockMinimizeObserver();
         }
+        if (wasMinimized && !isSurfaceMinimized() && shellMinimizedApplied) {
+            var compactSplitRestore = I.getCurrentChatSurfaceMode() === 'compact';
+            if (compactSplitRestore && typeof I.seedCompactSurfaceAnchorForRender === 'function') {
+                I.seedCompactSurfaceAnchorForRender();
+            }
+            I.applyMinimizedShellState(false, compactSplitRestore ? { skipShellExpandAnimation: true } : null);
+            if (typeof I.renderWindow === 'function') I.renderWindow();
+            I.syncChatSurfaceModeUI();
+            return true;
+        }
         I.cycleChatSurfaceMode();
-        return wasMinimized !== !!I.minimized || I.isMinimizeTransitioning || !!I.pendingChatSurfaceMode;
+        return wasMinimized !== isSurfaceMinimized() || I.isMinimizeTransitioning || !!I.pendingChatSurfaceMode;
     }
 
     I.prewarmUserDisplayName = function prewarmUserDisplayName() {
@@ -2835,115 +2994,6 @@
         Promise.resolve(window.appChat.ensureUserDisplayName()).catch(function (error) {
             console.warn('[ReactChatWindow] preload user display name failed:', error);
         });
-    }
-
-    function isMainUIHiddenByModelManager() {
-        try {
-            if (typeof window.isMainUIHiddenByModelManager === 'function') {
-                return window.isMainUIHiddenByModelManager();
-            }
-        } catch (_) {}
-        return !!(document.body && document.body.classList.contains('neko-main-ui-hidden-by-model-manager'));
-    }
-
-    var pendingOpenAfterModelManagerHidden = false;
-
-    // options.auto：页面加载后的自动打开，桌面端和 app-chat-adapter.js 各会来一次，先后不定。同窗时它不改
-    // 聊天的形态：重载前就收着、开着小游戏的，这时可能已经收成球了。
-    I.openWindow = function openWindow(options) {
-        var auto = !!(options && options.auto === true);
-        if (!I.isElectronChatWindow() && isMainUIHiddenByModelManager()) {
-            pendingOpenAfterModelManagerHidden = true;
-            return;
-        }
-        pendingOpenAfterModelManagerHidden = false;
-
-        var overlay = I.getOverlay();
-        if (!overlay) return;
-
-        I.prewarmUserDisplayName();
-        I.ensureBundleLoaded()
-            .then(function () {
-                if (!I.isElectronChatWindow() && isMainUIHiddenByModelManager()) {
-                    pendingOpenAfterModelManagerHidden = true;
-                    return;
-                }
-                var wasHidden = overlay.hidden;
-                // closeWindow 已经会重置 minimized，所以到这里通常 minimized=false
-                // 但如果外部直接调用 openWindow（未经 closeWindow），仍需处理
-                var wasMinimized = I.minimized;
-                if (wasMinimized && isSameWindowHost() && I.getShell()) {
-                    if (!I.mounted && !I.mountWindow()) {
-                        I.showToast(I.getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
-                        return;
-                    }
-                    // 已经是球了，重载前收着的那次不用再画；不记下来的话，展开后下一次自动打开又会收回去。
-                    sameWindowInitialMinimizedConsumed = true;
-                    // 还没打开过就被收起的，先亮出来：藏着时切换形态不会重画，聊天就一直不出现。
-                    overlay.hidden = false;
-                    document.body.classList.add('react-chat-window-open');
-                    if (auto) {
-                        I.syncChatSurfaceModeUI();
-                    } else {
-                        // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
-                        // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
-                        I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
-                    }
-                    // 选项只在第一次亮出来时补拉：收着时回复照常会拉选项，再拉一次会把已有的清掉重来。
-                    if (wasHidden) {
-                        window.dispatchEvent(new Event('react-chat-window:opened'));
-                        refetchGalgameOptionsAfterOpen();
-                    }
-                    return;
-                }
-                if (wasMinimized) {
-                    // Opening a minimized window restores the last real surface.
-                    // Reset the logical surface BEFORE mountWindow() so React
-                    // rebuilds the compact body instead of the (blank) minimized
-                    // surface; closeWindow performs the same reset when it clears
-                    // the minimized shell.
-                    I.state.chatSurfaceMode = I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode);
-                    I.resetCompactChatState();
-                }
-                if (I.getCurrentChatSurfaceMode() === 'compact') {
-                    I.seedCompactSurfaceAnchorForRender();
-                }
-                if (!I.mountWindow()) {
-                    I.showToast(I.getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
-                    return;
-                }
-                if (wasMinimized) {
-                    // overlay 可能还隐藏，先显示再做展开动画
-                    overlay.hidden = false;
-                    document.body.classList.add('react-chat-window-open');
-                    setMinimized(false);
-                    I.scheduleMobileContentLayout();
-                } else {
-                    if (I.shouldDelayCompactSurfaceOpenForModel()) {
-                        I.compactSurfacePendingModelOpen = true;
-                        overlay.hidden = true;
-                        document.body.classList.remove('react-chat-window-open');
-                        return;
-                    }
-                    overlay.hidden = false;
-                    document.body.classList.add('react-chat-window-open');
-                    if (I.getCurrentChatSurfaceMode() === 'compact') {
-                        I.syncCompactSurfaceAnchor();
-                        I.scheduleCompactMinimizeBallTracking();
-                        openSameWindowInitialMinimizedIfNeeded(auto);
-                    } else if (I.getCurrentChatSurfaceMode() === 'full') {
-                        // 刷新/打开时还原 full 记住的位置（无记忆则保持居中）。
-                        I.restoreFullPosition();
-                    }
-                    I.scheduleMobileContentLayout();
-                }
-                if (wasHidden) window.dispatchEvent(new Event('react-chat-window:opened'));
-                refetchGalgameOptionsAfterOpen();
-            })
-            .catch(function (error) {
-                console.error('[ReactChatWindow] open failed:', error);
-                I.showToast(I.getI18nText('chat.reactWindowLoadFailed', '聊天框资源加载失败'), 3500);
-            });
     }
 
     // closeWindow / hidden-state turn-end both invalidate the
@@ -2966,47 +3016,39 @@
             I.fetchPendingIcebreakerGalgameHandoffOrLatest();
         });
     }
+    I.refetchGalgameOptionsAfterOpen = refetchGalgameOptionsAfterOpen;
 
-    // 同窗：页面重载（或崩溃后重开）时桌面端的状态机说「收起着」，第一次打开就直接画球，
-    // 不先画一帧条。球放在视图正中（视图还是重载前球那么大）。
-    // 明说要打开的（教程、使魔提问、小剧场）赶在自动打开前面时不画球：页面本来就是条，只让桌面端撑开视图、
-    // 清掉「收起着」。绕道画一次球会清掉小剧场要的输入态，正在放语音消息时还收不成，桌面端就一直当它收着。
-    var sameWindowInitialMinimizedConsumed = false;
-    function openSameWindowInitialMinimizedIfNeeded(auto) {
-        if (sameWindowInitialMinimizedConsumed) return;
-        sameWindowInitialMinimizedConsumed = true;
-        if (!isSameWindowHost() || I.minimized) return;
-        var flag = window.__NEKO_SAME_WINDOW_CHAT__;
-        if (!flag || flag.initialMinimized !== true) return;
-        if (!auto) {
-            var sameWindowApi = I.getSameWindowChatApi();
-            if (sameWindowApi) {
-                try { sameWindowApi.cancelInitialMinimized?.(); } catch (_) {}
-                try { sameWindowApi.prepareExpand?.(); } catch (_) {}
-            }
-            I.syncCompactSurfaceAnchor();
-            I.dispatchHostEvent('chat-surface-mode-change', {
-                mode: 'compact',
-                previousMode: 'minimized',
-                desktopBallAlreadyTakenOver: false
-            });
-            return;
+    // 全部 6+ 路并发打开统一经 ChatWindowLaunchCoordinator (bootstrap-03-launch-coordinator.js)
+    // 裁决合并与首帧闭包，不再在本地维护孤立的首启折叠消费标记。
+    I.openWindow = function openWindow(options) {
+        if (I.launchCoordinator && typeof I.launchCoordinator.openWindow === 'function') {
+            return I.launchCoordinator.openWindow(options);
         }
-        var size = I.MINIMIZED_SIZE;
-        I.sameWindowMinimizedTargetOverride = {
-            width: size,
-            height: size,
-            left: Math.max(0, Math.round((window.innerWidth - size) / 2)),
-            top: Math.max(0, Math.round((window.innerHeight - size) / 2))
-        };
-        I.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true, sameWindowInitialMinimized: true });
-        I.sameWindowMinimizedTargetOverride = null;
+        return Promise.resolve({ opened: false, reason: 'missing-launch-coordinator' });
     }
 
     I.closeWindow = function closeWindow() {
         var overlay = I.getOverlay();
         if (!overlay) return;
-        pendingOpenAfterModelManagerHidden = false;
+        var closeOptions = arguments.length > 0 && arguments[0] && typeof arguments[0] === 'object'
+            ? arguments[0]
+            : null;
+        var closeReason = closeOptions && closeOptions.reason === 'programmatic' ? 'programmatic' : 'user';
+        var authoritative = !!(
+            I.shellStateMachine
+            && typeof I.shellStateMachine.isAuthoritativeSnapshotDriven === 'function'
+            && I.shellStateMachine.isAuthoritativeSnapshotDriven()
+        );
+        if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
+            I.launchCoordinator.notifyClosed(closeReason);
+        }
+        // Under Electron authoritative snapshots, wait for host confirmation
+        // (`visible: false` snapshot) before hiding overlay or dispatching
+        // irreversible `react-chat-window:closed` teardown (e.g. AudioMessageComposer
+        // recording cancellation).
+        if (authoritative) {
+            return;
+        }
         // Closing the overlay should also abort any in-flight GalGame fetch
         // (parity with setGalgameModeEnabled(false) / setMessages /
         // clearMessages). Without this, a request that lands after close
@@ -3023,9 +3065,10 @@
         I.electronIdleDockParkedRestoreBounds = null;
         I.deactivateAvatarTool();
         I.hideIdleCat1CompactMirror('close-window');
+        authoritativeCloseTeardownOwed = false;
 
         // 如果当前处于最小化状态，恢复 shell 到正常态
-        if (I.minimized) {
+        if (isSurfaceMinimized() || shellMinimizedApplied) {
             var shell = I.getShell();
             if (shell) {
                 shell.classList.remove('is-minimized');
@@ -3045,14 +3088,11 @@
                 }
                 shell.style.transform = 'none';
             }
-            I.minimized = false;
-            // closeWindow clears the minimized shell directly without routing
-            // through setChatSurfaceMode, so the logical surface must be reset
-            // too. Otherwise state.chatSurfaceMode stays 'minimized' and the next
-            // openWindow() rebuilds the React props with chatSurfaceMode:
-            // 'minimized', rendering a blank body over a no-longer-minimized
-            // shell.
-            I.state.chatSurfaceMode = I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode);
+            shellMinimizedApplied = false;
+            commitSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode), {
+                source: 'close-window',
+                preserveRestorable: true
+            });
             I.resetCompactChatState();
             I.savedShellSize = null;
             I.savedShellPosition = null;
@@ -3073,12 +3113,181 @@
         });
     }
 
-    window.addEventListener('neko:main-ui-hidden-by-model-manager-changed', function(event) {
-        if (I.isElectronChatWindow()) return;
+    window.addEventListener('neko:main-ui-hidden-by-model-manager-changed', function (event) {
         var hidden = !!(event && event.detail && event.detail.hidden);
-        if (hidden || !pendingOpenAfterModelManagerHidden) return;
-        pendingOpenAfterModelManagerHidden = false;
-        I.openWindow();
+        if (I.launchCoordinator && typeof I.launchCoordinator.handleModelManagerHiddenChange === 'function') {
+            I.launchCoordinator.handleModelManagerHiddenChange(hidden);
+        }
     });
+
+    var authoritativeMountPending = false;
+    var authoritativeCloseTeardownOwed = false;
+    I.authoritativeDomReady = false;
+    I.isAuthoritativeCloseTeardownOwed = function isAuthoritativeCloseTeardownOwed() {
+        return authoritativeCloseTeardownOwed;
+    };
+
+    function performAuthoritativeHideTeardown(overlay) {
+        if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeHideTeardown === 'function') {
+            I.launchCoordinator.notifyAuthoritativeHideTeardown();
+        } else if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
+            I.launchCoordinator.notifyClosed('programmatic', { skipHostCommand: true });
+        }
+        if (typeof I.invalidatePendingGalgameRequest === 'function') {
+            I.invalidatePendingGalgameRequest();
+        }
+        I.compactMinimizeCancelSeq += 1;
+        if (typeof I.releaseMinimizedYarnGhost === 'function') I.releaseMinimizedYarnGhost();
+        I.pendingChatSurfaceMode = null;
+        if (typeof I.clearIdleDockState === 'function') I.clearIdleDockState();
+        I.idleDockParkedRestore = null;
+        I.electronIdleDockParkedRestoreBounds = null;
+        if (typeof I.deactivateAvatarTool === 'function') I.deactivateAvatarTool();
+        if (typeof I.hideIdleCat1CompactMirror === 'function') I.hideIdleCat1CompactMirror('authoritative-hide');
+        if (overlay) overlay.hidden = true;
+        window.dispatchEvent(new Event('react-chat-window:closed'));
+        if (typeof I.resetCompactChatState === 'function') I.resetCompactChatState();
+        if (document.body && document.body.classList) {
+            document.body.classList.remove('react-chat-window-open');
+        }
+        if (typeof I.stopCompactMinimizeBallTracking === 'function') I.stopCompactMinimizeBallTracking();
+        if (typeof I.clearMobileContentCap === 'function') I.clearMobileContentCap();
+        if (typeof I.handleAvatarToolStateChange === 'function') {
+            I.handleAvatarToolStateChange({
+                active: false,
+                toolId: null,
+                tool: null,
+                timestamp: Date.now()
+            });
+        }
+    }
+
+    function reconcileAuthoritativeSnapshotToDom(change) {
+        if (!change || change.kind !== 'authoritative-snapshot') return;
+        // Defer DOM mount/reveal until initAfterStorageBarrier() finishes restoring
+        // font presets, tutorial locks, and initial viewProps.
+        if (!I.authoritativeDomReady) return;
+        var overlay = I.getOverlay();
+        var nextVisible = change.visible === true;
+        var nextMode = change.mode;
+        var nextMinimized = nextMode === 'minimized';
+        var wasOverlayHidden = overlay ? !!overlay.hidden : true;
+
+        if (!nextVisible) {
+            cancelActiveAnimation();
+            I.isMinimizeTransitioning = false;
+            if (shellMinimizedApplied !== nextMinimized) {
+                I.applyMinimizedShellState(nextMinimized, {
+                    forceReconcile: true,
+                    skipShellCollapseAnimation: true,
+                    skipShellExpandAnimation: true
+                });
+            }
+            var suppressions = change.state && Array.isArray(change.state.suppressions)
+                ? change.state.suppressions
+                : [];
+            var isTemporarySuppressionOnly = suppressions.length > 0 && suppressions.indexOf('user-closed') < 0;
+            if (isTemporarySuppressionOnly) {
+                if (!wasOverlayHidden) {
+                    authoritativeCloseTeardownOwed = true;
+                }
+                if (overlay) overlay.hidden = true;
+                if (document.body && document.body.classList) {
+                    document.body.classList.remove('react-chat-window-open');
+                }
+            } else if (!wasOverlayHidden || authoritativeCloseTeardownOwed) {
+                authoritativeCloseTeardownOwed = false;
+                performAuthoritativeHideTeardown(overlay);
+            } else {
+                if (overlay) overlay.hidden = true;
+                if (document.body && document.body.classList) {
+                    document.body.classList.remove('react-chat-window-open');
+                }
+            }
+            if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
+            return;
+        }
+
+        if (!I.mounted && typeof I.mountWindow === 'function') {
+            if (nextMode === 'compact' && typeof I.seedCompactSurfaceAnchorForRender === 'function') {
+                I.seedCompactSurfaceAnchorForRender();
+            }
+            if (!I.mountWindow() && !I.mounted) {
+                if (!authoritativeMountPending && typeof I.ensureBundleLoaded === 'function') {
+                    authoritativeMountPending = true;
+                    Promise.resolve(I.ensureBundleLoaded()).then(function () {
+                        authoritativeMountPending = false;
+                        var latest = I.shellStateMachine ? I.shellStateMachine.getState() : null;
+                        if (latest && latest.authoritativeSnapshotActive && latest.lastSnapshotSeq >= 0) {
+                            reconcileAuthoritativeSnapshotToDom({
+                                kind: 'authoritative-snapshot',
+                                previousVisible: false,
+                                visible: latest.visible,
+                                mode: latest.surfaceMode,
+                                state: latest
+                            });
+                        }
+                    }).catch(function () {
+                        authoritativeMountPending = false;
+                    });
+                }
+                return;
+            }
+        }
+        authoritativeCloseTeardownOwed = false;
+        if (overlay) overlay.hidden = false;
+        if (document.body && document.body.classList) {
+            document.body.classList.add('react-chat-window-open');
+        }
+        if (shellMinimizedApplied !== nextMinimized || I.isMinimizeTransitioning) {
+            I.applyMinimizedShellState(nextMinimized, {
+                forceReconcile: true,
+                skipShellCollapseAnimation: true,
+                skipShellExpandAnimation: true
+            });
+        }
+        if (nextMode === 'compact') {
+            if (typeof I.seedCompactSurfaceAnchorForRender === 'function') I.seedCompactSurfaceAnchorForRender();
+            if (typeof I.syncCompactSurfaceAnchor === 'function') I.syncCompactSurfaceAnchor();
+            if (typeof I.scheduleCompactMinimizeBallTracking === 'function') I.scheduleCompactMinimizeBallTracking();
+        } else if (nextMode === 'full') {
+            if (typeof I.restoreFullPosition === 'function') I.restoreFullPosition();
+        }
+        if (typeof I.renderWindow === 'function') I.renderWindow();
+        if (typeof I.syncChatSurfaceModeUI === 'function') I.syncChatSurfaceModeUI();
+        if (typeof I.scheduleMobileContentLayout === 'function') I.scheduleMobileContentLayout();
+
+        if (wasOverlayHidden) {
+            if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeVisibleOpened === 'function') {
+                I.launchCoordinator.notifyAuthoritativeVisibleOpened(true);
+            } else {
+                window.dispatchEvent(new Event('react-chat-window:opened'));
+                refetchGalgameOptionsAfterOpen();
+            }
+        }
+    }
+
+    I.flushPendingAuthoritativeSnapshotReconcile = function flushPendingAuthoritativeSnapshotReconcile() {
+        I.authoritativeDomReady = true;
+        if (!I.shellStateMachine || typeof I.shellStateMachine.getState !== 'function') return false;
+        var bootShellState = I.shellStateMachine.getState();
+        if (bootShellState && bootShellState.authoritativeSnapshotActive && bootShellState.lastSnapshotSeq >= 0) {
+            reconcileAuthoritativeSnapshotToDom({
+                kind: 'authoritative-snapshot',
+                previousVisible: false,
+                visible: bootShellState.visible,
+                mode: bootShellState.surfaceMode,
+                state: bootShellState
+            });
+            return true;
+        }
+        return false;
+    };
+
+    // Subscribe after all part methods are assigned; DOM replay waits for
+    // resize-drag-and-api.js:initAfterStorageBarrier() to call flushPendingAuthoritativeSnapshotReconcile().
+    if (I.shellStateMachine && typeof I.shellStateMachine.subscribe === 'function') {
+        I.shellStateMachine.subscribe(reconcileAuthoritativeSnapshotToDom);
+    }
 
 })();

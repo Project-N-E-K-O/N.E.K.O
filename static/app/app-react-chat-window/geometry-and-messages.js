@@ -896,6 +896,12 @@
         I.compactSurfacePendingModelOpen = false;
         overlay.hidden = false;
         document.body.classList.add('react-chat-window-open');
+        if (I.shellStateMachine && typeof I.shellStateMachine.setVisible === 'function') {
+            I.shellStateMachine.setVisible(true);
+        }
+        if (I.launchCoordinator && typeof I.launchCoordinator.notifyDeferredModelReveal === 'function') {
+            I.launchCoordinator.notifyDeferredModelReveal();
+        }
         I.syncCompactSurfaceAnchor();
         I.scheduleCompactMinimizeBallTracking();
         I.scheduleMobileContentLayout();
@@ -1066,7 +1072,7 @@
         var overlay = I.getOverlay();
         var shell = I.getShell();
         var root = I.getRoot();
-        if (!overlay || overlay.hidden || !shell || !root || I.minimized || !I.isMobileWidth()) {
+        if (!overlay || overlay.hidden || !shell || !root || I.getCurrentChatSurfaceMode() === 'minimized' || !I.isMobileWidth()) {
             I.clearMobileContentCap();
             return;
         }
