@@ -15,7 +15,7 @@
 
 `NEKO_DELIBERATION=1` 与 `NEKO_DELIBERATION_PROPOSALS=1` 依次受父开关约束。独立判断通过 `settings.configure_reasoner_factory` 按需提供工厂。此层不设置模型、不创建外部连接。默认只做进程内角色隔离和退出清理。
 
-合成验证见 [角色运行时测试](../../tests/unit/test_character_role_runtime.py)，覆盖开关、角色编号、两角色独立输入、重开、装配失败回退、逆序释放与管理器退役。
+`tests/unit/test_character_role_runtime.py` 使用合成角色，覆盖开关、角色编号、两角色独立输入、重开、装配失败回退、逆序释放与管理器退役。
 
 ## 浏览器中的独立角色
 
