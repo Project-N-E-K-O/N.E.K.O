@@ -38,6 +38,7 @@ from .._infra import (
     TTS_SHUTDOWN_SENTINEL,
     _enqueue_error,
     _resample_audio,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
 )
 from .._telemetry import _record_tts_telemetry
@@ -201,6 +202,7 @@ def deepseek_tts_worker(request_queue, response_queue, audio_api_key, voice_id, 
                     speech_id = text_queue = None
                     pending_speeches = asyncio.Queue()
                     synthesis = asyncio.create_task(synthesize_in_order())
+                    emit_interrupt_ack(response_queue, text)
                     continue
                 if sid is None:
                     finish_text()

@@ -31,6 +31,7 @@ from .._infra import (
     _enqueue_error,
     _resample_audio,
     configured_tts_unavailable_worker,
+    emit_interrupt_ack,
     enqueue_configured_tts_failure,
     log_configured_tts_failure,
 )
@@ -474,6 +475,7 @@ def vllm_omni_tts_worker(request_queue, response_queue, audio_api_key, voice_id,
                     audio_done.reset()
                 finally:
                     audio_done.end_interrupt()
+                emit_interrupt_ack(response_queue, tts_text)
                 continue
 
             if sid is None:

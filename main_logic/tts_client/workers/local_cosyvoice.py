@@ -22,7 +22,7 @@ import asyncio
 
 from utils.config_manager import get_config_manager
 
-from .._infra import TTS_SHUTDOWN_SENTINEL, _resample_audio, _enqueue_error
+from .._infra import TTS_SHUTDOWN_SENTINEL, _resample_audio, _enqueue_error, emit_interrupt_ack
 from .._telemetry import _record_tts_telemetry
 from utils.logger_config import get_module_logger
 
@@ -61,9 +61,12 @@ def local_cosyvoice_worker(request_queue, response_queue, audio_api_key, voice_i
         # Follow dummy_tts: continuously drain the queue without producing audio.
         while True:
             try:
-                sid, _ = request_queue.get()
+                sid, tts_text = request_queue.get()
                 if sid == TTS_SHUTDOWN_SENTINEL:
                     break
+                if sid == "__interrupt__":
+                    emit_interrupt_ack(response_queue, tts_text)
+                    continue
             except Exception:
                 break
         return
@@ -245,6 +248,7 @@ def local_cosyvoice_worker(request_queue, response_queue, audio_api_key, voice_i
                         pass
                     ws = None
                 current_speech_id = None
+                emit_interrupt_ack(response_queue, tts_text)
                 continue
 
             # speech_id changed: interrupt old speech and establish a new connection.

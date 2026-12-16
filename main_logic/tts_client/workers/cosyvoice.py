@@ -32,6 +32,7 @@ from .._infra import (
     TTS_SHUTDOWN_SENTINEL,
     TTS_SOFT_FLUSH_SENTINEL,
     _enqueue_error,
+    emit_interrupt_ack,
 )
 from .._telemetry import _record_tts_telemetry
 from .dummy import dummy_tts_worker
@@ -589,14 +590,20 @@ def cosyvoice_vc_tts_worker(
             break
 
         if sid == "__interrupt__":
-            # Interrupt: mute callbacks immediately -> close synthesizer -> clear state.
-            # Mute before close so old SDK WebSocket threads stop feeding response_queue.
-            callback._muted = True
+            # Interrupt: mute callbacks immediately -> acknowledge interrupt -> close synthesizer -> clear state.
+            # Mute and retire generation under callback._lock so any in-flight SDK thread finishes
+            # before the ack is queued; emit ack before synthesizer.close() because SDK close can block on I/O.
             audio_done.begin_interrupt()  # Interrupted rounds send no audio_done; they use the independent cancellation channel.
             # try/finally mirrors step/qwen/grok/elevenlabs/gptsovits: unexpected teardown errors
             # must not leave emitters permanently interrupted, silently missing audio_done
             # for every later session round.
             try:
+                with callback._lock:
+                    callback._muted = True
+                    callback.current_generation = None
+                    callback.accepted_speech_id = None
+                    callback.reset_bootstrap_state()
+                emit_interrupt_ack(response_queue, tts_text)
                 if synthesizer is not None:
                     try:
                         synthesizer.close()

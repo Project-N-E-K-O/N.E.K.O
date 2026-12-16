@@ -55,6 +55,12 @@ TTS_SOFT_FLUSH_SENTINEL = "__soft_flush__"
 # workers whose callable carries ``supports_preconnect = True``; an unaware worker reads it as a speech id.
 TTS_PRECONNECT_SENTINEL = "__preconnect__"
 
+# Interrupt-ack sentinel: worker -> core confirmation that the worker has
+# dequeued ``("__interrupt__", gen)`` and muted/cancelled in-flight synthesis
+# for generation ``gen`` (a positive int). Legacy callers passing ``None`` get
+# no ack for backward compatibility.
+TTS_INTERRUPT_ACK_SENTINEL = "__interrupt_ack__"
+
 
 class AudioDoneEmitter:
     """One-shot per-speech "audio stream closed" signal for the frontend.
@@ -114,6 +120,24 @@ class AudioDoneEmitter:
         except Exception:
             # Missing it is an acceptable fallback (the frontend has a give-up timer); do not interrupt the finalization path.
             logger.debug("audio_done 哨兵投递失败 speech_id=%s", speech_id)
+
+
+def emit_interrupt_ack(response_queue, interrupt_gen) -> bool:
+    """Emit ``("__interrupt_ack__", interrupt_gen)`` for a positive integer generation.
+
+    Backward compatibility: legacy callers and minimal test doubles pass
+    ``None`` in ``("__interrupt__", None)``; ``None``, booleans, non-integers,
+    and non-positive integers are ignored silently. Queue failures are logged
+    and swallowed so a full or closed queue never disrupts a worker's main loop.
+    """
+    if isinstance(interrupt_gen, bool) or not isinstance(interrupt_gen, int) or interrupt_gen <= 0:
+        return False
+    try:
+        response_queue.put((TTS_INTERRUPT_ACK_SENTINEL, interrupt_gen))
+        return True
+    except Exception as exc:
+        logger.debug("interrupt_ack 哨兵投递失败 gen=%d (%s)", interrupt_gen, type(exc).__name__)
+        return False
 
 # Stable diagnostic code for user-configured endpoints. Never attach the raw
 # exception because SDK/network errors may echo API keys, signed queries, or text.
@@ -795,6 +819,8 @@ async def _non_bistream_tts_main_loop(
                 audio_done.end_interrupt()
             sentence_buf.clear()
             current_speech_id = None
+            # Emit directly to real_queue to bypass _AudioQueueProxy.
+            emit_interrupt_ack(real_queue, tts_text)
             continue
 
         if current_speech_id != sid and sid is not None:

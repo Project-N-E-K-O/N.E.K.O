@@ -33,6 +33,7 @@ from .._infra import (
     TTS_PRECONNECT_SENTINEL,
     TTS_SHUTDOWN_SENTINEL,
     _resample_audio,
+    emit_interrupt_ack,
     make_audio_jitter_buffer,
     _enqueue_error,
 )
@@ -523,6 +524,7 @@ def elevenlabs_tts_worker(request_queue, response_queue, audio_api_key, voice_id
                     finally:
                         audio_jitter.end_interrupt()
                         audio_done.end_interrupt()
+                    emit_interrupt_ack(response_queue, tts_text)
                     continue
 
                 if sid is None:
