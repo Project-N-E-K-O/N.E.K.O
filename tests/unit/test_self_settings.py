@@ -7275,8 +7275,14 @@ async def test_persona_preset_v2_custom_prompt_guard_and_joint_version_rollback(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("replacement_generation", [None, 19, 2], ids=["same", "newer", "older"])
-async def test_persona_reload_expires_old_opening_if_end_session_fails(isolated_env, monkeypatch, replacement_generation):
+@pytest.mark.parametrize(
+    "has_init,replacement_generation",
+    [(False, None), (True, None), (True, 19), (True, 2)],
+    ids=["no-init", "same", "newer", "older"],
+)
+async def test_persona_reload_expires_old_opening_if_end_session_fails(
+    isolated_env, monkeypatch, has_init, replacement_generation,
+):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
@@ -7294,9 +7300,17 @@ async def test_persona_reload_expires_old_opening_if_end_session_fails(isolated_
         role._reload_generation = 4
     mgr.is_active = True
     session = mgr.session = object()
-    mgr.end_session = AsyncMock(side_effect=RuntimeError("synthetic session end failure"))
+    observed_at_end = []
+    init_calls = []
+
+    async def fail_end_session(**kwargs):
+        observed_at_end.append((mgr._reload_generation, mgr._reload_pending))
+        raise RuntimeError("synthetic session end failure")
+
+    mgr.end_session = AsyncMock(side_effect=fail_end_session)
 
     async def init_one(name, **kwargs):
+        init_calls.append(name)
         assert kwargs["reload_pending"]
         if replacement_generation is not None:
             sm[name] = SimpleNamespace(
@@ -7306,7 +7320,7 @@ async def test_persona_reload_expires_old_opening_if_end_session_fails(isolated_
 
     configure_host(
         send_reload_page_notice=AsyncMock(return_value=True),
-        get_init_one_catgirl=lambda: init_one,
+        get_init_one_catgirl=lambda: init_one if has_init else None,
         clear_character_recent_history=AsyncMock(),
     )
     before, other = Opportunity.capture(mgr), Opportunity.capture(peer)
@@ -7318,6 +7332,8 @@ async def test_persona_reload_expires_old_opening_if_end_session_fails(isolated_
         )
         assert result["success"]
         mgr.end_session.assert_awaited_once()
+        assert observed_at_end == [(5, True)]
+        assert init_calls == (["Lanlan"] if has_init else [])
         assert mgr.is_active and mgr.session is session
         active = sm["Lanlan"]
         if replacement_generation is None:
