@@ -899,10 +899,11 @@ test('a repeated handover notice does not announce the handover again', () => {
   stop();
 });
 
-test('the goodbye come-back button says a handover is coming instead of timing out', () => {
-  // The side button's click starts a text session, which the backend drops
-  // until the handover is done. The return ball only clears the goodbye
-  // state, which the backend still accepts: it is not held.
+test('the goodbye come-back action says a handover is coming instead of timing out', () => {
+  // Programmatic returnSession starts a text session, which the backend drops
+  // until the handover is done (gated via canExecuteSessionAction). The return
+  // ball only clears the goodbye state, which the backend still accepts: it is
+  // not held.
   const listeners = [];
   const toasts = [];
   const { control, stop } = loadModule([], {
@@ -915,9 +916,8 @@ test('the goodbye come-back button says a handover is coming instead of timing o
     nodeType: 1,
     closest: (selector) => (selector.split(',').map((s) => s.trim()).includes(match) ? {} : null),
   });
-  const button = element('#returnSessionButton');
   const ball = element('.neko-idle-return-btn');
-  const click = (target = button) => {
+  const click = (target) => {
     const event = {
       type: 'click', cancelable: true, target, prevented: false,
       preventDefault() { this.prevented = true; }, stopImmediatePropagation() {},
@@ -925,13 +925,13 @@ test('the goodbye come-back button says a handover is coming instead of timing o
     listeners.filter(([type]) => type === 'click').forEach(([, fn]) => fn(event));
     return event.prevented;
   };
-  assert.equal(click(), false);
+  assert.equal(control.canExecuteSessionAction('returnSession'), true);
   control.receive({ event: 'handover_pending' });
-  assert.equal(click(), true);
+  assert.equal(control.canExecuteSessionAction('returnSession'), false);
   assert.equal(toasts[toasts.length - 1], '即将交给其他终端');
   assert.equal(click(ball), false);
   control.receive({ event: 'handover_cleared' });
-  assert.equal(click(), false);
+  assert.equal(control.canExecuteSessionAction('returnSession'), true);
   stop();
 });
 

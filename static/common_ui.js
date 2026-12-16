@@ -36,6 +36,7 @@ function uiIsMobileWidth() {
 }
 
 function isCollapsed() {
+    if (!chatContainer) return false;
     return chatContainer.classList.contains('minimized') || chatContainer.classList.contains('mobile-collapsed');
 }
 
@@ -352,7 +353,7 @@ function triggerExpandSnap() {
 }
 
 // 确保DOM加载后再绑定事件
-if (toggleBtn) {
+if (toggleBtn && chatContainer) {
     toggleBtn.addEventListener('click', (event) => {
         event.stopPropagation();
 
@@ -607,7 +608,7 @@ if (toggleBtn) {
 }
 
 // --- 鼠标悬停效果 - 仅在最小化状态下生效 ---
-if (toggleBtn) {
+if (toggleBtn && chatContainer) {
     toggleBtn.addEventListener('mouseenter', () => {
         if (chatContainer.classList.contains('minimized')) {
             let iconImg = toggleBtn.querySelector('img');
@@ -629,6 +630,7 @@ if (toggleBtn) {
 
 // --- 对话区拖动功能 ---
 (function () {
+    if (!chatContainer) return;
     let isDragging = false;
     let hasMoved = false; // 用于判断是否发生了实际的移动
     let dragStartedFromToggleBtn = false; // 记录是否从 toggleBtn 开始拖动
@@ -1253,11 +1255,30 @@ window.triggerScreenshot = function () {
         console.log('[Electron Shortcut] triggerScreenshot: blocked - in voice session');
         return;
     }
+    if (typeof window.isNekoGoodbyeModeActive === 'function' && window.isNekoGoodbyeModeActive()) {
+        console.log('[Electron Shortcut] triggerScreenshot: blocked - goodbye mode active');
+        return;
+    }
+    if ((window.nekoReadonlyLock && typeof window.nekoReadonlyLock.isLocked === 'function' && window.nekoReadonlyLock.isLocked())
+        || (window.nekoTerminalControl && (
+            (typeof window.nekoTerminalControl.isReadonly === 'function' && window.nekoTerminalControl.isReadonly())
+            || (typeof window.nekoTerminalControl.isHandoverPending === 'function' && window.nekoTerminalControl.isHandoverPending())
+        ))) {
+        console.log('[Electron Shortcut] triggerScreenshot: blocked - readonly terminal');
+        return;
+    }
 
     const screenshotButton = document.getElementById('screenshotButton');
-    if (screenshotButton && !screenshotButton.disabled) {
-        screenshotButton.click();
-        console.log('[Electron Shortcut] triggerScreenshot: triggered');
+    if (screenshotButton) {
+        if (!screenshotButton.disabled) {
+            screenshotButton.click();
+            console.log('[Electron Shortcut] triggerScreenshot: triggered');
+        } else {
+            console.log('[Electron Shortcut] triggerScreenshot: button disabled');
+        }
+    } else if (window.appButtons && typeof window.appButtons.captureScreenshotToPendingList === 'function') {
+        window.appButtons.captureScreenshotToPendingList();
+        console.log('[Electron Shortcut] triggerScreenshot: triggered via appButtons');
     } else {
         console.log('[Electron Shortcut] triggerScreenshot: button disabled or not found');
     }

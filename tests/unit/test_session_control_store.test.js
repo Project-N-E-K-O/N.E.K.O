@@ -1015,17 +1015,16 @@ test('early <head> patches reconcile into late-mounted #sidebar DOM when appButt
     assert.equal(buttons.get('resetSessionButton').disabled, true);
     assert.equal(buttons.get('returnSessionButton').disabled, true);
 
-    // Phase 4: legacy #stopButton transition click listener preserves forceRelease=true,
-    // while store.stopScreenShare() defaults to false and supports explicit forceRelease: true.
+    // Phase 4: appButtons.init() registers stopScreenShare directly on SessionControlStore
+    // (default forceRelease=false, explicit forceRelease=true) without wiring legacy #stopButton DOM listeners.
     const stopArgs = [];
     win.stopScreenSharing = (forceRelease) => stopArgs.push(forceRelease);
     store.setStopState({ disabled: false }, 'enable-stop-for-check');
     assert.equal(store.stopScreenShare(), true);
     assert.equal(store.stopScreenShare({ forceRelease: true }), true);
     const stopClickListeners = buttons.get('stopButton').listeners.get('click') || [];
-    assert.equal(stopClickListeners.length, 1);
-    stopClickListeners[0]({});
-    assert.deepEqual(stopArgs, [false, true, true]);
+    assert.equal(stopClickListeners.length, 0);
+    assert.deepEqual(stopArgs, [false, true]);
 });
 
 test('app-audio-capture startMicCapture zero-audio-track branch clears store state without ReferenceError', async () => {

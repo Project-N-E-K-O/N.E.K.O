@@ -549,49 +549,16 @@
 
     // ---- DOM element shortcuts (resolved lazily / once) ----
     function $id(id) { return document.getElementById(id); }
-    function micButton()          { return $id('micButton'); }
-    function muteButton()         { return $id('muteButton'); }
-    function screenButton()       { return $id('screenButton'); }
-    function stopButton()         { return $id('stopButton'); }
-    function resetSessionButton() { return $id('resetSessionButton'); }
-    function returnSessionButton(){ return $id('returnSessionButton'); }
 
     function patchSessionControls(updates, reason) {
         var sessionControl = window.nekoSessionControl;
         if (sessionControl && typeof sessionControl.patch === 'function') {
             sessionControl.patch(updates, reason);
-            return;
-        }
-        var pairs = [
-            ['mic', micButton],
-            ['mute', muteButton],
-            ['screen', screenButton],
-            ['stop', stopButton],
-            ['reset', resetSessionButton],
-            ['returnSession', returnSessionButton]
-        ];
-        for (var i = 0; i < pairs.length; i += 1) {
-            var spec = updates[pairs[i][0]];
-            if (!spec) continue;
-            var el = pairs[i][1]();
-            if (!el) continue;
-            if (typeof spec.disabled === 'boolean') el.disabled = spec.disabled;
-            if (el.classList) {
-                if (typeof spec.active === 'boolean') {
-                    if (spec.active) el.classList.add('active');
-                    else el.classList.remove('active');
-                }
-                if (typeof spec.recording === 'boolean') {
-                    if (spec.recording) el.classList.add('recording');
-                    else el.classList.remove('recording');
-                }
-            }
         }
     }
     function textInputBox()       { return $id('textInputBox'); }
     function textSendButton()     { return $id('textSendButton'); }
     function screenshotButton()   { return $id('screenshotButton'); }
-    function chatContainer()      { return $id('chatContainer'); }
 
     function resolveDesktopCaptureProvider() {
         return typeof window.getDesktopCaptureProvider === 'function'
@@ -1688,15 +1655,7 @@
             return true;
         }
 
-        var messageDiv = document.createElement('div');
-        messageDiv.classList.add('message', 'gemini');
-        messageDiv.textContent = '[' + timeStr + '] \u{1F380} ' + cleanText;
-        var cc = chatContainer();
-        if (!cc) return false;
-        cc.appendChild(messageDiv);
-        window.currentTurnGeminiBubbles = [messageDiv];
-        cc.scrollTop = cc.scrollHeight;
-        return true;
+        return false;
     }
 
     // preview.asrTurnId 记录“屏幕上这个预览气泡属于哪一轮独立 ASR”。后端的
@@ -4133,29 +4092,6 @@
                     }
                     window.realisticGeminiCurrentTurnId = null;
 
-                    // Fallback: clear trailing gemini bubbles not tracked
-                    var cc = chatContainer();
-                    if (!hadTrackedBubbles &&
-                        cc && cc.children && cc.children.length > 0) {
-                        var _fallbackHost = window.reactChatWindowHost;
-                        var toRemove = [];
-                        for (var i = cc.children.length - 1; i >= 0; i--) {
-                            var el = cc.children[i];
-                            if (el.classList && el.classList.contains('message') && el.classList.contains('gemini')) {
-                                toRemove.push(el);
-                            } else {
-                                break;
-                            }
-                        }
-                        toRemove.forEach(function (el) {
-                            if (_fallbackHost && typeof _fallbackHost.removeMessage === 'function' &&
-                                el && el.dataset && el.dataset.reactChatMessageId) {
-                                _fallbackHost.removeMessage(el.dataset.reactChatMessageId);
-                            }
-                            if (el && el.parentNode) el.parentNode.removeChild(el);
-                        });
-                    }
-
                     window._geminiTurnFullText = '';
                     window._geminiTurnSpokenText = '';
                     window._geminiTurnSpokenSplit = false;
@@ -4250,9 +4186,6 @@
 
                         if (!response.will_retry && response.message) {
                             appendAssistantStatusMessage(translatedDiscardMsg);
-                        } else {
-                            var cc3 = chatContainer();
-                            if (cc3) cc3.scrollTop = cc3.scrollHeight;
                         }
                     }
 
@@ -4336,16 +4269,6 @@
                     } else {
                         if (typeof window.appendMessage === 'function') {
                             window.appendMessage(response.text, 'user', true);
-                        }
-                        if (S.isRecording) {
-                            var cc4 = chatContainer();
-                            if (cc4) {
-                                var userMessages = cc4.querySelectorAll('.message.user');
-                                if (userMessages.length > 0) {
-                                    S.lastVoiceUserMessage = userMessages[userMessages.length - 1];
-                                    S.lastVoiceUserMessageTime = now;
-                                }
-                            }
                         }
                     }
 
@@ -6801,13 +6724,6 @@
                                 stop: { disabled: true },
                                 reset: { disabled: false }
                             }, 'session-failed-fallback');
-                        } else {
-                            var _mb2 = micButton();
-                            if (_mb2) { _mb2.classList.remove('active'); _mb2.classList.remove('recording'); _mb2.disabled = false; }
-                            var _mu2 = muteButton(); if (_mu2) _mu2.disabled = true;
-                            var _sb2 = screenButton(); if (_sb2) _sb2.disabled = true;
-                            var _st2 = stopButton(); if (_st2) _st2.disabled = true;
-                            var _rs2 = resetSessionButton(); if (_rs2) _rs2.disabled = false;
                         }
                         if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(false);
                         if (typeof window.syncFloatingScreenButtonState === 'function') window.syncFloatingScreenButtonState(false);
