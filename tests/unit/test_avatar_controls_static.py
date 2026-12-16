@@ -43,11 +43,10 @@ def test_mobile_screen_share_state_reconciles_after_capture_attempts():
     )
     controls_source = _read("static/app/app-ui/surface-floating-controls.js")
 
-    assert "const screenButton = document.getElementById('screenButton');" in state_source
-    assert (
-        "this.setButtonActive('screen', screenButton.classList.contains('active'));"
-        in state_source
-    )
+    assert "document.getElementById('screenButton')" not in state_source
+    assert "const sessionControl = window.nekoSessionControl;" in state_source
+    assert "sessionControl.isScreenSharing()" in state_source
+    assert "this.setButtonActive('screen', readSessionScreenSharing());" in state_source
     assert re.search(
         r"window\.addEventListener\('live2d-screen-toggle', async \(e\) => \{.*?"
         r"\} finally \{\s*"
@@ -75,8 +74,9 @@ def test_desktop_avatar_toolbar_exposes_screen_share_quick_control_for_every_ren
     assert "screenShareBtn.setAttribute('aria-pressed'" in state_source
     assert "!event.repeat && (event.key === 'Enter' || event.key === ' ')" in state_source
     assert "window.toggleScreenShare();" in state_source
-    assert "new MutationObserver" in state_source
-    assert "screenStateObserver.disconnect();" in state_source
+    assert "sessionControl.subscribeScreenSharing(" in state_source
+    assert "unsubscribeScreenShareState();" in state_source
+    assert "new MutationObserver" not in state_source
     assert "previousQuickButton.cleanup();" in state_source
     assert "screenShareBtn.remove();" in state_source
     assert "nekoScreenShareQuickHint" not in state_source

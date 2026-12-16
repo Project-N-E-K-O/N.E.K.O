@@ -528,6 +528,35 @@
         window.addEventListener('live2d-screen-toggle', function () {
             markAvatarFloatingGuideUsage('screenShareButtonUsed');
         }, true);
+        const sessionControl = window.nekoSessionControl;
+        if (sessionControl) {
+            const isVoiceActiveSnapshot = function (state) {
+                return Boolean(state && (state.voiceActive || (state.mic && (state.mic.active || state.mic.recording))));
+            };
+            let lastKnownVoiceActive = false;
+            if (typeof sessionControl.isMicActive === 'function' && sessionControl.isMicActive()) {
+                lastKnownVoiceActive = true;
+            } else if (typeof sessionControl.isMicRecording === 'function' && sessionControl.isMicRecording()) {
+                lastKnownVoiceActive = true;
+            } else if (typeof sessionControl.getState === 'function') {
+                lastKnownVoiceActive = isVoiceActiveSnapshot(sessionControl.getState());
+            }
+            if (lastKnownVoiceActive) {
+                markAvatarFloatingGuideUsage('voiceUsed');
+            }
+            if (typeof sessionControl.subscribe === 'function') {
+                sessionControl.subscribe(function (nextState, prevState) {
+                    const nextVoiceActive = isVoiceActiveSnapshot(nextState);
+                    const prevVoiceActive = prevState && typeof prevState === 'object'
+                        ? isVoiceActiveSnapshot(prevState)
+                        : lastKnownVoiceActive;
+                    lastKnownVoiceActive = nextVoiceActive;
+                    if (nextVoiceActive && !prevVoiceActive) {
+                        markAvatarFloatingGuideUsage('voiceUsed');
+                    }
+                });
+            }
+        }
         window.addEventListener('click', function (event) {
             const target = event && event.target && typeof event.target.closest === 'function'
                 ? event.target
@@ -543,9 +572,6 @@
             }
             if (target.closest('[id$="-toggle-proactive-chat"]')) {
                 markAvatarFloatingGuideUsage('proactiveChatOpened');
-            }
-            if (target.closest('#micButton')) {
-                markAvatarFloatingGuideUsage('voiceUsed');
             }
         }, true);
     }

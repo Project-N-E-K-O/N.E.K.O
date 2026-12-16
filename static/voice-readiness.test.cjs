@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const crypto = require('node:crypto').webcrypto;
 const input = require('./js/microphone-input.js');
+const { createSessionControlStore } = require('./app/session-control-store.js');
 const readinessSource = fs.readFileSync(path.join(__dirname, 'js/voice-identity-readiness.js'), 'utf8');
 const ownerSource = fs.readFileSync(path.join(__dirname, 'app/app-voice-readiness.js'), 'utf8');
 function deferred() { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; }
@@ -1181,20 +1182,23 @@ for (const cancelled of [false, true]) {
         assert.ok(start >= marker.length && end > start);
         const closing = deferred(); const sent = []; let cleanupCalls = 0;
         const S = { isRecording: false, socket: { readyState: 1, send: raw => sent.push(JSON.parse(raw)) } };
-        const classes = { contains: () => false, add() {}, remove() {} };
+        const sessionControl = createSessionControlStore({ document: null });
         const window = {
             showStatusToast() {}, showVoicePreparingToast() {}, syncFloatingMicButtonState() {}, dispatchEvent() {},
+            nekoSessionControl: sessionControl,
             nekoVoiceCaptureReadiness: { prepareCapture() { cleanupCalls++; return closing.promise; } },
             claimSessionStart: () => ({}), sessionStartSuperseded: () => false, ensureWebSocketOpen: async () => {}, sessionStartRequestId: () => 'voice-start'
         };
         const sandbox = { window, S, mod: {}, U: { isMobile: () => false },
-            document: { getElementById: () => ({ classList: classes }) }, micButton: { classList: classes, disabled: false },
-            muteButton: {}, screenButton: {}, stopButton: {}, resetSessionButton: {}, returnSessionButton: {},
+            document: { getElementById: () => null },
             WebSocket: { OPEN: 1 }, clearTimeout() {}, CustomEvent: class {},
         };
         vm.runInNewContext('window.click = async function () {' + source.slice(start, end) + '} catch (error) { throw error; }};', sandbox);
         const clicking = window.click();
         await new Promise(resolve => setImmediate(resolve));
+        assert.equal(sessionControl.isMicActive(), true);
+        assert.equal(sessionControl.isMicDisabled(), true);
+        assert.equal(sessionControl.isResetDisabled(), true);
         assert.equal(cleanupCalls, 1); assert.equal(sent.length, 0);
         if (cancelled) {
             S.voiceSessionStartEpoch++;
