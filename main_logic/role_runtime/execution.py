@@ -13,7 +13,9 @@ from .sessions import SessionError
 
 
 _log = logging.getLogger(__name__)
-_QUERY = Partition("task_query", priority=75, ttl=TASK_TOOL_TIMEOUT_SECONDS, max_bytes=8192, concurrency=2)
+# The partition clock starts before the tool. Leave time for its localized
+# timeout result to be returned and read, without extending the tool timeout.
+_QUERY = Partition("task_query", priority=75, ttl=TASK_TOOL_TIMEOUT_SECONDS + 1, max_bytes=8192, concurrency=2)
 _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 
 

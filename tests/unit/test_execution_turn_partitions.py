@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from config.prompts.prompts_task_tools import QUERY_TOOL_NAME
+from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
+from config.prompts.prompts_task_tools import QUERY_TOOL_NAME, TASK_TOOL_QUERY_UNREACHABLE
 from main_logic.core.tool_calling import ToolCallingMixin
 from main_logic.proactive_chat import generation
 from main_logic.proactive_chat.messenger import MessengerTurnOutcome
@@ -45,22 +46,31 @@ def branches(host):
     return {s.kind for s in host.kernel.list_sessions() if s.parent_id == host.root.session_id}
 
 
-async def test_registered_task_lookup_reads_once_without_marking_action(manager, monkeypatch):
+@pytest.mark.parametrize("slow", [False, True])
+async def test_registered_task_lookup_reads_once_without_marking_action(manager, monkeypatch, slow):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
     manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
     manager.user_language = "en"
     manager.input_mode = "text"
     host = get_runtime(manager)
+    clock = Mock(return_value=host.kernel._clock())
+    monkeypatch.setattr(host.kernel, "_clock", clock)
 
     async def answer(*_):
         assert branches(host) == {"task_query"}
+        if slow:
+            # The tool needs a final tick after its timeout to return the localized result.
+            clock.return_value += TASK_TOOL_TIMEOUT_SECONDS + 0.01
+            await asyncio.sleep(0)
+            return None, False
         return {"text": "in progress"}, True
 
     manager._post_to_task_system = AsyncMock(side_effect=answer)
     manager._register_task_tools()
     call = ToolCall(QUERY_TOOL_NAME, {"question": "status", "id": "abc123"}, "q1")
     result = await manager._make_tool_call_handler(manager.session)(call)
-    assert result.output == "in progress" and not result.is_error
+    expected = TASK_TOOL_QUERY_UNREACHABLE["en"] if slow else "in progress"
+    assert result.output == expected and not result.is_error
     manager._post_to_task_system.assert_awaited_once_with(
         "/nekopower/query", {"text": "status", "id": "abc123", "language": "en", "lanlan_name": "Test"},
     )

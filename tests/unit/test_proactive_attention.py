@@ -219,7 +219,7 @@ async def test_stream_skips_busy_or_stale_opening_without_user_preemption(pool, 
     "case",
     [
         "busy", "disabled", "success", "session", "fallback", "cancelled", "error", "stale", "work",
-        "install", "partition", "expired",
+        "install", "partition", "expired", "oversize", "takeover",
     ],
 )
 async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, caplog, case):
@@ -266,6 +266,11 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         if case == "expired":
             clock.return_value += execution._MESSENGER.ttl + 1
             return SimpleNamespace(succeeded=True, text="late draft")
+        if case == "oversize":
+            return SimpleNamespace(succeeded=True, text="超" * 3000)
+        if case == "takeover":
+            mgr.last_user_engagement_time = 50.0
+            return SimpleNamespace(succeeded=True, text="discard this")
         return SimpleNamespace(succeeded=case in {"success", "session"}, text="ok")
 
     async def complete(**kwargs):
@@ -304,34 +309,38 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         elif case in {"cancelled", "error"}:
             with pytest.raises(asyncio.CancelledError if case == "cancelled" else RuntimeError):
                 await phase
-        elif case == "stale":
+        elif case in {"stale", "takeover"}:
             body = (await phase).result.body
             assert body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
             assert "user takeover" in body["message"]
-            release.assert_awaited_once_with(mgr, "s")
+            if case == "stale":
+                release.assert_awaited_once_with(mgr, "s")
+            else:
+                release.assert_not_awaited()
         elif case in {"work", "session"}:
             body = (await phase).result.body
             assert body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
             assert "user" not in body["message"]
             assert not opening.current() and not mgr.state.is_proactive_preempted("s")
             release.assert_not_awaited()
-        elif case in {"install", "partition", "expired"}:
+        elif case in {"install", "partition", "expired", "oversize"}:
             if case == "partition":
                 with execution._MESSENGER.work(opening.owner):
                     body = (await phase).result.body
             else:
                 body = (await phase).result.body
             assert opening.current() and not mgr.state.is_proactive_preempted("s")
-            assert body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+            assert body["reason_code"] == "PASS_MESSENGER_UNAVAILABLE"
+            assert body["stage"] == contracts.PROACTIVE_STAGE_GENERATION
             assert "user" not in body["message"]
             diagnostic = {
                 "install": "runtime installation failed",
                 "partition": "partition unavailable",
                 "expired": "partition read ended without a current result",
+                "oversize": "receipt invalid",
             }[case]
             assert diagnostic in caplog.text and "user takeover" not in caplog.text
             release.assert_awaited_once_with(mgr, "s")
-            model_reply.assert_not_called()
         else:
             assert (await phase).result.body == {"done": True}
         attempted = case not in {"busy", "stale", "work", "install", "partition"}
@@ -340,9 +349,12 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
             assert opening.owner.input_revision == opening.turn and not in_partition()
             guard = FirstOutputGuard.for_turn(dispatch)
             assert guard() == (case == "success")
-            assert model_reply.call_count == int(case == "success")
+        # An offer counts once the model has replied, even if the draft must not be delivered.
+        assert model_reply.call_count == int(case in {"success", "session", "expired", "oversize", "takeover"})
         assert finish.await_count == int(case == "success")
         assert fallback.await_count == int(case in {"fallback", "disabled"})
+        if fallback.await_count:
+            assert fallback.await_args.kwargs["on_model_reply"] is model_reply
         counts = pool.snapshot()["proactive"]
         assert counts["attempts"] == int(attempted and case != "disabled")
         assert counts["usage_reports"] == 0

@@ -76,6 +76,7 @@ from .contracts import (
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
     PROACTIVE_REASON_PASS_DUPLICATE,
     PROACTIVE_REASON_PASS_GENERATION_EMPTY,
+    PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE,
     PROACTIVE_REASON_PASS_MODEL_PASS,
     PROACTIVE_REASON_PASS_PRIVACY,
     PROACTIVE_REASON_PASS_USER_DIRECTIVE,
@@ -916,13 +917,18 @@ async def _finalize_messenger_phase2_output(
     )
 
 
-async def _messenger_candidate(mgr, payload, *, lanlan_name, log, preempted, dispatch=None):
+async def _messenger_candidate(mgr, payload, *, lanlan_name, log, preempted, dispatch=None, on_model_reply=None):
     from main_logic.role_runtime.settings import enabled
 
     async def request():
         # A partition can expire before its callback starts. Charge only the actual attempt.
         with dispatch.attempt() if dispatch is not None else nullcontext():
-            return await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
+            outcome = await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
+        # An answer consumes the offer even if its draft is no longer
+        # deliverable when the partition reads it back.
+        if outcome is not None and outcome.succeeded and on_model_reply is not None:
+            on_model_reply()
+        return outcome
 
     if not enabled():
         return await request()
@@ -1099,7 +1105,9 @@ async def _run_phase2_generation(
                 message = "proactive messenger opportunity no longer current"
             else:
                 message = "proactive messenger candidate unavailable"
-            reason = PROACTIVE_REASON_DELIVERY_PREEMPTED if preempted else PROACTIVE_REASON_PASS_GENERATION_EMPTY
+            reason = (
+                PROACTIVE_REASON_DELIVERY_PREEMPTED if preempted else PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE
+            )
             active_logger.info("[%s] %s", lanlan_name, message)
             await _release_draft(mgr, proactive_sid, current)
             return Phase2GuardedOutput(
@@ -1225,16 +1233,20 @@ async def _run_phase2_generation(
             for_owner_block=clean_for_owner,
             log=active_logger,
         )
+
+        def _mark_messenger_reply() -> None:
+            nonlocal on_model_reply
+            if on_model_reply is not None:
+                on_model_reply()
+                on_model_reply = None
+
         try:
             messenger_outcome = await _messenger_candidate(
                 mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger,
-                preempted=_messenger_preempted, dispatch=dispatch,
+                preempted=_messenger_preempted, dispatch=dispatch, on_model_reply=_mark_messenger_reply,
             )
         except DispatchSkipped as skipped:
             return Phase2GuardedOutput(result=_dispatch_pass(skipped))
-        if messenger_outcome is not None and messenger_outcome.succeeded and on_model_reply is not None:
-            on_model_reply()
-            on_model_reply = None
         silence_since_after_messenger = _proactive_silence_since(mgr)
         user_took_over = user_took_over or (
             silence_since_after_messenger is not None
