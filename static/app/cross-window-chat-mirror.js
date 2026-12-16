@@ -249,19 +249,36 @@
             delete cloned.avatarRef;
         }
         const target = cloned || entry;
-        if (Array.isArray(target.blocks) && typeof window.__nekoResolveMirrorAttachment === 'function') {
+        if (Array.isArray(target.blocks)) {
             let blocksChanged = false;
+            const hasResolver = typeof window.__nekoResolveMirrorAttachment === 'function';
             const hydratedBlocks = target.blocks.map(function (block) {
                 if (!block || typeof block !== 'object' || block.url || !block.attachmentRef) return block;
-                try {
-                    const resolvedUrl = window.__nekoResolveMirrorAttachment(block.attachmentRef);
-                    if (resolvedUrl) {
-                        blocksChanged = true;
-                        const nextBlock = Object.assign({}, block, { url: resolvedUrl });
-                        delete nextBlock.attachmentRef;
-                        return nextBlock;
-                    }
-                } catch (_) {}
+                if (hasResolver) {
+                    try {
+                        const resolvedUrl = window.__nekoResolveMirrorAttachment(block.attachmentRef);
+                        if (typeof resolvedUrl === 'string' && resolvedUrl.trim()) {
+                            blocksChanged = true;
+                            const nextBlock = Object.assign({}, block, { url: resolvedUrl.trim() });
+                            delete nextBlock.attachmentRef;
+                            return nextBlock;
+                        }
+                    } catch (_) {}
+                }
+                // frontend/react-neko-chat/src/message-schema.ts requires image &
+                // sticker blocks to carry a non-empty url; degrade unresolved
+                // inline-only attachmentRefs to a schema-valid text placeholder
+                // so Zod never rejects or drops the entire mirrored message.
+                if (block.type === 'image' || block.type === 'sticker') {
+                    blocksChanged = true;
+                    const label = (typeof block.alt === 'string' && block.alt.trim())
+                        || (typeof block.label === 'string' && block.label.trim())
+                        || 'Image';
+                    return {
+                        type: 'text',
+                        text: '[' + label + ']',
+                    };
+                }
                 return block;
             });
             if (blocksChanged) {

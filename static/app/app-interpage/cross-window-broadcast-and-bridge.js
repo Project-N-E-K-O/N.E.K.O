@@ -384,9 +384,19 @@
         }
     }
 
+    var _appliedYuiGuideChatMessageIds = new Set();
+
     I.appendYuiGuideChatMessage = function appendYuiGuideChatMessage(message) {
         if (!I.isStandaloneChatPage()) return;
         if (!message || typeof message !== 'object') return;
+        var msgId = message.id !== undefined && message.id !== null ? String(message.id) : '';
+        if (msgId) {
+            if (_appliedYuiGuideChatMessageIds.has(msgId)) return;
+            _appliedYuiGuideChatMessageIds.add(msgId);
+            if (_appliedYuiGuideChatMessageIds.size > 64) {
+                _appliedYuiGuideChatMessageIds.delete(_appliedYuiGuideChatMessageIds.values().next().value);
+            }
+        }
         _pendingYuiGuideChatMessages.push(message);
         scheduleYuiGuideChatMessageFlush(0);
     }
@@ -432,6 +442,7 @@
     I.clearYuiGuideChatMessages = function clearYuiGuideChatMessages() {
         if (!I.isStandaloneChatPage()) return;
         _pendingYuiGuideChatMessages = [];
+        _appliedYuiGuideChatMessageIds.clear();
         if (_yuiGuideChatFlushTimer) {
             I.clearYuiGuideChatFlushTimer();
         }
@@ -445,8 +456,102 @@
         }
     }
     // Legacy no-op retained only so callers outside this part (e.g. listeners-and-api)
-    // do not throw; tutorial chat messages now flow strictly via CrossWindowBus.
+    // do not throw; tutorial chat recovery uses Pet's in-memory bus replay buffer below
+    // (zero localStorage writes, works across isolated /chat_full partitions).
     I.drainPendingYuiGuideChatBridgeQueue = function drainPendingYuiGuideChatBridgeQueue() {};
+
+    var YUI_GUIDE_CHAT_REPLAY_TTL_MS = 60000;
+    var YUI_GUIDE_CHAT_REPLAY_MAX_ITEMS = 32;
+    var _pendingYuiGuideChatReplay = [];
+
+    function prunePendingYuiGuideChatReplay(now) {
+        var cutoff = (typeof now === 'number' ? now : Date.now()) - YUI_GUIDE_CHAT_REPLAY_TTL_MS;
+        if (!_pendingYuiGuideChatReplay.length) return;
+        _pendingYuiGuideChatReplay = _pendingYuiGuideChatReplay.filter(function (entry) {
+            return entry && entry.recordedAt >= cutoff;
+        });
+    }
+
+    I.recordPendingYuiGuideChatReplay = function recordPendingYuiGuideChatReplay(message) {
+        if (I.isStandaloneChatPage() || !message || typeof message !== 'object' || message.__nekoReplay === true) {
+            return;
+        }
+        var action = message.action;
+        if (action === 'yui_guide_clear_chat_messages' || action === 'yui_guide_tutorial_lifecycle_ended') {
+            _pendingYuiGuideChatReplay = [];
+            return;
+        }
+        if (action !== 'yui_guide_append_chat_message' && action !== 'yui_guide_update_chat_message') {
+            return;
+        }
+        var now = Date.now();
+        prunePendingYuiGuideChatReplay(now);
+        var cloned = Object.assign({}, message);
+        if (!Number.isFinite(cloned.timestamp)) {
+            cloned.timestamp = now;
+        }
+        var entryMessageId = action === 'yui_guide_append_chat_message'
+            ? String((cloned.message && cloned.message.id) || '')
+            : String(cloned.messageId || '');
+        // Deduplicate identical (action, timestamp, messageId) calls across
+        // postYuiGuideMessageToChat and channel.postMessage, and coalesce
+        // repeated streaming updates for the same messageId.
+        var replaced = false;
+        for (var i = 0; i < _pendingYuiGuideChatReplay.length; i += 1) {
+            var existing = _pendingYuiGuideChatReplay[i];
+            if (!existing || existing.action !== action) continue;
+            if (entryMessageId && existing.messageId === entryMessageId) {
+                _pendingYuiGuideChatReplay[i] = {
+                    action: action,
+                    messageId: entryMessageId,
+                    timestamp: cloned.timestamp,
+                    payload: cloned,
+                    recordedAt: now
+                };
+                replaced = true;
+                break;
+            }
+            if (!entryMessageId && existing.timestamp === cloned.timestamp) {
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            _pendingYuiGuideChatReplay.push({
+                action: action,
+                messageId: entryMessageId,
+                timestamp: cloned.timestamp,
+                payload: cloned,
+                recordedAt: now
+            });
+            if (_pendingYuiGuideChatReplay.length > YUI_GUIDE_CHAT_REPLAY_MAX_ITEMS) {
+                _pendingYuiGuideChatReplay = _pendingYuiGuideChatReplay.slice(-YUI_GUIDE_CHAT_REPLAY_MAX_ITEMS);
+            }
+        }
+    };
+
+    I.replayPendingYuiGuideChatMessages = function replayPendingYuiGuideChatMessages() {
+        if (I.isStandaloneChatPage()) return 0;
+        prunePendingYuiGuideChatReplay(Date.now());
+        if (!_pendingYuiGuideChatReplay.length) return 0;
+        var replayed = 0;
+        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+            && I.isElectronCrossWindowBusActive();
+        _pendingYuiGuideChatReplay.slice().forEach(function (entry) {
+            if (!entry || !entry.payload) return;
+            var replayMsg = Object.assign({}, entry.payload, { __nekoReplay: true });
+            var sent = I.postInterpageMessage(replayMsg, { targetScope: 'chat' });
+            if (!electronBusActive) {
+                try {
+                    if (relayYuiGuideMessageToNative('chat', replayMsg)) {
+                        sent = true;
+                    }
+                } catch (_) {}
+            }
+            if (sent) replayed += 1;
+        });
+        return replayed;
+    };
 
     var _pendingIcebreakerBridgeActions = [];
     var _icebreakerBridgeFlushTimer = null;
@@ -911,6 +1016,7 @@
         if (!outgoing) {
             return false;
         }
+        I.recordPendingYuiGuideChatReplay(outgoing);
         var posted = I.postInterpageMessage(outgoing, { targetScope: 'chat' });
         var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
             && I.isElectronCrossWindowBusActive();
@@ -1152,6 +1258,7 @@
             }
             case 'yui_guide_chat_ready': {
                 if (I.isStandaloneChatPage()) return true;
+                I.replayPendingYuiGuideChatMessages();
                 window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-ready', {
                     detail: {
                         timestamp: message.timestamp || Date.now()

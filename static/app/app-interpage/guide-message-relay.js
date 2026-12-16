@@ -130,6 +130,12 @@
             }
         }
 
+        var pendingCloseTimer = null;
+        var unloadBound = false;
+        function handleAdapterUnload() {
+            adapter.close();
+        }
+
         var adapter = {
             name: topic,
             onmessage: null,
@@ -144,6 +150,9 @@
             postMessage: function (payload, options) {
                 if (closed || !payload || typeof payload !== 'object') {
                     return { ok: false, reason: 'bus-destroyed' };
+                }
+                if (typeof I.recordPendingYuiGuideChatReplay === 'function') {
+                    I.recordPendingYuiGuideChatReplay(payload);
                 }
                 var opts = options && typeof options === 'object' ? options : {};
                 var result = bus.publish(topic, payload, {
@@ -164,9 +173,28 @@
                 }
                 return result;
             },
+            postLargeLocalBroadcastFallback: function (payload) {
+                if (closed || !legacyChildChannel || !payload || typeof payload !== 'object') {
+                    return false;
+                }
+                try {
+                    legacyChildChannel.postMessage(payload);
+                    return true;
+                } catch (_) {
+                    return false;
+                }
+            },
             close: function () {
                 if (closed) return;
                 closed = true;
+                if (pendingCloseTimer !== null) {
+                    try { clearTimeout(pendingCloseTimer); } catch (_) {}
+                    pendingCloseTimer = null;
+                }
+                if (unloadBound && typeof window.removeEventListener === 'function') {
+                    try { window.removeEventListener('unload', handleAdapterUnload); } catch (_) {}
+                    unloadBound = false;
+                }
                 adapter.onmessage = null;
                 listeners.clear();
                 if (typeof busUnsubscribe === 'function') {
@@ -183,12 +211,20 @@
         if (I.yuiGuideInterpageResources && typeof I.yuiGuideInterpageResources.addEventListener === 'function') {
             I.yuiGuideInterpageResources.addEventListener(window, 'pagehide', function (event) {
                 if (event && event.persisted) return;
-                // Defer close to a microtask so listeners-and-api.js can still
-                // publish terminal compact-surface-unavailable on pagehide.
-                if (typeof queueMicrotask === 'function') {
-                    queueMicrotask(function () { adapter.close(); });
-                } else {
-                    Promise.resolve().then(function () { adapter.close(); });
+                // Defer close to unload / next macrotask (not a microtask, which
+                // native browser pagehide can drain between individual listeners)
+                // so listeners-and-api.js still publishes compact-surface-unavailable.
+                if (!unloadBound && typeof window.addEventListener === 'function') {
+                    try {
+                        window.addEventListener('unload', handleAdapterUnload, { once: true });
+                        unloadBound = true;
+                    } catch (_) {}
+                }
+                if (pendingCloseTimer === null) {
+                    pendingCloseTimer = setTimeout(function () {
+                        pendingCloseTimer = null;
+                        adapter.close();
+                    }, 0);
                 }
             });
         }
@@ -589,6 +625,9 @@
                     }
                     case 'yui_guide_chat_ready': {
                         if (I.isStandaloneChatPage()) break;
+                        if (typeof I.replayPendingYuiGuideChatMessages === 'function') {
+                            I.replayPendingYuiGuideChatMessages();
+                        }
                         window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-ready', {
                             detail: {
                                 timestamp: event.data.timestamp || Date.now()
@@ -646,14 +685,53 @@
                                     includeSourceDataUrl: includeSource
                                 };
                             window.avatarPortrait.capture(captureOptions).then(function (result) {
-	                                I.postYuiGuideMessageToChat('avatar_capture_result', {
-	                                    requestId: captureRequestId,
-	                                    dataUrl: result.dataUrl || '',
-	                                    modelType: result.modelType || '',
-	                                    sourceDataUrl: captureOptions.includeSourceDataUrl ? (result.sourceDataUrl || '') : '',
-	                                    cropRectPixels: result.cropRectPixels || null
-	                                });
-	                            }).catch(function (err) {
+                                var capturePayload = {
+                                    requestId: captureRequestId,
+                                    dataUrl: result.dataUrl || '',
+                                    modelType: result.modelType || '',
+                                    sourceDataUrl: captureOptions.includeSourceDataUrl ? (result.sourceDataUrl || '') : '',
+                                    cropRectPixels: result.cropRectPixels || null
+                                };
+                                var sent = I.postYuiGuideMessageToChat('avatar_capture_result', capturePayload);
+                                if (!sent) {
+                                    // Preserve oversized manual-crop / character-reference binary
+                                    // captures in pure Web via same-partition BroadcastChannel
+                                    // without relaxing CrossWindowBus's 512 KiB IPC limit.
+                                    var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+                                        && I.isElectronCrossWindowBusActive();
+                                    var deliveredFallback = false;
+                                    if (
+                                        !electronBusActive
+                                        && I.nekoBroadcastChannel
+                                        && typeof I.nekoBroadcastChannel.postLargeLocalBroadcastFallback === 'function'
+                                    ) {
+                                        deliveredFallback = I.nekoBroadcastChannel.postLargeLocalBroadcastFallback(
+                                            Object.assign({
+                                                action: 'avatar_capture_result',
+                                                timestamp: Date.now()
+                                            }, capturePayload)
+                                        );
+                                    }
+                                    // In Electron IPC mode (or when no local BC exists), retry
+                                    // without the optional large sourceDataUrl, or fail fast
+                                    // instead of hanging the caller for 15 seconds.
+                                    if (!deliveredFallback && capturePayload.sourceDataUrl) {
+                                        deliveredFallback = I.postYuiGuideMessageToChat('avatar_capture_result', {
+                                            requestId: captureRequestId,
+                                            dataUrl: capturePayload.dataUrl,
+                                            modelType: capturePayload.modelType,
+                                            sourceDataUrl: '',
+                                            cropRectPixels: capturePayload.cropRectPixels
+                                        });
+                                    }
+                                    if (!deliveredFallback) {
+                                        I.postYuiGuideMessageToChat('avatar_capture_result', {
+                                            requestId: captureRequestId,
+                                            error: true
+                                        });
+                                    }
+                                }
+                            }).catch(function (err) {
 	                                console.error('[BroadcastChannel] avatar capture failed:', err);
 	                                I.postYuiGuideMessageToChat('avatar_capture_result', {
 	                                    requestId: captureRequestId,

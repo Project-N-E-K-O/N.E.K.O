@@ -349,6 +349,7 @@
             : generateSenderId(win);
 
         var subscribers = new Set();
+        var peerWindows = new Set();
         var localMsgSeq = 0;
         var destroyed = false;
         var transportMode = 'none';
@@ -357,6 +358,8 @@
         var broadcastChannel = null;
         var windowMessageBound = false;
         var pagehideBound = false;
+        var unloadBound = false;
+        var pendingDestroyTimer = null;
 
         function getCurrentRole() {
             if (typeof opts.role === 'string' && opts.role) {
@@ -423,6 +426,21 @@
             deliverEnvelope(envelope, false);
         }
 
+        function registerPeerWindow(peerWin) {
+            if (destroyed || !peerWin || peerWin === win) {
+                return false;
+            }
+            try {
+                if (peerWin.closed || typeof peerWin.postMessage !== 'function') {
+                    return false;
+                }
+            } catch (_) {
+                return false;
+            }
+            peerWindows.add(peerWin);
+            return true;
+        }
+
         function handleWindowMessage(event) {
             if (destroyed || !event) {
                 return;
@@ -435,20 +453,43 @@
             if (!packet || typeof packet !== 'object' || packet[POST_MESSAGE_MARKER] !== true) {
                 return;
             }
+            if (event.source) {
+                registerPeerWindow(event.source);
+            }
             deliverEnvelope(packet.envelope, false);
+        }
+
+        function handleUnload() {
+            api.destroy();
         }
 
         function handlePageHide(event) {
             if (event && event.persisted) {
                 return;
             }
-            // Defer destruction to a microtask so later-registered pagehide
-            // listeners (e.g. interpage terminal state & theater speech
-            // allowlist withdrawal) can publish their final messages first.
-            if (typeof queueMicrotask === 'function') {
-                queueMicrotask(function () { api.destroy(); });
-            } else {
-                Promise.resolve().then(function () { api.destroy(); });
+            // In native browser-fired pagehide, microtask checkpoints can drain
+            // after each individual listener returns. Defer destruction to unload
+            // and a macrotask so later-registered pagehide listeners (interpage
+            // terminal state & theater speech allowlist withdrawal) can still
+            // publish their final messages before the bus closes.
+            if (!unloadBound && win && typeof win.addEventListener === 'function') {
+                try {
+                    win.addEventListener('unload', handleUnload, { once: true });
+                    unloadBound = true;
+                } catch (_) {}
+            }
+            if (pendingDestroyTimer === null) {
+                var scheduleTimer = (win && typeof win.setTimeout === 'function')
+                    ? win.setTimeout
+                    : (typeof setTimeout === 'function' ? setTimeout : null);
+                if (scheduleTimer) {
+                    pendingDestroyTimer = scheduleTimer(function () {
+                        pendingDestroyTimer = null;
+                        api.destroy();
+                    }, 0);
+                } else {
+                    api.destroy();
+                }
             }
         }
 
@@ -592,17 +633,39 @@
                 }
             }
 
-            var targetWindow = pubOpts.targetWindow || null;
-            if (!targetWindow) {
+            var targetWindows = [];
+            if (pubOpts.targetWindow) {
+                targetWindows.push(pubOpts.targetWindow);
+            } else {
                 try {
                     if (win && win.opener && !win.opener.closed && typeof win.opener.postMessage === 'function') {
-                        targetWindow = win.opener;
+                        targetWindows.push(win.opener);
                     }
-                } catch (_) {
-                    targetWindow = null;
-                }
+                } catch (_) {}
+                peerWindows.forEach(function (peer) {
+                    try {
+                        if (!peer || peer === win || peer.closed || typeof peer.postMessage !== 'function') {
+                            peerWindows.delete(peer);
+                            return;
+                        }
+                        if (targetWindows.indexOf(peer) === -1) {
+                            targetWindows.push(peer);
+                        }
+                    } catch (_) {
+                        peerWindows.delete(peer);
+                    }
+                });
             }
-            if (targetWindow && targetWindow !== win && typeof targetWindow.postMessage === 'function') {
+            var liveTargets = [];
+            for (var t = 0; t < targetWindows.length; t += 1) {
+                var candidate = targetWindows[t];
+                try {
+                    if (candidate && candidate !== win && !candidate.closed && typeof candidate.postMessage === 'function') {
+                        liveTargets.push(candidate);
+                    }
+                } catch (_) {}
+            }
+            if (liveTargets.length > 0) {
                 var targetOrigin = getCurrentOrigin();
                 if (!targetOrigin) {
                     return {
@@ -611,24 +674,29 @@
                         transport: 'post-message'
                     };
                 }
-                try {
-                    var packet = {};
-                    packet[POST_MESSAGE_MARKER] = true;
-                    packet.envelope = envelope;
-                    targetWindow.postMessage(packet, targetOrigin);
+                var packet = {};
+                packet[POST_MESSAGE_MARKER] = true;
+                packet.envelope = envelope;
+                var sentCount = 0;
+                for (var idx = 0; idx < liveTargets.length; idx += 1) {
+                    try {
+                        liveTargets[idx].postMessage(packet, targetOrigin);
+                        sentCount += 1;
+                    } catch (_) {}
+                }
+                if (sentCount > 0) {
                     return {
                         ok: true,
                         msgId: msgId,
                         byteLength: validated.byteLength,
                         transport: 'post-message'
                     };
-                } catch (_) {
-                    return {
-                        ok: false,
-                        reason: 'post-message-failed',
-                        transport: 'post-message'
-                    };
                 }
+                return {
+                    ok: false,
+                    reason: 'post-message-failed',
+                    transport: 'post-message'
+                };
             }
 
             return {
@@ -677,6 +745,16 @@
             destroyed = true;
             transportMode = 'none';
             subscribers.clear();
+            peerWindows.clear();
+            if (pendingDestroyTimer !== null) {
+                try {
+                    var cancelTimer = (win && typeof win.clearTimeout === 'function')
+                        ? win.clearTimeout
+                        : (typeof clearTimeout === 'function' ? clearTimeout : null);
+                    if (cancelTimer) cancelTimer(pendingDestroyTimer);
+                } catch (_) {}
+                pendingDestroyTimer = null;
+            }
             if (typeof hostBusUnsubscribe === 'function') {
                 try { hostBusUnsubscribe(); } catch (_) {}
                 hostBusUnsubscribe = null;
@@ -702,6 +780,10 @@
                 try { win.removeEventListener('pagehide', handlePageHide); } catch (_) {}
                 pagehideBound = false;
             }
+            if (unloadBound && win && typeof win.removeEventListener === 'function') {
+                try { win.removeEventListener('unload', handleUnload); } catch (_) {}
+                unloadBound = false;
+            }
         }
 
         initTransport();
@@ -723,6 +805,7 @@
             RENDERER_ROLE: RENDERER_ROLE,
             publish: publish,
             subscribe: subscribe,
+            registerPeerWindow: registerPeerWindow,
             getTransportMode: getTransportMode,
             getSenderId: function () { return senderId; },
             getRole: getCurrentRole,
