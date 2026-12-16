@@ -1,0 +1,791 @@
+/**
+ * Unified AvatarRuntimeHost for Live2D / VRM / MMD / PNGTuber runtimes.
+ *
+ * Responsibilities:
+ * - Own a single monotonic `switchToken` for last-writer-wins avatar switching
+ *   without serializing behind hung loaders (e.g., stuck VRM GLTFLoader).
+ * - Enforce a symmetric `AvatarAdapter` + `AvatarFramePacingContract` across
+ *   all four avatar runtimes.
+ * - Provide unified `forActive`, `forEachAdapter`, `getCaptureDrawable`,
+ *   `getFloatingAnchor`, and `subscribe` entry points.
+ * - Dispatch the unified `neko:avatar-floating-buttons-ready` event while
+ *   preserving the legacy `live2d-floating-buttons-ready` compatibility alias
+ *   without double-firing.
+ *
+ * Invariants:
+ * - Zero `requestAnimationFrame` / `setInterval` loops of its own.
+ * - Zero inline `style.pointerEvents` mutations.
+ */
+(function (root, factory) {
+    const api = factory();
+    if (typeof module === 'object' && module.exports) {
+        module.exports = api;
+    }
+    if (root) {
+        root.AVATAR_RUNTIME_KINDS = api.AVATAR_KINDS;
+        root.createAvatarRuntimeHost = api.createAvatarRuntimeHost;
+        if (!root.AvatarRuntimeHost) {
+            root.AvatarRuntimeHost = api.createAvatarRuntimeHost({
+                window: root,
+                document: root.document || null
+            });
+        }
+    }
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function () {
+    'use strict';
+
+    const AVATAR_KINDS = Object.freeze(['live2d', 'vrm', 'mmd', 'pngtuber']);
+    const AVATAR_KIND_SET = new Set(AVATAR_KINDS);
+
+    const REQUIRED_FRAME_PACING_METHODS = Object.freeze([
+        '_enterIdleTickMode',
+        '_exitIdleTickMode',
+        '_hasRenderActivity',
+        'boostInteractiveFPS'
+    ]);
+
+    const REQUIRED_ADAPTER_METHODS = Object.freeze([
+        'getManager',
+        'isMounted',
+        'mount',
+        'unmount',
+        'pauseRendering',
+        'resumeRendering',
+        'cleanupUI',
+        'setLocked',
+        'isLocked',
+        'getCaptureDrawable',
+        'getFloatingAnchor'
+    ]);
+
+    function isThenable(value) {
+        return value !== null
+            && (typeof value === 'object' || typeof value === 'function')
+            && typeof value.then === 'function';
+    }
+
+    function normalizeAvatarKind(rawKind, rawSubType) {
+        const kind = typeof rawKind === 'string' ? rawKind.trim().toLowerCase() : '';
+        if (!kind) return null;
+        if (AVATAR_KIND_SET.has(kind)) return kind;
+        if (kind === 'live3d') {
+            const sub = typeof rawSubType === 'string' ? rawSubType.trim().toLowerCase() : '';
+            return sub === 'mmd' ? 'mmd' : 'vrm';
+        }
+        return null;
+    }
+
+    function validateAdapter(adapter) {
+        if (!adapter || typeof adapter !== 'object') {
+            throw new TypeError('[AvatarRuntimeHost] Adapter must be a non-null object');
+        }
+        if (!AVATAR_KIND_SET.has(adapter.kind)) {
+            throw new TypeError(`[AvatarRuntimeHost] Unsupported adapter kind: ${String(adapter.kind)}`);
+        }
+        if (typeof adapter.containerId !== 'string' || !adapter.containerId.trim()) {
+            throw new TypeError(`[AvatarRuntimeHost] Adapter "${adapter.kind}" must provide a non-empty containerId`);
+        }
+        if (typeof adapter.prefix !== 'string' || !adapter.prefix.trim()) {
+            throw new TypeError(`[AvatarRuntimeHost] Adapter "${adapter.kind}" must provide a non-empty prefix`);
+        }
+        if (!('_idleTickMode' in adapter)) {
+            throw new TypeError(`[AvatarRuntimeHost] Adapter "${adapter.kind}" missing frame-pacing property "_idleTickMode"`);
+        }
+        if (!('_idleTickFps' in adapter)) {
+            throw new TypeError(`[AvatarRuntimeHost] Adapter "${adapter.kind}" missing frame-pacing property "_idleTickFps"`);
+        }
+        for (const methodName of REQUIRED_FRAME_PACING_METHODS) {
+            if (typeof adapter[methodName] !== 'function') {
+                throw new TypeError(`[AvatarRuntimeHost] Adapter "${adapter.kind}" missing frame-pacing method "${methodName}()"`);
+            }
+        }
+        for (const methodName of REQUIRED_ADAPTER_METHODS) {
+            if (typeof adapter[methodName] !== 'function') {
+                throw new TypeError(`[AvatarRuntimeHost] Adapter "${adapter.kind}" missing required method "${methodName}()"`);
+            }
+        }
+    }
+
+    function dispatchWindowEvent(win, eventName, detail) {
+        if (!win || typeof win.dispatchEvent !== 'function') return;
+        let event = null;
+        if (typeof win.CustomEvent === 'function') {
+            event = detail !== undefined ? new win.CustomEvent(eventName, { detail }) : new win.CustomEvent(eventName);
+        } else if (typeof CustomEvent === 'function') {
+            event = detail !== undefined ? new CustomEvent(eventName, { detail }) : new CustomEvent(eventName);
+        } else {
+            event = { type: eventName, detail };
+        }
+        win.dispatchEvent(event);
+    }
+
+    function createAvatarRuntimeHost(options = {}) {
+        const win = options.window || (typeof window !== 'undefined' ? window : null);
+        const doc = options.document || (win && win.document) || (typeof document !== 'undefined' ? document : null);
+
+        const adapters = new Map();
+        const listeners = new Set();
+        const inFlightByKind = new Map();
+
+        let switchToken = 0;
+        let activeKind = null;
+        let activeMeta = null;
+        let latestRequestedKind = null;
+        let suppressLegacyBridge = false;
+        const pendingExternalLegacySuppressTokens = [];
+
+        function emit(payload) {
+            if (listeners.size === 0) return;
+            const snapshot = Array.from(listeners);
+            for (const listener of snapshot) {
+                try {
+                    listener(payload);
+                } catch (err) {
+                    console.warn('[AvatarRuntimeHost] subscriber error:', err);
+                }
+            }
+        }
+
+        function safeCall(fn, label) {
+            try {
+                return fn();
+            } catch (err) {
+                console.warn(`[AvatarRuntimeHost] ${label} failed:`, err);
+                return undefined;
+            }
+        }
+
+        function getOrderedAdapters() {
+            const ordered = [];
+            for (const kind of AVATAR_KINDS) {
+                const adapter = adapters.get(kind);
+                if (adapter) ordered.push(adapter);
+            }
+            for (const [kind, adapter] of adapters.entries()) {
+                if (!AVATAR_KIND_SET.has(kind)) ordered.push(adapter);
+            }
+            return ordered;
+        }
+
+        function resolveMountedKind() {
+            for (const adapter of getOrderedAdapters()) {
+                const mounted = safeCall(() => adapter.isMounted(), `${adapter.kind}.isMounted`);
+                if (mounted) return adapter.kind;
+            }
+            return null;
+        }
+
+        function getActiveKind() {
+            if (activeKind && adapters.has(activeKind)) {
+                return activeKind;
+            }
+            return resolveMountedKind();
+        }
+
+        function getActiveAdapter() {
+            const kind = getActiveKind();
+            return kind ? (adapters.get(kind) || null) : null;
+        }
+
+        function getActiveManager() {
+            const adapter = getActiveAdapter();
+            return adapter ? (safeCall(() => adapter.getManager(), `${adapter.kind}.getManager`) || null) : null;
+        }
+
+        function registerAdapter(adapter) {
+            validateAdapter(adapter);
+            adapters.set(adapter.kind, adapter);
+            emit({
+                type: 'adapter-registered',
+                kind: adapter.kind,
+                adapter
+            });
+            return function unregisterAdapter() {
+                if (adapters.get(adapter.kind) === adapter) {
+                    adapters.delete(adapter.kind);
+                    if (activeKind === adapter.kind) {
+                        activeKind = null;
+                        activeMeta = null;
+                    }
+                    emit({
+                        type: 'adapter-unregistered',
+                        kind: adapter.kind
+                    });
+                }
+            };
+        }
+
+        function hasAdapter(kind) {
+            const normalized = normalizeAvatarKind(kind);
+            return normalized ? adapters.has(normalized) : false;
+        }
+
+        function getAdapter(kind) {
+            const normalized = normalizeAvatarKind(kind);
+            return normalized ? (adapters.get(normalized) || null) : null;
+        }
+
+        function listRegisteredKinds() {
+            return getOrderedAdapters().map((adapter) => adapter.kind);
+        }
+
+        function isInFlight(kind) {
+            const set = inFlightByKind.get(kind);
+            return Boolean(set && set.size > 0);
+        }
+
+        function addInFlight(kind, token) {
+            let set = inFlightByKind.get(kind);
+            if (!set) {
+                set = new Set();
+                inFlightByKind.set(kind, set);
+            }
+            set.add(token);
+        }
+
+        function removeInFlight(kind, token) {
+            const set = inFlightByKind.get(kind);
+            if (!set) return;
+            set.delete(token);
+            if (set.size === 0) {
+                inFlightByKind.delete(kind);
+            }
+        }
+
+        function checkStale(options) {
+            if (options && options.guard && typeof options.guard.isStale === 'function' && options.guard.isStale()) {
+                return true;
+            }
+            if (options && typeof options.isStale === 'function' && options.isStale()) {
+                return true;
+            }
+            return false;
+        }
+
+        function unmountOthers(targetKind, reason = 'switch', unmountOptions = {}) {
+            const normalizedTarget = normalizeAvatarKind(targetKind);
+            const forceAllOthers = unmountOptions.forceAllOthers !== false;
+            const others = getOrderedAdapters().filter((adapter) => adapter.kind !== normalizedTarget);
+
+            function runStep(index) {
+                for (let i = index; i < others.length; i += 1) {
+                    if (checkStale(unmountOptions)) {
+                        return { stale: true };
+                    }
+                    const adapter = others[i];
+                    const wasActive = activeKind === adapter.kind;
+                    const wasMounted = Boolean(safeCall(() => adapter.isMounted(), `${adapter.kind}.isMounted`));
+                    const wasInFlight = isInFlight(adapter.kind);
+                    if (!forceAllOthers && !wasActive && !wasMounted && !wasInFlight) {
+                        continue;
+                    }
+                    let res;
+                    try {
+                        res = adapter.unmount(reason, {
+                            nextKind: normalizedTarget,
+                            token: unmountOptions.guard ? unmountOptions.guard.token : switchToken
+                        });
+                    } catch (err) {
+                        console.warn(`[AvatarRuntimeHost] unmount("${adapter.kind}", "${reason}") failed:`, err);
+                    }
+                    const finalizeItem = () => {
+                        const staleNow = checkStale(unmountOptions);
+                        if (!staleNow && activeKind === adapter.kind) {
+                            activeKind = null;
+                            activeMeta = null;
+                        }
+                        if ((wasActive || wasMounted || wasInFlight)
+                            && (!staleNow || (activeKind !== adapter.kind && latestRequestedKind !== adapter.kind))) {
+                            emit({
+                                type: 'unmounted',
+                                kind: adapter.kind,
+                                reason,
+                                nextKind: normalizedTarget
+                            });
+                        }
+                    };
+                    if (isThenable(res)) {
+                        if (!checkStale(unmountOptions) && activeKind === adapter.kind) {
+                            activeKind = null;
+                            activeMeta = null;
+                        }
+                        return res
+                            .catch((err) => {
+                                console.warn(`[AvatarRuntimeHost] async unmount("${adapter.kind}", "${reason}") failed:`, err);
+                            })
+                            .then(() => {
+                                finalizeItem();
+                                if (checkStale(unmountOptions)) {
+                                    return { stale: true };
+                                }
+                                return runStep(i + 1);
+                            });
+                    }
+                    finalizeItem();
+                }
+                return { stale: false };
+            }
+
+            return runStep(0);
+        }
+
+        function createGuard(token, kind) {
+            return Object.freeze({
+                token,
+                kind,
+                isStale() {
+                    return token !== switchToken;
+                },
+                assertCurrent() {
+                    if (token !== switchToken) {
+                        const err = new Error(`Avatar switch ${token} superseded by ${switchToken}`);
+                        err.name = 'AvatarSwitchSuperseded';
+                        throw err;
+                    }
+                }
+            });
+        }
+
+        function cleanupStaleWinner(adapter, token, targetKind) {
+            if (latestRequestedKind === targetKind) {
+                return;
+            }
+            try {
+                const res = adapter.unmount('stale-switch', {
+                    token,
+                    supersededBy: switchToken,
+                    nextKind: latestRequestedKind
+                });
+                if (isThenable(res)) {
+                    res.catch((err) => {
+                        console.warn(`[AvatarRuntimeHost] stale cleanup("${targetKind}") failed:`, err);
+                    });
+                }
+            } catch (err) {
+                console.warn(`[AvatarRuntimeHost] stale cleanup("${targetKind}") failed:`, err);
+            }
+        }
+
+        function activate(spec = {}) {
+            const targetKind = normalizeAvatarKind(spec.kind || spec.modelType, spec.subType || spec.live3dSubType);
+            const token = ++switchToken;
+            latestRequestedKind = targetKind;
+            const guard = createGuard(token, targetKind);
+
+            if (!targetKind) {
+                return Promise.resolve({
+                    ok: false,
+                    stale: false,
+                    token,
+                    kind: null,
+                    reason: 'invalid-kind'
+                });
+            }
+
+            const adapter = adapters.get(targetKind) || null;
+            const previousKind = getActiveKind();
+            const unmountReason = spec.unmountReason || 'switch';
+
+            emit({
+                type: 'switch-start',
+                token,
+                kind: targetKind,
+                previousKind,
+                spec
+            });
+
+            if (!adapter) {
+                const unmountRes = unmountOthers(targetKind, unmountReason, {
+                    guard,
+                    forceAllOthers: spec.forceUnmountOthers !== false
+                });
+                const finishMissing = () => ({
+                    ok: false,
+                    stale: guard.isStale(),
+                    token,
+                    kind: targetKind,
+                    reason: 'unregistered-adapter'
+                });
+                return isThenable(unmountRes)
+                    ? unmountRes.then(finishMissing)
+                    : Promise.resolve(finishMissing());
+            }
+
+            addInFlight(targetKind, token);
+
+            const finishStale = (result) => {
+                removeInFlight(targetKind, token);
+                cleanupStaleWinner(adapter, token, targetKind);
+                return {
+                    ok: false,
+                    stale: true,
+                    token,
+                    kind: targetKind,
+                    result
+                };
+            };
+
+            const commitMountResult = (result) => {
+                if (guard.isStale()) {
+                    return finishStale(result);
+                }
+                removeInFlight(targetKind, token);
+                if (result && result.aborted === true) {
+                    return {
+                        ok: false,
+                        stale: false,
+                        aborted: true,
+                        token,
+                        kind: targetKind,
+                        adapter,
+                        manager: safeCall(() => adapter.getManager(), `${targetKind}.getManager`) || null,
+                        result
+                    };
+                }
+                activeKind = targetKind;
+                activeMeta = {
+                    token,
+                    modelPath: spec.modelPath || '',
+                    source: spec.source || 'activate',
+                    prepareOnly: Boolean(spec.prepareOnly)
+                };
+                const manager = safeCall(() => adapter.getManager(), `${targetKind}.getManager`) || null;
+                emit({
+                    type: 'activated',
+                    token,
+                    kind: targetKind,
+                    previousKind,
+                    adapter,
+                    manager,
+                    result,
+                    spec
+                });
+                return {
+                    ok: true,
+                    stale: false,
+                    token,
+                    kind: targetKind,
+                    adapter,
+                    manager,
+                    result
+                };
+            };
+
+            const runMount = () => {
+                if (guard.isStale()) {
+                    removeInFlight(targetKind, token);
+                    return Promise.resolve({
+                        ok: false,
+                        stale: true,
+                        token,
+                        kind: targetKind
+                    });
+                }
+                let mountRes;
+                try {
+                    mountRes = adapter.mount(spec, guard);
+                } catch (err) {
+                    removeInFlight(targetKind, token);
+                    if (guard.isStale()) {
+                        cleanupStaleWinner(adapter, token, targetKind);
+                        return Promise.resolve({
+                            ok: false,
+                            stale: true,
+                            token,
+                            kind: targetKind,
+                            error: err
+                        });
+                    }
+                    emit({
+                        type: 'switch-error',
+                        token,
+                        kind: targetKind,
+                        error: err,
+                        spec
+                    });
+                    return Promise.reject(err);
+                }
+                if (isThenable(mountRes)) {
+                    return mountRes.then(
+                        (resolved) => commitMountResult(resolved),
+                        (err) => {
+                            removeInFlight(targetKind, token);
+                            if (guard.isStale()) {
+                                cleanupStaleWinner(adapter, token, targetKind);
+                                return {
+                                    ok: false,
+                                    stale: true,
+                                    token,
+                                    kind: targetKind,
+                                    error: err
+                                };
+                            }
+                            emit({
+                                type: 'switch-error',
+                                token,
+                                kind: targetKind,
+                                error: err,
+                                spec
+                            });
+                            throw err;
+                        }
+                    );
+                }
+                return Promise.resolve(commitMountResult(mountRes));
+            };
+
+            const unmountStep = unmountOthers(targetKind, unmountReason, {
+                guard,
+                forceAllOthers: spec.forceUnmountOthers !== false
+            });
+            if (isThenable(unmountStep)) {
+                return unmountStep.then(() => runMount());
+            }
+            return runMount();
+        }
+
+        async function deactivate(kind, reason = 'deactivate') {
+            const targetKind = kind ? normalizeAvatarKind(kind) : getActiveKind();
+            if (!targetKind) return false;
+            const adapter = adapters.get(targetKind);
+            if (!adapter) return false;
+            const token = ++switchToken;
+            if (latestRequestedKind === targetKind) {
+                latestRequestedKind = null;
+            }
+            if (activeKind === targetKind) {
+                activeKind = null;
+                activeMeta = null;
+            }
+            try {
+                const res = adapter.unmount(reason, { token, nextKind: null });
+                if (isThenable(res)) await res;
+            } catch (err) {
+                console.warn(`[AvatarRuntimeHost] deactivate("${targetKind}", "${reason}") failed:`, err);
+            }
+            const isCurrent = switchToken === token;
+            if (isCurrent && activeKind === targetKind) {
+                activeKind = null;
+                activeMeta = null;
+            }
+            if (isCurrent || (activeKind !== targetKind && latestRequestedKind !== targetKind)) {
+                emit({
+                    type: 'unmounted',
+                    kind: targetKind,
+                    reason,
+                    nextKind: null
+                });
+            }
+            return isCurrent;
+        }
+
+        function markActive(kind, meta = {}) {
+            const normalized = normalizeAvatarKind(kind);
+            if (!normalized || !adapters.has(normalized)) return false;
+            const previousKind = activeKind;
+            activeKind = normalized;
+            activeMeta = Object.assign({
+                token: switchToken,
+                source: 'markActive'
+            }, meta);
+            latestRequestedKind = normalized;
+            if (previousKind !== normalized) {
+                const adapter = adapters.get(normalized);
+                emit({
+                    type: 'active-synced',
+                    token: switchToken,
+                    kind: normalized,
+                    previousKind,
+                    adapter,
+                    manager: safeCall(() => adapter.getManager(), `${normalized}.getManager`) || null,
+                    meta: activeMeta
+                });
+            }
+            return true;
+        }
+
+        function forActive(fn) {
+            if (typeof fn !== 'function') return undefined;
+            const adapter = getActiveAdapter();
+            if (!adapter) return undefined;
+            const manager = safeCall(() => adapter.getManager(), `${adapter.kind}.getManager`) || null;
+            return fn(adapter, manager);
+        }
+
+        function forEachAdapter(fn) {
+            if (typeof fn !== 'function') return [];
+            const results = [];
+            for (const adapter of getOrderedAdapters()) {
+                const manager = safeCall(() => adapter.getManager(), `${adapter.kind}.getManager`) || null;
+                results.push(fn(adapter, manager));
+            }
+            return results;
+        }
+
+        function getCaptureDrawable(captureOptions = {}) {
+            const requestedKind = captureOptions && captureOptions.kind
+                ? normalizeAvatarKind(captureOptions.kind, captureOptions.subType)
+                : null;
+            const adapter = requestedKind ? (adapters.get(requestedKind) || null) : getActiveAdapter();
+            if (!adapter) return null;
+            const manager = safeCall(() => adapter.getManager(), `${adapter.kind}.getManager`) || null;
+            const drawable = safeCall(() => adapter.getCaptureDrawable(captureOptions), `${adapter.kind}.getCaptureDrawable`);
+            if (!drawable) return null;
+            const anchor = safeCall(() => adapter.getFloatingAnchor(captureOptions), `${adapter.kind}.getFloatingAnchor`) || null;
+            return {
+                kind: adapter.kind,
+                element: drawable,
+                manager,
+                bounds: anchor
+            };
+        }
+
+        function getFloatingAnchor(anchorOptions = {}) {
+            const requestedKind = anchorOptions && anchorOptions.kind
+                ? normalizeAvatarKind(anchorOptions.kind, anchorOptions.subType)
+                : null;
+            const adapter = requestedKind ? (adapters.get(requestedKind) || null) : getActiveAdapter();
+            if (!adapter) return null;
+            const manager = safeCall(() => adapter.getManager(), `${adapter.kind}.getManager`) || null;
+            const bounds = safeCall(() => adapter.getFloatingAnchor(anchorOptions), `${adapter.kind}.getFloatingAnchor`) || null;
+            if (!bounds) return null;
+            return {
+                kind: adapter.kind,
+                bounds,
+                manager
+            };
+        }
+
+        function subscribe(listener) {
+            if (typeof listener !== 'function') {
+                throw new TypeError('[AvatarRuntimeHost] subscribe listener must be a function');
+            }
+            listeners.add(listener);
+            return function unsubscribe() {
+                listeners.delete(listener);
+            };
+        }
+
+        function resolveFloatingButtonsDetail(kind, manager) {
+            const normalized = normalizeAvatarKind(kind)
+                || getActiveKind()
+                || normalizeAvatarKind(
+                    win && win.lanlan_config && win.lanlan_config.model_type,
+                    win && win.lanlan_config && win.lanlan_config.live3d_sub_type
+                )
+                || 'live2d';
+            const adapter = adapters.get(normalized) || null;
+            const resolvedManager = manager
+                || (adapter ? safeCall(() => adapter.getManager(), `${adapter.kind}.getManager`) : null)
+                || null;
+            return {
+                kind: normalized,
+                manager: resolvedManager,
+                adapter
+            };
+        }
+
+        function emitFloatingButtonsReady(kind, manager, eventOptions = {}) {
+            const detail = resolveFloatingButtonsDetail(kind, manager);
+            dispatchWindowEvent(win, 'neko:avatar-floating-buttons-ready', detail);
+            if (eventOptions && eventOptions.skipLegacy === true) {
+                return detail;
+            }
+            const previousSuppress = suppressLegacyBridge;
+            suppressLegacyBridge = true;
+            try {
+                dispatchWindowEvent(win, 'live2d-floating-buttons-ready', detail);
+            } finally {
+                suppressLegacyBridge = previousSuppress;
+            }
+            return detail;
+        }
+
+        function notifyFloatingButtonsReady(kind, manager, eventOptions = {}) {
+            const detail = resolveFloatingButtonsDetail(kind, manager);
+            dispatchWindowEvent(win, 'neko:avatar-floating-buttons-ready', detail);
+            if (eventOptions && eventOptions.expectLegacyEvent === true) {
+                const token = { consumed: false };
+                pendingExternalLegacySuppressTokens.push(token);
+                Promise.resolve().then(() => {
+                    if (!token.consumed) {
+                        const idx = pendingExternalLegacySuppressTokens.indexOf(token);
+                        if (idx >= 0) pendingExternalLegacySuppressTokens.splice(idx, 1);
+                    }
+                });
+            }
+            return detail;
+        }
+
+        function handleLegacyFloatingButtonsReady(event) {
+            if (suppressLegacyBridge) return;
+            if (pendingExternalLegacySuppressTokens.length > 0) {
+                const token = pendingExternalLegacySuppressTokens.shift();
+                if (token) token.consumed = true;
+                return;
+            }
+            const eventDetail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            const detail = resolveFloatingButtonsDetail(
+                eventDetail && eventDetail.kind,
+                eventDetail && eventDetail.manager
+            );
+            dispatchWindowEvent(win, 'neko:avatar-floating-buttons-ready', Object.assign({}, detail, {
+                bridgedFromLegacy: true
+            }));
+        }
+
+        if (win && typeof win.addEventListener === 'function') {
+            win.addEventListener('live2d-floating-buttons-ready', handleLegacyFloatingButtonsReady);
+        }
+
+        function destroy() {
+            if (win && typeof win.removeEventListener === 'function') {
+                win.removeEventListener('live2d-floating-buttons-ready', handleLegacyFloatingButtonsReady);
+            }
+            adapters.clear();
+            listeners.clear();
+            inFlightByKind.clear();
+            pendingExternalLegacySuppressTokens.length = 0;
+            activeKind = null;
+            activeMeta = null;
+            latestRequestedKind = null;
+        }
+
+        return {
+            AVATAR_KINDS,
+            REQUIRED_FRAME_PACING_METHODS,
+            REQUIRED_ADAPTER_METHODS,
+            normalizeAvatarKind,
+            registerAdapter,
+            hasAdapter,
+            getAdapter,
+            listRegisteredKinds,
+            activate,
+            deactivate,
+            unmountOthers,
+            markActive,
+            getActiveKind,
+            getActiveAdapter,
+            getActiveManager,
+            getActiveMeta: () => (activeMeta ? Object.assign({}, activeMeta) : null),
+            getSwitchToken: () => switchToken,
+            forActive,
+            forEachAdapter,
+            getCaptureDrawable,
+            getFloatingAnchor,
+            subscribe,
+            emitFloatingButtonsReady,
+            notifyFloatingButtonsReady,
+            destroy,
+            _getDocument: () => doc
+        };
+    }
+
+    return {
+        AVATAR_KINDS,
+        REQUIRED_FRAME_PACING_METHODS,
+        REQUIRED_ADAPTER_METHODS,
+        normalizeAvatarKind,
+        createAvatarRuntimeHost
+    };
+});

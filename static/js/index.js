@@ -551,40 +551,59 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 window.vrmModel = vrmModel = "";
                 window.mmdModel = "";
             }
-            // 根据model_type判断是Live2D还是Live3D (VRM/MMD)
+            // 根据model_type判断是Live2D还是Live3D (VRM/MMD) / PNGTuber，统一经由 AvatarRuntimeHost 调度
+            const avatarHost = window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.activate === 'function'
+                ? window.AvatarRuntimeHost
+                : null;
             if (modelType === 'pngtuber') {
                 cubism4Model = "";
                 window.cubism4Model = "";
                 vrmModel = "";
                 window.vrmModel = "";
                 window.mmdModel = "";
-                const live2dC = document.getElementById('live2d-container');
-                const vrmC = document.getElementById('vrm-container');
-                const mmdC = document.getElementById('mmd-container');
-                if (live2dC) {
-                    live2dC.style.display = 'none';
-                    live2dC.classList.add('hidden');
-                }
-                const live2dCanvas = document.getElementById('live2d-canvas');
-                if (live2dCanvas) {
-                    live2dCanvas.style.visibility = 'hidden';
-                    live2dCanvas.style.pointerEvents = 'none';
-                }
-                if (vrmC) vrmC.style.display = 'none';
-                if (mmdC) mmdC.style.display = 'none';
-                if (typeof window.hideOtherAvatarRuntimesForPNGTuber === 'function') {
-                    window.hideOtherAvatarRuntimesForPNGTuber();
-                }
                 const shouldSkipPngtuberBoot = window.NekoAvatarFloatingBoot
                     && typeof window.NekoAvatarFloatingBoot.shouldSkipUserModelBoot === 'function'
                     && window.NekoAvatarFloatingBoot.shouldSkipUserModelBoot();
-                if (shouldSkipPngtuberBoot) {
-                    if (typeof window.NekoAvatarFloatingBoot.markUserModelBootSkipped === 'function') {
-                        window.NekoAvatarFloatingBoot.markUserModelBootSkipped('pngtuber-init');
+                if (shouldSkipPngtuberBoot && typeof window.NekoAvatarFloatingBoot.markUserModelBootSkipped === 'function') {
+                    window.NekoAvatarFloatingBoot.markUserModelBootSkipped('pngtuber-init');
+                }
+                if (avatarHost && avatarHost.hasAdapter('pngtuber')) {
+                    if (shouldSkipPngtuberBoot) {
+                        console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
                     }
-                    console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
-                } else if (typeof window.loadPNGTuberAvatar === 'function') {
-                    window.loadPNGTuberAvatar(lanlan_config.pngtuber || { idle_image: modelPath });
+                    Promise.resolve(avatarHost.activate({
+                        kind: 'pngtuber',
+                        modelPath,
+                        config: lanlan_config.pngtuber || { idle_image: modelPath },
+                        prepareOnly: shouldSkipPngtuberBoot,
+                        skipLoad: shouldSkipPngtuberBoot,
+                        source: 'page-config'
+                    })).catch((err) => {
+                        console.warn('[主页] AvatarRuntimeHost 激活 PNGTuber 失败:', err);
+                    });
+                } else {
+                    const live2dC = document.getElementById('live2d-container');
+                    const vrmC = document.getElementById('vrm-container');
+                    const mmdC = document.getElementById('mmd-container');
+                    if (live2dC) {
+                        live2dC.style.display = 'none';
+                        live2dC.classList.add('hidden');
+                    }
+                    const live2dCanvas = document.getElementById('live2d-canvas');
+                    if (live2dCanvas) {
+                        live2dCanvas.style.visibility = 'hidden';
+                        live2dCanvas.style.pointerEvents = 'none';
+                    }
+                    if (vrmC) vrmC.style.display = 'none';
+                    if (mmdC) mmdC.style.display = 'none';
+                    if (typeof window.hideOtherAvatarRuntimesForPNGTuber === 'function') {
+                        window.hideOtherAvatarRuntimesForPNGTuber();
+                    }
+                    if (shouldSkipPngtuberBoot) {
+                        console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
+                    } else if (typeof window.loadPNGTuberAvatar === 'function') {
+                        window.loadPNGTuberAvatar(lanlan_config.pngtuber || { idle_image: modelPath });
+                    }
                 }
             } else if (modelType === 'live3d' || modelType === 'vrm') {
                 const validPath = modelPath &&
@@ -593,7 +612,8 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                     typeof modelPath === 'string' &&
                     modelPath.trim() !== '';
                 if (validPath) {
-                    if (live3dSubType === 'mmd') {
+                    const renderer = live3dSubType === 'mmd' ? 'mmd' : 'vrm';
+                    if (renderer === 'mmd') {
                         // MMD 子类型：路径给 mmdModel，不设置 vrmModel
                         window.mmdModel = modelPath;
                         vrmModel = '';
@@ -605,46 +625,69 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                         window.mmdModel = '';
                     }
                     if (explicitPreview && data.lanlan_name === name) {
-                        const renderer = live3dSubType === 'mmd' ? 'mmd' : 'vrm';
                         pinnedPageModelSnapshot = { renderer, name, path: modelPath };
                     }
                     cubism4Model = "";
                     window.cubism4Model = "";
 
                     // 尽早切换容器可见性，避免空白 live2d-container 闪烁
-                    const live2dC = document.getElementById('live2d-container');
-                    if (live2dC) { live2dC.style.display = 'none'; }
-                    if (live3dSubType === 'mmd') {
-                        const mmdC = document.getElementById('mmd-container');
-                        if (mmdC) { mmdC.style.display = 'block'; mmdC.style.visibility = 'visible'; }
-                    } else {
-                        const vrmC = document.getElementById('vrm-container');
-                        if (vrmC) { vrmC.style.display = 'block'; }
+                    if (avatarHost) {
+                        Promise.resolve(avatarHost.activate({
+                            kind: renderer,
+                            modelPath,
+                            prepareOnly: true,
+                            source: 'page-config'
+                        })).catch((err) => {
+                            console.warn(`[主页] AvatarRuntimeHost 预切换 ${renderer} 失败:`, err);
+                        });
+                    }
+                    if (!avatarHost || !avatarHost.hasAdapter(renderer)) {
+                        const live2dC = document.getElementById('live2d-container');
+                        if (live2dC) { live2dC.style.display = 'none'; }
+                        if (renderer === 'mmd') {
+                            const mmdC = document.getElementById('mmd-container');
+                            if (mmdC) { mmdC.style.display = 'block'; mmdC.style.visibility = 'visible'; }
+                        } else {
+                            const vrmC = document.getElementById('vrm-container');
+                            if (vrmC) { vrmC.style.display = 'block'; }
+                        }
                     }
                 }
             } else {
-                if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-                    window.pngtuberManager.hide();
-                }
-                if (window.cleanupPNGTuberOverlayUI && typeof window.cleanupPNGTuberOverlayUI === 'function') {
-                    window.cleanupPNGTuberOverlayUI();
-                }
-                const pngtuberC = document.getElementById('pngtuber-container');
-                if (pngtuberC) {
-                    pngtuberC.style.display = 'none';
-                    pngtuberC.classList.add('hidden');
-                }
-                const live2dCanvas = document.getElementById('live2d-canvas');
-                if (live2dCanvas) {
-                    live2dCanvas.style.visibility = 'visible';
-                    live2dCanvas.style.pointerEvents = '';
-                }
-                const live2dC = document.getElementById('live2d-container');
-                if (live2dC) live2dC.classList.remove('hidden');
                 cubism4Model = modelPath;
                 window.cubism4Model = cubism4Model;
                 vrmModel = "";
                 window.vrmModel = "";
+                window.mmdModel = "";
+                if (avatarHost && avatarHost.hasAdapter('live2d')) {
+                    Promise.resolve(avatarHost.activate({
+                        kind: 'live2d',
+                        modelPath,
+                        prepareOnly: true,
+                        source: 'page-config'
+                    })).catch((err) => {
+                        console.warn('[主页] AvatarRuntimeHost 预切换 Live2D 失败:', err);
+                    });
+                } else {
+                    if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
+                        window.pngtuberManager.hide();
+                    }
+                    if (window.cleanupPNGTuberOverlayUI && typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                        window.cleanupPNGTuberOverlayUI();
+                    }
+                    const pngtuberC = document.getElementById('pngtuber-container');
+                    if (pngtuberC) {
+                        pngtuberC.style.display = 'none';
+                        pngtuberC.classList.add('hidden');
+                    }
+                    const live2dCanvas = document.getElementById('live2d-canvas');
+                    if (live2dCanvas) {
+                        live2dCanvas.style.visibility = 'visible';
+                        live2dCanvas.style.pointerEvents = '';
+                    }
+                    const live2dC = document.getElementById('live2d-container');
+                    if (live2dC) live2dC.classList.remove('hidden');
+                }
             }
 
             // 动态设置页面标题

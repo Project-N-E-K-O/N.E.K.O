@@ -672,6 +672,58 @@ class MMDManager {
         };
     }
 
+    get _idleTickMode() {
+        return Boolean(this.core && this.core._idleTickMode);
+    }
+
+    get _idleTickFps() {
+        return this.core ? (this.core._idleTickFps ?? null) : null;
+    }
+
+    _enterIdleTickMode(fps) {
+        if (this.core && typeof this.core._enterIdleTickMode === 'function') {
+            return this.core._enterIdleTickMode(fps);
+        }
+    }
+
+    _exitIdleTickMode(restartRaf = true) {
+        if (this.core && typeof this.core._exitIdleTickMode === 'function') {
+            return this.core._exitIdleTickMode(restartRaf);
+        }
+    }
+
+    _hasRenderActivity() {
+        return Boolean(this.core && typeof this.core._hasRenderActivity === 'function' && this.core._hasRenderActivity());
+    }
+
+    boostInteractiveFPS(durationMs) {
+        if (this.core && typeof this.core._boostInteractiveFPS === 'function') {
+            return this.core._boostInteractiveFPS(durationMs);
+        }
+    }
+
+    setLocked(locked) {
+        const nextLocked = Boolean(locked);
+        if (this.core && typeof this.core.setLocked === 'function') {
+            this.core.setLocked(nextLocked);
+        } else if (this.interaction && typeof this.interaction.setLocked === 'function') {
+            this.isLocked = nextLocked;
+            this.interaction.setLocked(nextLocked);
+        } else {
+            this.isLocked = nextLocked;
+        }
+    }
+
+    getCaptureDrawable() {
+        if (!this.currentModel || !this.currentModel.mesh || this._isDisposed) return null;
+        return (this.renderer && this.renderer.domElement) || this.canvas || document.getElementById('mmd-canvas') || null;
+    }
+
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        return bounds || null;
+    }
+
     dispose() {
         this._isDisposed = true;
         this._shouldRender = false;

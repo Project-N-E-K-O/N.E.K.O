@@ -782,6 +782,7 @@ async function autoInitMMDOnMainPage() {
             }
             recordLoadedRefresh?.();
             window.appCharacter?.confirmRestoredRenderer?.(catgirlName, 'mmd', manager.currentModel?.mesh);
+            window.AvatarRuntimeHost?.markActive?.('mmd', { modelPath: resolvedPath, source: 'mmd-init' });
             console.log('[MMD Init] MMD 模型自动加载完成');
         }
     } catch (e) {
@@ -1008,3 +1009,198 @@ async function initMMDModel() {
 // 导出到全局
 window.initMMDModel = initMMDModel;
 window.fetchMMDConfig = fetchMMDConfig;
+
+function createMMDAvatarAdapter() {
+    const getManager = () => window.mmdManager || null;
+    const hideContainer = () => {
+        const container = document.getElementById('mmd-container');
+        if (container) {
+            if (container.dataset && container.dataset.mmdLoadingSessionId && window.MMDLoadingOverlay?.end) {
+                window.MMDLoadingOverlay.end(container.dataset.mmdLoadingSessionId);
+            }
+            container.style.display = 'none';
+            container.classList.add('hidden');
+        }
+    };
+    const showContainer = () => {
+        const container = document.getElementById('mmd-container');
+        if (container) {
+            container.classList.remove('hidden');
+            container.style.display = 'block';
+            container.style.visibility = 'visible';
+        }
+    };
+    const removeResidualMmdUi = () => {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        document.querySelectorAll('#mmd-floating-buttons, #mmd-lock-icon, #mmd-return-button-container')
+            .forEach((el) => {
+                if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                    window._removeNekoFloatingButtonsElement(el);
+                } else {
+                    el.remove();
+                }
+            });
+    };
+
+    return {
+        kind: 'mmd',
+        containerId: 'mmd-container',
+        prefix: 'mmd',
+        getManager,
+        get _idleTickMode() {
+            const mgr = getManager();
+            return Boolean(mgr && (mgr._idleTickMode || (mgr.core && mgr.core._idleTickMode)));
+        },
+        get _idleTickFps() {
+            const mgr = getManager();
+            if (!mgr) return null;
+            if (mgr._idleTickFps != null) return mgr._idleTickFps;
+            return mgr.core ? (mgr.core._idleTickFps ?? null) : null;
+        },
+        _enterIdleTickMode(fps) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr._enterIdleTickMode === 'function') return mgr._enterIdleTickMode(fps);
+            if (mgr.core && typeof mgr.core._enterIdleTickMode === 'function') return mgr.core._enterIdleTickMode(fps);
+        },
+        _exitIdleTickMode(restartRaf) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr._exitIdleTickMode === 'function') return mgr._exitIdleTickMode(restartRaf);
+            if (mgr.core && typeof mgr.core._exitIdleTickMode === 'function') return mgr.core._exitIdleTickMode(restartRaf);
+        },
+        _hasRenderActivity() {
+            const mgr = getManager();
+            if (!mgr) return false;
+            if (typeof mgr._hasRenderActivity === 'function') return Boolean(mgr._hasRenderActivity());
+            if (mgr.core && typeof mgr.core._hasRenderActivity === 'function') return Boolean(mgr.core._hasRenderActivity());
+            return false;
+        },
+        boostInteractiveFPS(durationMs) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.boostInteractiveFPS === 'function') return mgr.boostInteractiveFPS(durationMs);
+            if (mgr.core && typeof mgr.core._boostInteractiveFPS === 'function') return mgr.core._boostInteractiveFPS(durationMs);
+        },
+        isMounted() {
+            const mgr = getManager();
+            return Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh);
+        },
+        mount(spec = {}, guard = null) {
+            if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                return { stale: true };
+            }
+            showContainer();
+            if (spec && spec.prepareOnly === true) {
+                return { prepared: true, manager: getManager() };
+            }
+            return (async () => {
+                let mgr = getManager();
+                if (!mgr || mgr._isDisposed) {
+                    mgr = await initMMDModel();
+                }
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (!mgr || mgr._isDisposed) {
+                    return { aborted: true, reason: 'mmd-manager-unavailable' };
+                }
+                const rawPath = spec.modelPath || window.mmdModel || '';
+                if (rawPath && typeof mgr.loadModel === 'function') {
+                    const resolvedPath = window._mmdConvertPath ? window._mmdConvertPath(rawPath) : rawPath;
+                    await mgr.loadModel(resolvedPath, spec.loadOptions || {});
+                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                        return { stale: true };
+                    }
+                    const canvas = document.getElementById('mmd-canvas');
+                    if (canvas) {
+                        canvas.style.visibility = 'visible';
+                    }
+                }
+                return {
+                    mounted: Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh),
+                    manager: mgr,
+                    model: mgr ? mgr.currentModel : null
+                };
+            })();
+        },
+        unmount(reason = 'switch') {
+            _stopMmdIdleRotation();
+            hideContainer();
+            const mgr = getManager();
+            if (mgr) {
+                mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                if (reason === 'dispose') {
+                    if (typeof mgr.dispose === 'function') {
+                        mgr.dispose();
+                    }
+                    if (window.mmdManager === mgr) {
+                        window.mmdManager = null;
+                    }
+                } else {
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
+                    if (typeof mgr.cleanupUI === 'function') {
+                        mgr.cleanupUI();
+                    }
+                }
+            }
+            removeResidualMmdUi();
+        },
+        pauseRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.pauseRendering === 'function') {
+                mgr.pauseRendering();
+            }
+        },
+        resumeRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.resumeRendering === 'function') {
+                mgr.resumeRendering();
+            }
+        },
+        cleanupUI() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.cleanupUI === 'function') {
+                mgr.cleanupUI();
+            } else {
+                removeResidualMmdUi();
+            }
+        },
+        setLocked(locked) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.setLocked === 'function') {
+                mgr.setLocked(Boolean(locked));
+            } else if (mgr.core && typeof mgr.core.setLocked === 'function') {
+                mgr.core.setLocked(Boolean(locked));
+            } else {
+                mgr.isLocked = Boolean(locked);
+            }
+        },
+        isLocked() {
+            const mgr = getManager();
+            if (!mgr) return false;
+            if (mgr.interaction && typeof mgr.interaction.checkLocked === 'function') {
+                return Boolean(mgr.interaction.checkLocked());
+            }
+            return Boolean(mgr.isLocked);
+        },
+        getCaptureDrawable() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+        },
+        getFloatingAnchor() {
+            const mgr = getManager();
+            if (!mgr) return null;
+            if (typeof mgr.getFloatingAnchor === 'function') return mgr.getFloatingAnchor();
+            if (typeof mgr.getModelScreenBounds === 'function') return mgr.getModelScreenBounds();
+            return null;
+        }
+    };
+}
+
+if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+    window.AvatarRuntimeHost.registerAdapter(createMMDAvatarAdapter());
+}

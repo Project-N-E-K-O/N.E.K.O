@@ -477,7 +477,7 @@ test('3. avatar-ui-buttons methods-state-and-cleanup syncs quick & mobile screen
     assert.deepEqual(doc.queriedLegacyIds, []);
 });
 
-test('4. live2d-core _syncButtonStatesWithGlobalState reads screenSharing and !stopDisabled from SessionControlStore without DOM', () => {
+test('4. live2d-core _syncButtonStatesWithGlobalState reads canonical isScreenSharing() from SessionControlStore without DOM or stop-state fallback (#4903 C5)', () => {
     const coreSource = readRepoFile('static/live2d/live2d-core.js');
     const methodSource = extractBalancedBlock(coreSource, '_syncButtonStatesWithGlobalState()');
 
@@ -517,20 +517,20 @@ test('4. live2d-core _syncButtonStatesWithGlobalState reads screenSharing and !s
     res = runSync(store, true);
     assert.deepEqual(res.activeCalls, [['mic', true], ['screen', true]]);
 
-    // Stop control enabled (stop.disabled === false) also counts as sharing active,
-    // preserving legacy `!stopButton.disabled` parity.
+    // C5 closure: unrelated stop.disabled === false without screen.active must NOT
+    // falsely mark the screen-share button active.
     store.patch({ screen: { active: false }, stop: { disabled: false } }, 'stop-enabled-only');
     res = runSync(store, true);
-    assert.deepEqual(res.activeCalls, [['mic', true], ['screen', true]]);
+    assert.deepEqual(res.activeCalls, [['mic', true], ['screen', false]]);
 
     // Both inactive -> screen false.
     store.patch({ screen: { active: false }, stop: { disabled: true } }, 'all-off');
     res = runSync(store, false);
     assert.deepEqual(res.activeCalls, [['mic', false], ['screen', false]]);
 
-    // Partial stub with only getState() works.
+    // Partial stub without canonical isScreenSharing() degrades safely to false.
     res = runSync({ getState: () => ({ screen: { active: false }, stop: { disabled: false } }) }, false);
-    assert.deepEqual(res.activeCalls, [['mic', false], ['screen', true]]);
+    assert.deepEqual(res.activeCalls, [['mic', false], ['screen', false]]);
 
     // Isolated environment without store degrades safely to false.
     res = runSync(undefined, false);

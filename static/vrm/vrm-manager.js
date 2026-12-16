@@ -2471,6 +2471,48 @@ class VRMManager {
             centerY: (screenTop + screenBottom) / 2
         };
     }
+
+    boostInteractiveFPS(durationMs) {
+        if (typeof this._boostInteractiveFPS === 'function') {
+            return this._boostInteractiveFPS(durationMs);
+        }
+    }
+
+    cleanupUI() {
+        if (typeof this.cleanupFloatingButtons === 'function') {
+            this.cleanupFloatingButtons();
+        } else if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+            document.querySelectorAll('#vrm-floating-buttons, #vrm-lock-icon, #vrm-return-button-container, [data-neko-sidepanel-owner^="vrm-popup-"]')
+                .forEach((el) => {
+                    if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                        window._removeNekoFloatingButtonsElement(el);
+                    } else {
+                        el.remove();
+                    }
+                });
+        }
+    }
+
+    setLocked(locked) {
+        const nextLocked = Boolean(locked);
+        if (this.interaction && typeof this.interaction.setLocked === 'function') {
+            this.interaction.setLocked(nextLocked);
+        } else if (this.core && typeof this.core.setLocked === 'function') {
+            this.core.setLocked(nextLocked);
+        } else {
+            this.isLocked = nextLocked;
+        }
+    }
+
+    getCaptureDrawable() {
+        if (!this.currentModel || !this.currentModel.vrm || this._isDisposed) return null;
+        return (this.renderer && this.renderer.domElement) || this.canvas || document.getElementById('vrm-canvas') || null;
+    }
+
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        return bounds || null;
+    }
 }
 
 window.VRMManager = VRMManager;

@@ -5653,27 +5653,14 @@ class Live2DManager {
             this.setButtonActive('mic', isRecording);
         }
 
-        // 同步屏幕分享按钮状态
-        // 通过 SessionControlStore 读取共享态与停止控制态（无 store 的隔离环境安全降级为 false）
-        let isScreenSharing = false;
+        // 同步屏幕分享按钮状态（与全仓统一通过 SessionControlStore.isScreenSharing() 读取；
+        // 无 store 的隔离环境安全降级为 false，不再把 stop 按钮可用态误推为正在录屏）
         const sessionControl = window.nekoSessionControl;
-        if (sessionControl) {
-            const hasShareReader = typeof sessionControl.isScreenSharing === 'function';
-            const hasStopReader = typeof sessionControl.isStopDisabled === 'function';
-            if (hasShareReader && sessionControl.isScreenSharing()) {
-                isScreenSharing = true;
-            } else if (hasStopReader && !sessionControl.isStopDisabled()) {
-                isScreenSharing = true;
-            } else if ((!hasShareReader || !hasStopReader) && typeof sessionControl.getState === 'function') {
-                const controlState = sessionControl.getState();
-                if (controlState && (
-                    (!hasShareReader && (controlState.screenSharing || (controlState.screen && controlState.screen.active)))
-                    || (!hasStopReader && controlState.stop && !controlState.stop.disabled)
-                )) {
-                    isScreenSharing = true;
-                }
-            }
-        }
+        const isScreenSharing = Boolean(
+            sessionControl && typeof sessionControl.isScreenSharing === 'function'
+                ? sessionControl.isScreenSharing()
+                : false
+        );
         if (this._floatingButtons.screen) {
             this.setButtonActive('screen', isScreenSharing);
         }
@@ -5740,6 +5727,39 @@ class Live2DManager {
      */
     isFullscreenTrackingEnabled() {
         return this._fullscreenTrackingEnabled === true;
+    }
+
+    /**
+     * 返回用于截图/头像采样的渲染画布（供 AvatarRuntimeHost 统一接口调用）
+     * @returns {HTMLCanvasElement|null}
+     */
+    getCaptureDrawable() {
+        if (!this.currentModel || this.currentModel.destroyed) return null;
+        return (this.pixi_app && this.pixi_app.view) || document.getElementById('live2d-canvas') || null;
+    }
+
+    /**
+     * 返回浮动按钮/弹窗的屏幕锚点边界（与 VRM / MMD / PNGTuber 对偶）
+     * @returns {Object|null}
+     */
+    getFloatingAnchor() {
+        const bounds = typeof this.getModelScreenBounds === 'function' ? this.getModelScreenBounds() : null;
+        if (!bounds) return null;
+        const left = Number(bounds.left);
+        const right = Number(bounds.right);
+        const top = Number(bounds.top);
+        const bottom = Number(bounds.bottom);
+        if (![left, right, top, bottom].every(Number.isFinite)) return null;
+        return {
+            left,
+            right,
+            top,
+            bottom,
+            width: Number.isFinite(bounds.width) ? bounds.width : (right - left),
+            height: Number.isFinite(bounds.height) ? bounds.height : (bottom - top),
+            centerX: Number.isFinite(bounds.centerX) ? bounds.centerX : (left + right) / 2,
+            centerY: Number.isFinite(bounds.centerY) ? bounds.centerY : (top + bottom) / 2
+        };
     }
 }
 

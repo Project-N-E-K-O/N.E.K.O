@@ -763,6 +763,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         if (retryIfPathChanged()) return;
         if (failed) throw loadError;
         window.appCharacter?.confirmRestoredRenderer?.(startupName, 'vrm', startupManager.currentModel?.vrm);
+        window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-init' });
 
         // 启动主页面待机动作轮换（loadModel 已播放第一个，这里只调度后续切换）
         _startVrmIdleRotation(window.lanlan_config?.vrmIdleAnimations);
@@ -1045,6 +1046,9 @@ window.checkAndLoadVRM = async function () {
         if (needReload) {
             await window.vrmManager.loadModel(modelUrl);
         }
+        if (window.vrmManager && !window.vrmManager._isDisposed && window.vrmManager.currentModel?.vrm) {
+            window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
+        }
 
         // 直接使用刚刚拉取的 catgirlConfig 中的 lighting
         const lighting = catgirlConfig.lighting;
@@ -1093,4 +1097,222 @@ document.addEventListener('visibilitychange', handleVisibilityChange);
 window.cleanupVRMInit = function () {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
 };
+
+function createVRMAvatarAdapter() {
+    const getManager = () => window.vrmManager || null;
+    const hideContainer = () => {
+        const container = document.getElementById('vrm-container');
+        if (container) {
+            container.style.display = 'none';
+            container.classList.add('hidden');
+        }
+    };
+    const showContainer = () => {
+        const container = document.getElementById('vrm-container');
+        if (container) {
+            container.classList.remove('hidden');
+            container.style.display = 'block';
+        }
+    };
+    const removeResidualVrmUi = () => {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        document.querySelectorAll('#vrm-floating-buttons, #vrm-lock-icon, #vrm-return-button-container')
+            .forEach((el) => {
+                if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                    window._removeNekoFloatingButtonsElement(el);
+                } else {
+                    el.remove();
+                }
+            });
+    };
+    const waitForVRMModules = (timeoutMs = 10000) => {
+        if (window.vrmModuleLoaded || typeof window.VRMManager === 'function') {
+            return Promise.resolve(true);
+        }
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                window.removeEventListener('vrm-modules-ready', onReady);
+                window.removeEventListener('vrm-modules-failed', onFailed);
+                clearTimeout(timer);
+                resolve(ok);
+            };
+            const onReady = () => finish(true);
+            const onFailed = () => finish(false);
+            const timer = setTimeout(() => finish(false), timeoutMs);
+            window.addEventListener('vrm-modules-ready', onReady, { once: true });
+            window.addEventListener('vrm-modules-failed', onFailed, { once: true });
+        });
+    };
+
+    return {
+        kind: 'vrm',
+        containerId: 'vrm-container',
+        prefix: 'vrm',
+        getManager,
+        get _idleTickMode() {
+            const mgr = getManager();
+            return Boolean(mgr && mgr._idleTickMode);
+        },
+        get _idleTickFps() {
+            const mgr = getManager();
+            return mgr ? (mgr._idleTickFps ?? null) : null;
+        },
+        _enterIdleTickMode(fps) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._enterIdleTickMode === 'function') {
+                return mgr._enterIdleTickMode(fps);
+            }
+        },
+        _exitIdleTickMode(restartRaf) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._exitIdleTickMode === 'function') {
+                return mgr._exitIdleTickMode(restartRaf);
+            }
+        },
+        _hasRenderActivity() {
+            const mgr = getManager();
+            return Boolean(mgr && typeof mgr._hasRenderActivity === 'function' && mgr._hasRenderActivity());
+        },
+        boostInteractiveFPS(durationMs) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.boostInteractiveFPS === 'function') {
+                return mgr.boostInteractiveFPS(durationMs);
+            }
+            if (typeof mgr._boostInteractiveFPS === 'function') {
+                return mgr._boostInteractiveFPS(durationMs);
+            }
+        },
+        isMounted() {
+            const mgr = getManager();
+            return Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.vrm);
+        },
+        mount(spec = {}, guard = null) {
+            if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                return { stale: true };
+            }
+            showContainer();
+            if (spec && spec.prepareOnly === true) {
+                return { prepared: true, manager: getManager() };
+            }
+            return (async () => {
+                const ready = await waitForVRMModules(spec.moduleTimeoutMs || 10000);
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (!ready && typeof window.VRMManager !== 'function') {
+                    return { aborted: true, reason: 'vrm-modules-unavailable' };
+                }
+                if (!window.vrmManager || window.vrmManager._isDisposed) {
+                    window.vrmManager = new window.VRMManager();
+                }
+                const mgr = window.vrmManager;
+                if (!mgr._isInitialized || !mgr.scene || !mgr.camera || !mgr.renderer) {
+                    if (typeof mgr.initThreeJS === 'function') {
+                        await mgr.initThreeJS('vrm-canvas', 'vrm-container', spec.lighting || window.lanlan_config?.lighting || null);
+                    }
+                }
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                const rawPath = spec.modelPath || configuredVRMAssetPath();
+                if (rawPath && typeof mgr.loadModel === 'function') {
+                    const converted = window.convertVRMModelPath ? window.convertVRMModelPath(rawPath) : rawPath;
+                    const modelUrl = encodeLocalVRMAssetPath(converted);
+                    await mgr.loadModel(modelUrl, spec.loadOptions || {});
+                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                        return { stale: true };
+                    }
+                }
+                return {
+                    mounted: Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.vrm),
+                    manager: mgr,
+                    model: mgr ? mgr.currentModel : null
+                };
+            })();
+        },
+        unmount(reason = 'switch') {
+            _stopVrmIdleRotation();
+            hideContainer();
+            const mgr = getManager();
+            if (mgr) {
+                if (reason === 'dispose') {
+                    if (typeof mgr.dispose === 'function') {
+                        return mgr.dispose();
+                    }
+                } else {
+                    if (typeof mgr.retireAfterNonVrmCommit === 'function') {
+                        mgr.retireAfterNonVrmCommit();
+                    } else {
+                        mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                    }
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
+                    if (typeof mgr.cleanupUI === 'function') {
+                        mgr.cleanupUI();
+                    }
+                }
+            }
+            removeResidualVrmUi();
+        },
+        pauseRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.pauseRendering === 'function') {
+                mgr.pauseRendering();
+            }
+        },
+        resumeRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.resumeRendering === 'function') {
+                mgr.resumeRendering();
+            }
+        },
+        cleanupUI() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.cleanupUI === 'function') {
+                mgr.cleanupUI();
+            } else {
+                removeResidualVrmUi();
+            }
+        },
+        setLocked(locked) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.setLocked === 'function') {
+                mgr.setLocked(Boolean(locked));
+            } else if (mgr.interaction && typeof mgr.interaction.setLocked === 'function') {
+                mgr.interaction.setLocked(Boolean(locked));
+            } else {
+                mgr.isLocked = Boolean(locked);
+            }
+        },
+        isLocked() {
+            const mgr = getManager();
+            if (!mgr) return false;
+            if (mgr.interaction && typeof mgr.interaction.checkLocked === 'function') {
+                return Boolean(mgr.interaction.checkLocked());
+            }
+            return Boolean(mgr.isLocked);
+        },
+        getCaptureDrawable() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+        },
+        getFloatingAnchor() {
+            const mgr = getManager();
+            if (!mgr) return null;
+            if (typeof mgr.getFloatingAnchor === 'function') return mgr.getFloatingAnchor();
+            if (typeof mgr.getModelScreenBounds === 'function') return mgr.getModelScreenBounds();
+            return null;
+        }
+    };
+}
+
+if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+    window.AvatarRuntimeHost.registerAdapter(createVRMAvatarAdapter());
+}
 // VRM 系统初始化完成

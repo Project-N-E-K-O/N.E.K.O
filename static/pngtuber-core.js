@@ -490,6 +490,10 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
             this.clearLayeredTransientSlot('click');
             if (typeof this.lipSyncFrame === 'function') {
                 try { this.lipSyncFrame(); } catch (_) {}
@@ -6996,6 +7000,113 @@
             }
         }
 
+        _hasRenderActivity() {
+            if (this._renderingPaused || this._reviewedHidden) return false;
+            if (typeof this._hasActiveInteractionForPacing === 'function' && this._hasActiveInteractionForPacing()) {
+                return true;
+            }
+            if (typeof this._layeredAnimationNeedsFullRate === 'function') {
+                return Boolean(this._layeredAnimationNeedsFullRate(performance.now()));
+            }
+            return false;
+        }
+
+        boostInteractiveFPS(durationMs) {
+            if (this._renderingPaused || this._reviewedHidden) return;
+            if (this.isLayeredActive() && typeof this.hasMotionLayersForCurrentState === 'function' && this.hasMotionLayersForCurrentState()) {
+                if (this.layeredAnimationFrame && this._layeredAnimationTick) {
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._enterIdleTickMode(activeTimerFps);
+                    } else {
+                        this._exitIdleTickMode(true);
+                    }
+                } else {
+                    this.startLayeredAnimationLoop({ preserveTimeline: true });
+                }
+            }
+            const holdMs = Math.max(100, Number(durationMs) || 3000);
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
+            if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return;
+            this._interactiveBoostRestoreTimer = setTimeout(() => {
+                this._interactiveBoostRestoreTimer = null;
+                if (this._renderingPaused || this._reviewedHidden) return;
+                if (!this._hasRenderActivity() && this.isLayeredActive() && this.layeredAnimationFrame) {
+                    this._enterIdleTickMode(this._resolveIdleFps());
+                }
+            }, holdMs);
+        }
+
+        cleanupUI() {
+            if (this._pngtuberHideButtonsTimer) {
+                clearTimeout(this._pngtuberHideButtonsTimer);
+                this._pngtuberHideButtonsTimer = null;
+            }
+            if (this._pngtuberPointerEvaluateFrame) {
+                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
+                this._pngtuberPointerEvaluateFrame = null;
+            }
+            if (this._outsideClickHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                document.removeEventListener('click', this._outsideClickHandler);
+                this._outsideClickHandler = null;
+            }
+            if (typeof this.closeAllPopups === 'function') {
+                try { this.closeAllPopups(); } catch (_) {}
+            }
+            if (typeof this.cleanupFloatingButtons === 'function') {
+                this.cleanupFloatingButtons();
+            } else if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+                document.querySelectorAll('#pngtuber-floating-buttons, #pngtuber-lock-icon, #pngtuber-return-button-container, [data-neko-sidepanel-owner^="pngtuber-popup-"]')
+                    .forEach((el) => {
+                        if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                            window._removeNekoFloatingButtonsElement(el);
+                        } else {
+                            el.remove();
+                        }
+                    });
+            }
+            this._lockIconElement = null;
+            this._lockIconImages = null;
+        }
+
+        getCaptureDrawable() {
+            if (this._reviewedHidden) return null;
+            const container = this.container || document.getElementById(this.containerId);
+            if (container && (container.classList?.contains('hidden') || container.style?.display === 'none')) {
+                return null;
+            }
+            if (this.isLayeredActive() && this.canvasElement) {
+                return this.canvasElement;
+            }
+            return this.image || this.imageElement || this.canvasElement || null;
+        }
+
+        getFloatingAnchor() {
+            const target = this.image || this.canvasElement || this.imageElement;
+            if (!target || typeof target.getBoundingClientRect !== 'function') return null;
+            const rect = target.getBoundingClientRect();
+            const left = Number(rect?.left);
+            const top = Number(rect?.top);
+            const width = Number(rect?.width);
+            const height = Number(rect?.height);
+            if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) {
+                return null;
+            }
+            return {
+                left,
+                right: left + width,
+                top,
+                bottom: top + height,
+                width,
+                height,
+                centerX: left + width / 2,
+                centerY: top + height / 2
+            };
+        }
+
         dispose() {
             this.cancelInFlightLoad();
             this.cancelReviewedRequests(true);
@@ -7016,19 +7127,11 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
-            if (this._pngtuberHideButtonsTimer) {
-                clearTimeout(this._pngtuberHideButtonsTimer);
-                this._pngtuberHideButtonsTimer = null;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
             }
-            if (this._pngtuberPointerEvaluateFrame) {
-                this._cancelPacedFrame(this._pngtuberPointerEvaluateFrame);
-                this._pngtuberPointerEvaluateFrame = null;
-            }
-            if (typeof this.cleanupFloatingButtons === 'function') {
-                this.cleanupFloatingButtons();
-            }
-            this._lockIconElement = null;
-            this._lockIconImages = null;
+            this.cleanupUI();
             this.clearLayeredTimers();
             this.detachLayeredHotkeys();
             this.detachLayeredPlayEvent();
@@ -7583,6 +7686,13 @@
             document.addEventListener('click', this._outsideClickHandler);
             this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
+            if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.notifyFloatingButtonsReady === 'function') {
+                window.AvatarRuntimeHost.notifyFloatingButtonsReady('pngtuber', this, { expectLegacyEvent: true });
+            } else {
+                window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+                    detail: { kind: 'pngtuber', manager: this }
+                }));
+            }
             window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready'));
             window.dispatchEvent(new CustomEvent('pngtuber-floating-buttons-ready'));
         };
@@ -7605,6 +7715,11 @@
                 && window._modelManagerCurrentAvatarType !== 'pngtuber');
         };
         if (isStaleCall()) {
+            return;
+        }
+
+        if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.unmountOthers === 'function') {
+            await window.AvatarRuntimeHost.unmountOthers('pngtuber', 'switch', { isStale: isStaleCall });
             return;
         }
 
@@ -7631,11 +7746,6 @@
         if (live2dContainer) {
             live2dContainer.style.display = 'none';
             live2dContainer.classList.add('hidden');
-        }
-        const live2dCanvas = document.getElementById('live2d-canvas');
-        if (live2dCanvas) {
-            live2dCanvas.style.visibility = 'hidden';
-            live2dCanvas.style.pointerEvents = 'none';
         }
         const vrmContainer = document.getElementById('vrm-container');
         if (vrmContainer) {
@@ -7666,8 +7776,10 @@
             detail: { loadToken }
         }));
         try {
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager || null;
+            if (options.skipHostUnmount !== true) {
+                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+                if (!isCurrentLoad()) return window.pngtuberManager || null;
+            }
             if (!window.pngtuberManager) {
                 window.pngtuberManager = new PNGTuberManager();
             }
@@ -7679,11 +7791,16 @@
                 window.pngtuberManager.hide();
                 return window.pngtuberManager;
             }
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager;
+            if (options.skipHostUnmount !== true) {
+                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+                if (!isCurrentLoad()) return window.pngtuberManager;
+            }
             window.pngtuberManager.show();
-            await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-            if (!isCurrentLoad()) return window.pngtuberManager;
+            if (options.skipHostUnmount !== true) {
+                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+                if (!isCurrentLoad()) return window.pngtuberManager;
+            }
+            window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
             window.dispatchEvent(new CustomEvent('pngtuber-model-loaded', {
                 detail: { loadToken }
             }));
@@ -7731,5 +7848,156 @@
                 try { manager.applyTargetFrameRate(); } catch (_) {}
             }
         });
+    }
+
+    function createPNGTuberAvatarAdapter() {
+        const getManager = () => window.pngtuberManager || null;
+        const hideContainer = () => {
+            const container = document.getElementById('pngtuber-container');
+            if (container) {
+                container.style.display = 'none';
+                container.classList.add('hidden');
+            }
+        };
+
+        return {
+            kind: 'pngtuber',
+            containerId: 'pngtuber-container',
+            prefix: 'pngtuber',
+            getManager,
+            get _idleTickMode() {
+                const mgr = getManager();
+                return Boolean(mgr && mgr._idleTickMode);
+            },
+            get _idleTickFps() {
+                const mgr = getManager();
+                return mgr ? (mgr._idleTickFps ?? null) : null;
+            },
+            _enterIdleTickMode(fps) {
+                const mgr = getManager();
+                if (mgr && typeof mgr._enterIdleTickMode === 'function') {
+                    return mgr._enterIdleTickMode(fps);
+                }
+            },
+            _exitIdleTickMode(restartRaf) {
+                const mgr = getManager();
+                if (mgr && typeof mgr._exitIdleTickMode === 'function') {
+                    return mgr._exitIdleTickMode(restartRaf);
+                }
+            },
+            _hasRenderActivity() {
+                const mgr = getManager();
+                return Boolean(mgr && typeof mgr._hasRenderActivity === 'function' && mgr._hasRenderActivity());
+            },
+            boostInteractiveFPS(durationMs) {
+                const mgr = getManager();
+                if (mgr && typeof mgr.boostInteractiveFPS === 'function') {
+                    return mgr.boostInteractiveFPS(durationMs);
+                }
+            },
+            isMounted() {
+                const mgr = getManager();
+                if (!mgr || mgr._reviewedHidden) return false;
+                const container = mgr.container || document.getElementById('pngtuber-container');
+                if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+                    return false;
+                }
+                return Boolean(
+                    mgr.config
+                    || (typeof mgr.isLayeredActive === 'function' && mgr.isLayeredActive())
+                    || (mgr.image && typeof mgr.image.getAttribute === 'function' && mgr.image.getAttribute('src'))
+                );
+            },
+            mount(spec = {}, guard = null) {
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (spec && (spec.skipLoad === true || spec.prepareOnly === true)) {
+                    return { prepared: true, skipped: Boolean(spec.skipLoad), manager: getManager() };
+                }
+                const config = spec.config
+                    || (window.lanlan_config && window.lanlan_config.pngtuber)
+                    || (spec.modelPath ? { idle_image: spec.modelPath } : {});
+                return loadPNGTuberAvatar(config, {
+                    skipHostUnmount: true,
+                    isCurrent: () => !(guard && typeof guard.isStale === 'function' && guard.isStale())
+                }).then((manager) => {
+                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                        return { stale: true };
+                    }
+                    return {
+                        mounted: Boolean(manager),
+                        manager: manager || getManager()
+                    };
+                });
+            },
+            unmount(reason = 'switch') {
+                cancelPNGTuberAvatarLoads();
+                const mgr = getManager();
+                if (mgr) {
+                    if (reason === 'dispose') {
+                        if (typeof mgr.dispose === 'function') {
+                            mgr.dispose();
+                        }
+                    } else {
+                        if (typeof mgr.hide === 'function') {
+                            mgr.hide();
+                        }
+                        if (typeof mgr.cleanupUI === 'function') {
+                            mgr.cleanupUI();
+                        }
+                    }
+                }
+                if (typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                    window.cleanupPNGTuberOverlayUI();
+                }
+                hideContainer();
+            },
+            pauseRendering() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.pauseRendering === 'function') {
+                    mgr.pauseRendering();
+                }
+            },
+            resumeRendering() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
+            },
+            cleanupUI() {
+                const mgr = getManager();
+                if (mgr && typeof mgr.cleanupUI === 'function') {
+                    mgr.cleanupUI();
+                } else if (typeof window.cleanupPNGTuberOverlayUI === 'function') {
+                    window.cleanupPNGTuberOverlayUI();
+                }
+            },
+            setLocked(locked) {
+                const mgr = getManager();
+                if (!mgr) return;
+                if (typeof mgr.setLocked === 'function') {
+                    mgr.setLocked(Boolean(locked));
+                } else {
+                    mgr.isLocked = Boolean(locked);
+                }
+            },
+            isLocked() {
+                const mgr = getManager();
+                return Boolean(mgr && mgr.isLocked);
+            },
+            getCaptureDrawable() {
+                const mgr = getManager();
+                return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+            },
+            getFloatingAnchor() {
+                const mgr = getManager();
+                return mgr && typeof mgr.getFloatingAnchor === 'function' ? mgr.getFloatingAnchor() : null;
+            }
+        };
+    }
+
+    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+        window.AvatarRuntimeHost.registerAdapter(createPNGTuberAvatarAdapter());
     }
 })();

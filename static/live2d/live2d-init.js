@@ -978,6 +978,7 @@ async function _initLive2DModelInner(replacement) {
         window.LanLan1.currentModel = window.live2dManager.getCurrentModel();
         window.LanLan1.emotionMapping = window.live2dManager.getEmotionMapping();
         window.appCharacter?.confirmRestoredRenderer?.(startupName, 'live2d', window.LanLan1.currentModel);
+        window.AvatarRuntimeHost?.markActive?.('live2d', { modelPath: targetModelPath, source: 'live2d-init' });
 
         // 设置页面卸载时的自动清理（确保资源正确释放）
         revealInitialLive2DModelWhenUiReady('initial-live2d-load');
@@ -1049,3 +1050,203 @@ if (!window.pageConfigReady && document.readyState === 'loading') {
 // 启动看门狗：独立于上面的 await 链路运行——即便 initLive2DModel 卡在哨兵 / pageConfigReady，
 // 也能在模型迟迟不出现时触发有界配置重取自愈，保证"重新加载后不会只剩毛线球"。
 ensureLive2DVisibleSoon('startup');
+
+function createLive2DAvatarAdapter() {
+    const getManager = () => window.live2dManager || null;
+    const hideContainer = () => {
+        const container = document.getElementById('live2d-container');
+        if (container) {
+            container.style.display = 'none';
+            container.classList.add('hidden');
+        }
+        const canvas = document.getElementById('live2d-canvas');
+        if (canvas) {
+            canvas.style.visibility = 'hidden';
+        }
+    };
+    const showContainer = () => {
+        const container = document.getElementById('live2d-container');
+        if (container) {
+            container.classList.remove('hidden');
+            container.style.display = 'block';
+        }
+        const canvas = document.getElementById('live2d-canvas');
+        if (canvas) {
+            canvas.style.visibility = 'visible';
+        }
+    };
+
+    return {
+        kind: 'live2d',
+        containerId: 'live2d-container',
+        prefix: 'live2d',
+        getManager,
+        get _idleTickMode() {
+            const mgr = getManager();
+            return Boolean(mgr && mgr._idleTickMode);
+        },
+        get _idleTickFps() {
+            const mgr = getManager();
+            return mgr ? (mgr._idleTickFps ?? null) : null;
+        },
+        _enterIdleTickMode(fps) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._enterIdleTickMode === 'function') {
+                return mgr._enterIdleTickMode(fps);
+            }
+        },
+        _exitIdleTickMode(options) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._exitIdleTickMode === 'function') {
+                return mgr._exitIdleTickMode(options);
+            }
+        },
+        _hasRenderActivity() {
+            const mgr = getManager();
+            return Boolean(mgr && typeof mgr._hasRenderActivity === 'function' && mgr._hasRenderActivity());
+        },
+        boostInteractiveFPS(durationMs) {
+            const mgr = getManager();
+            if (mgr && typeof mgr.boostInteractiveFPS === 'function') {
+                return mgr.boostInteractiveFPS(durationMs);
+            }
+        },
+        isMounted() {
+            return hasMountedLive2D();
+        },
+        mount(spec = {}, guard = null) {
+            if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                return { stale: true };
+            }
+            const mgr = getManager();
+            showContainer();
+            if (spec && spec.prepareOnly === true) {
+                if (mgr && mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && hasMountedLive2D()
+                    && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
+                return { prepared: true, manager: mgr };
+            }
+            return (async () => {
+                if (!mgr) {
+                    return { aborted: true, reason: 'missing-manager' };
+                }
+                if (typeof mgr.ensurePIXIReady === 'function') {
+                    await mgr.ensurePIXIReady('live2d-canvas', 'live2d-container');
+                }
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
+                const targetPath = spec.modelPath || configuredInitialLive2DPath();
+                if (targetPath && typeof mgr.loadModel === 'function') {
+                    const loadOptions = spec.loadOptions || {
+                        isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768)
+                    };
+                    await mgr.loadModel(targetPath, loadOptions);
+                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                        return { stale: true };
+                    }
+                    if (window.LanLan1) {
+                        const mounted = typeof mgr.getCurrentModel === 'function' ? mgr.getCurrentModel() : mgr.currentModel;
+                        window.LanLan1.live2dModel = mounted;
+                        window.LanLan1.currentModel = mounted;
+                        if (typeof mgr.getEmotionMapping === 'function') {
+                            window.LanLan1.emotionMapping = mgr.getEmotionMapping();
+                        }
+                    }
+                    if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                }
+                return {
+                    mounted: hasMountedLive2D(),
+                    manager: mgr,
+                    model: getMountedLive2D()
+                };
+            })();
+        },
+        unmount(reason = 'switch') {
+            const mgr = getManager();
+            if (mgr) {
+                mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                mgr._isLoadingModel = false;
+                if (typeof mgr.cleanupUI === 'function') {
+                    mgr.cleanupUI();
+                } else if (typeof mgr.cleanupFloatingButtons === 'function') {
+                    mgr.cleanupFloatingButtons();
+                }
+            }
+            hideContainer();
+            if (!mgr) return;
+            const finalizeTicker = () => {
+                if (reason === 'dispose') {
+                    if (typeof mgr._stopIdleFpsGovernor === 'function') {
+                        mgr._stopIdleFpsGovernor();
+                    }
+                } else if (typeof mgr.pauseRendering === 'function') {
+                    // 切到其他形象时在 removeModel 之后最后调用 pauseRendering()，
+                    // 确保 Pet 窗口下 PIXI.Ticker.shared / system 保持扣住而非泄漏空转。
+                    mgr.pauseRendering();
+                }
+            };
+            if (hasMountedLive2D() && typeof mgr.removeModel === 'function') {
+                const removal = mgr.removeModel({ skipCloseWindows: true });
+                if (removal && typeof removal.then === 'function') {
+                    return removal
+                        .catch((err) => {
+                            console.warn('[Live2D Adapter] removeModel failed:', err);
+                        })
+                        .then(finalizeTicker);
+                }
+            }
+            finalizeTicker();
+        },
+        pauseRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.pauseRendering === 'function') {
+                mgr.pauseRendering();
+            }
+        },
+        resumeRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.resumeRendering === 'function') {
+                mgr.resumeRendering();
+            }
+        },
+        cleanupUI() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.cleanupUI === 'function') {
+                mgr.cleanupUI();
+            } else if (mgr && typeof mgr.cleanupFloatingButtons === 'function') {
+                mgr.cleanupFloatingButtons();
+            }
+        },
+        setLocked(locked, options) {
+            const mgr = getManager();
+            if (mgr && typeof mgr.setLocked === 'function') {
+                mgr.setLocked(Boolean(locked), options);
+            } else if (mgr) {
+                mgr.isLocked = Boolean(locked);
+            }
+        },
+        isLocked() {
+            const mgr = getManager();
+            return Boolean(mgr && mgr.isLocked);
+        },
+        getCaptureDrawable() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+        },
+        getFloatingAnchor() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getFloatingAnchor === 'function' ? mgr.getFloatingAnchor() : null;
+        }
+    };
+}
+
+if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+    window.AvatarRuntimeHost.registerAdapter(createLive2DAvatarAdapter());
+}
