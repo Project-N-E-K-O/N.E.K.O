@@ -175,6 +175,8 @@
         var listeners = [];
         var domListenerAttached = false;
         var connected = false;
+        var destroyed = false;
+        var connectionGeneration = 0;
         var capabilitiesReported = false;
         var capabilitiesReportInFlight = null;
         var initialSnapshotRequested = false;
@@ -511,6 +513,7 @@
                 },
                 raw
             );
+            var genAtDispatch = connectionGeneration;
             var promise;
             try {
                 promise = Promise.resolve(surface.dispatchCommand(payload));
@@ -518,7 +521,9 @@
                 return Promise.resolve({ accepted: false, error: error, snapshot: latestSnapshot });
             }
             return promise.then(function (reply) {
-                consumeCommandReplySnapshot(reply);
+                if (!destroyed && genAtDispatch === connectionGeneration) {
+                    consumeCommandReplySnapshot(reply);
+                }
                 return reply;
             }).catch(function (error) {
                 return { accepted: false, error: error, snapshot: latestSnapshot };
@@ -550,6 +555,7 @@
             if (!isSupported()) {
                 return Promise.resolve({ accepted: false, reason: 'snapshot-protocol-unsupported', snapshot: null });
             }
+            var genAtReport = connectionGeneration;
             var request = dispatchCommand({
                 kind: 'client-capabilities',
                 protocolVersionSupported: PROTOCOL_VERSION,
@@ -558,7 +564,7 @@
                 if (capabilitiesReportInFlight === request) {
                     capabilitiesReportInFlight = null;
                 }
-                if (reply && reply.accepted === true) {
+                if (!destroyed && genAtReport === connectionGeneration && reply && reply.accepted === true) {
                     capabilitiesReported = true;
                 }
                 return reply;
@@ -581,6 +587,7 @@
          *    still empty (closing B3) and reports `client-capabilities`.
          */
         function connect() {
+            destroyed = false;
             if (isElectronPetHost()) {
                 // Electron Pet (`index.html`) hosts the avatar and authoritative
                 // `game-route-sync.js` uploader, NOT the chat surface consumer.
@@ -721,7 +728,7 @@
             var surface = getDesktopChatSurface();
             if (surface && typeof surface.syncBounds === 'function') {
                 var reply = surface.syncBounds(request || {}, options || {});
-                if (reply && typeof reply === 'object' && reply.snapshot) {
+                if (!destroyed && reply && typeof reply === 'object' && reply.snapshot) {
                     ingestSnapshot(reply.snapshot);
                 }
                 return reply;
@@ -729,7 +736,7 @@
             var sameWindowApi = targetWindow && targetWindow.__nekoSameWindowChat;
             if (sameWindowApi && sameWindowApi.enabled === true && typeof sameWindowApi.syncBounds === 'function') {
                 var swReply = sameWindowApi.syncBounds(request || {}, options || {});
-                if (swReply && typeof swReply === 'object' && swReply.snapshot) {
+                if (!destroyed && swReply && typeof swReply === 'object' && swReply.snapshot) {
                     ingestSnapshot(swReply.snapshot);
                 }
                 return swReply;
@@ -748,6 +755,9 @@
         }
 
         function destroy() {
+            destroyed = true;
+            connectionGeneration = (connectionGeneration + 1) >>> 0;
+            capabilitiesReportInFlight = null;
             if (typeof machineUnsubscribe === 'function') {
                 try { machineUnsubscribe(); } catch (_) {}
                 machineUnsubscribe = null;

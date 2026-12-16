@@ -674,7 +674,7 @@ def test_bootstrap_route_snapshot_is_rejected_when_it_lands_late(template_name):
     assert "readGameRouteStateRevision()" in prologue, (
         "game-route-sync.js does not capture gameRouteStateRevision before /route/active fetch"
     )
-    handler = sync_source[fetch_at:sync_source.index("dispatchEvent", fetch_at)]
+    handler = sync_source[fetch_at:sync_source.index("dispatchLocalRouteEvent", fetch_at)]
     assert "readGameRouteStateRevision()" in handler, (
         "game-route-sync.js dispatches its snapshot without re-checking gameRouteStateRevision"
     )

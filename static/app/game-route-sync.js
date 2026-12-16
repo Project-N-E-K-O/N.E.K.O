@@ -86,6 +86,8 @@
         var lastReconciled = null;
         var lastActiveRouteDetail = null;
         var upstreamSendCount = 0;
+        var pendingDomBootstrapEvent = null;
+        var pendingDomEventListenerAttached = false;
 
         function getDesktopChatSurface() {
             if (typeof opts.getDesktopChatSurface === 'function') {
@@ -217,6 +219,78 @@
             return -1;
         }
 
+        function advanceGameRouteStateRevision() {
+            try {
+                if (targetWindow && targetWindow.appState) {
+                    var current = Number(targetWindow.appState.gameRouteStateRevision) || 0;
+                    targetWindow.appState.gameRouteStateRevision = (current + 1) >>> 0;
+                }
+            } catch (_) {}
+        }
+
+        function fireLocalGameWindowStateEvent(detail) {
+            try {
+                if (
+                    targetWindow
+                    && typeof targetWindow.dispatchEvent === 'function'
+                    && typeof targetWindow.CustomEvent === 'function'
+                ) {
+                    targetWindow.dispatchEvent(new targetWindow.CustomEvent('neko-game-window-state-change', {
+                        detail: detail
+                    }));
+                }
+            } catch (_) {}
+        }
+
+        function clearPendingDomBootstrapEvent() {
+            pendingDomBootstrapEvent = null;
+            if (
+                pendingDomEventListenerAttached
+                && targetDocument
+                && typeof targetDocument.removeEventListener === 'function'
+            ) {
+                targetDocument.removeEventListener('DOMContentLoaded', flushPendingDomBootstrapEvent);
+            }
+            pendingDomEventListenerAttached = false;
+        }
+
+        function flushPendingDomBootstrapEvent() {
+            var queued = pendingDomBootstrapEvent;
+            clearPendingDomBootstrapEvent();
+            if (destroyed || !queued) return;
+            if (queued.lanlanName && readLanlanName() && readLanlanName() !== queued.lanlanName) {
+                return;
+            }
+            fireLocalGameWindowStateEvent(queued);
+        }
+
+        /**
+         * Dispatches a local `neko-game-window-state-change` event to same-page
+         * consumers (avatar visibility, voice-control bridge, context prompt,
+         * chat lease bridge). While the HTML document is still parsing
+         * (`readyState === 'loading'`), defer local event delivery until
+         * `DOMContentLoaded` so scripts loaded after `game-route-sync.js` have
+         * registered their listeners. Pet upstream `reconcile-game-state` is
+         * never delayed by this helper.
+         */
+        function dispatchLocalRouteEvent(detail) {
+            if (destroyed || !detail) return;
+            if (
+                targetDocument
+                && targetDocument.readyState === 'loading'
+                && typeof targetDocument.addEventListener === 'function'
+            ) {
+                pendingDomBootstrapEvent = detail;
+                if (!pendingDomEventListenerAttached) {
+                    pendingDomEventListenerAttached = true;
+                    targetDocument.addEventListener('DOMContentLoaded', flushPendingDomBootstrapEvent);
+                }
+                return;
+            }
+            clearPendingDomBootstrapEvent();
+            fireLocalGameWindowStateEvent(detail);
+        }
+
         function dispatchReconcileGameState(routePayload) {
             if (!isAuthoritativeUploader()) {
                 return Promise.resolve({ accepted: false, skipped: true, reason: 'follower-window' });
@@ -281,9 +355,10 @@
             if (detail.action !== 'opened' && detail.action !== 'closed') return;
 
             // Any newer external / WS-reconnect route-state event supersedes an in-flight
-            // bootstrap `/api/game/route/active` fetch so a delayed `active: false` response
-            // can never clobber a newly opened game.
+            // bootstrap `/api/game/route/active` fetch and any queued DOMContentLoaded
+            // bootstrap replay so a delayed response can never clobber live state.
             activeReconcileGeneration = (activeReconcileGeneration + 1) >>> 0;
+            clearPendingDomBootstrapEvent();
 
             if (detail.action === 'opened') {
                 lastActiveRouteDetail = Object.assign({}, detail, { action: 'opened' });
@@ -354,6 +429,9 @@
                     if (destroyed || generationAtRequest !== activeReconcileGeneration) {
                         return null;
                     }
+                    if (readLanlanName() !== lan) {
+                        return null;
+                    }
                     if (!data || typeof data !== 'object') {
                         return null;
                     }
@@ -377,13 +455,8 @@
                             __fromGameRouteSyncBootstrap: true
                         };
                         lastActiveRouteDetail = Object.assign({}, detail);
-                        try {
-                            if (targetWindow && typeof targetWindow.dispatchEvent === 'function' && typeof targetWindow.CustomEvent === 'function') {
-                                targetWindow.dispatchEvent(new targetWindow.CustomEvent('neko-game-window-state-change', {
-                                    detail: detail
-                                }));
-                            }
-                        } catch (_) {}
+                        advanceGameRouteStateRevision();
+                        dispatchLocalRouteEvent(detail);
                         if (isAuthoritativeUploader()) {
                             return dispatchReconcileGameState({
                                 active: true,
@@ -397,7 +470,16 @@
                         return { active: true, detail: detail, reason: reason || 'reconcile' };
                     }
 
+                    var hadActiveRoute = !!(lastActiveRouteDetail && lastActiveRouteDetail.action === 'opened');
                     lastActiveRouteDetail = null;
+                    if (hadActiveRoute) {
+                        advanceGameRouteStateRevision();
+                        dispatchLocalRouteEvent({
+                            action: 'closed',
+                            lanlanName: lan,
+                            __fromGameRouteSyncBootstrap: true
+                        });
+                    }
                     // A3.2 forced reconciliation: when backend reports inactive/empty on init
                     // or reconnect, Pet MUST still send `reconcile-game-state({ active: false })`
                     // so any stale `drawing-guess` suppression or `game` lease in main process
@@ -512,6 +594,7 @@
             if (destroyed) return;
             destroyed = true;
             cleanupLanlanWaiters();
+            clearPendingDomBootstrapEvent();
             if (targetWindow && typeof targetWindow.removeEventListener === 'function') {
                 targetWindow.removeEventListener('neko-game-window-state-change', handleGameWindowStateChange);
                 targetWindow.removeEventListener('neko:game-route-reconcile-request', handleExplicitReconcileRequest);

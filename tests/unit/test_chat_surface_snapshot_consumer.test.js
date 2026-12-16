@@ -1654,3 +1654,226 @@ test('index.html avatar-visibility listener replays cached active route when Gam
   assert.equal(w.document.body.classList.contains('neko-game-active'), false);
   assert.equal(resumedCount, 1);
 });
+
+test('GameRouteSync defers local opened dispatch until DOMContentLoaded while document is loading, while Pet uploads reconcile-game-state immediately', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  let readyStateValue = 'loading';
+  Object.defineProperty(w.document, 'readyState', {
+    configurable: true,
+    get: () => readyStateValue,
+  });
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
+  w.fetch = async () => ({
+    ok: true,
+    json: async () => ({ active: true, game_type: 'soccer', sdk_route_instance_id: 'r-dom-defer', session_id: 's-dom-defer' }),
+  });
+
+  const dispatched = [];
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  // 1. GameRouteSync loads while document.readyState === 'loading' and fetch resolves before later scripts attach.
+  w.eval(read('static/app/game-route-sync.js'));
+  await flush();
+
+  // Pet upstream reconcile-game-state MUST fire immediately without waiting for DOMContentLoaded.
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].kind, 'reconcile-game-state');
+  assert.equal(dispatched[0].active, true);
+  assert.equal(dispatched[0].roundKey, 'r-dom-defer');
+
+  // 2. Later scripts (e.g. app-game-voice-control.js, app-context-prompt.js) register after fetch resolved.
+  const lateEvents = [];
+  w.addEventListener('neko-game-window-state-change', (ev) => lateEvents.push(ev.detail));
+  assert.equal(lateEvents.length, 0);
+
+  // 3. Parsing finishes and DOMContentLoaded fires -> all late consumers receive the bootstrap opened event.
+  readyStateValue = 'interactive';
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  assert.equal(lateEvents.length, 1, 'late listeners must receive deferred bootstrap opened event on DOMContentLoaded');
+  assert.equal(lateEvents[0].action, 'opened');
+  assert.equal(lateEvents[0].routeInstanceId, 'r-dom-defer');
+  assert.equal(lateEvents[0].__fromGameRouteSyncBootstrap, true);
+  assert.equal(dispatched.length, 1, 'deferred local dispatch must not duplicate Pet upstream reconcile-game-state');
+});
+
+test('surfaceProtocol ignores delayed in-flight command reply snapshots and capability acks after destroy() without resubscribing to machine', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body class="electron-chat-window neko-electron-runtime"><div id="react-chat-window-overlay" hidden></div></body>',
+    { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const seq1 = makeSnapshot({ seq: 1, hostKind: 'standalone', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' });
+  const seq2 = makeSnapshot({ seq: 2, hostKind: 'pet', surfaceMode: 'minimized', effectiveSurfaceMode: 'minimized' });
+  let resolveCapReply = null;
+
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+      getLatestSnapshot: () => seq1,
+      dispatchCommand: (cmd) => {
+        if (cmd.kind === 'client-capabilities') {
+          return new Promise((resolve) => { resolveCapReply = resolve; });
+        }
+        return Promise.resolve({ accepted: true, snapshot: seq1 });
+      },
+    },
+  };
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+
+  const proto = w.nekoChatSurfaceProtocol;
+  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const connectPromise = proto.connect();
+  assert.ok(resolveCapReply, 'client-capabilities request should be in flight');
+
+  // Destroy protocol BEFORE client-capabilities reply arrives.
+  proto.destroy();
+  assert.equal(proto.getStatus().connected, false);
+  assert.equal(proto.getStatus().lastSeenSeq, 1);
+
+  // Delayed reply arrives with seq=2 and accepted=true -> caller still gets reply,
+  // but destroyed protocol must NOT ingest seq=2, mark capabilitiesReported, or resubscribe to machine!
+  resolveCapReply({ accepted: true, snapshot: seq2 });
+  const results = await connectPromise;
+  assert.equal(results[0].accepted, true, 'caller must still receive the resolved reply');
+  assert.equal(proto.getStatus().connected, false);
+  assert.equal(proto.getStatus().capabilitiesReported, false, 'delayed pre-destroy ack must not set capabilitiesReported');
+  assert.equal(proto.getStatus().lastSeenSeq, 1, 'delayed pre-destroy reply must not ingest seq=2');
+
+  // Subsequent machine seq=3 must NOT propagate to the destroyed protocol instance.
+  machine.applyAuthoritativeSnapshot(makeSnapshot({ seq: 3, hostKind: 'screen', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' }));
+  assert.equal(proto.getStatus().lastSeenSeq, 1, 'destroyed protocol must remain unsubscribed from machine');
+});
+
+test('GameRouteSync discards stale startup fetch when character switches mid-fetch and advances gameRouteStateRevision on active commit', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'charA', gameRouteStateRevision: 0 };
+
+  let resolveFetchA = null;
+  let resolveFetchB = null;
+  w.fetch = (url) => new Promise((resolve) => {
+    if (String(url).includes('charA')) resolveFetchA = resolve;
+    else resolveFetchB = resolve;
+  });
+
+  const dispatched = [];
+  const localEvents = [];
+  w.addEventListener('neko-game-window-state-change', (ev) => localEvents.push(ev.detail));
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  w.eval(read('static/app/game-route-sync.js'));
+  assert.ok(resolveFetchA, 'startup fetch for charA should be in flight');
+
+  // User switches to charB BEFORE charA response returns (without bumping generation or revision).
+  w.appState.lanlan_name = 'charB';
+  resolveFetchA({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'soccer', sdk_route_instance_id: 'r-charA', session_id: 's-charA' }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 0, 'late response for previous character must be dropped');
+  assert.equal(localEvents.length, 0, 'late response for previous character must not dispatch opened');
+  assert.equal(w.nekoGameRouteSync.getActiveRouteDetail(), null);
+
+  // Now reconcile for current character charB -> commits active route and advances gameRouteStateRevision.
+  const revBefore = w.appState.gameRouteStateRevision;
+  const pB = w.nekoGameRouteSync.reconcileNow('switch-charB');
+  resolveFetchB({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charB', game_type: 'soccer', sdk_route_instance_id: 'r-charB', session_id: 's-charB' }),
+  });
+  await pB;
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].roundKey, 'r-charB');
+  assert.equal(w.appState.gameRouteStateRevision, revBefore + 1, 'active commit must advance gameRouteStateRevision so older WS reconnect reads are ignored');
+});
+
+test('GameRouteSync dispatches local closed event when reconcileNow confirms active -> inactive transition while sending one upstream clear', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
+
+  let fetchStep = 0;
+  w.fetch = async () => {
+    fetchStep += 1;
+    // Step 1 (init): inactive -> must NOT emit spurious local closed, must still send upstream active:false.
+    // Step 2 (reconcile after missed close): inactive -> MUST emit local closed with bootstrap flag + one upstream active:false.
+    return { ok: true, json: async () => ({ active: false }) };
+  };
+
+  const dispatched = [];
+  const localEvents = [];
+  w.addEventListener('neko-game-window-state-change', (ev) => localEvents.push(ev.detail));
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  w.eval(read('static/app/game-route-sync.js'));
+  await flush();
+  assert.equal(fetchStep, 1);
+  assert.equal(localEvents.length, 0, 'initially inactive startup must not emit spurious local closed');
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].active, false);
+
+  // Live game opens (avatar hides), then live close event is missed.
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', {
+    detail: { action: 'opened', gameType: 'soccer', routeInstanceId: 'r-miss', sessionId: 's-miss' },
+  }));
+  await flush();
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1].active, true);
+  localEvents.length = 0;
+
+  // Explicit reconcileNow returns active: false -> notifies local listeners once AND sends single upstream active: false.
+  await w.nekoGameRouteSync.reconcileNow('reconnect');
+  assert.equal(localEvents.length, 1, 'reconcile confirming active -> inactive must notify local listeners with closed');
+  assert.equal(localEvents[0].action, 'closed');
+  assert.equal(localEvents[0].__fromGameRouteSyncBootstrap, true);
+  assert.equal(dispatched.length, 3, 'Pet must send exactly one upstream reconcile-game-state({ active: false })');
+  assert.equal(dispatched[2].active, false);
+});
