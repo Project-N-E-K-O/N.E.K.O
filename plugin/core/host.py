@@ -347,6 +347,14 @@ def _scrub_inherited_host_credentials() -> None:
     except Exception:
         # Best-effort reference scrub; never raise from an after_in_child fork hook.
         pass
+    try:
+        reg = getattr(state, "runtime_registry", None)
+        clear_records = getattr(reg, "clear_inherited_host_references", None)
+        if callable(clear_records):
+            clear_records()
+    except Exception:
+        # Best-effort registry record scrub & lock reset; never raise from an after_in_child fork hook.
+        pass
 
 
 _HOST_CREDENTIAL_FORK_HOOK_REGISTERED = False
@@ -1280,6 +1288,24 @@ class PluginHost(PluginHostBase):
     def _on_process_exit(self) -> None:
         self._revoke_model_gateway_access()
         self._revoke_service_access()
+        reg = getattr(state, "runtime_registry", None)
+        mark_exited = getattr(reg, "mark_host_exited", None) if reg is not None else None
+        if callable(mark_exited):
+            try:
+                proc = getattr(self, "process", None)
+                raw_exitcode = getattr(proc, "exitcode", None) if proc is not None else None
+                exitcode = (
+                    raw_exitcode
+                    if isinstance(raw_exitcode, int) and not isinstance(raw_exitcode, bool)
+                    else None
+                )
+                mark_exited(
+                    self.plugin_id,
+                    expected_host=self,
+                    exitcode=exitcode,
+                )
+            except Exception:
+                pass
 
     def _prepare_startup_config_snapshot(self) -> tuple[dict[str, Any], int, str | None] | None:
         """Resolve the initial effective config under the per-plugin lock before spawn."""

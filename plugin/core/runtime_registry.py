@@ -1055,6 +1055,12 @@ class PluginRuntimeRegistry:
             rec.state = PluginLifecycleState.FROZEN
         elif meta.get("runtime_load_state") == "failed":
             rec.state = PluginLifecycleState.FAILED
+        elif rec.state is PluginLifecycleState.STANDBY and (
+            meta.get("runtime_enabled") is False
+            or meta.get("runtime_auto_start") is not True
+            or meta.get("runtime_source_missing") is True
+        ):
+            rec.state = PluginLifecycleState.REGISTERED
         elif rec.state in (PluginLifecycleState.UNLOADED, PluginLifecycleState.FAILED):
             rec.state = PluginLifecycleState.REGISTERED
         if error is not None:
@@ -1166,7 +1172,25 @@ class PluginRuntimeRegistry:
                     rec = self._records.get(pid)
                     if live_host is not None:
                         rec = self._ensure_record_locked(pid)
-                        if rec.state not in _HOST_COMPATIBLE_STATES:
+                        host_alive = True
+                        is_alive_fn = getattr(live_host, "is_alive", None)
+                        if callable(is_alive_fn):
+                            try:
+                                host_alive = bool(is_alive_fn())
+                            except Exception:
+                                host_alive = False
+                        if not host_alive:
+                            if (
+                                rec.state is PluginLifecycleState.RUNNING
+                                or rec.state not in _HOST_COMPATIBLE_STATES
+                            ):
+                                rec.execution_handle = None
+                                rec.execution_mode = None
+                                rec.pool_id = None
+                                rec.state = PluginLifecycleState.FAILED
+                                rec.lifecycle_generation += 1
+                                rec.updated_at = now
+                        elif rec.state not in _HOST_COMPATIBLE_STATES:
                             rec.state = PluginLifecycleState.RUNNING
                             rec.execution_handle = live_host
                             rec.execution_mode = (
@@ -1587,6 +1611,112 @@ class PluginRuntimeRegistry:
                 error=error,
                 allow_same_state=True,
             )
+
+    def mark_host_exited(
+        self,
+        plugin_id: str,
+        *,
+        expected_host: Any,
+        exitcode: Optional[int] = None,
+        error: Optional[str] = None,
+        invalidate_cache: bool = True,
+    ) -> Optional[PluginRuntimeRecord]:
+        """Record an unexpected exit for a ``RUNNING`` host matching ``expected_host``.
+
+        Acquires only ``_lifecycle_lock`` (lock level 5) and never mutates
+        ``plugin_hosts``, preserving stale-host detection while lifecycle getters
+        immediately stop reporting ``RUNNING``.
+        """
+        pid = str(plugin_id or "").strip()
+        if not pid or expected_host is None:
+            return None
+        now = _facade_time().time()
+        changed = False
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            if rec is None or rec.execution_handle is not expected_host:
+                return None
+            if rec.state is not PluginLifecycleState.RUNNING:
+                return rec.snapshot()
+            rec.execution_handle = None
+            rec.execution_mode = None
+            rec.pool_id = None
+            rec.state = PluginLifecycleState.FAILED
+            rec.last_error = error or (
+                f"plugin process exited unexpectedly (exitcode={exitcode})"
+                if exitcode is not None
+                else "plugin process exited unexpectedly"
+            )
+            rec.lifecycle_generation += 1
+            rec.updated_at = now
+            changed = True
+            self._mark_snapshot_cache_invalidated("hosts")
+            snap = rec.snapshot()
+        if changed and invalidate_cache:
+            self._notify_invalidate_snapshot_cache("hosts")
+        return snap
+
+    def mark_standby_plugins(
+        self,
+        standby_ids: Collection[str],
+        *,
+        demote_ids: Collection[str] = (),
+        invalidate_cache: bool = True,
+    ) -> List[str]:
+        """Record ``STANDBY`` for eligible deferred plugins after startup dependency promotion.
+
+        Follows strict global lock order (1 -> 2 -> 5 -> leaf) and never downgrades
+        running/attached hosts, manually frozen plugins, or manually stopped plugins.
+        """
+        normalized_standby = [str(pid or "").strip() for pid in standby_ids if str(pid or "").strip()]
+        normalized_demote = [str(pid or "").strip() for pid in demote_ids if str(pid or "").strip()]
+        if not normalized_standby and not normalized_demote:
+            return []
+        now = _facade_time().time()
+        transitioned: List[str] = []
+        changed = False
+        with self.acquire_plugins_read_lock():
+            with self.acquire_plugin_hosts_read_lock():
+                with self._lifecycle_lock:
+                    plugins_map = self._plugins if isinstance(self._plugins, dict) else {}
+                    hosts_map = self._plugin_hosts if isinstance(self._plugin_hosts, dict) else {}
+                    with self._frozen_plugins_lock:
+                        frozen_ids = set(self._frozen_plugins)
+                    for pid in normalized_standby:
+                        if pid not in plugins_map or pid in hosts_map or pid in frozen_ids:
+                            continue
+                        rec = self._ensure_record_locked(pid)
+                        if rec.manually_stopped or rec.execution_handle is not None:
+                            continue
+                        if rec.state in (
+                            PluginLifecycleState.REGISTERED,
+                            PluginLifecycleState.STOPPED,
+                        ):
+                            rec.state = PluginLifecycleState.STANDBY
+                            rec.last_error = None
+                            rec.lifecycle_generation += 1
+                            rec.updated_at = now
+                            transitioned.append(pid)
+                            changed = True
+                    standby_set = set(normalized_standby)
+                    for pid in normalized_demote:
+                        if pid in standby_set or pid in hosts_map or pid in frozen_ids:
+                            continue
+                        rec = self._records.get(pid)
+                        if rec is not None and rec.state is PluginLifecycleState.STANDBY:
+                            rec.state = (
+                                PluginLifecycleState.REGISTERED
+                                if pid in plugins_map
+                                else PluginLifecycleState.UNLOADED
+                            )
+                            rec.lifecycle_generation += 1
+                            rec.updated_at = now
+                            changed = True
+                    if changed:
+                        self._mark_snapshot_cache_invalidated("hosts")
+        if changed and invalidate_cache:
+            self._notify_invalidate_snapshot_cache("hosts")
+        return transitioned
 
     # ── Lazy-activation & wake-coordination record operations (lock level 5) ──
 

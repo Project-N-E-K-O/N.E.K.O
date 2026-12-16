@@ -1568,3 +1568,255 @@ def test_migrate_plugin_id_full_rename_frozen_without_host_keeps_consistency() -
     assert reg2.is_plugin_frozen("brand_new_frozen") is True
     assert reg2.get_lifecycle_state("brand_new_frozen") is PluginLifecycleState.FROZEN
     assert reg2.check_state_consistency() == []
+
+
+# ── PR #4936 Codex P2 + Greptile P2 #1 / #2 regression tests ───────────────
+
+
+def test_fork_scrub_hook_clears_runtime_registry_records_and_replaces_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Codex P2: host._scrub_inherited_host_credentials() scrubs runtime_registry records without deadlocking."""
+    gs = GlobalState()
+    reg = gs.runtime_registry
+    host = _WeakHost("fork_hook_p")
+    reg.register_plugin_meta("fork_hook_p", {"id": "fork_hook_p"})
+    reg.begin_start("fork_hook_p")
+    reg.attach_host("fork_hook_p", host)
+    reg.set_wake_inflight("fork_hook_p", (object(), object(), 0))
+    assert reg.get_lifecycle_state("fork_hook_p") is PluginLifecycleState.RUNNING
+
+    monkeypatch.setattr(host_module, "state", gs)
+
+    # Hold _lifecycle_lock on another thread to simulate a parent thread holding it at fork().
+    old_lock = reg._lifecycle_lock
+    held = threading.Event()
+    release = threading.Event()
+
+    def _hold_parent_lock() -> None:
+        old_lock.acquire()
+        try:
+            held.set()
+            release.wait(timeout=5.0)
+        finally:
+            old_lock.release()
+
+    t = threading.Thread(target=_hold_parent_lock, daemon=True)
+    t.start()
+    assert held.wait(timeout=2.0)
+    try:
+        host_module._scrub_inherited_host_credentials()
+        assert reg._lifecycle_lock is not old_lock
+        assert reg._lifecycle_lock.acquire(blocking=False)
+        reg._lifecycle_lock.release()
+    finally:
+        release.set()
+        t.join(timeout=2.0)
+
+    assert gs.plugin_hosts == {}
+    rec = reg.get_record("fork_hook_p")
+    assert rec is not None
+    assert rec.execution_handle is None
+    assert rec.wake_inflight is None
+    assert rec.state is PluginLifecycleState.REGISTERED
+    assert reg.check_state_consistency() == []
+
+
+def test_dedicated_host_process_exit_marks_failed_with_identity_guard(
+    clean_global_registry: PluginRuntimeRegistry,
+) -> None:
+    """Greptile P2 #1: Dedicated PluginHost crash updates RUNNING -> FAILED and checks host identity."""
+
+    def _make_dedicated_host(pid: str, *, alive: bool, exitcode: int | None) -> Any:
+        host = object.__new__(host_module.PluginHost)
+        host.plugin_id = pid
+        host.isolation_mode = "isolated"
+        host.pool_id = None
+        host.process = SimpleNamespace(
+            is_alive=lambda: alive,
+            exitcode=exitcode,
+            pid=12345,
+        )
+        host._revoke_model_gateway_access = lambda: None  # type: ignore[method-assign]
+        host._revoke_service_access = lambda: None  # type: ignore[method-assign]
+        return host
+
+    # Case 1: Active dedicated host crashes unexpectedly -> RUNNING transitions to FAILED.
+    pid = "dedicated_crash_p"
+    dead_state = {"alive": True, "exitcode": None}
+    crashed_host = object.__new__(host_module.PluginHost)
+    crashed_host.plugin_id = pid
+    crashed_host.isolation_mode = "isolated"
+    crashed_host.pool_id = None
+    crashed_host.process = SimpleNamespace(
+        is_alive=lambda: bool(dead_state["alive"]),
+        exitcode=None,
+        pid=4242,
+    )
+    crashed_host._revoke_model_gateway_access = lambda: None  # type: ignore[method-assign]
+    crashed_host._revoke_service_access = lambda: None  # type: ignore[method-assign]
+
+    clean_global_registry.register_plugin_meta(pid, {"id": pid})
+    clean_global_registry.begin_start(pid)
+    clean_global_registry.attach_host(pid, crashed_host)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
+
+    # Simulate unexpected process crash (SIGKILL / exitcode -9).
+    dead_state["alive"] = False
+    crashed_host.process.exitcode = -9
+    crashed_host._on_process_exit()
+
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+    assert clean_global_registry.get_lifecycle_state_nowait(pid) is PluginLifecycleState.FAILED
+    rec = clean_global_registry.get_record(pid)
+    assert rec is not None
+    assert rec.execution_handle is None
+    assert rec.last_error is not None and "-9" in rec.last_error
+    assert clean_global_registry.check_state_consistency() == []
+
+    # sync_record_with_tables must keep FAILED while the dead host remains in plugin_hosts.
+    synced = clean_global_registry.sync_record_with_tables(pid)
+    assert synced is not None and synced.state is PluginLifecycleState.FAILED
+    assert clean_global_registry.check_state_consistency() == []
+
+    # Case 2: Stale host firing _on_process_exit after replacement must NOT clobber the new host.
+    replacement_host = _make_dedicated_host(pid, alive=True, exitcode=None)
+    clean_global_registry.detach_host(pid, expected_host=crashed_host, target_state=PluginLifecycleState.STOPPED)
+    clean_global_registry.begin_start(pid)
+    clean_global_registry.attach_host(pid, replacement_host)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
+    crashed_host._on_process_exit()
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
+
+    # Case 3: Intentional STOPPING / FREEZING transitions must not be overwritten by _on_process_exit.
+    clean_global_registry.begin_stop(pid, manual=True, has_active_host=True)
+    replacement_host._on_process_exit()
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STOPPING
+
+
+@pytest.mark.asyncio
+async def test_discovery_and_startup_deferral_marks_standby_and_promotes_dependencies(
+    clean_global_registry: PluginRuntimeRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile P2 #2: Real discovery + startup deferral records STANDBY while keeping promoted providers eager."""
+    import json
+    from plugin.server.application.plugins import registry_service as registry_service_module
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+    from plugin.server.infrastructure import packaged_metadata
+
+    plugins_root = tmp_path / "plugins"
+    plugins_root.mkdir()
+
+    def _write_plugin(
+        plugin_id: str,
+        *,
+        activation: str = "always",
+        dependencies: list[str] | None = None,
+    ) -> None:
+        pdir = plugins_root / plugin_id
+        pdir.mkdir()
+        (pdir / "main.py").write_text("class P:\n    pass\n", encoding="utf-8")
+        toml_lines = [
+            "[plugin]",
+            f'id = "{plugin_id}"',
+            f'name = "{plugin_id}"',
+            'type = "plugin"',
+            'version = "1.0.0"',
+            'entry = "main:P"',
+        ]
+        if dependencies:
+            deps_toml = ", ".join(f'"{dep}"' for dep in dependencies)
+            toml_lines.append(f"dependencies = [{deps_toml}]")
+        toml_lines.extend([
+            "",
+            "[plugin_runtime]",
+            "enabled = true",
+            "auto_start = true",
+        ])
+        if activation == "on_demand":
+            toml_lines.extend([
+                'activation = "on_demand"',
+                "idle_timeout_seconds = 300",
+            ])
+        toml_lines.append("")
+        (pdir / "plugin.toml").write_text("\n".join(toml_lines), encoding="utf-8")
+        (pdir / "plugin.meta.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": packaged_metadata.PACKAGED_METADATA_SCHEMA_VERSION,
+                    "sdk_version": packaged_metadata.SDK_VERSION,
+                    "source_sha256": packaged_metadata.compute_source_sha256(pdir),
+                    "source_files": packaged_metadata.source_file_names(pdir)[0],
+                    "source_bytes": packaged_metadata.source_stat_summary(pdir).total_bytes,
+                    "entries": [
+                        {
+                            "id": "ping",
+                            "name": "Ping",
+                            "description": "Ping entry",
+                            "input_schema": {"type": "object", "properties": {}},
+                        }
+                    ],
+                    "handlers": {},
+                    "entry_methods": {},
+                    "entries_config_sha256": packaged_metadata.entries_config_digest({}, {}),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    _write_plugin("a_lazy_provider_p", activation="on_demand")
+    _write_plugin("lazy_standby_p", activation="on_demand")
+
+    monkeypatch.setattr(registry_service_module, "PLUGIN_CONFIG_ROOTS", (plugins_root,))
+    monkeypatch.setattr(registry_service_module, "is_autostart_approved", lambda _pid: True)
+    monkeypatch.setattr(lazy_mod, "is_autostart_approved", lambda _pid: True)
+    monkeypatch.setattr(lazy_mod, "_get_denied_plugin_ids", lambda _pids: frozenset())
+
+    lazy_service = LazyActivationService(runtime_registry=clean_global_registry)
+    monkeypatch.setattr(
+        lazy_mod,
+        "get_lazy_activation_service",
+        lambda: lazy_service,
+    )
+
+    reg_service = registry_service_module.PluginRegistryService()
+    # Pass 1: discover both on-demand plugins; both enter STANDBY after startup deferral.
+    refresh_1 = await reg_service.refresh_registry()
+    assert set(refresh_1["added"]) == {"lazy_standby_p", "a_lazy_provider_p"}
+    ind1, ord1 = await reg_service.list_autostart_plugin_groups()
+    assert ind1 == [] and ord1 == []
+    assert clean_global_registry.get_lifecycle_state("lazy_standby_p") is PluginLifecycleState.STANDBY
+    assert clean_global_registry.get_lifecycle_state("a_lazy_provider_p") is PluginLifecycleState.STANDBY
+
+    # Pass 2: add an eager consumer depending on a_lazy_provider_p -> dependency promotion pulls
+    # a_lazy_provider_p back out of STANDBY into eager autostart while lazy_standby_p stays STANDBY.
+    _write_plugin("z_eager_consumer_p", activation="always", dependencies=["a_lazy_provider_p"])
+    refresh_2 = await reg_service.refresh_registry()
+    assert refresh_2["added"] == ["z_eager_consumer_p"]
+    assert refresh_2["failed"] == []
+
+    independent, ordered = await reg_service.list_autostart_plugin_groups()
+    eager_all = set(independent) | set(ordered)
+    assert "lazy_standby_p" not in eager_all
+    assert "a_lazy_provider_p" in eager_all
+    assert "z_eager_consumer_p" in eager_all
+
+    # Deferred on-demand plugin must be recorded as STANDBY, agreeing with lazy_service.is_standby_sync.
+    assert lazy_service.is_standby_sync("lazy_standby_p") is True
+    assert clean_global_registry.get_lifecycle_state("lazy_standby_p") is PluginLifecycleState.STANDBY
+    assert clean_global_registry.get_lifecycle_state_nowait("lazy_standby_p") is PluginLifecycleState.STANDBY
+
+    # Promoted dependency provider and eager consumer stay REGISTERED until start_plugins_batch starts them.
+    assert clean_global_registry.get_lifecycle_state("a_lazy_provider_p") is PluginLifecycleState.REGISTERED
+    assert clean_global_registry.get_lifecycle_state("z_eager_consumer_p") is PluginLifecycleState.REGISTERED
+    assert clean_global_registry.check_state_consistency() == []
+
+    # Disabling runtime_auto_start on a standby plugin demotes STANDBY -> REGISTERED automatically.
+    clean_global_registry.update_plugin_meta(
+        "lazy_standby_p",
+        lambda meta: {**(meta or {}), "runtime_auto_start": False},
+    )
+    assert clean_global_registry.get_lifecycle_state("lazy_standby_p") is PluginLifecycleState.REGISTERED
+    assert clean_global_registry.check_state_consistency() == []

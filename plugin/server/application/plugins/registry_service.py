@@ -1799,6 +1799,11 @@ def _get_autostart_plugin_ids_sync() -> list[str]:
                     candidates.add(mpid)
                     frontier.append(mpid)
 
+    reg = getattr(state, "runtime_registry", None)
+    mark_standby = getattr(reg, "mark_standby_plugins", None) if reg is not None else None
+    if callable(mark_standby):
+        mark_standby(deferred_ids, demote_ids=candidates)
+
     return _build_ordered_plugin_ids_sync(candidates)
 
 
