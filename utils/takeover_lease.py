@@ -178,6 +178,7 @@ class TakeoverLease:
     _on_release_hooks: list[Callable[[], None]] = field(default_factory=list)
     _registry: Optional["TakeoverLeaseRegistry"] = field(default=None, repr=False)
     _legacy_managed: bool = field(default=False, repr=False)
+    _explicit_draining: bool = field(default=False, repr=False)
 
     @property
     def is_live(self) -> bool:
@@ -326,6 +327,23 @@ class TakeoverLeaseRegistry:
                 if isinstance(state, dict):
                     state["icebreaker_active"] = False
 
+    def _deactivate_legacy_slots_for_lease_locked(self, lease: TakeoverLease) -> None:
+        """Flip legacy active flags off without dropping the backing slot (used on DRAINING)."""
+        key = lease.lanlan_name
+        if lease.kind is TakeoverKind.GAME:
+            for (slot_lanlan, _game), state in self._game_states.items():
+                if slot_lanlan == key and isinstance(state, dict):
+                    state["game_route_active"] = False
+        elif lease.kind is TakeoverKind.VISIT:
+            state = self._visit_states.get(key)
+            if isinstance(state, dict):
+                state["visit_route_active"] = False
+        elif lease.kind is TakeoverKind.ICEBREAKER:
+            ice_key = self._icebreaker_key(key)
+            for slot_key, state in self._icebreaker_states.items():
+                if self._icebreaker_key(slot_key) == ice_key and isinstance(state, dict):
+                    state["icebreaker_active"] = False
+
     def _reconcile_legacy_exclusive_locked(
         self,
         key: str,
@@ -336,29 +354,35 @@ class TakeoverLeaseRegistry:
         if lease is None or not lease._legacy_managed or not lease.is_live:
             return
 
+        bound_state = lease.payload.get("state")
+
         if lease.kind is TakeoverKind.GAME:
             matching = [
                 state for (slot_lanlan, _game), state in self._game_states.items()
                 if slot_lanlan == key
             ]
-            active_state = next(
-                (st for st in matching if isinstance(st, dict) and st.get("game_route_active")),
-                None,
-            )
-            if active_state is not None:
-                lease.phase = LeasePhase.ACTIVE
-                lease.payload["state"] = active_state
+            if isinstance(bound_state, dict):
+                still_present = any(st is bound_state for st in matching)
+                if not still_present:
+                    self._exclusive_leases.pop(key, None)
+                    lease.phase = LeasePhase.RELEASED
+                    hooks.extend(self._pop_hooks_locked(lease))
+                    return
+                if lease._explicit_draining:
+                    lease.phase = LeasePhase.DRAINING
+                    return
+                if bound_state.get("game_route_active"):
+                    lease.phase = LeasePhase.ACTIVE
+                    return
+                if bound_state.get("_takeover_token") is not None:
+                    lease.phase = LeasePhase.DRAINING
+                    return
+                self._exclusive_leases.pop(key, None)
+                lease.phase = LeasePhase.RELEASED
+                hooks.extend(self._pop_hooks_locked(lease))
                 return
-            draining_state = next(
-                (
-                    st for st in matching
-                    if isinstance(st, dict) and st.get("_takeover_token") is not None
-                ),
-                None,
-            )
-            if draining_state is not None:
+            if lease._explicit_draining and matching:
                 lease.phase = LeasePhase.DRAINING
-                lease.payload["state"] = draining_state
                 return
             self._exclusive_leases.pop(key, None)
             lease.phase = LeasePhase.RELEASED
@@ -367,13 +391,25 @@ class TakeoverLeaseRegistry:
 
         if lease.kind is TakeoverKind.VISIT:
             state = self._visit_states.get(key)
+            if isinstance(bound_state, dict) and state is not bound_state:
+                self._exclusive_leases.pop(key, None)
+                lease.phase = LeasePhase.RELEASED
+                hooks.extend(self._pop_hooks_locked(lease))
+                return
+            if lease._explicit_draining:
+                if state is not None:
+                    lease.phase = LeasePhase.DRAINING
+                    return
+                self._exclusive_leases.pop(key, None)
+                lease.phase = LeasePhase.RELEASED
+                hooks.extend(self._pop_hooks_locked(lease))
+                return
             if isinstance(state, dict) and state.get("visit_route_active"):
                 lease.phase = (
                     LeasePhase.RESERVED
                     if state.get("phase") == "pending"
                     else LeasePhase.ACTIVE
                 )
-                lease.payload["state"] = state
                 return
             self._exclusive_leases.pop(key, None)
             lease.phase = LeasePhase.RELEASED
@@ -382,18 +418,29 @@ class TakeoverLeaseRegistry:
 
         if lease.kind is TakeoverKind.ICEBREAKER:
             ice_key = self._icebreaker_key(key)
-            active_state = next(
-                (
-                    st for slot_key, st in self._icebreaker_states.items()
-                    if self._icebreaker_key(slot_key) == ice_key
-                    and isinstance(st, dict)
-                    and st.get("icebreaker_active")
-                ),
-                None,
-            )
-            if active_state is not None:
-                lease.phase = LeasePhase.ACTIVE
-                lease.payload["state"] = active_state
+            matching_ice = [
+                st for slot_key, st in self._icebreaker_states.items()
+                if self._icebreaker_key(slot_key) == ice_key
+            ]
+            if isinstance(bound_state, dict):
+                still_present = any(st is bound_state for st in matching_ice)
+                if not still_present:
+                    self._exclusive_leases.pop(key, None)
+                    lease.phase = LeasePhase.RELEASED
+                    hooks.extend(self._pop_hooks_locked(lease))
+                    return
+                if lease._explicit_draining:
+                    lease.phase = LeasePhase.DRAINING
+                    return
+                if bound_state.get("icebreaker_active"):
+                    lease.phase = LeasePhase.ACTIVE
+                    return
+                self._exclusive_leases.pop(key, None)
+                lease.phase = LeasePhase.RELEASED
+                hooks.extend(self._pop_hooks_locked(lease))
+                return
+            if lease._explicit_draining and matching_ice:
+                lease.phase = LeasePhase.DRAINING
                 return
             self._exclusive_leases.pop(key, None)
             lease.phase = LeasePhase.RELEASED
@@ -504,7 +551,7 @@ class TakeoverLeaseRegistry:
         *,
         claim_id: str,
         current: float,
-        ttl_seconds: float,
+        ttl_seconds: Optional[float],
         payload: dict[str, Any] | None,
         initial_hooks: list[Callable[[], None]],
         session_scope: Optional[tuple[str, str, int]],
@@ -520,7 +567,8 @@ class TakeoverLeaseRegistry:
                 and existing.lanlan_name == key
             ):
                 existing.last_refreshed_at = current
-                existing.ttl_seconds = ttl_seconds
+                if ttl_seconds is not None:
+                    existing.ttl_seconds = ttl_seconds
                 if payload:
                     existing.payload.update(payload)
                 if initial_hooks:
@@ -562,7 +610,8 @@ class TakeoverLeaseRegistry:
         existing_legacy = self._theater_legacy_leases.get(key)
         if preserve_same_holder and existing_legacy is not None and existing_legacy.is_live:
             existing_legacy.last_refreshed_at = current
-            existing_legacy.ttl_seconds = ttl_seconds
+            if ttl_seconds is not None:
+                existing_legacy.ttl_seconds = ttl_seconds
             if payload:
                 existing_legacy.payload.update(payload)
             if initial_hooks:
@@ -636,6 +685,8 @@ class TakeoverLeaseRegistry:
         lease_payload = dict(payload) if payload is not None else {}
 
         if resolved_kind is TakeoverKind.CHARACTER_MUTATION:
+            if ttl_seconds is not None:
+                raise ValueError("CHARACTER_MUTATION barriers do not support ttl_seconds")
             key = self._exact_key(lanlan_name)
             if not key:
                 raise ValueError("lanlan_name must be non-empty")
@@ -762,6 +813,8 @@ class TakeoverLeaseRegistry:
                         )
                     else:
                         existing.phase = LeasePhase.REVOKED
+                        if existing._legacy_managed:
+                            self._clear_legacy_slots_for_lease_locked(existing)
                         hooks.extend(self._pop_hooks_locked(existing))
 
                 if conflict is None:
@@ -827,6 +880,9 @@ class TakeoverLeaseRegistry:
             if lease.phase not in _ACTIVE_PHASES:
                 return False
             lease.phase = LeasePhase.DRAINING
+            lease._explicit_draining = True
+            if lease._legacy_managed:
+                self._deactivate_legacy_slots_for_lease_locked(lease)
             return True
 
     def refresh(self, lease: TakeoverLease, *, now: float | None = None) -> bool:
@@ -1139,7 +1195,7 @@ class TakeoverLeaseRegistry:
                     key,
                     claim_id=activity_claim_id,
                     current=current,
-                    ttl_seconds=ttl_seconds,
+                    ttl_seconds=None,
                     payload=None,
                     initial_hooks=[],
                     session_scope=None,
@@ -1355,7 +1411,7 @@ class TakeoverLeaseRegistry:
                 name,
                 claim_id=activity_claim_id,
                 current=current,
-                ttl_seconds=ttl_seconds,
+                ttl_seconds=None,
                 payload=None,
                 initial_hooks=[],
                 session_scope=scope if session_id else None,
@@ -1382,14 +1438,15 @@ class TakeoverLeaseRegistry:
         state: dict,
         hooks: list[Callable[[], None]],
     ) -> None:
-        self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
         if not active and not draining:
-            existing = self._exclusive_leases.get(lanlan_key)
-            if existing is not None and existing.kind is kind and existing.is_live:
-                self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
+            self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
             return
 
         existing = self._exclusive_leases.get(lanlan_key)
+        if existing is not None and existing.is_live and existing.kind is not kind:
+            self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
+            existing = self._exclusive_leases.get(lanlan_key)
+
         if existing is not None and existing.is_live:
             if existing.kind is not kind:
                 logger.warning(
@@ -1399,10 +1456,14 @@ class TakeoverLeaseRegistry:
                     existing.kind.value,
                 )
                 return
-            if existing._legacy_managed and existing.owner_id == owner_id and owner_id:
+            if (
+                existing._legacy_managed
+                and existing.payload.get("state") is state
+                and not existing._explicit_draining
+            ):
+                existing.owner_id = owner_id
                 existing.phase = phase
                 existing.last_refreshed_at = time.monotonic()
-                existing.payload["state"] = state
                 return
             existing.phase = LeasePhase.REVOKED
             hooks.extend(self._pop_hooks_locked(existing))
@@ -1462,18 +1523,6 @@ class TakeoverLeaseRegistry:
             removed = self._game_states.pop(key)
             if lanlan_key:
                 self._reconcile_legacy_exclusive_locked(lanlan_key, hooks)
-                existing = self._exclusive_leases.get(lanlan_key)
-                if existing is not None and existing.kind is TakeoverKind.GAME and existing.is_live:
-                    still_present = any(
-                        slot_lanlan == lanlan_key
-                        and isinstance(st, dict)
-                        and (st.get("game_route_active") or st.get("_takeover_token") is not None)
-                        for (slot_lanlan, _gt), st in self._game_states.items()
-                    )
-                    if not still_present:
-                        self._exclusive_leases.pop(lanlan_key, None)
-                        existing.phase = LeasePhase.RELEASED
-                        hooks.extend(self._pop_hooks_locked(existing))
         _run_release_hooks(hooks)
         return removed
 
@@ -1566,22 +1615,8 @@ class TakeoverLeaseRegistry:
             if key not in self._icebreaker_states:
                 raise KeyError(key)
             removed = self._icebreaker_states.pop(key)
-            existing = self._exclusive_leases.get(ice_key)
-            if (
-                existing is not None
-                and existing.kind is TakeoverKind.ICEBREAKER
-                and existing.is_live
-            ):
-                still_active = any(
-                    self._icebreaker_key(slot_key) == ice_key
-                    and isinstance(st, dict)
-                    and st.get("icebreaker_active")
-                    for slot_key, st in self._icebreaker_states.items()
-                )
-                if not still_active:
-                    self._exclusive_leases.pop(ice_key, None)
-                    existing.phase = LeasePhase.RELEASED
-                    hooks.extend(self._pop_hooks_locked(existing))
+            if ice_key:
+                self._reconcile_legacy_exclusive_locked(ice_key, hooks)
         _run_release_hooks(hooks)
         return removed
 
