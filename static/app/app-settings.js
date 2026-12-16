@@ -13,10 +13,35 @@
 
     // ======================== 内部辅助 ========================
 
-    // 定时同步到服务器的 timer ID
-    let _syncTimerId = null;
-    // 周期同步因「设置未水合」被跳过时只 log 一次，避免 GET 持续失败刷屏
-    let _periodicSyncSkippedUnhydratedLogged = false;
+    // 变更驱动防抖落盘状态（已彻底移除周期 setInterval 盲推）
+    const SAVE_DEBOUNCE_MS = 250;
+    const _SYNC_RETRY_DELAYS_MS = [4000, 12000, 30000];
+    let _debouncedSaveTimerId = null;
+    let _debouncedSaveOptions = null;
+    let _syncRetryTimerId = null;
+    let _syncRetryAttempt = 0;
+    let _queuedSyncCount = 0;
+    let _hasFailedServerSync = false;
+
+    function _settingsStore() {
+        return (window.NekoSettingsStore && typeof window.NekoSettingsStore === 'object')
+            ? window.NekoSettingsStore
+            : null;
+    }
+
+    function _syncStoreHydrated(flag) {
+        const store = _settingsStore();
+        if (store && typeof store.markHydrated === 'function') {
+            store.markHydrated(flag === true);
+        }
+    }
+
+    function _syncStoreExplicitDirty(key) {
+        const store = _settingsStore();
+        if (store && typeof store.markExplicitDirty === 'function') {
+            store.markExplicitDirty(key);
+        }
+    }
     // Field-level user authority (Codex P2): _dirtySettingsKeys records which
     // conversation-settings keys the user explicitly changed since boot.
     // _pendingSettingsKeys is narrower: it contains only changes not yet
@@ -470,6 +495,7 @@
         }
         _settingsMergedFromServer = true;
         S.settingsHydrated = true;
+        _syncStoreHydrated(true);
         S.independentAsrAuthoritative = true;
         S.voiceInputResourceOptimizationAuthoritative = true;
         S.independentAsrProviderPreferenceAuthoritative = true;
@@ -576,8 +602,6 @@
     const _conversationSettingsEtagKeyMutationVersions = Object.create(null);
     const _CONVERSATION_SETTINGS_MAX_ATTEMPTS = 3;
     const _CONVERSATION_SETTINGS_REQUEST_TIMEOUT_MS = 15000;
-    // 同步间隔（毫秒）：60秒
-    const SYNC_INTERVAL_MS = 60000;
     // 「首启等 settings/telemetry 决议」专属 marker：只有 localStorage 走过首启分支才会写
     // 「1」，branch 决议后清掉。用 marker 在不在判断「是否仍在等待首次决议」，避免拿
     // 「没见过 branch 」当首启代名——升级用户也都没见过 branch，那个口径会误伤他们的
@@ -745,7 +769,8 @@
      * so a toggle-and-back still leaves its key dirty (the set is monotone —
      * a key the user touched stays user-authoritative for the boot merge).
      */
-    function _markUserDirtySettings() {
+    function _markUserDirtySettings(options) {
+        const rollBaseline = !(options && options.rollBaseline === false);
         const current = getConversationSettings();
         if (_settingsBaseline) {
             const keys = new Set(
@@ -761,10 +786,13 @@
                 if (cur !== base) {
                     _dirtySettingsKeys.add(key);
                     _pendingSettingsKeys.add(key);
+                    _syncStoreExplicitDirty(key);
                 }
             });
         }
-        _settingsBaseline = current;
+        if (rollBaseline) {
+            _settingsBaseline = current;
+        }
     }
 
     /**
@@ -865,6 +893,7 @@
             writerId: _SHARED_WRITER_ID,
             changedKeys: explicitKeys || [],
             hydrated: S.settingsHydrated === true,
+            serverMerged: _settingsMergedFromServer === true,
             asrAuthoritative: S.independentAsrAuthoritative === true,
             // A recovery write reasserts this window's pending values after it
             // filtered an incidental copy from another full snapshot. Another
@@ -1043,6 +1072,8 @@
             writerId: typeof meta.writerId === 'string' ? meta.writerId : '',
             changedKeys: Array.isArray(meta.changedKeys) ? meta.changedKeys : [],
             hydrated: meta.hydrated === true,
+            hydratedPresent: typeof meta.hydrated === 'boolean',
+            serverMerged: typeof meta.serverMerged === 'boolean' ? meta.serverMerged : null,
             // Absent on snapshots written by the previous build: default false
             // (fail closed). Such a writer's non-explicit ASR value is simply
             // not adopted by an already-hydrated receiver; a GENUINE toggle
@@ -1574,28 +1605,74 @@
         });
     }
 
+    function _hasPendingServerSync() {
+        return _pendingSettingsKeys.size > 0 || _optimizationDecisionPendingSync === true;
+    }
+
+    function _cancelFailedSyncRetry(resetAttempt) {
+        if (_syncRetryTimerId !== null) {
+            if (typeof clearTimeout === 'function') {
+                clearTimeout(_syncRetryTimerId);
+            }
+            _syncRetryTimerId = null;
+        }
+        if (resetAttempt === true) {
+            _syncRetryAttempt = 0;
+        }
+    }
+
+    function _canRetryFailedServerSync() {
+        return S.settingsHydrated === true
+            && _hasFailedServerSync === true
+            && _queuedSyncCount === 0
+            && _debouncedSaveTimerId === null
+            && _hasPendingServerSync();
+    }
+
+    function _scheduleFailedSyncRetry() {
+        if (!_canRetryFailedServerSync()) {
+            _cancelFailedSyncRetry(true);
+            return;
+        }
+        if (_syncRetryTimerId !== null) return;
+        if (_syncRetryAttempt >= _SYNC_RETRY_DELAYS_MS.length) return;
+        const delayMs = _SYNC_RETRY_DELAYS_MS[_syncRetryAttempt];
+        _syncRetryAttempt += 1;
+        _syncRetryTimerId = setTimeout(() => {
+            _syncRetryTimerId = null;
+            if (!_canRetryFailedServerSync()) {
+                _syncRetryAttempt = 0;
+                return;
+            }
+            syncSettingsToServer({ isRetry: true });
+        }, delayMs);
+        if (_syncRetryTimerId && typeof _syncRetryTimerId.unref === 'function') {
+            _syncRetryTimerId.unref();
+        }
+    }
+
     /**
      * 将对话设置同步到服务器（异步，不阻塞）
-     * 用于定期备份和跨会话持久化
+     * 仅由变更驱动触发，不设周期定时器盲推；POST 失败时仅对未确认的待同步键执行有界退避重试或联网补发。
      *
-     * @param {{ userInitiated?: boolean }} [options] 用户显式改设置的路径必须传
+     * @param {{ userInitiated?: boolean, isRetry?: boolean }} [options] 用户显式改设置的路径必须传
      *   userInitiated: true——只有这类调用才把设置标记为已水合（S.settingsHydrated）。
-     *   周期同步 startPeriodicSync 不传，永远不标记。
+     *   非用户发起的调用不传 userInitiated，永远不标记。
      */
     async function syncSettingsToServer(options) {
         const userInitiated = !!(options && options.userInitiated);
+        const isRetry = !!(options && options.isRetry);
         // 只有用户显式改设置的路径（saveSettings 完整路径、app-audio-capture.js 的独立
         // ASR 开关 handler，均传 userInitiated: true）才标记设置已水合
         // （S.settingsHydrated，见 app-state.js）：用户动作即使发生在 server GET 之前
-        // 也是权威值，且本 POST 会把完整本地设置对象覆写到服务器；POST 失败也要立刻
+        // 也是权威值，且本 POST 会把本地变更持久化到服务器；POST 失败也要立刻
         // 算权威，否则 start_session 握手退回省略字段、后端读到的还是用户刚改掉的旧
         // 持久化值，握手兜底（attachStartSessionHandshake）就失效了，所以在 await 前
-        // 同步标记。周期同步 startPeriodicSync 不传 userInitiated、不标记——GET 持续
-        // 失败（catch/finally 也会启动 periodic）时它跑的是未水合的启动默认值，标记
-        // 会让握手把 boot 默认 false 盖掉后端持久化的 true。
+        // 同步标记。非 userInitiated 调用绝不标记，防止未水合启动默认值污染握手。
         // 首启初始化那次 saveSettings 走 skipServerSync 不进这里，不会误标记。
         if (userInitiated) {
             S.settingsHydrated = true;
+            _cancelFailedSyncRetry(true);
             // Synchronously (before any await) record WHICH keys this user
             // change touched: the in-flight boot GET's merge preserves exactly
             // these dirty keys while still hydrating every untouched field
@@ -1617,7 +1694,10 @@
             if (_dirtySettingsKeys.has('independentAsrProviderPreference')) {
                 S.independentAsrProviderPreferenceAuthoritative = true;
             }
+        } else if (!isRetry) {
+            _cancelFailedSyncRetry(false);
         }
+        _queuedSyncCount += 1;
         // Serialize the POST behind any in-flight sync (Codex P2): the
         // settings snapshot is built inside runSync, at SEND time — after the
         // predecessor completed — so the last-issued request always carries
@@ -1627,213 +1707,236 @@
         // stay synchronous at call time so the handshake stamp and the
         // field-level merge guard keep their pre-await semantics.
         const runSync = async () => {
-            // Wait (bounded, never rejecting) for the boot settings GET to
-            // settle before building the send-time snapshot: after the merge,
-            // fields the user never touched carry server truth, so this POST
-            // cannot overwrite persisted preferences with boot defaults. When
-            // the GET outlives the bound (or fails outright) the POST still
-            // goes out (liveness), but restricted to the user-dirty keys —
-            // see _settingsMergedFromServer.
-            await _settingsGetGate;
+            let syncFailed = false;
             try {
-                const controller = window.NekoHomeTutorialFeatureController;
-                if (controller && typeof controller.isActive === 'function' && controller.isActive()) {
-                    console.log('[app-settings] home tutorial suppression active, skip conversation settings sync');
+                // Wait (bounded, never rejecting) for the boot settings GET to
+                // settle before building the send-time snapshot: after the merge,
+                // fields the user never touched carry server truth, so this POST
+                // cannot overwrite persisted preferences with boot defaults. When
+                // the GET outlives the bound (or fails outright) the POST still
+                // goes out (liveness), but restricted to the user-dirty keys —
+                // see _settingsMergedFromServer.
+                await _settingsGetGate;
+                if (isRetry && (!_hasFailedServerSync || !_hasPendingServerSync())) {
                     return;
-                }
-            } catch (_) {
-                // keep settings sync best-effort if the tutorial controller is unavailable
-            }
-            for (let attempt = 0; attempt < _CONVERSATION_SETTINGS_MAX_ATTEMPTS; attempt += 1) {
-                const settings = getConversationSettings();
-                const mutationVersionAtSend = _crossWindowMutationVersion;
-                const etagKeyMutationVersionsAtSend =
-                    _etagKeyMutationVersionsSnapshot();
-                const mergedAtSend = _settingsMergedFromServer;
-                // Full snapshot only once server values were actually merged. If
-                // the gate opened on its timeout instead — or the GET resolved to
-                // null and merged nothing — a full body would clobber every
-                // untouched server-persisted preference with this boot's values.
-                // Rebuild on every CAS retry so a newer cross-window ASR decision
-                // adopted from the conflict response replaces the stale body.
-                const payload = _settingsMergedFromServer ? settings : _pickDirtySettings(settings);
-                if (Object.keys(payload).length === 0) {
-                    return;
-                }
-                const requestDecision = (
-                    Object.prototype.hasOwnProperty.call(payload, 'independentAsrEnabled')
-                    && _lastAsrDecision
-                    && _lastAsrDecision.value === payload.independentAsrEnabled
-                ) ? {
-                    writeId: _lastAsrDecision.writeId,
-                    writerId: _lastAsrDecision.writerId,
-                    value: _lastAsrDecision.value
-                } : null;
-                const optimizationDecisionAtSend = (
-                    Object.prototype.hasOwnProperty.call(
-                        payload,
-                        'voiceInputResourceOptimizationEnabled'
-                    )
-                    && _lastOptimizationDecision
-                    && _lastOptimizationDecision.value
-                        === payload.voiceInputResourceOptimizationEnabled
-                )
-                    ? Object.assign({}, _lastOptimizationDecision)
-                    : null;
-                const headers = { 'Content-Type': 'application/json' };
-                const revisionAtSend = _conversationSettingsRevision;
-                if (_conversationSettingsEtag) {
-                    headers['If-Match'] = _conversationSettingsEtag;
-                }
-                if (mergedAtSend) {
-                    headers['X-Conversation-Settings-Full-Snapshot'] = '1';
-                }
-                if (requestDecision) {
-                    headers['X-Conversation-Settings-ASR-Decision'] =
-                        JSON.stringify(requestDecision);
                 }
                 try {
-                    const { response, data } =
-                        await _fetchConversationSettingsJsonWithTimeout(
-                            '/api/config/conversation-settings',
-                            {
-                                method: 'POST',
-                                headers,
-                                body: JSON.stringify(payload)
-                            }
-                        );
-                    const nextEtag = _responseEtag(response);
-                    // A 412 that arrives late can carry a snapshot older than
-                    // the revision this window has since taken from a server
-                    // merge in another window. Keep the newer ETag, revision
-                    // and values, and just retry with them. A snapshot older
-                    // than the revision known when the request was sent is not
-                    // late (the server had reached that revision already): the
-                    // server's revision went back, so adopt it as before.
-                    // A skip still uses up an attempt. Known cost: if the
-                    // revision this window holds was raised while the request
-                    // was in flight, a 412 that is not late is skipped once
-                    // and adopted on the next attempt. That happens with a
-                    // losing ASR decision (its 412 has the If-Match
-                    // revision), or after a rollback when another window
-                    // broadcasts the pre-rollback revision. Only further
-                    // concurrent writes using up every attempt drop the sync;
-                    // the edit stays pending for the next save.
-                    if (response.status === 412
-                        && Number.isInteger(data.revision)
-                        && Number.isInteger(_conversationSettingsRevision)
-                        && data.revision < _conversationSettingsRevision
-                        && !(Number.isInteger(revisionAtSend)
-                            && data.revision < revisionAtSend)) {
-                        if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
-                            continue;
-                        }
-                        console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                    const controller = window.NekoHomeTutorialFeatureController;
+                    if (controller && typeof controller.isActive === 'function' && controller.isActive()) {
+                        console.log('[app-settings] home tutorial suppression active, skip conversation settings sync');
                         return;
                     }
-                    if (nextEtag) _conversationSettingsEtag = nextEtag;
-                    if (Number.isInteger(data.revision)) {
-                        _conversationSettingsRevision = data.revision;
-                    }
-                    if (response.status === 412) {
-                        const preservedKeys = new Set(_pendingSettingsKeys);
-                        _crossWindowSettingsNewerThanEtag(
-                            etagKeyMutationVersionsAtSend
-                        ).forEach((key) => {
-                            preservedKeys.add(key);
-                        });
-                        _settingsChangedSince(settings, mutationVersionAtSend).forEach((key) => {
-                            preservedKeys.add(key);
-                        });
-                        // A value received from another window is kept over
-                        // the 412 snapshot only while it may be the newer
-                        // one. When its write was confirmed before a server
-                        // revision that holds a different value, the server
-                        // changed the key since: take the server's value.
-                        // Unsaved local edits stay preserved.
-                        const conflictServerSettings = _serverSettingsForMerge(data);
-                        for (const key of Array.from(preservedKeys)) {
-                            if (_pendingSettingsKeys.has(key)) continue;
-                            if (_confirmedValueSupersededOnServer(
-                                key,
-                                conflictServerSettings,
-                                data.revision
-                            )) {
-                                preservedKeys.delete(key);
-                            }
-                        }
-                        _mergeConversationSettingsSnapshot(data, preservedKeys);
-                        if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
-                            continue;
-                        }
-                    }
-                    if (!response.ok) {
-                        console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                } catch (_) {
+                    // keep settings sync best-effort if the tutorial controller is unavailable
+                }
+                for (let attempt = 0; attempt < _CONVERSATION_SETTINGS_MAX_ATTEMPTS; attempt += 1) {
+                    const settings = getConversationSettings();
+                    const mutationVersionAtSend = _crossWindowMutationVersion;
+                    const etagKeyMutationVersionsAtSend =
+                        _etagKeyMutationVersionsSnapshot();
+                    const mergedAtSend = _settingsMergedFromServer;
+                    // Full snapshot only once server values were actually merged. If
+                    // the gate opened on its timeout instead — or the GET resolved to
+                    // null and merged nothing — a full body would clobber every
+                    // untouched server-persisted preference with this boot's values.
+                    // Rebuild on every CAS retry so a newer cross-window ASR decision
+                    // adopted from the conflict response replaces the stale body.
+                    const payload = _settingsMergedFromServer ? settings : _pickDirtySettings(settings);
+                    if (Object.keys(payload).length === 0) {
                         return;
                     }
-                    if (!data.success) {
-                        console.error('[app-settings] 同步设置到服务器失败:', data.error || '未知错误');
-                        return;
-                    }
-                    if (
-                        optimizationDecisionAtSend
+                    const requestDecision = (
+                        Object.prototype.hasOwnProperty.call(payload, 'independentAsrEnabled')
+                        && _lastAsrDecision
+                        && _lastAsrDecision.value === payload.independentAsrEnabled
+                    ) ? {
+                        writeId: _lastAsrDecision.writeId,
+                        writerId: _lastAsrDecision.writerId,
+                        value: _lastAsrDecision.value
+                    } : null;
+                    const optimizationDecisionAtSend = (
+                        Object.prototype.hasOwnProperty.call(
+                            payload,
+                            'voiceInputResourceOptimizationEnabled'
+                        )
                         && _lastOptimizationDecision
-                        && optimizationDecisionAtSend.writeId
-                            === _lastOptimizationDecision.writeId
-                        && optimizationDecisionAtSend.writerId
-                            === _lastOptimizationDecision.writerId
-                        && optimizationDecisionAtSend.value
-                            === _lastOptimizationDecision.value
-                        && S.voiceInputResourceOptimizationEnabled
-                            === optimizationDecisionAtSend.value
-                    ) {
-                        _optimizationDecisionPendingSync = false;
-                        _writeSharedSettings(getConversationSettings(), []);
+                        && _lastOptimizationDecision.value
+                            === payload.voiceInputResourceOptimizationEnabled
+                    )
+                        ? Object.assign({}, _lastOptimizationDecision)
+                        : null;
+                    const headers = { 'Content-Type': 'application/json' };
+                    const revisionAtSend = _conversationSettingsRevision;
+                    if (_conversationSettingsEtag) {
+                        headers['If-Match'] = _conversationSettingsEtag;
                     }
-                    _confirmSharedKeyWrites(
-                        payload,
-                        data.settings,
-                        data.revision
-                    );
-                    if (nextEtag) {
-                        _markEtagConfirmedSharedSettings(
-                            settings,
+                    if (mergedAtSend) {
+                        headers['X-Conversation-Settings-Full-Snapshot'] = '1';
+                    }
+                    if (requestDecision) {
+                        headers['X-Conversation-Settings-ASR-Decision'] =
+                            JSON.stringify(requestDecision);
+                    }
+                    try {
+                        const { response, data } =
+                            await _fetchConversationSettingsJsonWithTimeout(
+                                '/api/config/conversation-settings',
+                                {
+                                    method: 'POST',
+                                    headers,
+                                    body: JSON.stringify(payload)
+                                }
+                            );
+                        const nextEtag = _responseEtag(response);
+                        // A 412 that arrives late can carry a snapshot older than
+                        // the revision this window has since taken from a server
+                        // merge in another window. Keep the newer ETag, revision
+                        // and values, and just retry with them. A snapshot older
+                        // than the revision known when the request was sent is not
+                        // late (the server had reached that revision already): the
+                        // server's revision went back, so adopt it as before.
+                        // A skip still uses up an attempt. Known cost: if the
+                        // revision this window holds was raised while the request
+                        // was in flight, a 412 that is not late is skipped once
+                        // and adopted on the next attempt. That happens with a
+                        // losing ASR decision (its 412 has the If-Match
+                        // revision), or after a rollback when another window
+                        // broadcasts the pre-rollback revision. Only further
+                        // concurrent writes using up every attempt drop the sync;
+                        // the edit stays pending for retry or next save.
+                        if (response.status === 412
+                            && Number.isInteger(data.revision)
+                            && Number.isInteger(_conversationSettingsRevision)
+                            && data.revision < _conversationSettingsRevision
+                            && !(Number.isInteger(revisionAtSend)
+                                && data.revision < revisionAtSend)) {
+                            if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
+                                continue;
+                            }
+                            console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                            syncFailed = true;
+                            return;
+                        }
+                        if (nextEtag) _conversationSettingsEtag = nextEtag;
+                        if (Number.isInteger(data.revision)) {
+                            _conversationSettingsRevision = data.revision;
+                        }
+                        if (response.status === 412) {
+                            const preservedKeys = new Set(_pendingSettingsKeys);
+                            _crossWindowSettingsNewerThanEtag(
+                                etagKeyMutationVersionsAtSend
+                            ).forEach((key) => {
+                                preservedKeys.add(key);
+                            });
+                            _settingsChangedSince(settings, mutationVersionAtSend).forEach((key) => {
+                                preservedKeys.add(key);
+                            });
+                            // A value received from another window is kept over
+                            // the 412 snapshot only while it may be the newer
+                            // one. When its write was confirmed before a server
+                            // revision that holds a different value, the server
+                            // changed the key since: take the server's value.
+                            // Unsaved local edits stay preserved.
+                            const conflictServerSettings = _serverSettingsForMerge(data);
+                            for (const key of Array.from(preservedKeys)) {
+                                if (_pendingSettingsKeys.has(key)) continue;
+                                if (_confirmedValueSupersededOnServer(
+                                    key,
+                                    conflictServerSettings,
+                                    data.revision
+                                )) {
+                                    preservedKeys.delete(key);
+                                }
+                            }
+                            _mergeConversationSettingsSnapshot(data, preservedKeys);
+                            if (attempt + 1 < _CONVERSATION_SETTINGS_MAX_ATTEMPTS) {
+                                continue;
+                            }
+                        }
+                        if (!response.ok) {
+                            console.error('[app-settings] 同步设置到服务器失败: HTTP', response.status);
+                            syncFailed = true;
+                            return;
+                        }
+                        if (!data.success) {
+                            console.error('[app-settings] 同步设置到服务器失败:', data.error || '未知错误');
+                            syncFailed = true;
+                            return;
+                        }
+                        if (
+                            optimizationDecisionAtSend
+                            && _lastOptimizationDecision
+                            && optimizationDecisionAtSend.writeId
+                                === _lastOptimizationDecision.writeId
+                            && optimizationDecisionAtSend.writerId
+                                === _lastOptimizationDecision.writerId
+                            && optimizationDecisionAtSend.value
+                                === _lastOptimizationDecision.value
+                            && S.voiceInputResourceOptimizationEnabled
+                                === optimizationDecisionAtSend.value
+                        ) {
+                            _optimizationDecisionPendingSync = false;
+                            _writeSharedSettings(getConversationSettings(), []);
+                        }
+                        _confirmSharedKeyWrites(
+                            payload,
                             data.settings,
+                            data.revision
+                        );
+                        if (nextEtag) {
+                            _markEtagConfirmedSharedSettings(
+                                settings,
+                                data.settings,
+                                mutationVersionAtSend
+                            );
+                        }
+                        const changedWhileInFlight = _settingsChangedSince(
+                            settings,
                             mutationVersionAtSend
                         );
+                        _clearAcknowledgedPendingSettings(payload);
+                        const adoptedServerAsrDecision =
+                            _adoptServerAsrDecision(data);
+                        // A successful dirty-only write returns the complete
+                        // authoritative snapshot. If the boot GET failed or lost
+                        // the gate race, hydrate untouched fields from this response
+                        // while preserving edits made after the request was sent.
+                        if (!mergedAtSend) {
+                            _crossWindowSettingsNewerThanEtag(
+                                _conversationSettingsEtagKeyMutationVersions
+                            ).forEach((key) => {
+                                changedWhileInFlight.add(key);
+                            });
+                            _mergeConversationSettingsSnapshot(data, changedWhileInFlight);
+                        } else if (adoptedServerAsrDecision) {
+                            // Re-broadcast a server-generated/confirmed tuple with
+                            // serverRevision authority. Its decision clock may be
+                            // ahead of a sibling browser's local Date.now() bound.
+                            saveSettings({
+                                skipServerSync: true,
+                                serverMerged: true,
+                                serverAuthoritativeKeys: ['independentAsrEnabled']
+                            });
+                        }
+                        return;
+                    } catch (err) {
+                        console.error('[app-settings] 同步设置到服务器失败:', err);
+                        syncFailed = true;
+                        return;
                     }
-                    const changedWhileInFlight = _settingsChangedSince(
-                        settings,
-                        mutationVersionAtSend
-                    );
-                    _clearAcknowledgedPendingSettings(payload);
-                    const adoptedServerAsrDecision =
-                        _adoptServerAsrDecision(data);
-                    // A successful dirty-only write returns the complete
-                    // authoritative snapshot. If the boot GET failed or lost
-                    // the gate race, hydrate untouched fields from this response
-                    // while preserving edits made after the request was sent.
-                    if (!mergedAtSend) {
-                        _crossWindowSettingsNewerThanEtag(
-                            _conversationSettingsEtagKeyMutationVersions
-                        ).forEach((key) => {
-                            changedWhileInFlight.add(key);
-                        });
-                        _mergeConversationSettingsSnapshot(data, changedWhileInFlight);
-                    } else if (adoptedServerAsrDecision) {
-                        // Re-broadcast a server-generated/confirmed tuple with
-                        // serverRevision authority. Its decision clock may be
-                        // ahead of a sibling browser's local Date.now() bound.
-                        saveSettings({
-                            skipServerSync: true,
-                            serverMerged: true,
-                            serverAuthoritativeKeys: ['independentAsrEnabled']
-                        });
+                }
+            } finally {
+                _queuedSyncCount = Math.max(0, _queuedSyncCount - 1);
+                if (syncFailed) {
+                    if (_hasPendingServerSync()) {
+                        _hasFailedServerSync = true;
+                        if (_queuedSyncCount === 0) {
+                            _scheduleFailedSyncRetry();
+                        }
                     }
-                    return;
-                } catch (err) {
-                    console.error('[app-settings] 同步设置到服务器失败:', err);
-                    return;
+                } else if (!_hasPendingServerSync()) {
+                    _hasFailedServerSync = false;
+                    _cancelFailedSyncRetry(true);
                 }
             }
         };
@@ -1847,46 +1950,119 @@
     }
 
     /**
-     * 启动定期同步到服务器
-     *
-     * 首启 settings/telemetry 决议未完成（_FIRST_LAUNCH_PENDING_KEY 还在）时跳过 periodic
-     * POST：否则会把首启本地默认值抢先推到服务器，下次 GET 读到自家 echo 误判「云端已有
-     * 偏好」、干扰设置合并与首启决议时序。用户主动改设置走的 saveSettings 不受影响（那条
-     * 路径就是要持久化用户显式选择）。
-     *
-     * 设置未水合（S.settingsHydrated 为 false：GET 从没成功、用户也没改过设置）时同样
-     * 跳过：GET 持续失败时 catch/finally 也会启动 periodic，若照常 POST 会把 boot 默认
-     * 值（如 independentAsrEnabled=false）覆写掉服务器持久化的用户偏好。水合后（任一
-     * 来源）恢复正常同步。
+     * 取消尚未触发的变更防抖落盘定时器
      */
-    function startPeriodicSync() {
-        if (_syncTimerId !== null) return; // 防止重复启动
-        _syncTimerId = setInterval(() => {
-            if (S.settingsHydrated !== true) {
-                if (!_periodicSyncSkippedUnhydratedLogged) {
-                    _periodicSyncSkippedUnhydratedLogged = true;
-                    console.log('[app-settings] 设置尚未水合（server GET 未成功且用户未改过设置），跳过周期同步，避免用启动默认值覆盖服务器设置');
-                }
-                return;
-            }
-            try {
-                if (localStorage.getItem(_FIRST_LAUNCH_PENDING_KEY) === '1') {
-                    return;
-                }
-            } catch (_) { /* localStorage 不可用就当 pending 没 set，照常 sync */ }
-            syncSettingsToServer();
-        }, SYNC_INTERVAL_MS);
-        console.log('[app-settings] 已启动定期同步到服务器，间隔', SYNC_INTERVAL_MS / 1000, '秒');
+    function cancelDebouncedSave() {
+        if (_debouncedSaveTimerId !== null) {
+            clearTimeout(_debouncedSaveTimerId);
+            _debouncedSaveTimerId = null;
+        }
+        _debouncedSaveOptions = null;
     }
 
     /**
-     * 停止定期同步到服务器
+     * 立即执行排队的防抖落盘（若当前有待落盘变更）
      */
-    function stopPeriodicSync() {
-        if (_syncTimerId !== null) {
-            clearInterval(_syncTimerId);
-            _syncTimerId = null;
-            console.log('[app-settings] 已停止定期同步到服务器');
+    function flushDebouncedSave() {
+        if (_debouncedSaveTimerId === null) return false;
+        const options = _debouncedSaveOptions;
+        cancelDebouncedSave();
+        saveSettings(options || undefined);
+        return true;
+    }
+
+    function _syncMirroredGlobalsBeforeDirtyMark() {
+        if (!_settingsBaseline) return;
+        for (const key of Object.keys(_settingsBaseline)) {
+            if (typeof window[key] === 'undefined') continue;
+            if (window[key] !== _settingsBaseline[key] && S[key] === _settingsBaseline[key]) {
+                S[key] = window[key];
+            }
+        }
+    }
+
+    function _mergeStringKeyLists(prevList, nextList) {
+        const merged = [];
+        const seen = new Set();
+        const addAll = (list) => {
+            if (!Array.isArray(list)) return;
+            for (const key of list) {
+                if (typeof key !== 'string' || !key || seen.has(key)) continue;
+                seen.add(key);
+                merged.push(key);
+            }
+        };
+        addAll(prevList);
+        addAll(nextList);
+        return merged;
+    }
+
+    function _mergeDebouncedSaveOptions(prevOpts, nextOpts) {
+        if (!prevOpts) return nextOpts;
+        const merged = Object.assign({}, prevOpts, nextOpts);
+        // 只要前后任一次需要同步服务器，就不能降级为 skipServerSync / serverMerged / pendingRecovery
+        merged.skipServerSync = !!(prevOpts.skipServerSync && nextOpts.skipServerSync);
+        merged.serverMerged = !!(prevOpts.serverMerged && nextOpts.serverMerged);
+        merged.pendingRecovery = !!(prevOpts.pendingRecovery && nextOpts.pendingRecovery);
+        const prevHasExplicit = Array.isArray(prevOpts.explicitSharedKeys);
+        const nextHasExplicit = Array.isArray(nextOpts.explicitSharedKeys);
+        if (prevHasExplicit && nextHasExplicit) {
+            merged.explicitSharedKeys = _mergeStringKeyLists(
+                prevOpts.explicitSharedKeys,
+                nextOpts.explicitSharedKeys
+            );
+        } else if (prevHasExplicit && nextOpts.serverMerged) {
+            merged.explicitSharedKeys = prevOpts.explicitSharedKeys.slice();
+        } else if (nextHasExplicit && prevOpts.serverMerged) {
+            merged.explicitSharedKeys = nextOpts.explicitSharedKeys.slice();
+        } else {
+            // 混入普通用户编辑时交由 saveSettings 按 _collectExplicitSharedKeys 自动收集全部待同步键
+            delete merged.explicitSharedKeys;
+        }
+        const mergedServerAuth = _mergeStringKeyLists(
+            prevOpts.serverAuthoritativeKeys,
+            nextOpts.serverAuthoritativeKeys
+        );
+        if (mergedServerAuth.length > 0) {
+            merged.serverAuthoritativeKeys = mergedServerAuth;
+        } else {
+            delete merged.serverAuthoritativeKeys;
+        }
+        return merged;
+    }
+
+    /**
+     * 变更驱动的防抖落盘：仅在发生真实设置变更时触发，合并短时间内的连续写入。
+     * 不再使用周期性 setInterval 盲推，彻底避免未水合默认值定时覆盖服务端。
+     */
+    function scheduleDebouncedSave(options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const delayMs = Number.isFinite(Number(opts.debounceMs)) && Number(opts.debounceMs) >= 0
+            ? Number(opts.debounceMs)
+            : SAVE_DEBOUNCE_MS;
+        const saveOpts = Object.assign({}, opts);
+        delete saveOpts.debounce;
+        delete saveOpts.debounceMs;
+        // 在排队阶段即同步记录显式编辑的键，但不提前滚动 _settingsBaseline，
+        // 保留后续真正进入 saveSettings() 时的 _adoptUnseenVisionRevocation 与
+        // _writeSharedSettings fresh choice 基线比对不变量；同时取消旧失败重试定时防抢跑。
+        if (!saveOpts.skipServerSync && !saveOpts.serverMerged) {
+            _cancelFailedSyncRetry(false);
+            _syncMirroredGlobalsBeforeDirtyMark();
+            _markUserDirtySettings({ rollBaseline: false });
+        }
+        _debouncedSaveOptions = _mergeDebouncedSaveOptions(_debouncedSaveOptions, saveOpts);
+        if (_debouncedSaveTimerId !== null) {
+            clearTimeout(_debouncedSaveTimerId);
+        }
+        _debouncedSaveTimerId = setTimeout(() => {
+            const pendingOpts = _debouncedSaveOptions;
+            _debouncedSaveTimerId = null;
+            _debouncedSaveOptions = null;
+            saveSettings(pendingOpts || undefined);
+        }, delayMs);
+        if (_debouncedSaveTimerId && typeof _debouncedSaveTimerId.unref === 'function') {
+            _debouncedSaveTimerId.unref();
         }
     }
 
@@ -2001,7 +2177,25 @@
      *   默认值写到服务器、回头被自己的 GET 当成「云端已有偏好」，干扰首启决议时序
      */
     function saveSettings(options) {
+        if (options && options.debounce === true) {
+            scheduleDebouncedSave(options);
+            return;
+        }
         const skipServerSync = !!(options && options.skipServerSync);
+        const pendingNeedsServerSync = _debouncedSaveTimerId !== null
+            && !(_debouncedSaveOptions && _debouncedSaveOptions.skipServerSync);
+        // 仅当本次保存会接管服务器写入，或排队保存本身也不写服务器时，才清除防抖计时器；
+        // 接管排队中的服务器写入时先合并选项，避免 boot GET 的 serverMerged:true 覆盖掉
+        // 排队中用户编辑的 changedKeys / explicitSharedKeys / 决策元组。
+        if (!skipServerSync && pendingNeedsServerSync) {
+            options = _mergeDebouncedSaveOptions(
+                _debouncedSaveOptions,
+                options && typeof options === 'object' ? options : {}
+            );
+            cancelDebouncedSave();
+        } else if (!skipServerSync || !pendingNeedsServerSync) {
+            cancelDebouncedSave();
+        }
         const serverMerged = !!(options && options.serverMerged);
         const pendingRecovery = !!(options && options.pendingRecovery);
         const explicitSharedKeys = options && Array.isArray(options.explicitSharedKeys)
@@ -2606,6 +2800,7 @@
                 // nothing a full write could clobber (and the first-launch
                 // forced push below depends on it).
                 _settingsMergedFromServer = true;
+                _syncStoreHydrated(true);
                 const serverSnapshotOlderThanCurrent =
                     Number.isInteger(serverResult.revision)
                     && Number.isInteger(_conversationSettingsRevision)
@@ -2773,8 +2968,20 @@
 
                 // Roll the baseline to the merged state BEFORE the writeback
                 // save below: server-applied values must not be misattributed
-                // as user-dirty by the writeback's own userInitiated diff.
+                // as user-dirty by the writeback's own userInitiated diff, while
+                // queued/pending user edits preserve their pre-edit baseline so
+                // saveSettings() fresh-choice and vision-revocation checks stay intact.
+                const prevPendingBaseline = (_settingsBaseline && _pendingSettingsKeys.size > 0)
+                    ? Object.assign({}, _settingsBaseline)
+                    : null;
                 _settingsBaseline = getConversationSettings();
+                if (prevPendingBaseline) {
+                    for (const key of _pendingSettingsKeys) {
+                        if (Object.prototype.hasOwnProperty.call(prevPendingBaseline, key)) {
+                            _settingsBaseline[key] = prevPendingBaseline[key];
+                        }
+                    }
+                }
 
                 if (hasUpdate) {
                     console.log('[app-settings] 已从服务器合并对话设置');
@@ -2844,10 +3051,6 @@
                 // untouched persisted preference. The merged path already set
                 // the flag inside the callback above, before mergeSettled
                 // resolves, so a sync woken by the gate observes it.
-                // 必须等 GET 解析后再起 periodic sync：否则 60s 间隔的 POST 可能比 GET 先到，
-                // 把首启本地默认值写到服务器；GET 回来读到自家 echo 误判「云端已有偏好」、干扰
-                // 设置合并，marker 也可能错误留存。GET 走 finally 后周期同步才安全
-                startPeriodicSync();
                 // Settings are now final (merged, or local on a failed GET), and
                 // a merge without changes saves nothing: give the switch
                 // reconcile its baseline here, so the first switch-off in this
@@ -2868,9 +3071,6 @@
             // (No in-flight read can be clobbered here, but the local snapshot
             // is still pre-merge, so a full write would overwrite server-side
             // preferences with this boot's values just the same.)
-            // GET 链路本身就挂了，至少把 periodic sync 起来兜底，
-            // 避免用户的本地修改永远上不了服务器
-            startPeriodicSync();
             syncSpeechVisionWithSwitches(); // baseline, as in the finally above
         }
     }
@@ -3130,6 +3330,38 @@
                     }
                 }
             }
+            // 逐键水合闸门：发送窗口尚未完成服务端 GET 合并时，只放行其显式编辑键、
+            // 服务端权威键或携带明确跨窗来源背书的键，丢弃顺带附带的未水合启动默认值，
+            // 防止未水合窗的普通编辑覆盖已水合窗的其余服务端偏好。
+            const senderUnhydrated = !!meta && (
+                meta.serverMerged === false
+                || (meta.serverMerged === null && meta.hydratedPresent && meta.hydrated === false)
+            );
+            if (senderUnhydrated) {
+                for (const key of _SHARED_SETTINGS_KEYS) {
+                    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                    if (meta.changedKeys.indexOf(key) !== -1) continue;
+                    const serverAuth = Number.isInteger(meta.serverRevision)
+                        && meta.serverAuthoritativeKeys.indexOf(key) !== -1;
+                    if (serverAuth) continue;
+                    if (meta.knownKeyWrites && meta.knownKeyWrites[key]) continue;
+                    if (meta.serverKeyRevisions && Number.isInteger(meta.serverKeyRevisions[key])) continue;
+                    if (incoming === settings) incoming = Object.assign({}, settings);
+                    delete incoming[key];
+                }
+            }
+            const storeForSync = _settingsStore();
+            if (storeForSync && typeof storeForSync.isPending === 'function') {
+                for (const key of _SHARED_SETTINGS_KEYS) {
+                    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                    const aliasPending = (key === 'focusModeEnabled' && storeForSync.isPending('allowInterrupt'))
+                        || (key === 'proactiveVisionEnabled' && storeForSync.isPending('privacyMode'));
+                    if (storeForSync.isPending(key) || aliasPending) {
+                        if (incoming === settings) incoming = Object.assign({}, settings);
+                        delete incoming[key];
+                    }
+                }
+            }
             const pendingKeysToReassert = [];
             const supersededPendingKeys = [];
             if (meta) {
@@ -3167,6 +3399,10 @@
                 }
                 for (const key of supersededPendingKeys) {
                     _pendingSettingsKeys.delete(key);
+                }
+                if (supersededPendingKeys.length > 0 && !_hasPendingServerSync()) {
+                    _hasFailedServerSync = false;
+                    _cancelFailedSyncRetry(true);
                 }
             }
             _noteCrossWindowMutations(incoming, meta ? meta.changedKeys : null);
@@ -3356,6 +3592,28 @@
         }
     });
 
+    // 网络恢复或页面重新可见时仅补发已水合且此前 POST 失败的待同步设置；
+    // 页面隐藏前主动 flush 尚未落盘的防抖队列，避免关页丢写入。
+    if (typeof window.addEventListener === 'function') {
+        const retryFailedSyncOnResume = function () {
+            if (!_canRetryFailedServerSync()) return;
+            _cancelFailedSyncRetry(true);
+            syncSettingsToServer({ isRetry: true });
+        };
+        window.addEventListener('online', retryFailedSyncOnResume);
+        window.addEventListener('pagehide', function () {
+            flushDebouncedSave();
+        });
+    }
+    if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState !== 'visible') return;
+            if (!_canRetryFailedServerSync()) return;
+            _cancelFailedSyncRetry(true);
+            syncSettingsToServer({ isRetry: true });
+        });
+    }
+
     // 加载设置
     loadSettings();
 
@@ -3445,6 +3703,9 @@
     // ======================== 导出 ========================
 
     mod.saveSettings = saveSettings;
+    mod.scheduleDebouncedSave = scheduleDebouncedSave;
+    mod.flushDebouncedSave = flushDebouncedSave;
+    mod.cancelDebouncedSave = cancelDebouncedSave;
     mod.visionConsentForBackend = visionConsentForBackend;
     mod.sharedSwitchRevokedElsewhere = sharedSwitchRevokedElsewhere;
     mod.loadSettings = loadSettings;
@@ -3453,9 +3714,24 @@
     mod.getConversationSettings = getConversationSettings;
     mod.initProactiveChatScheduler = initProactiveChatScheduler;
     mod._isUserRegionChina = _isUserRegionChina;
-    mod.stopPeriodicSync = stopPeriodicSync;
 
     window.appSettings = mod;
+
+    // 与权威 NekoSettingsStore 共享持久化与水合状态桥接（未加载 store 的页面安全跳过）
+    const store = _settingsStore();
+    if (store && typeof store.bindPersistenceBridge === 'function') {
+        store.bindPersistenceBridge({
+            isServerMerged: () => _settingsMergedFromServer === true,
+            isHydrated: () => S.settingsHydrated === true,
+            getDirtyKeys: () => Array.from(_dirtySettingsKeys),
+            getPendingPersistenceKeys: () => Array.from(_pendingSettingsKeys),
+            save: (options) => saveSettings(options),
+            scheduleDebouncedSave,
+            flushDebouncedSave,
+            cancelDebouncedSave,
+            syncToServer: (options) => syncSettingsToServer(options)
+        });
+    }
 
     // 暴露到全局作用域，供 live2d.js 等其他模块调用（向后兼容）
     window.saveNEKOSettings = saveSettings;

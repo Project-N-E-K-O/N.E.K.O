@@ -1149,12 +1149,15 @@ test('a proactive round that asks for vision records that vision is in use', () 
     assert.match(proactive, /availableModes\.push\('window'\);\s*noteProactiveVisionInUse\(\);/);
 });
 
-test('app-settings gives the switch reconcile a baseline once settings load settles', () => {
+test('app-settings gives the switch reconcile a baseline once settings load settles without periodic blind push', () => {
     const settingsSource = read('static/app/app-settings.js');
-    // Merged or failed GET: the finally of the load chain.
-    assert.match(settingsSource, /\}\)\.finally\(\(\) => \{[\s\S]*?startPeriodicSync\(\);[\s\S]*?syncSpeechVisionWithSwitches\(\);\s*\}\);/);
-    // The GET never started.
-    assert.match(settingsSource, /服务器设置同步启动失败[\s\S]*?startPeriodicSync\(\);\s*syncSpeechVisionWithSwitches\(\);/);
+    // Merged or failed GET: the finally of the load chain still establishes the reconcile baseline.
+    assert.match(settingsSource, /\}\)\.finally\(\(\) => \{[\s\S]*?syncSpeechVisionWithSwitches\(\);\s*\}\);/);
+    // The GET never started: catch still establishes the reconcile baseline.
+    assert.match(settingsSource, /服务器设置同步启动失败[\s\S]*?syncSpeechVisionWithSwitches\(\);/);
+    // Periodic setInterval blind push is removed in favor of change-driven persistence.
+    assert.doesNotMatch(settingsSource, /\bstartPeriodicSync\b/);
+    assert.doesNotMatch(settingsSource, /\bsetInterval\s*\(/);
 });
 
 test('after the load baseline, the first switch-off sends one invalidation', () => {
