@@ -493,3 +493,37 @@ def test_reload_cannot_revive_an_expired_role(reload_role, reason):
     mgr._reload_pending = False
     assert not before.current() and runtime.get_runtime(mgr) is None
     assert before.owner.closed
+
+
+@pytest.mark.asyncio
+async def test_two_reloads_expire_only_the_reloading_roles_openings(reload_role):
+    mgr, peer = reload_role, _manager("B", "b")
+    opening, other = Opportunity.capture(mgr), Opportunity.capture(peer)
+    owner = opening.owner
+
+    def assert_peer_live():
+        assert runtime.get_runtime(peer) is other.owner
+        assert other.current() and other.allowed()
+
+    try:
+        assert owner.kernel.role_id != other.owner.kernel.role_id
+        assert opening.allowed()
+        assert_peer_live()
+        expired = []
+        for poll_during_reload in (True, False):
+            expired.append(opening)
+            mgr._reload_pending = True
+            mgr._reload_generation += 1
+            if poll_during_reload:
+                assert runtime.get_runtime(mgr) is None
+                assert not opening.current()
+            # On the second pass only the other role is observed until recovery.
+            assert_peer_live()
+            mgr._reload_pending = False
+            assert runtime.get_runtime(mgr) is owner
+            opening = Opportunity.capture(mgr)
+            assert opening.owner is owner and opening.allowed()
+            assert all(not old.current() and not old.allowed() for old in expired)
+            assert_peer_live()
+    finally:
+        await runtime.close_all([mgr, peer])
