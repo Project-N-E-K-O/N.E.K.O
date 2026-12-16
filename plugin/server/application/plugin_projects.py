@@ -10,6 +10,7 @@ identities are persisted. Every failure leaves this module as a
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 import json
 import subprocess
 import sys
@@ -740,15 +741,24 @@ def _remove_project_entry_sync(project_id: str) -> str | None:
     failure: ServerDomainError | None = None
     plugin_id: str | None = None
     with state.acquire_plugins_write_lock():
-        try:
-            record = store.remove_record(project_id)
-        except ServerDomainError as exc:
-            # The generator-based state lock cannot rethrow frozen domain errors.
-            failure = exc
-        else:
-            plugin_id = _loaded_plugin_id(record.project_id)
-            if plugin_id is not None:
-                state.runtime_registry.pop_plugin_meta_locked(plugin_id)
+        loaded_plugin_id = _loaded_plugin_id(project_id)
+        with (
+            state.acquire_plugin_hosts_read_lock()
+            if loaded_plugin_id is not None
+            else nullcontext()
+        ):
+            try:
+                record = store.remove_record(project_id)
+            except ServerDomainError as exc:
+                # The generator-based state lock cannot rethrow frozen domain errors.
+                failure = exc
+            else:
+                plugin_id = _loaded_plugin_id(record.project_id)
+                if plugin_id is not None:
+                    state.runtime_registry.pop_plugin_meta_locked(
+                        plugin_id,
+                        hosts_lock_held=loaded_plugin_id is not None,
+                    )
     if failure is not None:
         raise failure
     state.invalidate_snapshot_cache("plugins")

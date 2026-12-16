@@ -74,14 +74,38 @@ class _WeakHost:
 
 
 def _snapshot_global_state():
+    with global_state.acquire_locks_in_order("plugins", "hosts", "handlers"):
+        plugins_backup = copy.deepcopy(global_state.plugins)
+        hosts_backup = dict(global_state.plugin_hosts)
+        handlers_backup = dict(global_state.event_handlers)
+        with global_state.runtime_registry._lifecycle_lock:
+            records_backup = global_state.runtime_registry.list_records()
+            with global_state._frozen_plugins_lock:
+                frozen_backup = set(global_state._frozen_plugins)
+            with global_state._frozen_states_lock:
+                frozen_states_backup = dict(global_state._frozen_states)
+    with global_state._snapshot_cache_lock:
+        cache_backup = {
+            cache_type: {
+                "data": (
+                    copy.deepcopy(entry["data"])
+                    if cache_type == "plugins" and entry["data"] is not None
+                    else (dict(entry["data"]) if entry["data"] is not None else None)
+                ),
+                "timestamp": entry["timestamp"],
+            }
+            for cache_type, entry in global_state._snapshot_cache.items()
+        }
+        cache_gen_backup = dict(global_state._snapshot_cache_gen)
     return (
-        copy.deepcopy(global_state.plugins),
-        dict(global_state.plugin_hosts),
-        dict(global_state.event_handlers),
-        set(global_state.get_frozen_plugins()),
-        copy.deepcopy(global_state._snapshot_cache),
-        dict(global_state._snapshot_cache_gen),
-        copy.deepcopy(global_state.runtime_registry._records),
+        plugins_backup,
+        hosts_backup,
+        handlers_backup,
+        frozen_backup,
+        frozen_states_backup,
+        cache_backup,
+        cache_gen_backup,
+        records_backup,
     )
 
 
@@ -91,6 +115,7 @@ def _restore_global_state(saved) -> None:
         hosts_backup,
         handlers_backup,
         frozen_backup,
+        frozen_states_backup,
         cache_backup,
         cache_gen_backup,
         records_backup,
@@ -108,6 +133,9 @@ def _restore_global_state(saved) -> None:
             with global_state._frozen_plugins_lock:
                 global_state._frozen_plugins.clear()
                 global_state._frozen_plugins.update(frozen_backup)
+            with global_state._frozen_states_lock:
+                global_state._frozen_states.clear()
+                global_state._frozen_states.update(frozen_states_backup)
     with global_state._snapshot_cache_lock:
         global_state._snapshot_cache = cache_backup
         global_state._snapshot_cache_gen = cache_gen_backup
@@ -403,38 +431,124 @@ def test_consistency_check_catches_raw_bypass_write() -> None:
     assert any("rogue_host" in msg for msg in violations_host)
 
 
-def test_no_raw_state_table_writes_in_migrated_writers() -> None:
-    """AST guardrail: none of the migrated production writers may mutate state tables raw."""
-    mutating_methods = {"pop", "clear", "update", "setdefault", "popitem"}
-    table_attrs = {"plugins", "plugin_hosts", "event_handlers"}
+_STATE_TABLE_ATTRS = frozenset({"plugins", "plugin_hosts", "event_handlers"})
+_STATE_TABLE_MUTATING_METHODS = frozenset({
+    "pop",
+    "clear",
+    "update",
+    "setdefault",
+    "popitem",
+    "__setitem__",
+    "__delitem__",
+    "__ior__",
+})
+
+
+def _is_state_table_attr(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr in _STATE_TABLE_ATTRS
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "state"
+    )
+
+
+def _iter_assignment_targets(target: ast.AST) -> list[ast.AST]:
+    if isinstance(target, (ast.Tuple, ast.List)):
+        flattened: list[ast.AST] = []
+        for elt in target.elts:
+            flattened.extend(_iter_assignment_targets(elt))
+        return flattened
+    if isinstance(target, ast.Starred):
+        return _iter_assignment_targets(target.value)
+    return [target]
+
+
+def _find_raw_state_table_writes(source: bytes | str, rel: str) -> list[str]:
+    """Return AST violations for raw writes or rebinds to state.{plugins,plugin_hosts,event_handlers}."""
+    tree = ast.parse(source, filename=rel)
     violations: list[str] = []
 
-    def _is_state_table_attr(node: ast.AST) -> bool:
-        return (
-            isinstance(node, ast.Attribute)
-            and node.attr in table_attrs
-            and isinstance(node.value, ast.Name)
-            and node.value.id == "state"
-        )
+    def _check_target(target: ast.AST, lineno: int, kind: str) -> None:
+        for leaf in _iter_assignment_targets(target):
+            if _is_state_table_attr(leaf):
+                violations.append(f"{rel}:{lineno} direct {kind} attribute rebind")
+            elif isinstance(leaf, ast.Subscript) and _is_state_table_attr(leaf.value):
+                violations.append(f"{rel}:{lineno} direct {kind} subscript write")
 
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                _check_target(target, node.lineno, "assign")
+        elif isinstance(node, ast.AugAssign):
+            _check_target(node.target, node.lineno, "augassign")
+        elif isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                _check_target(node.target, node.lineno, "annassign")
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                _check_target(target, node.lineno, "del")
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute):
+                if node.func.attr in _STATE_TABLE_MUTATING_METHODS and _is_state_table_attr(
+                    node.func.value
+                ):
+                    violations.append(f"{rel}:{node.lineno} direct .{node.func.attr}() call")
+            elif isinstance(node.func, ast.Name) and node.func.id in {"setattr", "delattr"}:
+                if (
+                    len(node.args) >= 2
+                    and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id == "state"
+                    and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)
+                    and node.args[1].value in _STATE_TABLE_ATTRS
+                ):
+                    violations.append(f"{rel}:{node.lineno} direct {node.func.id}() write")
+    return violations
+
+
+def test_no_raw_state_table_writes_in_migrated_writers() -> None:
+    """AST guardrail: none of the migrated production writers may mutate state tables raw."""
+    violations: list[str] = []
     for rel in _STRICT_TRANSACTIONAL_WRITER_FILES:
         path = _REPO_ROOT / rel
-        tree = ast.parse(path.read_bytes(), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Assign, ast.AugAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for target in targets:
-                    if isinstance(target, ast.Subscript) and _is_state_table_attr(target.value):
-                        violations.append(f"{rel}:{node.lineno} direct subscript write")
-            elif isinstance(node, ast.Delete):
-                for target in node.targets:
-                    if isinstance(target, ast.Subscript) and _is_state_table_attr(target.value):
-                        violations.append(f"{rel}:{node.lineno} direct del subscript")
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if node.func.attr in mutating_methods and _is_state_table_attr(node.func.value):
-                    violations.append(f"{rel}:{node.lineno} direct .{node.func.attr}() call")
+        violations.extend(_find_raw_state_table_writes(path.read_bytes(), rel))
 
     assert violations == [], f"Found raw state table writes bypassing PluginRuntimeRegistry: {violations}"
+
+
+def test_raw_state_table_write_ast_guard_catches_annassign_and_attribute_rebinds() -> None:
+    """Negative and positive cases for the AST guardrail protecting GlobalState tables."""
+    forbidden_snippets = [
+        'state.plugins["p"] = {}',
+        'state.plugin_hosts["p"]: object = host',
+        "state.plugin_hosts: dict[str, object] = {}",
+        "state.plugin_hosts = {}",
+        "state.plugins, other = {}, 1",
+        "state.event_handlers |= {}",
+        "del state.plugin_hosts",
+        'del state.plugins["p"]',
+        "state.plugins.clear()",
+        'state.plugin_hosts.pop("p", None)',
+        'setattr(state, "plugin_hosts", {})',
+        'delattr(state, "plugins")',
+    ]
+    for snippet in forbidden_snippets:
+        hits = _find_raw_state_table_writes(snippet, "<negative>")
+        assert hits, f"AST guardrail failed to catch forbidden write: {snippet}"
+
+    allowed_source = "\n".join(
+        [
+            'meta = state.plugins.get("p")',
+            'host = state.plugin_hosts["p"]',
+            "keys = list(state.event_handlers.keys())",
+            'present = "p" in state.plugins',
+            "snap = dict(state.plugin_hosts)",
+            "state.plugin_hosts: dict[str, object]",
+            "other.plugin_hosts = {}",
+        ]
+    )
+    assert _find_raw_state_table_writes(allowed_source, "<positive>") == []
 
 
 # ── 3. State sources #3, #4, #5 + snapshot spy + lock-free fork scrub ────────
@@ -444,8 +558,11 @@ def test_attach_detach_and_clear_all_keep_hosts_tracked_until_shutdown_or_gc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Detaching a host before shutdown must keep it in _PLUGIN_HOSTS for fork credential scrubbing."""
-    hosts_ws: weakref.WeakSet[Any] = weakref.WeakSet()
+    isolated_lock = threading.RLock()
+    hosts_ws: weakref.WeakSet[Any] = host_module._ThreadSafeWeakSet(isolated_lock)
+    monkeypatch.setattr(host_module, "_PLUGIN_HOSTS_LOCK", isolated_lock)
     monkeypatch.setattr(host_module, "_PLUGIN_HOSTS", hosts_ws)
+    monkeypatch.setattr(host_module, "_FORKING_HOST", threading.local())
 
     class _CredentialHost(_WeakHost):
         def __init__(self, plugin_id: str) -> None:
@@ -490,15 +607,15 @@ def test_attach_detach_and_clear_all_keep_hosts_tracked_until_shutdown_or_gc(
     assert h1 not in hosts_ws
 
     # Detached-but-unclosed host still gets credentials scrubbed by the fork child hook.
-    orig_clear = global_state.clear_inherited_plugin_references
-    orig_reg = global_state.runtime_registry
-    monkeypatch.setattr(global_state, "clear_inherited_plugin_references", lambda: None)
-    monkeypatch.setattr(global_state, "runtime_registry", reg)
-    try:
-        host_module._scrub_inherited_host_credentials()
-    finally:
-        monkeypatch.setattr(global_state, "clear_inherited_plugin_references", orig_clear)
-        monkeypatch.setattr(global_state, "runtime_registry", orig_reg)
+    monkeypatch.setattr(
+        host_module,
+        "state",
+        SimpleNamespace(
+            clear_inherited_plugin_references=lambda: None,
+            runtime_registry=reg,
+        ),
+    )
+    host_module._scrub_inherited_host_credentials()
 
     assert h2.scrub_calls == [False]
     assert h2._model_gateway_token == ""
@@ -1631,6 +1748,12 @@ def test_fork_scrub_hook_clears_runtime_registry_records_and_replaces_lock(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Codex P2: host._scrub_inherited_host_credentials() scrubs runtime_registry records without deadlocking."""
+    isolated_lock = threading.RLock()
+    hosts_ws: weakref.WeakSet[Any] = host_module._ThreadSafeWeakSet(isolated_lock)
+    monkeypatch.setattr(host_module, "_PLUGIN_HOSTS_LOCK", isolated_lock)
+    monkeypatch.setattr(host_module, "_PLUGIN_HOSTS", hosts_ws)
+    monkeypatch.setattr(host_module, "_FORKING_HOST", threading.local())
+
     gs = GlobalState()
     reg = gs.runtime_registry
     host = _WeakHost("fork_hook_p")
@@ -2713,3 +2836,631 @@ async def test_refresh_and_policy_override_reconcile_standby_both_directions(
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
     assert lazy_service.is_standby_sync(pid) is True
     assert clean_global_registry.check_state_consistency() == []
+
+
+# ── Post-merge #4936 & #4929 cleanup regression tests ───────────────────────
+
+
+def test_snapshot_and_restore_global_state_preserves_frozen_states_and_lock_bearing_hosts(
+    clean_global_registry: PluginRuntimeRegistry,
+) -> None:
+    """clean_global_registry snapshot/restore preserves _frozen_states and lock-bearing hosts without deepcopy errors."""
+    class _LockBearingHost(_WeakHost):
+        def __init__(self, plugin_id: str) -> None:
+            super().__init__(plugin_id)
+            self._internal_lock = threading.Lock()
+
+    pid = "lock_host_p"
+    frozen_pid = "frozen_bytes_p"
+    host = _LockBearingHost(pid)
+
+    clean_global_registry.register_plugin_meta(pid, {"id": pid, "name": "Lock Host"})
+    clean_global_registry.attach_host(pid, host)
+    # Warm hosts snapshot cache so _snapshot_cache["hosts"]["data"] also holds the lock-bearing host.
+    assert global_state.get_plugin_hosts_snapshot_cached(timeout=1.0)[pid] is host
+
+    clean_global_registry.register_plugin_meta(frozen_pid, {"id": frozen_pid})
+    clean_global_registry.mark_plugin_frozen(frozen_pid)
+    global_state.save_frozen_state_memory(frozen_pid, b"saved-bytes")
+
+    saved = _snapshot_global_state()
+    try:
+        clean_global_registry.clear_all(clear_lazy_state=True)
+        assert global_state.get_frozen_state_memory(frozen_pid) is None
+        assert global_state.plugin_hosts == {}
+    finally:
+        _restore_global_state(saved)
+
+    assert global_state.plugin_hosts[pid] is host
+    rec = clean_global_registry.get_record(pid)
+    assert rec is not None and rec.execution_handle is host
+    assert global_state._snapshot_cache["hosts"]["data"][pid] is host
+    assert global_state.get_frozen_state_memory(frozen_pid) == b"saved-bytes"
+    assert clean_global_registry.check_state_consistency() == []
+
+
+@pytest.mark.parametrize(
+    "removal_path",
+    (
+        "update_plugin_meta_remove",
+        "pop_plugin_meta_locked",
+        "update_plugins_batch",
+        "unregister_meta_only",
+    ),
+)
+def test_exited_attached_host_meta_removal_preserves_failed_state_and_consistency(
+    removal_path: str,
+) -> None:
+    """Removing stale metadata for an exited-but-attached host must keep FAILED and never write UNLOADED."""
+    reg = PluginRuntimeRegistry()
+    pid = f"exited_{removal_path}"
+    host = _WeakHost(pid)
+    reg.register_plugin_meta(pid, {"id": pid, "name": pid})
+    reg.attach_host(pid, host)
+    host.alive = False
+    exited_rec = reg.mark_host_exited(pid, expected_host=host, exitcode=137)
+    assert exited_rec is not None
+    assert exited_rec.state is PluginLifecycleState.FAILED
+    assert exited_rec.execution_handle is None
+    assert pid in reg.plugin_hosts
+    expected_error = exited_rec.last_error
+
+    # Also verify a hostless FAILED plugin removed on the same path still transitions to UNLOADED.
+    hostless_pid = f"hostless_{removal_path}"
+    reg.register_plugin_meta(
+        hostless_pid,
+        {"id": hostless_pid, "runtime_load_state": "failed", "runtime_load_error_message": "bad import"},
+    )
+    assert reg.get_lifecycle_state(hostless_pid) is PluginLifecycleState.FAILED
+    assert hostless_pid not in reg.plugin_hosts
+
+    def _remove_meta(target_pid: str) -> None:
+        if removal_path == "update_plugin_meta_remove":
+            changed, _snap = reg.update_plugin_meta(target_pid, lambda _m: None, remove_if_none=True)
+            assert changed is True
+        elif removal_path == "pop_plugin_meta_locked":
+            with reg.acquire_plugins_write_lock():
+                popped = reg.pop_plugin_meta_locked(target_pid)
+            assert popped is not None
+        elif removal_path == "update_plugins_batch":
+            def _prune(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+                plugins_map.pop(target_pid, None)
+                return [], [target_pid]
+
+            _upd, removed = reg.update_plugins_batch(_prune)
+            assert removed == [target_pid]
+        else:
+            res = reg.unregister_plugin(
+                target_pid,
+                remove_meta=True,
+                remove_host=False,
+                remove_handlers=False,
+            )
+            assert res["removed_meta"] is True
+
+    _remove_meta(pid)
+    _remove_meta(hostless_pid)
+
+    assert pid not in reg.plugins
+    assert pid in reg.plugin_hosts
+    rec_after = reg.get_record(pid)
+    assert rec_after is not None
+    assert rec_after.state is PluginLifecycleState.FAILED
+    assert rec_after.last_error == expected_error
+    assert reg.get_lifecycle_state(hostless_pid) is PluginLifecycleState.UNLOADED
+    assert reg.check_state_consistency() == []
+
+    # Subsequent host cleanup keeps registry consistent.
+    assert reg.detach_host(pid, expected_host=host) is host
+    assert reg.check_state_consistency() == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_registry_stale_meta_with_exited_host_preserves_failed_consistency(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Registry refresh removes stale metadata for an exited host without clobbering FAILED -> UNLOADED."""
+    from plugin.server.application.plugins import registry_service as registry_service_module
+
+    empty_root = tmp_path / "plugins"
+    empty_root.mkdir(parents=True, exist_ok=True)
+    missing_toml = empty_root / "crashed_gone" / "plugin.toml"
+    pid = "crashed_gone"
+    exited_host = _WeakHost(pid)
+
+    clean_global_registry.register_plugin_meta(
+        pid,
+        {"id": pid, "name": "Crashed Gone", "config_path": str(missing_toml.resolve())},
+    )
+    clean_global_registry.attach_host(pid, exited_host)
+    exited_host.alive = False
+    exited_rec = clean_global_registry.mark_host_exited(pid, expected_host=exited_host, exitcode=1)
+    assert exited_rec is not None and exited_rec.state is PluginLifecycleState.FAILED
+
+    monkeypatch.setattr(registry_service_module, "PLUGIN_CONFIG_ROOTS", (empty_root,))
+    service = registry_service_module.PluginRegistryService()
+    result = await service.refresh_registry()
+
+    assert result["removed"] == [pid]
+    assert result["removed_running"] == []
+    assert pid not in global_state.plugins
+    assert pid in global_state.plugin_hosts
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+    assert clean_global_registry.check_state_consistency() == []
+
+
+def test_load_failed_recovery_does_not_overwrite_failed_when_exited_host_attached() -> None:
+    """Clearing runtime_load_state='failed' must not turn FAILED -> REGISTERED while an exited host stays attached."""
+    reg = PluginRuntimeRegistry()
+    pid = "failed_with_dead_host"
+    host = _WeakHost(pid)
+
+    reg.register_plugin_meta(pid, {"id": pid, "runtime_load_state": "failed"})
+    reg.attach_host(pid, host)
+    host.alive = False
+    reg.mark_host_exited(pid, expected_host=host, exitcode=9)
+    assert reg.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+    assert pid in reg.plugin_hosts
+
+    # 1. register_plugin_meta clears runtime_load_state="failed" -> must remain FAILED.
+    reg.register_plugin_meta(pid, {"id": pid, "name": "Recovered"})
+    assert reg.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+    assert reg.check_state_consistency() == []
+
+    # 2. update_plugin_meta clears runtime_load_state="failed" -> must remain FAILED.
+    reg.register_plugin_meta(pid, {"id": pid, "runtime_load_state": "failed"})
+    reg.update_plugin_meta(pid, lambda _m: {"id": pid, "name": "Recovered2"})
+    assert reg.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+    assert reg.check_state_consistency() == []
+
+    # 3. update_plugins_batch clears runtime_load_state="failed" -> must remain FAILED.
+    reg.register_plugin_meta(pid, {"id": pid, "runtime_load_state": "failed"})
+
+    def _recover_batch(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+        plugins_map[pid] = {"id": pid, "name": "Recovered3"}
+        return [pid], []
+
+    reg.update_plugins_batch(_recover_batch)
+    assert reg.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+    assert reg.check_state_consistency() == []
+
+
+def test_registry_post_attach_exception_detaches_and_shuts_down_host(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A post-attach_host failure inside registry loader must detach the host, shut it down, and keep state consistent."""
+    # Subcase 1: _load_adapter_plugin raises after attach_host succeeds.
+    adapter_pid = "adapter_post_attach_fail"
+    adapter_dir = tmp_path / adapter_pid
+    adapter_dir.mkdir(parents=True, exist_ok=True)
+    adapter_toml = adapter_dir / "plugin.toml"
+    adapter_toml.write_text(
+        f'[plugin]\nid = "{adapter_pid}"\nname = "{adapter_pid}"\nversion = "1.0.0"\n'
+        'type = "adapter"\nentry = "plugins.demo:Adapter"\n',
+        encoding="utf-8",
+    )
+    adapter_host = _WeakHost(adapter_pid)
+    shutdown_calls: list[tuple[Any, str]] = []
+    failed_calls: list[str] = []
+
+    monkeypatch.setattr(
+        registry_module,
+        "_shutdown_host_safely",
+        lambda host, _logger, plugin_id: shutdown_calls.append((host, plugin_id)),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "notify_plugin_status_available",
+        lambda: (_ for _ in ()).throw(RuntimeError("notify failed after attach")),
+    )
+    monkeypatch.setattr(
+        registry_module,
+        "_register_failed_plugin",
+        lambda _ctx, _logger, *, plugin_id, **_kw: failed_calls.append(plugin_id),
+    )
+
+    ctx = SimpleNamespace(
+        toml_path=adapter_toml,
+        conf={"plugin": {"id": adapter_pid, "name": adapter_pid, "version": "1.0.0", "entry": "plugins.demo:Adapter"}},
+        pdata={"id": adapter_pid, "name": adapter_pid, "version": "1.0.0", "entry": "plugins.demo:Adapter"},
+        pid=adapter_pid,
+        original_pid=adapter_pid,
+        entry="plugins.demo:Adapter",
+        sdk_supported_str="",
+        sdk_recommended_str="",
+        sdk_untested_str="",
+        sdk_conflicts_list=[],
+        dependencies=[],
+    )
+    res = registry_module._load_adapter_plugin(
+        ctx=ctx,
+        logger=lifecycle_service_module.logger,
+        process_host_factory=lambda _pid, _entry, _toml: adapter_host,
+    )
+    assert res is None
+    assert adapter_pid not in global_state.plugin_hosts
+    assert shutdown_calls == [(adapter_host, adapter_pid)]
+    assert failed_calls == [adapter_pid]
+    assert clean_global_registry.get_lifecycle_state(adapter_pid) is PluginLifecycleState.FAILED
+    assert clean_global_registry.check_state_consistency() == []
+
+    # Subcase 2: load_plugins_from_dir regular plugin raises after attach_host succeeds.
+    reg_pid = "regular_post_attach_fail"
+    plugins_root = tmp_path / "plugins_root"
+    reg_dir = plugins_root / reg_pid
+    reg_dir.mkdir(parents=True, exist_ok=True)
+    (reg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (reg_dir / "mod.py").write_text("class DummyPlugin:\n    pass\n", encoding="utf-8")
+    (reg_dir / "plugin.toml").write_text(
+        f'[plugin]\nid = "{reg_pid}"\nname = "{reg_pid}"\nversion = "1.0.0"\n'
+        f'entry = "mod:DummyPlugin"\n\n[plugin_runtime]\nenabled = true\nauto_start = true\n',
+        encoding="utf-8",
+    )
+    reg_host = _WeakHost(reg_pid)
+    shutdown_calls.clear()
+    failed_calls.clear()
+
+    class _DummyPluginClass:
+        input_schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+    monkeypatch.setattr(
+        registry_module,
+        "_import_plugin_entry_module",
+        lambda _mod, _toml, _logger: SimpleNamespace(DummyPlugin=_DummyPluginClass),
+    )
+    monkeypatch.setattr(registry_module, "scan_static_metadata", lambda *_a, **_kw: None)
+
+    registry_module.load_plugins_from_toml(
+        plugins_root,
+        lifecycle_service_module.logger,
+        process_host_factory=lambda _pid, _entry, _toml: reg_host,
+    )
+    assert reg_pid not in global_state.plugin_hosts
+    assert shutdown_calls == [(reg_host, reg_pid)]
+    assert failed_calls == [reg_pid]
+    assert clean_global_registry.get_lifecycle_state(reg_pid) is PluginLifecycleState.FAILED
+    assert clean_global_registry.check_state_consistency() == []
+
+
+def test_update_plugins_batch_and_meta_hosts_lock_timeout_leaves_state_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hosts read-lock timeout must reject batch/meta writes before mutating self._plugins."""
+    reg = PluginRuntimeRegistry()
+    pid_batch = "batch_timeout_p"
+    pid_meta = "meta_timeout_p"
+    reg.register_plugin_meta(pid_batch, {"id": pid_batch, "name": pid_batch})
+    reg.register_plugin_meta(
+        pid_meta,
+        {"id": pid_meta, "name": pid_meta, "runtime_load_state": "failed"},
+        target_state=PluginLifecycleState.FAILED,
+        error="load failed",
+    )
+    assert reg.get_plugins_snapshot_cached(timeout=1.0)
+    plugins_cache_ts = reg._snapshot_cache["plugins"]["timestamp"]
+    assert plugins_cache_ts > 0.0
+    assert reg.check_state_consistency() == []
+
+    import sys
+
+    state_mod = sys.modules["plugin.core.state"]
+    monkeypatch.setattr(state_mod, "DEFAULT_LOCK_TIMEOUT", 0.02)
+
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _hold_hosts_write() -> None:
+        assert reg._plugin_hosts_rwlock.acquire_write(timeout=2.0)
+        try:
+            acquired.set()
+            release.wait(timeout=5.0)
+        finally:
+            reg._plugin_hosts_rwlock.release_write()
+
+    holder = threading.Thread(target=_hold_hosts_write, daemon=True)
+    holder.start()
+    assert acquired.wait(timeout=2.0)
+    try:
+        batch_mutator_called = False
+
+        def _prune(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+            nonlocal batch_mutator_called
+            batch_mutator_called = True
+            plugins_map.pop(pid_batch, None)
+            return [], [pid_batch]
+
+        with pytest.raises(TimeoutError):
+            reg.update_plugins_batch(_prune)
+
+        assert batch_mutator_called is False
+        assert pid_batch in reg.plugins
+        assert reg.get_lifecycle_state(pid_batch) is PluginLifecycleState.REGISTERED
+        assert reg._snapshot_cache["plugins"]["timestamp"] == plugins_cache_ts
+
+        meta_updater_called = False
+
+        def _in_place_recover(raw_meta: dict[str, Any] | None) -> dict[str, Any] | None:
+            nonlocal meta_updater_called
+            meta_updater_called = True
+            assert isinstance(raw_meta, dict)
+            raw_meta.pop("runtime_load_state", None)
+            return raw_meta
+
+        with pytest.raises(TimeoutError):
+            reg.update_plugin_meta(pid_meta, _in_place_recover)
+
+        assert meta_updater_called is False
+        assert reg.plugins[pid_meta].get("runtime_load_state") == "failed"
+        assert reg.get_lifecycle_state(pid_meta) is PluginLifecycleState.FAILED
+        assert reg._snapshot_cache["plugins"]["timestamp"] == plugins_cache_ts
+    finally:
+        release.set()
+        holder.join(timeout=2.0)
+
+    # Once the hosts write lock is released, consistency still holds and both writes succeed.
+    monkeypatch.setattr(state_mod, "DEFAULT_LOCK_TIMEOUT", 2.0)
+    assert reg.check_state_consistency() == []
+    _upd, removed = reg.update_plugins_batch(lambda pm: ([], [pid_batch] if pm.pop(pid_batch, None) else []))
+    assert removed == [pid_batch]
+    assert reg.get_lifecycle_state(pid_batch) is PluginLifecycleState.UNLOADED
+    changed, _snap = reg.update_plugin_meta(
+        pid_meta,
+        lambda m: {k: v for k, v in (m or {}).items() if k != "runtime_load_state"},
+    )
+    assert changed is True
+    assert reg.get_lifecycle_state(pid_meta) is PluginLifecycleState.REGISTERED
+    assert reg.check_state_consistency() == []
+
+
+def test_deferred_load_failure_recovery_completes_when_last_host_or_handle_detaches() -> None:
+    """Deferred load-failure recovery must complete once the last host and handle detach."""
+    class _DummyHost:
+        def __init__(self, alive: bool = False) -> None:
+            self._alive = alive
+
+        def is_alive(self) -> bool:
+            return self._alive
+
+    reg = PluginRuntimeRegistry()
+
+    # Subcase 1: metadata refresh clears runtime_load_state="failed" while exited host is attached,
+    # then detach_host() without target_state completes recovery and enables standby transition.
+    pid1 = "deferred_recover_detach"
+    host1 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid1, {"id": pid1, "name": pid1})
+    reg.attach_host(pid1, host1)
+    reg.mark_host_exited(pid1, expected_host=host1, exitcode=1, error="stale host error")
+    reg.register_plugin_meta(
+        pid1,
+        {
+            "id": pid1,
+            "name": pid1,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "syntax error",
+        },
+    )
+    assert reg.get_lifecycle_state(pid1) is PluginLifecycleState.FAILED
+    assert reg.get_record(pid1).last_error == "syntax error"
+
+    reg.register_plugin_meta(pid1, {"id": pid1, "name": pid1})
+    rec1 = reg.get_record(pid1)
+    assert rec1 is not None
+    assert rec1.state is PluginLifecycleState.FAILED
+    assert rec1.last_error == "syntax error"
+    assert rec1.pending_load_recovery is True
+    assert reg.check_state_consistency() == []
+
+    # Second refresh while still attached preserves pending_load_recovery.
+    reg.register_plugin_meta(pid1, {"id": pid1, "name": f"{pid1}_v2"})
+    rec1 = reg.get_record(pid1)
+    assert rec1 is not None
+    assert rec1.state is PluginLifecycleState.FAILED
+    assert rec1.pending_load_recovery is True
+
+    # Detaching the host without target_state completes recovery and clears last_error.
+    assert reg.detach_host(pid1) is host1
+    rec1 = reg.get_record(pid1)
+    assert rec1 is not None
+    assert rec1.state is PluginLifecycleState.REGISTERED
+    assert rec1.last_error is None
+    assert rec1.pending_load_recovery is False
+    assert reg.mark_standby_plugins([pid1]) == [pid1]
+    assert reg.get_lifecycle_state(pid1) is PluginLifecycleState.STANDBY
+    assert reg.check_state_consistency() == []
+
+    # Subcase 2: both plugin_hosts entry and execution_handle exist; unbinding handle first
+    # must stay FAILED until the remaining host detaches.
+    pid2 = "deferred_recover_both"
+    host2 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid2, {"id": pid2, "name": pid2})
+    reg.attach_host(pid2, host2)
+    reg.mark_failed(pid2, error="load failed")
+    reg.register_plugin_meta(
+        pid2,
+        {
+            "id": pid2,
+            "name": pid2,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "broken manifest",
+        },
+    )
+    reg.update_plugin_meta(pid2, lambda _m: {"id": pid2, "name": pid2})
+    rec2 = reg.get_record(pid2)
+    assert rec2 is not None
+    assert rec2.state is PluginLifecycleState.FAILED
+    assert rec2.execution_handle is host2
+    assert rec2.pending_load_recovery is True
+
+    snap_after_unbind = reg.bind_execution_handle(pid2, None)
+    assert snap_after_unbind.state is PluginLifecycleState.FAILED
+    assert snap_after_unbind.last_error == "broken manifest"
+    assert snap_after_unbind.pending_load_recovery is True
+
+    assert reg.detach_host(pid2) is host2
+    rec2 = reg.get_record(pid2)
+    assert rec2 is not None
+    assert rec2.state is PluginLifecycleState.REGISTERED
+    assert rec2.last_error is None
+    assert rec2.pending_load_recovery is False
+    assert reg.check_state_consistency() == []
+
+    # Subcase 3: only execution_handle is bound (absent from plugin_hosts); unbinding it
+    # completes deferred recovery directly.
+    pid3 = "deferred_recover_handle_only"
+    handle3 = object()
+    reg.register_plugin_meta(pid3, {"id": pid3, "name": pid3})
+    reg.bind_execution_handle(pid3, handle3, mode="shared", pool_id="p1")
+    reg.mark_failed(pid3, error="tenant error")
+    reg.register_plugin_meta(
+        pid3,
+        {
+            "id": pid3,
+            "name": pid3,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "import error",
+        },
+    )
+    reg.update_plugins_batch(lambda pm: ([pid3], []) if pm.update({pid3: {"id": pid3, "name": pid3}}) is None else ([], []))
+    rec3 = reg.get_record(pid3)
+    assert rec3 is not None
+    assert rec3.state is PluginLifecycleState.FAILED
+    assert rec3.pending_load_recovery is True
+
+    snap3 = reg.bind_execution_handle(pid3, None, expected_handle=handle3)
+    assert snap3.state is PluginLifecycleState.REGISTERED
+    assert snap3.last_error is None
+    assert snap3.pending_load_recovery is False
+    assert reg.check_state_consistency() == []
+
+    # Subcase 4: detach first, then refresh still recovers immediately.
+    pid4 = "direct_recover_after_detach"
+    host4 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid4, {"id": pid4, "name": pid4})
+    reg.attach_host(pid4, host4)
+    reg.mark_host_exited(pid4, expected_host=host4, exitcode=1)
+    reg.register_plugin_meta(
+        pid4,
+        {
+            "id": pid4,
+            "name": pid4,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "bad config",
+        },
+    )
+    assert reg.detach_host(pid4) is host4
+    assert reg.get_lifecycle_state(pid4) is PluginLifecycleState.FAILED
+    reg.register_plugin_meta(pid4, {"id": pid4, "name": pid4})
+    rec4 = reg.get_record(pid4)
+    assert rec4 is not None
+    assert rec4.state is PluginLifecycleState.REGISTERED
+    assert rec4.last_error is None
+    assert rec4.pending_load_recovery is False
+
+    # Subcase 5: metadata that keeps runtime_load_state="failed" stays FAILED after detach.
+    pid5 = "still_failed_after_detach"
+    host5 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid5, {"id": pid5, "name": pid5})
+    reg.attach_host(pid5, host5)
+    reg.mark_host_exited(pid5, expected_host=host5, exitcode=1)
+    reg.register_plugin_meta(
+        pid5,
+        {
+            "id": pid5,
+            "name": pid5,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "still broken",
+        },
+    )
+    reg.register_plugin_meta(
+        pid5,
+        {
+            "id": pid5,
+            "name": pid5,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "still broken",
+        },
+    )
+    assert reg.detach_host(pid5) is host5
+    rec5 = reg.get_record(pid5)
+    assert rec5 is not None
+    assert rec5.state is PluginLifecycleState.FAILED
+    assert rec5.last_error == "still broken"
+    assert rec5.pending_load_recovery is False
+
+    # Subcase 6: removing metadata while host is attached disarms pending_load_recovery so
+    # subsequent detach does not promote a metadata-less plugin to REGISTERED.
+    pid6 = "removed_meta_cancels_deferred_recovery"
+    host6 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid6, {"id": pid6, "name": pid6})
+    reg.attach_host(pid6, host6)
+    reg.mark_host_exited(pid6, expected_host=host6, exitcode=1)
+    reg.register_plugin_meta(
+        pid6,
+        {
+            "id": pid6,
+            "name": pid6,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "err6",
+        },
+    )
+    reg.register_plugin_meta(pid6, {"id": pid6, "name": pid6})
+    assert reg.get_record(pid6).pending_load_recovery is True
+    reg.update_plugin_meta(pid6, lambda _m: None, remove_if_none=True)
+    assert reg.get_record(pid6).pending_load_recovery is False
+    assert reg.detach_host(pid6) is host6
+    assert reg.get_lifecycle_state(pid6) is PluginLifecycleState.FAILED
+    assert reg.check_state_consistency() == []
+
+    # Subcase 7: explicit target_state / manual / error transitions remain unchanged and
+    # clear pending_load_recovery.
+    pid7 = "explicit_target_overrides_deferred"
+    host7 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid7, {"id": pid7, "name": pid7})
+    reg.attach_host(pid7, host7)
+    reg.mark_host_exited(pid7, expected_host=host7, exitcode=1)
+    reg.register_plugin_meta(
+        pid7,
+        {
+            "id": pid7,
+            "name": pid7,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "err7",
+        },
+    )
+    reg.register_plugin_meta(pid7, {"id": pid7, "name": pid7})
+    assert reg.get_record(pid7).pending_load_recovery is True
+    assert reg.detach_host(pid7, target_state=PluginLifecycleState.STOPPED) is host7
+    rec7 = reg.get_record(pid7)
+    assert rec7 is not None
+    assert rec7.state is PluginLifecycleState.STOPPED
+    assert rec7.pending_load_recovery is False
+
+    # Subcase 8: unregister_plugin(remove_meta=False, remove_host=True) also completes recovery.
+    pid8 = "unregister_host_completes_deferred"
+    host8 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid8, {"id": pid8, "name": pid8})
+    reg.attach_host(pid8, host8)
+    reg.mark_host_exited(pid8, expected_host=host8, exitcode=1)
+    reg.register_plugin_meta(
+        pid8,
+        {
+            "id": pid8,
+            "name": pid8,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "err8",
+        },
+    )
+    reg.register_plugin_meta(pid8, {"id": pid8, "name": pid8})
+    assert reg.get_record(pid8).pending_load_recovery is True
+    res8 = reg.unregister_plugin(pid8, remove_meta=False, remove_host=True, remove_handlers=False)
+    assert res8["removed_host"] is host8
+    rec8 = reg.get_record(pid8)
+    assert rec8 is not None
+    assert rec8.state is PluginLifecycleState.REGISTERED
+    assert rec8.last_error is None
+    assert rec8.pending_load_recovery is False
+    assert reg.check_state_consistency() == []
