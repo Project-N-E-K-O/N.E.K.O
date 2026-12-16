@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from inspect import iscoroutine, iscoroutinefunction
 from typing import TYPE_CHECKING, Literal
 
@@ -31,6 +33,72 @@ Prepare = Callable[[Turn], Reader | None]
 class _Source:
     priority: int
     prepare: Prepare
+    background: bool
+
+
+_LIVE_BYTES = 1536
+_LENGTH = {
+    "brief": "one sentence unless asked for more",
+    "natural": "natural unless asked otherwise",
+    "expanded": "add detail unless asked otherwise",
+}
+
+
+@dataclass(slots=True)
+class _Prepared:
+    turn: Turn
+    sources: dict[str, _Source]
+    readers: list[tuple[str, _Source, Reader]]
+
+    def _lines(self, background: bool, available: int):
+        for name, entry, read in self.readers:
+            if entry.background != background or self.sources.get(name) is not entry:
+                continue
+            if not self.turn.current():
+                return
+            try:
+                line = read()
+                if iscoroutine(line):
+                    line.close()
+                elif isinstance(line, str) and line.strip() and len(line.encode("utf-8")) <= available:
+                    if self.turn.current() and self.sources.get(name) is entry:
+                        yield line
+            except Exception:
+                continue
+
+    def __call__(self) -> str | None:
+        """Domain callers inspect the original, unwrapped fact."""
+        return next(self._lines(False, _LIVE_BYTES), None) or next(self._lines(True, _LIVE_BYTES), None)
+
+    def project(self, available: int) -> str | None:
+        """A standing preference can accompany a topic, never displace it."""
+        if available <= 0:
+            return None
+        topic = next(self._lines(False, available), None)
+        if topic is not None and len(topic.encode("utf-8")) >= available:
+            return topic
+        for raw in self._lines(True, _LIVE_BYTES):
+            try:
+                state = json.loads(raw)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(state, dict) or not state:
+                continue
+            length = state.pop("length", None)
+            preference = _LENGTH.get(length) if isinstance(length, str) else None
+            if not state and not preference:
+                continue
+            if topic is None and state:
+                observation = json.dumps({"role_observation": state}, ensure_ascii=False, separators=(",", ":"))
+                if len(observation.encode("utf-8")) <= available:
+                    topic = observation
+            if preference:
+                style = json.dumps({"reply_length": length, "prefer": preference}, separators=(",", ":"))
+                combined = f"{topic}\n{style}" if topic else style
+                if len(combined.encode("utf-8")) <= available:
+                    topic = combined
+            break
+        return topic if self.turn.current() else None
 
 
 class Expression:
@@ -60,25 +128,7 @@ class Expression:
                 continue
         if not readers:
             return None
-
-        def ready() -> str | None:
-            for name, entry, read in readers:
-                if not turn.current():
-                    return None
-                if self.sources.get(name) is not entry:
-                    continue
-                try:
-                    line = read()
-                    if iscoroutine(line):
-                        line.close()
-                    elif isinstance(line, str) and line.strip() and len(line.encode("utf-8")) <= 1536:
-                        if turn.current() and self.sources.get(name) is entry:
-                            return line
-                except Exception:
-                    continue
-            return None
-
-        return ready
+        return _Prepared(turn, self.sources, readers)
 
 
 def install(owner: RoleRuntime) -> Expression:
@@ -89,14 +139,16 @@ def install(owner: RoleRuntime) -> Expression:
     return active
 
 
-def register(owner: RoleRuntime, name: str, prepare: Prepare, *, priority: int = 0) -> Callable[[], None]:
+def register(
+    owner: RoleRuntime, name: str, prepare: Prepare, *, priority: int = 0, background: bool = False,
+) -> Callable[[], None]:
     """Register once per role. Equal priorities preserve installation order."""
     if not name or not callable(prepare) or iscoroutinefunction(prepare):
         raise ValueError("Expression sources require a name and a synchronous factory")
     sources = install(owner).sources
     if name in sources:
         raise ValueError(f"Duplicate expression source: {name}")
-    entry = _Source(priority, prepare)
+    entry = _Source(priority, prepare, background)
     sources[name] = entry
 
     def unregister() -> None:
@@ -137,4 +189,16 @@ def attach(kwargs: dict, read: Reader) -> None:
     from main_logic.omni_offline_client import TurnContext
 
     context = kwargs.get("turn_context") or TurnContext()
+    if isinstance(read, _Prepared):
+        base = getattr(context.ephemeral, "content", "")
+        resident = getattr(context.resident, "content", "")
+        if not isinstance(base, str) or not isinstance(resident, str):
+            return
+        try:
+            room = 6144 - len(base.encode("utf-8")) - len(resident.encode("utf-8")) - bool(base)
+        except UnicodeEncodeError:
+            return
+        if room <= 0:
+            return
+        read = partial(read.project, min(_LIVE_BYTES, room))
     kwargs["turn_context"] = replace(context, read_advice=read)

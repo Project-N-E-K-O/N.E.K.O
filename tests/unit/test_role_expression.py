@@ -228,3 +228,39 @@ async def test_default_off_typed_turn_is_unchanged(monkeypatch):
     context = (await _drive_text_turn(monkeypatch))["turn_context"]
     assert context.read_advice is None
     assert context.request_ephemeral() is context.ephemeral
+
+
+@pytest.mark.parametrize("base_size", [0, 6144 - 10 - 1])
+def test_topic_precedes_background_and_optional_style_yields_to_budget(monkeypatch, base_size):
+    from main_logic.omni_offline_client import TurnContext
+    from utils.llm_client import HumanMessage
+
+    owner = _owner(monkeypatch)
+    calls = Mock(return_value='{"mode":"work","length":"brief"}')
+    expression.register(owner, "noise", lambda turn: lambda: "{bad", priority=90, background=True)
+    expression.register(owner, "invalid", lambda turn: lambda: "{}", priority=80, background=True)
+    expression.register(owner, "desk", lambda turn: calls, priority=70, background=True)
+    expression.register(owner, "request", lambda turn: lambda: "first fact", priority=5)
+    expression.register(owner, "extra", lambda turn: lambda: "other", priority=1)
+    base = HumanMessage(content="a" * base_size) if base_size else None
+    kwargs = {"turn_context": TurnContext(ephemeral=base)}
+    expression.attach(kwargs, expression.begin(owner, "ask", "text"))
+    message = kwargs["turn_context"].request_ephemeral()
+    first, extra = message.content.splitlines()
+    assert first == "first fact"
+    if base is None:
+        assert extra == '{"reply_length":"brief","prefer":"one sentence unless asked for more"}'
+    else:
+        assert extra == base.content
+    assert calls.call_count <= 1
+    runtime.interrupt(owner.manager)
+    assert kwargs["turn_context"].request_ephemeral() is base
+
+
+def test_invalid_background_is_absent_and_cannot_add_empty_messages(monkeypatch):
+    owner = _owner(monkeypatch)
+    expression.register(owner, "empty", lambda turn: lambda: '{"length":"default"}', background=True)
+    expression.register(owner, "cancelled", lambda turn: lambda: None, background=True)
+    kwargs = {}
+    expression.attach(kwargs, expression.begin(owner, "ask", "text"))
+    assert kwargs["turn_context"].request_ephemeral() is None
