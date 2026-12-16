@@ -5,7 +5,7 @@ from __future__ import annotations
 from main_logic.tool_calling import ToolResult
 
 from .partitions import Partition
-from .runtime import SessionScope, get_runtime
+from .runtime import SessionScope, get_runtime, unavailable as runtime_unavailable
 from .sessions import SessionError
 
 # The host bounds the entire handoff, including images. A plugin's execution
@@ -26,9 +26,17 @@ def capture(manager, session, call):
     tool = manager.tool_registry.get(call.name)
     if tool is None or not str((tool.metadata or {}).get("source", "")).startswith("plugin:"):
         return None
-    host = get_runtime(manager)
+
+    async def decline(*, on_attempt=None):
+        return unavailable(call)
+
+    try:
+        host = get_runtime(manager)
+    except Exception:
+        # A failed installation must not dispatch the tool outside its role.
+        return decline
     if host is None:
-        return None
+        return decline if runtime_unavailable(manager) else None
     parent = host.root
     scope = SessionScope(host)
     input_revision, generation = host.input_revision, host.reload_generation
@@ -40,12 +48,14 @@ def capture(manager, session, call):
             and manager.tool_registry.get(call.name) is tool
         )
 
-    async def invoke():
+    async def invoke(*, on_attempt=None):
         attempted = False
         try:
             if not current():
                 return unavailable(call)
             with _PLUGIN_CALL.work(host) as branch:
+                if on_attempt is not None:
+                    on_attempt()
                 attempted = True
                 result = await manager.tool_registry.execute(call)
                 if not current():

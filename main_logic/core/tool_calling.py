@@ -461,9 +461,19 @@ class ToolCallingMixin:
         if invoke_plugin is not None:
             if provisional_entry is not None:
                 provisional.discard(provisional_entry)
-                if provisional is getattr(self, "_turn_provisional_acts", None):
-                    self._turn_acted_through_tools = True
-            result = await invoke_plugin()
+
+                def mark_plugin_action():
+                    # A declined call never runs this hook. A continued reply
+                    # can carry the same turn under a new speech id.
+                    same_turn = fallback_turn_id in self._toolkit_turn_lineage(
+                        str(getattr(self, "current_speech_id", "") or "")
+                    )
+                    if same_turn and provisional is getattr(self, "_turn_provisional_acts", None):
+                        self._turn_acted_through_tools = True
+
+                result = await invoke_plugin(on_attempt=mark_plugin_action)
+            else:
+                result = await invoke_plugin()
             if screen_toolkit_call:
                 result.not_screen_evidence = True
             return result

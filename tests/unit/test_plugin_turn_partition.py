@@ -291,3 +291,32 @@ async def test_plugin_partition_uses_its_own_deadline(chat, monkeypatch, timeout
     else:
         assert not result.is_error and result.output == {"score": 3}
     assert not any(s.kind == "plugin_call" for s in host.kernel.list_sessions())
+
+
+@pytest.mark.parametrize("state", ["reload", "retired", "install_error", "no_role", "disabled"])
+async def test_plugin_dispatch_distinguishes_absent_and_unavailable_hosts(chat, monkeypatch, state):
+    from main_logic.role_runtime import runtime
+
+    handler = AsyncMock(return_value={"score": 8})
+    _register_local(chat, handler)
+    if state in {"reload", "disabled"}:
+        chat._reload_pending = True
+        if state == "disabled":
+            monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    elif state == "retired":
+        runtime.retire(chat)
+    elif state == "install_error":
+        install = Mock(side_effect=RuntimeError("local install failed"))
+        monkeypatch.setattr(runtime.composition, "install", install)
+    else:
+        chat.lanlan_basic_config = {}
+
+    result = await ask(chat)
+    if state in {"no_role", "disabled"}:
+        handler.assert_awaited_once_with({})
+        assert not result.is_error and result.output == {"score": 8}
+    else:
+        handler.assert_not_called()
+        assert result.is_error and result.output == {"error": "plugin_unavailable", "retry": False}
+    if state == "install_error":
+        install.assert_called_once()
