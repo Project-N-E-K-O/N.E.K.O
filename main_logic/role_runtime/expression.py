@@ -29,6 +29,11 @@ class Turn:
     def current(self) -> bool:
         return self._scope.current(self.owner, self.revision, self._reload_generation)
 
+    def immediately_precedes(self, turn: Turn) -> bool:
+        """Check adjacency without making the older turn's readers current."""
+        return (self.owner is turn.owner and self.revision + 1 == turn.revision
+                and self._scope.current(self.owner, turn.revision, self._reload_generation))
+
 
 Reader = Callable[[], str | None]
 Prepare = Callable[[Turn], Reader | None]

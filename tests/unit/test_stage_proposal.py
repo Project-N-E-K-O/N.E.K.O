@@ -123,6 +123,46 @@ async def test_stage_facts_outlive_the_previous_review(funded_stage, monkeypatch
     reason.assert_awaited_once()
 
 
+@pytest.mark.parametrize("voice,same", [
+    ("刚才的建议呢？", True), ("这件作品的阶段目标来得及吗？", True),
+    (None, False), ("换个话题", False), ("别帮我分析", False),
+])
+async def test_selected_stage_with_intervening_input(create, voice, same):
+    from main_logic.role_runtime import expression
+    from tests.unit.test_role_supervisor import say
+
+    owner, host, reason = create()
+    owner.manager.session = object()
+    _work(owner)
+    item = host.observe("stage_time", source="brainstem")
+    await collect(host)
+    initial = json.loads(say(owner, "这件作品的阶段目标来得及吗？")())
+    assert "差5分钟" in initial["role_observation"]["answer"]
+    assert host.last is item
+    readers = []
+    if voice is None:
+        runtime.interrupt(owner.manager)
+    else:
+        expression.observe_voice(owner.manager, voice, on_role_advice=readers.append)
+    # Text arrives before the transcript's call_soon preparation.
+    read = say(owner, "还差多少时间？")
+    if same:
+        assert read and json.loads(read()) == initial
+        assert "advice" not in json.loads(read())
+    else:
+        assert read is None
+    await asyncio.sleep(0)
+    assert all(old() is None for old in readers)
+    strategy = say(owner, "那具体怎么安排？")
+    await collect(host)
+    if same:
+        assert host.last is item
+        assert json.loads(strategy())["advice"]["suggestion"] == "Wait"
+    else:
+        assert strategy is None and host.last is None
+    reason.assert_awaited_once()
+
+
 async def test_voice_handoff_refreshes_changed_stage_cap(funded_stage):
     from main_logic.role_runtime import expression
 

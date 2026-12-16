@@ -170,6 +170,28 @@ async def test_fork_one_shared_judgment_and_read_current_only(create, first):
     assert say(owner, "/neko advice") is None
 
 
+async def test_follow_up_does_not_inherit_another_sessions_selected_review(create):
+    owner, host, reason = create()
+    owner.manager.session = object()
+    issue = game()
+    question = "这一局来得及吗？"
+    follow_up = "刚才的建议呢？"
+    supervisor.register(owner, "round", lambda turn: issue if turn.text == question else None)
+    item = supervisor.offer(owner, issue, source="specialist")
+    await collect(host)
+    assert json.loads(say(owner, question)())["advice"]["suggestion"] == "Wait"
+    assert json.loads(say(owner, follow_up)())["advice"]["suggestion"] == "Wait"
+
+    owner.manager.session = object()
+    assert say(owner, follow_up) is None
+    await asyncio.sleep(0)
+    assert host.read(item)["suggestion"] == "Wait"
+    assert json.loads(say(owner, question)())["advice"]["suggestion"] == "Wait"
+    assert json.loads(say(owner, follow_up)())["advice"]["suggestion"] == "Wait"
+    await collect(host)
+    reason.assert_awaited_once()
+
+
 async def test_slow_review_never_blocks_expression_or_survives_correction(create):
     event = asyncio.Event()
     entered = asyncio.Event()

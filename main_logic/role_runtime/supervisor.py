@@ -81,6 +81,17 @@ class _Handoff:
     binding: _Binding | None = None
 
 
+@dataclass(slots=True, eq=False, repr=False)
+class _Subject:
+    """A conversation's selection has a shorter lifetime than shared work."""
+
+    issue: Issue
+    binding: _Binding | None
+    scope: expression.SessionScope
+    revision: int
+    generation: int
+
+
 class Reviews:
     """The host owns deadlines and branches. The model sees no handles or role ID."""
 
@@ -97,7 +108,7 @@ class Reviews:
         )
         self.resolvers: dict[str, _Binding] = {}
         self.last: Review | None = None
-        self._local_question: Callable[[], Issue | None] | None = None
+        self._subject: _Subject | None = None
         self._closed = False
         self._interrupt_marker = None
 
@@ -105,9 +116,29 @@ class Reviews:
         from .review_input import follow_up
 
         item = self.last
-        if item is not None and follow_up(turn.text) and self.valid(item):
+        if (item is not None and follow_up(turn.text) and self._selected(turn.revision)
+                and self.valid(item)):
             return item
         return None
+
+    def _bridge_transcript(self, turn):
+        """A matching transcript can carry the selection across one deferred prepare."""
+        subject = self._subject
+        if subject is None or turn.revision != subject.revision + 2:
+            return
+        adapter = self.owner.component("expression")
+        pending = adapter.pending_voice if adapter is not None else None
+        if (pending is None or not pending.immediately_precedes(turn)
+                or not self._selected(pending.revision) or not _current(subject.issue)
+                or self.last is None or not self.valid(self.last)):
+            return
+        # Resolve the superseded input once, without preparing its reader or
+        # submitting work. An earlier validity check may already have matched it.
+        match, binding = self._resolve(pending)
+        issue = match.issue if isinstance(match, Question) else match
+        if (issue is not None and (binding is None or binding is subject.binding)
+                and subject.issue.matches(issue) and _current(issue)):
+            subject.revision = pending.revision
 
     def _resolve(self, turn):
         handoff = self._interrupt_marker
@@ -356,41 +387,29 @@ class Reviews:
 
     def _select(self, item: Review | None, issue: Issue, binding: _Binding | None = None):
         """Keep the subject of one follow-up separate from the shared advice."""
-        from .runtime import SessionScope
-
         self.last = item
-        self._local_question = None
         binding = binding or self.resolvers.get(issue.purpose)
-        if binding is None:
-            return
-        revision, generation = self.owner.input_revision, self.owner.reload_generation
-        scope = SessionScope(self.owner)
+        self._subject = _Subject(issue, binding, expression.SessionScope(self.owner),
+                                 self.owner.input_revision, self.owner.reload_generation)
 
-        def subject():
-            now = self.owner.input_revision
-            if (now in (revision, revision + 1) and scope.current(self.owner, now, generation)
-                    and binding in self.resolvers.values() and settings.deliberation_enabled()):
-                return issue
-            return None
-
-        self._local_question = subject
+    def _selected(self, revision: int) -> Issue | None:
+        subject = self._subject
+        if (subject is not None and revision in (subject.revision, subject.revision + 1)
+                and subject.scope.current(self.owner, self.owner.input_revision, subject.generation)
+                and (subject.binding is None or subject.binding in self.resolvers.values())
+                and settings.deliberation_enabled()):
+            return subject.issue
+        return None
 
     def follows(self, fresh: Issue) -> bool:
         """Only freshly resolved evidence can resume a topic after expiry."""
-        prior = self._local_question and self._local_question()
+        prior = self._selected(self.owner.input_revision)
         return prior is not None and prior.matches(fresh) and _current(fresh)
 
     def last_question(self, purpose: str) -> Issue | None:
         """A domain can resolve a short follow-up even if only facts were requested."""
-        if self._local_question is not None:
-            issue = self._local_question()
-            if issue is not None:
-                return issue if issue.purpose == purpose and _current(issue) else None
-            self._local_question = None
-        item = self.last
-        if item is not None and item.issue.purpose == purpose and self.valid(item):
-            return item.issue
-        return None
+        issue = self._selected(self.owner.input_revision)
+        return issue if issue is not None and issue.purpose == purpose and _current(issue) else None
 
     def _facts_reader(self, turn, issue, binding):
         from .review_input import render
@@ -425,7 +444,17 @@ class Reviews:
         # still retires unclaimed work, without opening a fresh judgment here.
         if not turn.can_read_advice or not turn.current() or not settings.deliberation_enabled():
             return None
+        if self._subject and not self._subject.scope.current(self.owner, turn.revision, self._subject.generation):
+            from .review_input import follow_up
+
+            self._subject = self.last = None
+            if follow_up(turn.text):
+                # No selection here. Same-role background work can still be
+                # claimed later by a new, explicit question with matching facts.
+                self._interrupt_marker = None
+                return None
         if turn.source == "text":
+            self._bridge_transcript(turn)
             for binding in tuple(self.resolvers.values()):
                 if binding.policy.prepare:
                     reader = binding.policy.prepare(self, turn)
@@ -447,6 +476,8 @@ class Reviews:
             return None
         if resolved_by is not None:
             item.bindings.add(resolved_by)
+            if self._subject is not None:
+                self._subject.binding = resolved_by
 
         from main_logic.omni_offline_client._turn_context import AdviceProjection
 
@@ -460,7 +491,7 @@ class Reviews:
 
     def _clear(self, keep=None):
         if keep is None:
-            self._local_question = None
+            self._subject = None
         self._interrupt_marker = None
         for item in tuple(self._reviews.values()):
             if item is not keep:
@@ -469,9 +500,11 @@ class Reviews:
     def interrupt(self):
         # A readable transcript claims its subject in the deferred prepare.
         # A bare interrupt or a native observation has no such opportunity.
-        if not self._reviews and self._local_question is None:
+        if not self._reviews and self._subject is None:
             return
-        token = self._interrupt_marker = _Handoff()
+        # Keep a possible early match, but retire the previous callback token.
+        previous = self._interrupt_marker
+        token = self._interrupt_marker = replace(previous) if previous is not None else _Handoff()
 
         def retire_unclaimed():
             if self._interrupt_marker is token and self._pending_voice() is None:

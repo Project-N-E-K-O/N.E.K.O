@@ -83,6 +83,47 @@ async def test_transcript_claims_matching_domain_review_once(create, ready):
     reason.assert_awaited_once()
 
 
+@pytest.mark.parametrize("change", ["same", "different_binding", "session", "facts"])
+async def test_early_transcript_match_is_reused_only_for_its_subject(create, change):
+    owner, host, reason = create(domains=())
+    original = owner.manager.session = object()
+    issue = _choice()
+    current = issue
+    voice_matches = []
+
+    def resolve(turn):
+        if turn.source == "voice":
+            voice_matches.append(turn.text)
+        if turn.text == QUESTION:
+            return issue
+        if turn.text == "再说说依据" and host.follows(current):
+            return supervisor.Question(current, advice=False)
+        return None
+
+    supervisor.register(owner, issue.purpose, resolve)
+    supervisor.register(owner, "alternative", lambda turn: issue if turn.text == "另一项" else None)
+    say(owner, QUESTION)
+    await collect(host)
+    item = host.last
+    if change == "session":
+        owner.manager.session = object()
+    readers = []
+    voice = "另一项" if change == "different_binding" else QUESTION
+    expression.observe_voice(owner.manager, voice, on_role_advice=readers.append)
+    assert host._valid_request(SimpleNamespace(purpose=issue.purpose, intent_revision=item.serial))
+    if change == "facts":
+        current = replace(issue, facts=(("mood", 2, "轻快"),))
+    owner.manager.session = original
+    read = say(owner, "再说说依据")
+    if change == "same":
+        assert read and json.loads(read())["role_observation"]["mood"] == "安静"
+    else:
+        assert read is None
+    await asyncio.sleep(0)
+    assert readers[0]() is None and voice_matches == [voice]
+    reason.assert_awaited_once()
+
+
 async def test_voice_follow_up_cannot_reopen_a_removed_review(create):
     owner, host, reason = create(domains=())
     issue = _choice()
