@@ -262,3 +262,81 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
     finally:
         await owner.aclose()
     assert (path.read_bytes() if path.exists() else None) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", [
+    "fresh", "model_only", "legacy", "old_after_setup", "on", "off", "runtime_off", "process_off",
+])
+async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, monkeypatch, profile):
+    from types import SimpleNamespace
+
+    from main_logic.role_runtime import runtime
+    from tests.unit.test_installed_work import _say
+    from utils import preferences
+
+    config = fresh_manager(tmp_path, monkeypatch)
+    path = config.config_dir / "user_preferences.json"
+    if profile == "legacy":
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps([{"model_path": GLOBAL_CONVERSATION_KEY}]), encoding="utf-8")
+    config.migrate_config_files()
+    if profile != "legacy":
+        assert not path.exists()
+    if profile in ("model_only", "old_after_setup"):
+        model = "example" if profile == "model_only" else GLOBAL_CONVERSATION_KEY
+        path.write_text(json.dumps([{"model_path": model}]), encoding="utf-8")
+    monkeypatch.setattr(preferences, "_config_manager", config)
+    monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    patch = {"userLanguage": "zh-CN"}
+    if profile in ("on", "off"):
+        patch["companionHobbies"] = profile == "on"
+    with monkeypatch.context() as saved:
+        if profile == "runtime_off":
+            saved.setenv("NEKO_ROLE_RUNTIME", "0")
+        if profile in ("process_off", "on"):
+            saved.setenv("NEKO_HOBBIES", "0")
+        result = preferences.save_global_conversation_settings_versioned(patch)
+    assert result.success
+    expected = profile in ("fresh", "model_only", "on")
+    drafts = []
+    for _ in range(2):
+        config.migrate_config_files()
+        manager = SimpleNamespace(
+            lanlan_name="a", lanlan_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
+            _config_manager=config,
+        )
+        owner = runtime.get_runtime(manager)
+        try:
+            studio = owner.component("life")
+            _say(owner, "/neko work")
+            await studio.settle()
+            drafts.append(studio.work.id if studio.work else None)
+        finally:
+            await owner.aclose()
+    assert [bool(draft) for draft in drafts] == [expected, expected]
+    assert drafts[0] == drafts[1]
+    stored = preferences.load_global_conversation_settings(strict=True)
+    assert stored == result.snapshot.settings
+    assert stored.get("companionHobbies") is (
+        None if profile in ("legacy", "old_after_setup", "runtime_off", "process_off") else expected
+    )
+
+
+def test_rejected_or_empty_first_save_does_not_materialize_a_default(tmp_path, monkeypatch):
+    from utils import preferences
+
+    config = fresh_manager(tmp_path, monkeypatch)
+    config.migrate_config_files()
+    path = config.config_dir / "user_preferences.json"
+    monkeypatch.setattr(preferences, "_config_manager", config)
+    monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    save = preferences.save_global_conversation_settings_versioned
+    assert save({"userLanguage": "zh-CN"}, expected_revision=1).conflict
+    for patch in ({}, {"companionHobbies": "invalid"}, {"userLanguage": 1}):
+        assert not path.exists()
+        assert save(patch).snapshot.settings == {}
+    assert not path.exists()
+    assert save({"userLanguage": "zh-CN"}).snapshot.settings["companionHobbies"] is True
+    assert save({"companionHobbies": False}).snapshot.settings["companionHobbies"] is False
+    assert save({"userLanguage": "en"}).snapshot.settings["companionHobbies"] is False
