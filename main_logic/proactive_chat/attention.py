@@ -13,7 +13,7 @@ from main_logic.role_runtime import settings
 from .contracts import PROACTIVE_REASON_DELIVERY_PREEMPTED, PROACTIVE_REASON_PASS_BUSY
 
 if TYPE_CHECKING:
-    from main_logic.role_runtime.runtime import RoleRuntime
+    from main_logic.role_runtime.runtime import RoleRuntime, SessionScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,6 +24,12 @@ class Opportunity:
     revision: int | None
     engagement: float | None
     reload_generation: int
+    _scope: SessionScope = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        from main_logic.role_runtime.runtime import SessionScope
+
+        object.__setattr__(self, "_scope", SessionScope(self.owner))
 
     @classmethod
     def capture(cls, manager) -> Opportunity | None:
@@ -46,9 +52,7 @@ class Opportunity:
     def current(self) -> bool:
         owner = self.owner
         return (
-            owner.current()
-            and owner.input_revision == self.turn
-            and owner.reload_generation == self.reload_generation
+            self._scope.current(owner, self.turn, self.reload_generation, allow_start=True)
             and getattr(owner.manager, "last_user_engagement_time", None) == self.engagement
             and owner.component("work") is self.work
             and (self.work is None or self.work.revision == self.revision)

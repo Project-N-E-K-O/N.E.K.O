@@ -9,7 +9,7 @@ import pytest
 
 from main_logic.proactive_chat import contracts, generation, service
 from main_logic.proactive_chat.attention import DispatchSkipped, Opportunity, ProactiveDispatch
-from main_logic.role_runtime import composition, resources, runtime
+from main_logic.role_runtime import composition, expression, resources, runtime
 from main_logic.session_state import SessionStateMachine
 
 
@@ -525,5 +525,53 @@ async def test_two_reloads_expire_only_the_reloading_roles_openings(reload_role)
             assert opening.owner is owner and opening.allowed()
             assert all(not old.current() and not old.allowed() for old in expired)
             assert_peer_live()
+    finally:
+        await runtime.close_all([mgr, peer])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["replace", "end", "reload", "first-start"])
+async def test_session_change_expires_only_its_opening_and_unread_facts(reload_role, change):
+    mgr, peer = reload_role, _manager("B", "b")
+    first = object()
+    mgr.session = None if change == "first-start" else first
+    peer.session = object()
+    opening, other = Opportunity.capture(mgr), Opportunity.capture(peer)
+    owner = opening.owner
+    revision = owner.input_revision
+    try:
+        assert opening.allowed() and other.allowed()
+        if change == "first-start":
+            # An idle opening may create its first session, then belongs to it.
+            mgr.session = first
+            assert opening.allowed()
+        for role in (owner, other.owner):
+            expression.register(role, "local", lambda turn: lambda: turn.text)
+
+        unread = expression.begin(owner, "old", "text")
+        peer_fact = expression.begin(other.owner, "peer", "text")
+        assert unread is not None and peer_fact is not None
+        if change == "reload":
+            # No reads while pending. The manager and session both survive.
+            mgr._reload_pending = True
+            mgr._reload_generation += 1
+            mgr._reload_pending = False
+        else:
+            mgr.session = None if change == "end" else object()
+
+        assert runtime.get_runtime(mgr) is owner and owner.input_revision == revision
+        assert unread() is None
+        current_after_change = opening.current()
+        allowed_after_change = opening.allowed()
+        # Reusing the old object must not revive anything already invalidated.
+        mgr.session = first
+        assert unread() is None
+        assert not current_after_change and not allowed_after_change
+        assert not opening.current() and not opening.allowed()
+        assert Opportunity.capture(mgr).allowed()
+        fresh = expression.begin(owner, "new", "text")
+        assert fresh is not None and fresh() == "new"
+        assert runtime.get_runtime(peer) is other.owner and other.allowed()
+        assert peer_fact() == "peer"
     finally:
         await runtime.close_all([mgr, peer])

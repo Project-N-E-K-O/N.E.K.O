@@ -336,6 +336,16 @@ def test_invalid_background_is_absent_and_cannot_add_empty_messages(monkeypatch)
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 async def test_same_session_reload_drops_old_facts_but_keeps_recall(monkeypatch, provider):
+    await _check_session_change(monkeypatch, provider, "reload")
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("change", ["replace", "attach", "return"])
+async def test_session_change_without_new_input_preserves_only_recall(monkeypatch, provider, change):
+    await _check_session_change(monkeypatch, provider, change)
+
+
+async def _check_session_change(monkeypatch, provider, change):
     from main_logic.omni_offline_client import _genai_support
     from tests.unit.test_turn_context_request_view import (
         _client, _context, _handler, _saved, _text_step, _view,
@@ -343,20 +353,32 @@ async def test_same_session_reload_drops_old_facts_but_keeps_recall(monkeypatch,
 
     monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
-    manager = SimpleNamespace(lanlan_name="A", session=object(), _reload_generation=1)
+    original = None if change == "attach" else object()
+    manager = SimpleNamespace(lanlan_name="A", session=original, _reload_generation=1)
     owner = _owner(monkeypatch, manager)
-    expression.register(owner, "plan", lambda turn: lambda: "local-plan")
+    revision = owner.input_revision
+    read = Mock(return_value="local-plan")
+    expression.register(owner, "plan", lambda turn: read)
     base = _context()
     first = {"turn_context": base}
     expression.attach(first, expression.begin(owner, "ask", "text"))
 
-    # No reader runs during the reload. The manager, session and input revision survive it.
-    manager._reload_pending = True
-    manager._reload_generation += 1
-    manager._reload_pending = False
+    if change == "reload":
+        # No reader runs during the reload. The manager and session survive it.
+        manager._reload_pending = True
+        manager._reload_generation += 1
+        manager._reload_pending = False
+    else:
+        manager.session = object()
+        if change == "return":
+            # Observing a different session retires this turn permanently.
+            assert first["turn_context"].request_ephemeral() is base.ephemeral
+            manager.session = original
+    assert owner.input_revision == revision
     client = _client(provider, handler=_handler())
     client.script = [_text_step(provider, "one"), _text_step(provider, "two")]
     await client.stream_text("ask", **first)
+    read.assert_not_called()
     fresh = {"turn_context": base}
     expression.attach(fresh, expression.begin(owner, "again", "text"))
     await client.stream_text("again", **fresh)

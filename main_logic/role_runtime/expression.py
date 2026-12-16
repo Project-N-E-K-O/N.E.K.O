@@ -8,11 +8,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import partial
 from inspect import iscoroutine, iscoroutinefunction
-from typing import TYPE_CHECKING, Literal
-from weakref import ref
+from typing import Literal
 
-if TYPE_CHECKING:
-    from .runtime import RoleRuntime
+from .runtime import RoleRuntime, SessionScope
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,32 +19,15 @@ class Turn:
     text: str = field(repr=False)
     source: Literal["text", "voice"]
     revision: int
-    _session: object = field(init=False, repr=False, compare=False)
+    _scope: SessionScope = field(init=False, repr=False, compare=False)
     _reload_generation: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        # A role outlives a chat session. Pending work must not keep a retired
-        # client alive or deliver its facts to the next client.
-        # A reload can finish between callbacks without replacing the session.
         object.__setattr__(self, "_reload_generation", self.owner.reload_generation)
-        session = getattr(self.owner.manager, "session", None)
-        if session is not None:
-            try:
-                session = ref(session)
-            except TypeError:
-                # A minimal local stand-in may not support weak references.
-                pass
-        object.__setattr__(self, "_session", session)
+        object.__setattr__(self, "_scope", SessionScope(self.owner))
 
     def current(self) -> bool:
-        if not self.owner.current() or self.owner.input_revision != self.revision:
-            return False
-        if self._reload_generation != self.owner.reload_generation:
-            return False
-        active = getattr(self.owner.manager, "session", None)
-        if isinstance(self._session, ref):
-            return active is not None and self._session() is active
-        return self._session is active
+        return self._scope.current(self.owner, self.revision, self._reload_generation)
 
 
 Reader = Callable[[], str | None]
