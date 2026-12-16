@@ -22,6 +22,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 from config import MEMORY_SCHEMA_VERSION_CURRENT
+from config.session_settings import role_runtime_enabled
 from memory.temporal import compute_event_timestamps, normalize_event_when
 from memory import cold_store
 from memory.timeindex import FACT_NEAR_DUP_ARBITRATE_OVERLAP
@@ -496,11 +497,10 @@ class WritePipelineMixin:
                 )
             extracted = accepted
             effect_keys = accepted_effects
-        from main_logic.role_runtime import settings as runtime_settings
         link_observations = (
             source_accepted is not None and memory_subject is None and visit_origin is None
             and speaker_provenance is None and effect_keys is None
-            and runtime_settings.enabled()
+            and role_runtime_enabled()
         )
         pin_candidates: dict[int, dict] = {}
         pinned_rows: list[tuple[int, dict]] = []

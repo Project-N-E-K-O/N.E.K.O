@@ -83,7 +83,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_RARE_TERM_MIN_LATIN_CHARS,
     TURN_CONTEXT_SEMANTIC_STEPS,
 )
-from main_logic.role_runtime import settings as runtime_settings
+from config.session_settings import role_runtime_enabled
 from memory._embeddings.schema import EmbeddingPurpose
 from utils.logger_config import get_module_logger
 from utils.prompt_fence import fence_safe
@@ -361,7 +361,7 @@ async def _aload_pools(
         set(resident_reflections or ()),
         experiences_snap,
         session_started_at,
-        getattr(fact_store, "_pinned_fact_store", None) if runtime_settings.enabled() else None,
+        getattr(fact_store, "_pinned_fact_store", None) if role_runtime_enabled() else None,
         lanlan_name,
     )
 
@@ -585,7 +585,7 @@ def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
     # 1:1 to the entries that actually survived the token budget.
     non_empty = [doc for doc in picked if str(doc.get('text') or '').strip()]
     # Deduplicate only the two final slots. Leave ranking and stored rows intact.
-    if len(non_empty) == 2 and runtime_settings.enabled() and _same_active_fact(*non_empty):
+    if len(non_empty) == 2 and role_runtime_enabled() and _same_active_fact(*non_empty):
         non_empty = non_empty[:1]
     block = render_recall_block(
         [

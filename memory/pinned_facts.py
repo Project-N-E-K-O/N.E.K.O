@@ -138,7 +138,7 @@ from config.prompts.prompts_memory import (
     render_pinned_fact_line,
     render_pinned_fact_removed_line,
 )
-from main_logic.role_runtime import settings as runtime_settings
+from config.session_settings import role_runtime_enabled
 from memory.pinned_observations import (
     candidate_ref, fact_ref, observation_candidates, valid_ref as _valid_pin_ref,
 )
@@ -603,7 +603,7 @@ def _normalize_entry(raw: Any) -> Optional[Dict[str, Any]]:
                 status if isinstance(status, str) and status in _STATUSES else STATUS_OPEN
             )
             entry["surfaced_at"] = _as_float(raw.get("surfaced_at"))
-        elif runtime_settings.enabled() and _valid_pin_ref(raw.get("fact_ref")):
+        elif role_runtime_enabled() and _valid_pin_ref(raw.get("fact_ref")):
             entry["fact_ref"] = raw["fact_ref"]
         return entry
     except Exception:

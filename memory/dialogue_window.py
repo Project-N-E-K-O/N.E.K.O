@@ -2,7 +2,7 @@
 
 import re
 
-from main_logic.role_runtime import settings as runtime_settings
+from config.session_settings import role_runtime_enabled
 from memory.experiences import has_keyed_visit_diary
 from memory.message_sources import (
     _message_additional_kwargs, _message_role, is_game_archive_tail_message,
@@ -50,7 +50,7 @@ def dialogue_window(message, raw: str, limit: int) -> str:
 
     half = limit // 2
     usual = truncate_head_tail_tokens(raw, half, limit - half, separator=OMISSION)
-    if (raw == usual or not runtime_settings.enabled() or limit < 96 or len(raw) > limit * 16 or OMISSION in raw
+    if (raw == usual or not role_runtime_enabled() or limit < 96 or len(raw) > limit * 16 or OMISSION in raw
             or not _ordinary(message, raw)):
         return usual
     head, mark, tail = usual.partition(OMISSION)

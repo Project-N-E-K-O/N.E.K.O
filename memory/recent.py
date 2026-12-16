@@ -14,7 +14,7 @@
 
 from utils.config_manager import get_config_manager
 from utils.token_tracker import set_call_type
-from main_logic.role_runtime import settings as runtime_settings
+from config.session_settings import role_runtime_enabled
 from memory.thinking_llm import (
     aclose_quietly,
     describe_output,
@@ -1190,7 +1190,7 @@ class _AppendRows:
 
     def __init__(self, rows=None):
         self.raw = None
-        if runtime_settings.enabled():
+        if role_runtime_enabled():
             self.raw = [] if rows is None else rows
         self.boundary = None
 
@@ -4159,7 +4159,7 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            raw_rows = [] if runtime_settings.enabled() else None
+            raw_rows = [] if role_runtime_enabled() else None
             read_status, current = self._load_history_unlocked(file_path, lanlan_name, raw_rows=raw_rows)
             if read_status == RECENT_READ_UNREADABLE:
                 # Unreadable disk means cutoff cannot be located. Never report 'white': _mutate_review_white
