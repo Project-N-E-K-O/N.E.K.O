@@ -30,11 +30,12 @@ async def selected(feature: str) -> bool:
     try:
         from utils.preferences import aload_global_conversation_settings
 
-        choices = await aload_global_conversation_settings(strict=True)
+        if feature == "hobbies" and choice is None:
+            choices = await aload_global_conversation_settings(strict=True, work_default=True)
+        else:
+            choices = await aload_global_conversation_settings(strict=True)
     except Exception:
         return False
-    # A fresh profile was seeded at installation. Absence on an older one
-    # keeps creation off unless the process explicitly opted in.
     default = feature == "focus" or choice == "1"
     return choices.get(WORK_COMPANION_KEYS[feature], default) is True
 

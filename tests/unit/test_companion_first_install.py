@@ -5,6 +5,7 @@ import json
 import pytest
 
 from utils.config_manager import ConfigManager
+from utils.conversation_settings_constants import FIRST_WORK_MARKER
 from utils.preferences_sanitize import GLOBAL_CONVERSATION_KEY
 
 
@@ -58,6 +59,21 @@ def _launcher_layout(manager):
     (logs / "startup.log").touch()
 
 
+@pytest.mark.parametrize("choice", [True, False])
+def test_first_work_default_is_not_user_content(tmp_path, monkeypatch, choice):
+    from utils.cloudsave_runtime.legacy_migration import runtime_root_has_user_content
+
+    manager = fresh_manager(tmp_path, monkeypatch)
+    manager.migrate_config_files()
+    assert not runtime_root_has_user_content(manager.app_docs_dir, config_manager=manager)
+
+    settings = manager.config_dir / "user_preferences.json"
+    settings.write_text(json.dumps([{
+        "model_path": GLOBAL_CONVERSATION_KEY, "companionHobbies": choice,
+    }]), encoding="utf-8")
+    assert runtime_root_has_user_content(manager.app_docs_dir, config_manager=manager)
+
+
 @pytest.mark.parametrize("layout", ["empty", "directories", "launcher"])
 def test_only_seed_a_new_profile_once(tmp_path, monkeypatch, layout):
     manager = fresh_manager(tmp_path, monkeypatch)
@@ -69,11 +85,12 @@ def test_only_seed_a_new_profile_once(tmp_path, monkeypatch, layout):
     if layout == "launcher":
         _launcher_layout(manager)
     manager.migrate_config_files()
-    setting = manager.config_dir / "user_preferences.json"
-    assert json.loads(setting.read_bytes()) == [{"model_path": GLOBAL_CONVERSATION_KEY, "companionHobbies": True}]
-    setting.unlink()
+    assert not (manager.config_dir / "user_preferences.json").exists()
+    marker = manager.config_dir / FIRST_WORK_MARKER
+    assert marker.read_bytes() == b""
+    marker.unlink()
     manager.migrate_config_files()
-    assert not setting.exists()
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize("evidence", [
@@ -121,27 +138,34 @@ def test_do_not_seed_an_existing_or_uncertain_profile(tmp_path, monkeypatch, evi
     elif evidence == "no_template":
         monkeypatch.setattr(manager, "_get_localized_characters_source", lambda: None)
     manager.migrate_config_files()
+    assert not (manager.config_dir / FIRST_WORK_MARKER).exists()
     if evidence in ("existing_settings", "missing_key", "project_pref"):
         assert setting.read_text(encoding="utf-8") == old
     else:
         assert not setting.exists()
 
 
-def test_concurrent_setting_always_wins(tmp_path, monkeypatch):
+@pytest.mark.asyncio
+async def test_concurrent_setting_always_wins(tmp_path, monkeypatch):
+    from main_logic.role_runtime.install_work import selected
+    from utils import preferences
     from utils.config_manager import migrations
 
     manager = fresh_manager(tmp_path, monkeypatch)
-    initial = migrations.publish_without_replacing
+    initial = migrations._seed_first_work
     old = [{"model_path": GLOBAL_CONVERSATION_KEY, "companionHobbies": False}]
+    setting = manager.config_dir / "user_preferences.json"
 
-    def changed_before_publish(source, dest):
-        dest.write_text(json.dumps(old), encoding="utf-8")
-        initial(source, dest)
+    def changed_before_publish(directory):
+        setting.write_text(json.dumps(old), encoding="utf-8")
+        initial(directory)
 
-    monkeypatch.setattr(migrations, "publish_without_replacing", changed_before_publish)
+    monkeypatch.setattr(migrations, "_seed_first_work", changed_before_publish)
     manager.migrate_config_files()
-    assert json.loads((manager.config_dir / "user_preferences.json").read_bytes()) == old
-    assert sorted(p.name for p in manager.config_dir.iterdir()) == ["characters.json", "user_preferences.json"]
+    monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(setting))
+    monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(setting))
+    assert not await selected("hobbies")
+    assert json.loads(setting.read_bytes()) == old
 
 
 @pytest.mark.parametrize("switch", ["NEKO_ROLE_RUNTIME", "NEKO_HOBBIES"])
@@ -152,10 +176,14 @@ def test_disabled_first_boot_does_not_seed_later(tmp_path, monkeypatch, switch):
     monkeypatch.setenv(switch, "1")
     manager.migrate_config_files()
     assert not (manager.config_dir / "user_preferences.json").exists()
+    assert not (manager.config_dir / FIRST_WORK_MARKER).exists()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("profile", ["new", "legacy", "off", "off_env", "opt_in"])
+@pytest.mark.parametrize("profile", [
+    "new", "legacy", "off", "off_env", "opt_in", "reopen", "model_only", "old_after_setup",
+    "empty_after_setup", "off_after_setup", "no_links",
+])
 async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profile):
     from types import SimpleNamespace
 
@@ -166,7 +194,7 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
 
     config = fresh_manager(tmp_path, monkeypatch)
     path = config.config_dir / "user_preferences.json"
-    if profile != "new":
+    if profile in ("legacy", "off", "off_env", "opt_in"):
         path.parent.mkdir(parents=True)
         entry = {"model_path": GLOBAL_CONVERSATION_KEY, "focusModeEnabled": True}
         if profile in ("off", "off_env"):
@@ -174,10 +202,32 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
         path.write_text(json.dumps([entry]), encoding="utf-8")
         if profile in ("off_env", "opt_in"):
             monkeypatch.setenv("NEKO_HOBBIES", "1")
-    config.migrate_config_files()
+    if profile == "no_links":
+        import os
+        from unittest.mock import Mock
+
+        with monkeypatch.context() as fs:
+            fs.setattr(os, "link", Mock(side_effect=OSError("hard links unsupported")))
+            config.migrate_config_files()
+    else:
+        config.migrate_config_files()
+    if profile in ("reopen", "model_only", "old_after_setup", "empty_after_setup", "off_after_setup"):
+        if profile != "reopen":
+            entry = {"model_path": GLOBAL_CONVERSATION_KEY}
+            if profile == "model_only":
+                entry["model_path"] = "example"
+            if profile == "old_after_setup":
+                entry["companionFocus"] = True
+            if profile == "off_after_setup":
+                entry["companionHobbies"] = False
+                monkeypatch.setenv("NEKO_HOBBIES", "1")
+            path.write_text(json.dumps([entry]), encoding="utf-8")
+        config.migrate_config_files()
     before = path.read_bytes() if path.exists() else None
     monkeypatch.setattr(preferences, "_get_active_preferences_path", lambda: str(path))
     monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    if profile in ("new", "reopen", "model_only", "no_links"):
+        assert preferences.load_global_conversation_settings(strict=True) == {}
     manager = SimpleNamespace(
         lanlan_name="a", lanlan_basic_config={"a": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=config,
@@ -188,7 +238,7 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
         _say(owner, "/neko work")
         await studio.settle()
         assert not owner.component("work").timer.timer_in_use()
-        expected = profile in ("new", "opt_in")
+        expected = profile in ("new", "opt_in", "reopen", "no_links", "model_only")
         assert (studio.work is not None) == expected
         assert HobbyLedger(*studio.identity, create=False).path.exists() == expected
     finally:

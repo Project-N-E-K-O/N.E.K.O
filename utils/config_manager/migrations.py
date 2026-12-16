@@ -859,19 +859,12 @@ def _first_work_profile(manager) -> bool:
 
 
 def _seed_first_work(directory: Path) -> None:
-    """Initialize the ordinary preference without replacing a concurrent choice."""
-    from utils.conversation_settings_constants import WORK_COMPANION_KEYS
-    from utils.preferences_sanitize import GLOBAL_CONVERSATION_KEY
+    """Record a local installation default without inventing user preferences."""
+    from utils.conversation_settings_constants import FIRST_WORK_MARKER
 
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
-        source = Path(staged.name)
-    try:
-        source.write_text(json.dumps([{
-            "model_path": GLOBAL_CONVERSATION_KEY, WORK_COMPANION_KEYS["hobbies"]: True,
-        }]), encoding="utf-8")
-        publish_without_replacing(source, directory / "user_preferences.json")
-    finally:
-        source.unlink(missing_ok=True)
+    # Empty by design. Exclusive creation is the entire operation, including
+    # on filesystems without hard links. Never write to the preferences file.
+    (directory / FIRST_WORK_MARKER).touch(exist_ok=False)
 
 
 class MigrationsMixin:
@@ -1009,7 +1002,7 @@ class MigrationsMixin:
                 try:
                     _seed_first_work(self.config_dir)
                 except OSError:
-                    # An existing preference wins. Never retry on a later boot.
+                    # An uncertain first boot stays off. Do not retry on a later boot.
                     pass
                 continue
 

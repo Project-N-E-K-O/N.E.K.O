@@ -29,9 +29,11 @@ from utils.conversation_settings_constants import (
     ALLOWED_CONVERSATION_SETTINGS as _ALLOWED_CONVERSATION_SETTINGS,
     ASR_WRITE_ID_MAX_FUTURE_SKEW_MS,
     CONVERSATION_SETTINGS_RESET_KEY,
+    FIRST_WORK_MARKER,
     INDEPENDENT_ASR_PROVIDER_PREFERENCES as _INDEPENDENT_ASR_PROVIDER_PREFERENCES,
     MAX_SAFE_ASR_WRITE_ID,
     MAX_SAFE_CONVERSATION_SETTINGS_REVISION,
+    WORK_COMPANION_KEYS,
 )
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
@@ -651,7 +653,9 @@ def _next_legacy_asr_decision(
     return decision
 
 
-def _snapshot_from_preferences_data(data: Any) -> ConversationSettingsSnapshot:
+def _snapshot_from_preferences_data(
+    data: Any, *, first_work_marker: Path | None = None,
+) -> ConversationSettingsSnapshot:
     if isinstance(data, dict):
         data = [data]
     if isinstance(data, list):
@@ -678,7 +682,12 @@ def _snapshot_from_preferences_data(data: Any) -> ConversationSettingsSnapshot:
                     asr_decision=decision,
                     reset=pref.get(CONVERSATION_SETTINGS_RESET_KEY) is True,
                 )
-    return ConversationSettingsSnapshot(settings={}, revision=0, asr_decision=None)
+    # Only the work desk requests a local default. Even an empty global
+    # entry above wins, while model-only preferences are unrelated.
+    defaults = {}
+    if first_work_marker is not None and first_work_marker.is_file():
+        defaults[WORK_COMPANION_KEYS["hobbies"]] = True
+    return ConversationSettingsSnapshot(settings=defaults, revision=0, asr_decision=None)
 
 
 def _validate_conversation_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
@@ -721,18 +730,24 @@ def load_global_conversation_settings_snapshot(
     *, strict: bool = False
 ) -> ConversationSettingsSnapshot:
     """Load settings together with the server revision and ASR decision token."""
+    return _read_conversation_snapshot(strict=strict)
+
+
+def _read_conversation_snapshot(*, strict: bool, work_default: bool = False) -> ConversationSettingsSnapshot:
     try:
         global PREFERENCES_FILE
-        PREFERENCES_FILE = _get_active_preferences_path()
-        if os.path.exists(PREFERENCES_FILE):
-            with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
+        path = PREFERENCES_FILE = _get_active_preferences_path()
+        raw_data = []
+        if os.path.exists(path):
+            with open(path, 'r', encoding='utf-8') as f:
                 raw_data = json.load(f)
             if strict:
                 if not isinstance(raw_data, (list, dict)):
                     raise ValueError(f"Expected preferences list or dict, got {type(raw_data).__name__}")
                 if isinstance(raw_data, list) and any(not isinstance(item, dict) for item in raw_data):
                     raise ValueError("Expected preference entries to be dicts")
-            return _snapshot_from_preferences_data(raw_data)
+        marker = Path(path).with_name(FIRST_WORK_MARKER) if work_default else None
+        return _snapshot_from_preferences_data(raw_data, first_work_marker=marker)
     except Exception as e:
         if strict:
             raise
@@ -761,8 +776,11 @@ def load_global_conversation_settings(*, strict: bool = False) -> Dict[str, Any]
     return load_global_conversation_settings_snapshot(strict=strict).settings
 
 
-async def aload_global_conversation_settings(*, strict: bool = False) -> Dict[str, Any]:
+async def aload_global_conversation_settings(*, strict: bool = False, work_default: bool = False) -> Dict[str, Any]:
     """Async version of load_global_conversation_settings: for async paths, offloading sync IO."""
+    if work_default:
+        snapshot = await asyncio.to_thread(_read_conversation_snapshot, strict=strict, work_default=True)
+        return snapshot.settings
     return await asyncio.to_thread(load_global_conversation_settings, strict=strict)
 
 
