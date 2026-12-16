@@ -5142,6 +5142,15 @@
                 showHomeTutorialLockedToast();
                 return false;
             }
+            if (typeof window.isNekoGoodbyeModeActive === 'function' && window.isNekoGoodbyeModeActive()) {
+                return false;
+            }
+            if ((typeof S !== 'undefined' && S && S.isRecording) || window.isRecording === true) {
+                return false;
+            }
+            if (mod._textSessionStartPromise) {
+                return false;
+            }
             try {
                 if (screenshotButton) screenshotButton.disabled = true;
                 window.showStatusToast(window.t ? window.t('app.capturing') : '\u6B63\u5728\u622A\u56FE...', 2000);

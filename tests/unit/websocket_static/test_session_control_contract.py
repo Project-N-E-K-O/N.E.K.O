@@ -151,8 +151,12 @@ def test_session_ended_by_server_stops_assistant_text_output():
     )[0]
     assert "if (S.suppressAssistantStreamUntilNextSession)" in discard_block
     assert discard_block.index("if (S.suppressAssistantStreamUntilNextSession)") < discard_block.index(
-        "// Fallback: clear trailing gemini bubbles not tracked"
+        "emitAssistantSpeechCancel('response_discarded');"
     )
+    assert discard_block.index("if (S.suppressAssistantStreamUntilNextSession)") < discard_block.index(
+        "window.currentTurnGeminiBubbles"
+    )
+    assert "// Fallback: clear trailing gemini bubbles not tracked" not in discard_block
     assert "return;" in discard_block.split("if (S.suppressAssistantStreamUntilNextSession)", 1)[1].split(
         "emitAssistantSpeechCancel('response_discarded');",
         1,

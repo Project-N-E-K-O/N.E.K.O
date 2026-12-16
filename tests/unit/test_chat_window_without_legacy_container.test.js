@@ -561,6 +561,32 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   assert.equal(sessionControl.isMicDisabled(), false, 'mic should be re-enabled in SessionControlStore after failure');
   assert.equal(sessionControl.isMicActive(), false, 'mic active flag should clear in SessionControlStore after failure');
   assert.ok(toasts.length > toastsBeforeVoiceFail, 'error toast should still be shown after catch recovery');
+
+  // 5) captureScreenshotToPendingList enforces non-DOM session state gates (goodbye, recording, text-session-starting)
+  //    without relying on the removed #screenshotButton DOM disabled attribute.
+  let rawCaptureCalls = 0;
+  winObj.appButtons.captureScreenshotDataUrl = async () => {
+    rawCaptureCalls += 1;
+    return null;
+  };
+  let goodbyeActive = true;
+  winObj.isNekoGoodbyeModeActive = () => goodbyeActive;
+  assert.equal(await winObj.appButtons.captureScreenshotToPendingList(), false, 'captureScreenshotToPendingList must block in goodbye mode');
+  assert.equal(rawCaptureCalls, 0);
+
+  goodbyeActive = false;
+  S.isRecording = true;
+  assert.equal(await winObj.appButtons.captureScreenshotToPendingList(), false, 'captureScreenshotToPendingList must block while recording');
+  assert.equal(rawCaptureCalls, 0);
+
+  S.isRecording = false;
+  winObj.appButtons._textSessionStartPromise = Promise.resolve();
+  assert.equal(await winObj.appButtons.captureScreenshotToPendingList(), false, 'captureScreenshotToPendingList must block while initial text session is starting');
+  assert.equal(rawCaptureCalls, 0);
+
+  winObj.appButtons._textSessionStartPromise = null;
+  await winObj.appButtons.captureScreenshotToPendingList();
+  assert.equal(rawCaptureCalls, 1, 'captureScreenshotToPendingList must proceed once session-state gates are clear');
 });
 
 test('templates/index.html hoists hidden <div id="status"> outside deleted #sidebar and removes #chat-container', () => {
@@ -989,6 +1015,7 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
   const dispatched = [];
   let screenshotCaptureCalls = 0;
   let tutorialBlocked = false;
+  let goodbyeActive = false;
 
   const statusEl = { id: 'status', style: { display: 'none' } };
   let legacyScreenshotButton = null;
@@ -1020,6 +1047,7 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
       },
     },
     isNekoShortcutBlockedByTutorial: () => tutorialBlocked,
+    isNekoGoodbyeModeActive: () => goodbyeActive,
     addEventListener(type, fn) {
       if (!windowListeners.has(type)) windowListeners.set(type, []);
       windowListeners.get(type).push(fn);
@@ -1115,6 +1143,11 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
   assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked during tutorial');
 
   tutorialBlocked = false;
+  goodbyeActive = true;
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked during goodbye mode');
+
+  goodbyeActive = false;
   win.triggerScreenshot();
   assert.equal(screenshotCaptureCalls, 1, 'triggerScreenshot must invoke appButtons.captureScreenshotToPendingList without #screenshotButton');
 

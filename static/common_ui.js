@@ -1255,6 +1255,10 @@ window.triggerScreenshot = function () {
         console.log('[Electron Shortcut] triggerScreenshot: blocked - in voice session');
         return;
     }
+    if (typeof window.isNekoGoodbyeModeActive === 'function' && window.isNekoGoodbyeModeActive()) {
+        console.log('[Electron Shortcut] triggerScreenshot: blocked - goodbye mode active');
+        return;
+    }
 
     const screenshotButton = document.getElementById('screenshotButton');
     if (screenshotButton) {
