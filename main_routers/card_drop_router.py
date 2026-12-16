@@ -22,7 +22,7 @@ import secrets
 import threading
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -47,12 +47,16 @@ _SOCIAL_SESSION_LOCK_SUFFIX = ".lock"
 _SOCIAL_SESSION_LOCK_STALE_SEC = 30.0
 _SOCIAL_SESSION_LOCK_TIMEOUT_SEC = 2.0
 _SOCIAL_SESSION_LOCK_POLL_SEC = 0.02
+_SOCIAL_SESSION_REFRESH_LOCK_SUFFIX = ".refresh.lock"
+_SOCIAL_SESSION_REFRESH_LOCK_STALE_SEC = 35.0
+_SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC = 35.0
+_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC = 0.05
 _SOCIAL_SESSION_SCHEMA_VERSION = 2
 _BIND_OWNERSHIP_CONFLICT = "client_already_bound_to_other_user"
 _PLATFORM_TOKEN_SYNC_FORBIDDEN = "platform_token_native_sync_forbidden"
 _SYNC_TICKET_TTL_SEC = 5 * 60
 _SYNC_TICKET_MAX_ACTIVE = 16
-_NATIVE_DELEGATE_TTL_SEC = 10 * 60
+_NATIVE_DELEGATE_TTL_SEC = 4 * 60 * 60
 _NATIVE_DELEGATE_MAX_ACTIVE = 8
 _NATIVE_DELEGATE_SCOPES = frozenset(
     {"facts:read"}
@@ -62,7 +66,7 @@ _FACT_QUERY_MAX_EXCLUSION_LENGTH = 128
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SUPPORTED_AUTH_SOURCES = frozenset({"legacy", "oauth"})
 _native_sync_tickets: dict[str, dict] = {}
-# digest -> {expires_at, scopes, local_user_id, audience, session_fingerprint}
+# digest -> {expires_at, scopes, local_user_id, audience, session_fingerprint, account_fingerprint}
 _native_delegates: dict[str, dict] = {}
 # /sync-ticket issues on the event-loop thread, while social-session-init consumes via asyncio.to_thread on
 # a worker thread (_clear_auth may also clear delegates in a thread); both threads iterate and
@@ -241,11 +245,35 @@ def _desktop_session_fingerprint(snapshot: dict | None) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _delegate_account_fingerprint(snapshot: dict | None) -> str:
+    """Bind a delegate to the signed-in account and community origin across token refreshes."""
+    if not isinstance(snapshot, dict):
+        return ""
+    local_user_id = _normalize_local_user_id(snapshot.get("local_user_id"))
+    auth_source = _normalize_auth_source(snapshot.get("auth_source"))
+    access_token = str(snapshot.get("access_token") or "").strip()
+    base_url = str(snapshot.get("base_url") or "").strip().rstrip("/")
+    if not local_user_id or not auth_source or not access_token or not base_url:
+        return ""
+    serialized = json.dumps(
+        {
+            "auth_source": auth_source,
+            "base_url": base_url,
+            "local_user_id": local_user_id,
+        },
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 def _issue_native_delegate(
     *,
     local_user_id: str,
     audience: str,
     session_fingerprint: str,
+    account_fingerprint: str = "",
     scopes: frozenset[str] | None = None,
 ) -> str:
     now = time.monotonic()
@@ -266,6 +294,7 @@ def _issue_native_delegate(
             "local_user_id": _normalize_local_user_id(local_user_id),
             "audience": (audience or "").strip().rstrip("/"),
             "session_fingerprint": str(session_fingerprint or ""),
+            "account_fingerprint": str(account_fingerprint or ""),
         }
     return ticket
 
@@ -683,6 +712,77 @@ def _write_private_json(path: Path, data: dict) -> None:
                 tmp.unlink()
         except OSError:
             pass
+
+
+def _try_acquire_file_lock(lock_path: Path, token: str, stale_sec: float) -> bool:
+    """Atomically create a lockfile once, reclaiming stale files older than ``stale_sec``."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            try:
+                stale = (time.time() - lock_path.stat().st_mtime) > stale_sec
+                if stale:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except FileNotFoundError:
+                continue
+            return False
+        try:
+            os.write(
+                fd,
+                json.dumps({"token": token, "created_at": time.time()}).encode("utf-8"),
+            )
+        except OSError:
+            os.close(fd)
+            lock_path.unlink(missing_ok=True)
+            raise
+        else:
+            os.close(fd)
+            return True
+    return False
+
+
+def _release_file_lock(lock_path: Path, token: str) -> None:
+    try:
+        current = json.loads(lock_path.read_text(encoding="utf-8"))
+        if isinstance(current, dict) and current.get("token") == token:
+            lock_path.unlink(missing_ok=True)
+    except (OSError, ValueError):
+        pass
+
+
+@asynccontextmanager
+async def _social_session_refresh_lock(path: Path):
+    """Serialize cross-process OAuth refresh grants with the Electron main process.
+
+    Uses ``<social_session_path>.refresh.lock`` (distinct from ``.lock`` so
+    login/logout CAS writes are never blocked while a token request is in flight).
+    """
+    lock_path = Path(f"{path}{_SOCIAL_SESSION_REFRESH_LOCK_SUFFIX}")
+    token = f"{os.getpid()}:{secrets.token_hex(16)}"
+    deadline = time.monotonic() + _SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC
+    while True:
+        acquired = await asyncio.to_thread(
+            _try_acquire_file_lock,
+            lock_path,
+            token,
+            _SOCIAL_SESSION_REFRESH_LOCK_STALE_SEC,
+        )
+        if acquired:
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError("social session refresh lock is busy")
+        await asyncio.sleep(_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC)
+    try:
+        yield
+    finally:
+        try:
+            await asyncio.shield(asyncio.to_thread(_release_file_lock, lock_path, token))
+        except asyncio.CancelledError:
+            _release_file_lock(lock_path, token)
+            raise
 
 
 @contextmanager
@@ -1863,6 +1963,7 @@ async def native_delegate_endpoint(request: Request):
         local_user_id=str(local_user_id),
         audience=audience,
         session_fingerprint=session_fingerprint,
+        account_fingerprint=_delegate_account_fingerprint(snapshot),
     )
     return JSONResponse(
         {
@@ -1931,6 +2032,7 @@ async def native_delegate_handoff_endpoint(
         local_user_id=str(local_user_id),
         audience=audience,
         session_fingerprint=session_fingerprint,
+        account_fingerprint=_delegate_account_fingerprint(snapshot),
     )
     return RedirectResponse(
         f"{dest}#native_delegate={quote(delegate, safe='')}",
@@ -2423,12 +2525,24 @@ async def _scoped_native_auth(
     snapshot = await asyncio.to_thread(_desktop_session_snapshot)
     current_user = _normalize_local_user_id((snapshot or {}).get("local_user_id"))
     current_fingerprint = _desktop_session_fingerprint(snapshot)
+    bound_account_fingerprint = str(entry.get("account_fingerprint") or "")
     bound_fingerprint = str(entry.get("session_fingerprint") or "")
+    if bound_account_fingerprint:
+        current_account_fingerprint = _delegate_account_fingerprint(snapshot)
+        fingerprint_matches = bool(current_account_fingerprint) and secrets.compare_digest(
+            current_account_fingerprint,
+            bound_account_fingerprint,
+        )
+    else:
+        fingerprint_matches = bool(bound_fingerprint) and secrets.compare_digest(
+            current_fingerprint,
+            bound_fingerprint,
+        )
     if (
         not current_user
         or not current_fingerprint
         or current_user != bound_user
-        or not secrets.compare_digest(current_fingerprint, bound_fingerprint)
+        or not fingerprint_matches
     ):
         _discard_native_delegate(supplied)
         return _BrowserAuth("mismatch")

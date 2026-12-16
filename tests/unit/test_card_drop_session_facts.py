@@ -3999,3 +3999,88 @@ async def test_native_session_snapshot_accepts_concurrent_identity_backfill(
     snapshot, failure = await C._native_delegate_session_snapshot()
     assert snapshot == _delegate_session()
     assert failure == ""
+
+
+def test_native_delegate_survives_same_account_access_token_refresh(
+    client,
+    monkeypatch,
+):
+    """Rotating access_token for the same signed-in account keeps active delegates valid."""
+    current = {"snapshot": _delegate_session(access_token="access-before-refresh")}
+    monkeypatch.setattr(C, "_desktop_session_snapshot", lambda: current["snapshot"])
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": current["snapshot"], "auth": {}}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    body = issued.json()
+    assert body["expires_in"] == 4 * 60 * 60
+    token = body["native_delegate"]
+
+    # Simulate same-account OAuth token rotation (access_token + refresh_token changed).
+    current["snapshot"] = {
+        **_delegate_session(access_token="access-after-refresh"),
+        "refresh_token": "rotated-refresh-token",
+    }
+    facts = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert facts.status_code == 200
+    assert facts.json()["character"] == "Lanlan"
+
+    # Switching community origin or logging out still invalidates immediately.
+    current["snapshot"] = {
+        **_delegate_session(access_token="access-other-origin"),
+        "base_url": "https://other-community.example",
+    }
+    wrong_origin = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert wrong_origin.status_code == 401
+    assert C._native_delegate_entry(token) is None
+
+
+def test_native_delegate_cleared_on_same_user_relogin(client, monkeypatch, tmp_path):
+    """A fresh login (even for the same user) clears previously issued delegates."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    snapshot = _delegate_session(access_token="first-login-token")
+    token = _issue_delegate_from_local_ui(client, monkeypatch, snapshot)
+    assert C._native_delegate_entry(token) is not None
+
+    assert C._persist_session_credentials(
+        {
+            "schema_version": 2,
+            "access_token": "second-login-token",
+            "refresh_token": "refresh-2",
+            "local_user_id": USER_A_ID,
+            "auth_source": "oauth",
+        },
+        {"bound": True, "error": None},
+        "https://community.example",
+        "second-login-token",
+        "refresh-2",
+        local_user_id=USER_A_ID,
+        auth_source="oauth",
+    )
+    assert C._native_delegate_entry(token) is None

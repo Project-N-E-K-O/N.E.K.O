@@ -609,10 +609,10 @@ async def test_oauth_status_refreshes_rejected_access_token(monkeypatch):
         "access_token": "fresh-access",
         "refresh_token": "rotated-refresh",
     }
-    reads = iter([
-        (old_snapshot, {"access_token": "expired-access"}),
-        (refreshed_snapshot, {"access_token": "fresh-access"}),
-    ])
+    current = {
+        "snapshot": old_snapshot,
+        "auth": {"access_token": "expired-access"},
+    }
 
     async def rejected_identity(_base, _access):
         return C._CloudIdentityLookup(None, 401, "rejected")
@@ -632,9 +632,13 @@ async def test_oauth_status_refreshes_rejected_access_token(monkeypatch):
 
     def persist(expected, access, refresh):
         saved.append((expected, access, refresh))
+        current["snapshot"] = refreshed_snapshot
+        current["auth"] = {"access_token": access}
         return True
 
-    monkeypatch.setattr(O, "_load_oauth_status_records", lambda: next(reads))
+    monkeypatch.setattr(
+        O, "_load_oauth_status_records", lambda: (current["snapshot"], current["auth"])
+    )
     monkeypatch.setattr(C, "_lookup_cloud_identity", rejected_identity)
     monkeypatch.setattr(O, "_refresh_oauth_token", refresh_token)
     monkeypatch.setattr(O, "_persist_refreshed_oauth_tokens", persist)
@@ -1911,7 +1915,14 @@ def test_rejected_snapshot_cleanup_fences_a_bind_repair(oauth_app, monkeypatch):
             continue_repair.set()
         repair.result(timeout=5)
 
-    assert not social.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social["session_invalidated"] is True
+    assert cleared_social["token"] == ""
+    assert cleared_social["access_token"] == ""
+    assert cleared_social["refresh_token"] == ""
+    assert cleared_social["local_user_id"] == ""
+    assert cleared_social["session_generation"] == 1
+    assert C._desktop_session_snapshot() is None
     assert not auth.exists()
 
 
@@ -1932,7 +1943,14 @@ def test_rejected_snapshot_cleanup_checks_both_session_paths(
     assert not legacy.exists()
     if current_token == "rejected-token":
         assert not auth.exists()
-        assert not social.exists()
+        cleared_social = json.loads(social.read_text(encoding="utf-8"))
+        assert cleared_social["session_invalidated"] is True
+        assert cleared_social["token"] == ""
+        assert cleared_social["access_token"] == ""
+        assert cleared_social["refresh_token"] == ""
+        assert cleared_social["local_user_id"] == ""
+        assert cleared_social["session_generation"] == 1
+        assert C._desktop_session_snapshot() is None
     else:
         assert json.loads(auth.read_text(encoding="utf-8"))["access_token"] == current_token
         assert json.loads(social.read_text(encoding="utf-8"))["token"] == current_token
@@ -1947,3 +1965,272 @@ def test_status_session_saved_is_the_utils_predicate_reexported():
     assert O.status_session_saved({"snapshot": {"access_token": "t"}}) is True
     assert O.status_session_saved({"snapshot": {"access_token": "t"}, "rejected": True}) is False
     assert O.status_session_saved({"snapshot": None}) is False
+
+
+@pytest.mark.unit
+async def test_oauth_status_refresh_lock_skips_hydra_when_sibling_already_rotated(
+    oauth_app, monkeypatch,
+):
+    """Waiting on ``.refresh.lock`` adopts Electron's rotated token instead of replaying the spent one."""
+    _client, _auth, social, _pending = oauth_app
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "expired-access",
+                "access_token": "expired-access",
+                "refresh_token": "spent-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "session_generation": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    lock_path = Path(f"{social}.refresh.lock")
+    lock_path.write_text(
+        json.dumps({"token": "electron:1", "created_at": time.time()}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC", 0.01)
+
+    refresh_calls = 0
+
+    async def lookup_identity(_base, access):
+        if access == "electron-fresh-access":
+            return C._CloudIdentityLookup(C._CloudIdentity(USER_ID, "oauth", {}), 200)
+        return C._CloudIdentityLookup(None, 401, "rejected")
+
+    async def refresh_token(**_kwargs):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return "rejected", {"error": "invalid_grant"}
+
+    monkeypatch.setattr(C, "_lookup_cloud_identity", lookup_identity)
+    monkeypatch.setattr(O, "_refresh_oauth_token", refresh_token)
+
+    async def sibling_rotates_and_unlocks():
+        await asyncio.sleep(0.04)
+        social.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "baseUrl": "https://community.example",
+                    "token": "electron-fresh-access",
+                    "access_token": "electron-fresh-access",
+                    "refresh_token": "electron-rotated-refresh",
+                    "local_user_id": USER_ID,
+                    "auth_source": "oauth",
+                    "auth_public_url": "https://auth.example",
+                    "client_id": "desktop-client",
+                    "session_generation": 2,
+                }
+            ),
+            encoding="utf-8",
+        )
+        lock_path.unlink(missing_ok=True)
+
+    sibling = asyncio.create_task(sibling_rotates_and_unlocks())
+    try:
+        status = await asyncio.wait_for(O.resolve_saved_oauth_status(), timeout=5)
+    finally:
+        await sibling
+
+    assert status["logged_in"] is True
+    assert status["snapshot"]["access_token"] == "electron-fresh-access"
+    assert refresh_calls == 0
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
+async def test_oauth_status_refresh_lock_skips_hydra_when_sibling_cleared_session(
+    oauth_app, monkeypatch,
+):
+    """If a sibling process cleared the session while holding ``.refresh.lock``, never replay refresh."""
+    _client, _auth, social, _pending = oauth_app
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "expired-access",
+                "access_token": "expired-access",
+                "refresh_token": "spent-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "session_generation": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    lock_path = Path(f"{social}.refresh.lock")
+    lock_path.write_text(
+        json.dumps({"token": "electron:2", "created_at": time.time()}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC", 0.01)
+
+    refresh_calls = 0
+
+    async def lookup_identity(_base, _access):
+        return C._CloudIdentityLookup(None, 401, "rejected")
+
+    async def refresh_token(**_kwargs):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return "rejected", {"error": "invalid_grant"}
+
+    monkeypatch.setattr(C, "_lookup_cloud_identity", lookup_identity)
+    monkeypatch.setattr(O, "_refresh_oauth_token", refresh_token)
+
+    async def sibling_clears_and_unlocks():
+        await asyncio.sleep(0.04)
+        social.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "baseUrl": "https://community.example",
+                    "token": "",
+                    "access_token": "",
+                    "refresh_token": "",
+                    "local_user_id": "",
+                    "auth_source": "oauth",
+                    "session_invalidated": True,
+                    "session_generation": 2,
+                }
+            ),
+            encoding="utf-8",
+        )
+        lock_path.unlink(missing_ok=True)
+
+    sibling = asyncio.create_task(sibling_clears_and_unlocks())
+    try:
+        status = await asyncio.wait_for(O.resolve_saved_oauth_status(), timeout=5)
+    finally:
+        await sibling
+
+    assert status["logged_in"] is False
+    assert status["snapshot"] is None
+    assert refresh_calls == 0
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
+async def test_oauth_status_refresh_lock_held_across_exchange_and_reclaims_stale(
+    oauth_app, monkeypatch,
+):
+    """``.refresh.lock`` reclaims stale locks, stays held across HTTP + CAS persist, and cleans up."""
+    _client, _auth, social, _pending = oauth_app
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "expired-access",
+                "access_token": "expired-access",
+                "refresh_token": "refresh-1",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "session_generation": 1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    lock_path = Path(f"{social}.refresh.lock")
+    lock_path.write_text(
+        json.dumps({"token": "crashed:999", "created_at": time.time() - 120}),
+        encoding="utf-8",
+    )
+    stale_time = time.time() - 60
+    os.utime(lock_path, (stale_time, stale_time))
+
+    observed_lock_during_http = False
+    observed_lock_during_persist = False
+    real_persist = O._persist_refreshed_oauth_tokens
+
+    async def lookup_identity(_base, _access):
+        return C._CloudIdentityLookup(None, 401, "rejected")
+
+    async def refresh_token(**_kwargs):
+        nonlocal observed_lock_during_http
+        observed_lock_during_http = lock_path.exists()
+        return "ok", {
+            "access_token": "fresh-access",
+            "refresh_token": "refresh-2",
+        }
+
+    def wrapped_persist(expected, access, refresh):
+        nonlocal observed_lock_during_persist
+        observed_lock_during_persist = lock_path.exists()
+        return real_persist(expected, access, refresh)
+
+    monkeypatch.setattr(C, "_lookup_cloud_identity", lookup_identity)
+    monkeypatch.setattr(O, "_refresh_oauth_token", refresh_token)
+    monkeypatch.setattr(O, "_persist_refreshed_oauth_tokens", wrapped_persist)
+
+    status = await O.resolve_saved_oauth_status()
+
+    assert status["logged_in"] is True
+    assert status["snapshot"]["access_token"] == "fresh-access"
+    assert observed_lock_during_http is True
+    assert observed_lock_during_persist is True
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
+def test_rejected_snapshot_cleanup_clears_native_delegates(oauth_app):
+    """Clearing a rejected session stamps session_invalidated and purges in-memory delegates."""
+    _client, auth, social, _pending = oauth_app
+    auth.write_text(json.dumps({"access_token": "rejected-token"}), encoding="utf-8")
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "rejected-token",
+                "access_token": "rejected-token",
+                "refresh_token": "rejected-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "session_generation": 3,
+            }
+        ),
+        encoding="utf-8",
+    )
+    snapshot = {
+        "base_url": "https://community.example",
+        "access_token": "rejected-token",
+        "local_user_id": USER_ID,
+        "auth_source": "oauth",
+    }
+    delegate = C._issue_native_delegate(
+        local_user_id=USER_ID,
+        audience="https://community.example",
+        session_fingerprint=C._desktop_session_fingerprint(snapshot),
+        account_fingerprint=C._delegate_account_fingerprint(snapshot),
+    )
+    assert C._native_delegate_entry(delegate) is not None
+
+    assert O._clear_rejected_oauth_snapshot({"access_token": "rejected-token"}) is True
+    assert C._native_delegate_entry(delegate) is None
+    assert not auth.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social == {
+        "schema_version": C._SOCIAL_SESSION_SCHEMA_VERSION,
+        "baseUrl": "https://community.example",
+        "token": "",
+        "access_token": "",
+        "refresh_token": "",
+        "local_user_id": "",
+        "auth_source": "oauth",
+        "session_invalidated": True,
+        "session_generation": 4,
+    }
+    assert C._desktop_session_snapshot() is None

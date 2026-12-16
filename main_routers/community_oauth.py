@@ -341,6 +341,7 @@ def _persist_refreshed_oauth_tokens(
 def _clear_rejected_oauth_snapshot(expected: dict) -> bool:
     """Clear only the rejected credential snapshot; preserve a concurrent login."""
     social_paths = C._social_session_paths()
+    primary_social_path = C._social_session_path()
     auth_path = C._auth_path()
     expected_access = str(expected.get("access_token") or "").strip()
     if not expected_access:
@@ -358,19 +359,65 @@ def _clear_rejected_oauth_snapshot(expected: dict) -> bool:
             # rejected one, and under the lock every login writer takes, so a
             # newer login cannot clear its hold in between and have this
             # stale outcome restore it.
-            rejected_paths = [
-                path for path, token_key in credentials
-                if str((C._read_json_dict(path) or {}).get(token_key) or "").strip() == expected_access
-            ]
-            if not rejected_paths:
+            rejected_records: dict[Path, dict] = {}
+            for path, token_key in credentials:
+                saved = C._read_json_dict(path)
+                if str((saved or {}).get(token_key) or "").strip() == expected_access:
+                    rejected_records[path] = saved or {}
+            if not rejected_records:
                 return True
+            rejected_paths = list(rejected_records)
             if not C._remember_confirmed_owner():
                 # Never strip a different login's mirror. Keep the rejected
                 # session for a later retry if its hold has no durable copy.
                 if auth_path not in rejected_paths or not C._tombstone_auth_mirror(auth_path):
                     return False
                 rejected_paths.remove(auth_path)
-            return C._unlink_credentials(rejected_paths)
+            unlink_paths = list(rejected_paths)
+            if primary_social_path is not None and primary_social_path in unlink_paths:
+                # Stamp session_invalidated=True onto the primary social_session.json
+                # (matching Electron's clearInvalidSession format) instead of unlinking
+                # it, so NEKO-PC distinguishes automatic refresh rejection from an
+                # explicit user logout and preserves IdP SSO cookies & independent Web
+                # OAuth sessions.
+                prev = rejected_records[primary_social_path]
+                base_url = str(
+                    prev.get("baseUrl")
+                    or prev.get("base_url")
+                    or expected.get("base_url")
+                    or C._social_base_url()
+                ).strip().rstrip("/")
+                auth_source = str(
+                    prev.get("auth_source")
+                    or prev.get("authSource")
+                    or expected.get("auth_source")
+                    or "oauth"
+                ).strip().lower() or "oauth"
+                try:
+                    generation = (
+                        int(prev.get("session_generation") or prev.get("sessionGeneration") or 0)
+                        + 1
+                    )
+                except (TypeError, ValueError):
+                    generation = 1
+                C._write_private_json(
+                    primary_social_path,
+                    {
+                        "schema_version": C._SOCIAL_SESSION_SCHEMA_VERSION,
+                        "baseUrl": base_url,
+                        "token": "",
+                        "access_token": "",
+                        "refresh_token": "",
+                        "local_user_id": "",
+                        "auth_source": auth_source,
+                        "session_invalidated": True,
+                        "session_generation": generation,
+                    },
+                )
+                unlink_paths.remove(primary_social_path)
+            removed = C._unlink_credentials(unlink_paths) if unlink_paths else True
+            C._clear_native_delegates()
+            return removed
     except (OSError, TimeoutError):
         return False
 
@@ -464,55 +511,129 @@ async def _resolve_saved_oauth_status(
         and auth_public_url
         and client_id
     ):
-        outcome, payload = await _refresh_oauth_token(
-            refresh_token=refresh_token,
-            client_id=client_id,
-            auth_public_url=auth_public_url,
+        social_path = await asyncio.to_thread(C._social_session_path)
+        lock_cm = (
+            C._social_session_refresh_lock(social_path)
+            if social_path is not None
+            else contextlib.nullcontext()
         )
-        if outcome == "ok" and payload is not None:
-            access_token = str(payload.get("access_token") or "").strip()
-            rotated_refresh = str(payload.get("refresh_token") or "").strip() or refresh_token
-            saved = await asyncio.to_thread(
-                _persist_refreshed_oauth_tokens,
-                snapshot,
-                access_token,
-                rotated_refresh,
+        should_retry_resolution = False
+        refresh_result: dict[str, Any] | None = None
+        cleared_in_lock = False
+        cleared_outcome = False
+        try:
+            async with lock_cm:
+                # Re-check disk after acquiring the cross-process refresh lock:
+                # Electron may have already rotated or cleared the session while
+                # we waited, so never submit a spent refresh token to Hydra.
+                if social_path is not None:
+                    current, current_auth = await asyncio.to_thread(
+                        _load_oauth_status_records
+                    )
+                    if not current or not current.get("access_token"):
+                        refresh_result = {
+                            "logged_in": False,
+                            "snapshot": None,
+                            "auth": current_auth,
+                        }
+                    elif not _status_snapshot_matches(current, snapshot):
+                        if _attempt < 2:
+                            should_retry_resolution = True
+                        else:
+                            refresh_result = {
+                                "logged_in": False,
+                                "snapshot": current,
+                                "auth": current_auth,
+                            }
+                if refresh_result is None and not should_retry_resolution:
+                    outcome, payload = await _refresh_oauth_token(
+                        refresh_token=refresh_token,
+                        client_id=client_id,
+                        auth_public_url=auth_public_url,
+                    )
+                    if outcome == "ok" and payload is not None:
+                        access_token = str(payload.get("access_token") or "").strip()
+                        rotated_refresh = (
+                            str(payload.get("refresh_token") or "").strip()
+                            or refresh_token
+                        )
+                        saved = await asyncio.to_thread(
+                            _persist_refreshed_oauth_tokens,
+                            snapshot,
+                            access_token,
+                            rotated_refresh,
+                        )
+                        if saved:
+                            refreshed_snapshot, refreshed_auth = await asyncio.to_thread(
+                                _load_oauth_status_records
+                            )
+                            refreshed_expected = {
+                                **snapshot,
+                                "access_token": access_token,
+                                "refresh_token": rotated_refresh,
+                            }
+                            if _status_snapshot_matches(
+                                refreshed_snapshot, refreshed_expected
+                            ):
+                                refresh_result = {
+                                    "logged_in": True,
+                                    "snapshot": refreshed_snapshot,
+                                    "auth": refreshed_auth,
+                                }
+                            elif refreshed_snapshot and _attempt < 2:
+                                should_retry_resolution = True
+                            else:
+                                refresh_result = {
+                                    "logged_in": False,
+                                    "snapshot": refreshed_snapshot,
+                                    "auth": refreshed_auth,
+                                }
+                        else:
+                            # A concurrent account switch won the CAS. Resolve the winner.
+                            current, current_auth = await asyncio.to_thread(
+                                _load_oauth_status_records
+                            )
+                            if (
+                                current
+                                and not _status_snapshot_matches(current, snapshot)
+                                and _attempt < 2
+                            ):
+                                should_retry_resolution = True
+                            else:
+                                refresh_result = {
+                                    "logged_in": False,
+                                    "snapshot": current,
+                                    "auth": current_auth,
+                                }
+                    elif outcome == "unavailable":
+                        refresh_result = {
+                            "logged_in": False,
+                            "snapshot": snapshot,
+                            "auth": auth,
+                        }
+                    else:
+                        # Clear rejected credentials while still holding the refresh
+                        # lock so a waiting sibling process observes the cleared state
+                        # instead of replaying the same rejected refresh token.
+                        cleared_outcome = await asyncio.to_thread(
+                            _clear_rejected_oauth_snapshot, snapshot
+                        )
+                        cleared_in_lock = True
+        except (OSError, TimeoutError) as exc:
+            logger.warning(
+                "community_oauth: cross-process refresh lock unavailable: %s", exc
             )
-            if saved:
-                refreshed_snapshot, refreshed_auth = await asyncio.to_thread(
-                    _load_oauth_status_records
-                )
-                refreshed_expected = {
-                    **snapshot,
-                    "access_token": access_token,
-                    "refresh_token": rotated_refresh,
-                }
-                if _status_snapshot_matches(refreshed_snapshot, refreshed_expected):
-                    return {
-                        "logged_in": True,
-                        "snapshot": refreshed_snapshot,
-                        "auth": refreshed_auth,
-                    }
-                if refreshed_snapshot and _attempt < 2:
-                    return await _resolve_saved_oauth_status(_attempt + 1)
-                return {
-                    "logged_in": False,
-                    "snapshot": refreshed_snapshot,
-                    "auth": refreshed_auth,
-                }
-            # A concurrent account switch won the CAS. Resolve the winner.
-            current, current_auth = await asyncio.to_thread(_load_oauth_status_records)
-            if (
-                current
-                and not _status_snapshot_matches(current, snapshot)
-                and _attempt < 2
-            ):
-                return await _resolve_saved_oauth_status(_attempt + 1)
-            return {"logged_in": False, "snapshot": current, "auth": current_auth}
-        if outcome == "unavailable":
             return {"logged_in": False, "snapshot": snapshot, "auth": auth}
 
-    cleared = await asyncio.to_thread(_clear_rejected_oauth_snapshot, snapshot)
+        if should_retry_resolution:
+            return await _resolve_saved_oauth_status(_attempt + 1)
+        if refresh_result is not None:
+            return refresh_result
+        cleared = cleared_outcome if cleared_in_lock else await asyncio.to_thread(
+            _clear_rejected_oauth_snapshot, snapshot
+        )
+    else:
+        cleared = await asyncio.to_thread(_clear_rejected_oauth_snapshot, snapshot)
     if not cleared:
         logger.warning("community_oauth: rejected credential cleanup did not complete")
     # Conditional cleanup may succeed while preserving a concurrent login,
