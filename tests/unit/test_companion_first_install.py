@@ -267,6 +267,7 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile", [
     "fresh", "model_only", "legacy", "old_after_setup", "on", "off", "runtime_off", "process_off",
+    "ui_first", "flags_first",
 ])
 async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, monkeypatch, profile):
     from types import SimpleNamespace
@@ -288,6 +289,12 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
         path.write_text(json.dumps([{"model_path": model}]), encoding="utf-8")
     monkeypatch.setattr(preferences, "_config_manager", config)
     monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    if profile in ("ui_first", "flags_first"):
+        if profile == "ui_first":
+            assert preferences.save_ui_language_override("ja")
+        else:
+            assert preferences.save_global_entry_flags({"exampleLocalFlag": False})
+        assert preferences.load_global_conversation_settings_snapshot().revision == 0
     patch = {"userLanguage": "zh-CN"}
     if profile in ("on", "off"):
         patch["companionHobbies"] = profile == "on"
@@ -298,7 +305,7 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
             saved.setenv("NEKO_HOBBIES", "0")
         result = preferences.save_global_conversation_settings_versioned(patch)
     assert result.success
-    expected = profile in ("fresh", "model_only", "on")
+    expected = profile in ("fresh", "model_only", "on", "ui_first", "flags_first")
     drafts = []
     for _ in range(2):
         config.migrate_config_files()
@@ -333,6 +340,9 @@ def test_rejected_or_empty_first_save_does_not_materialize_a_default(tmp_path, m
     monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
     save = preferences.save_global_conversation_settings_versioned
     assert save({"userLanguage": "zh-CN"}, expected_revision=1).conflict
+    assert preferences.save_ui_language_override(None)
+    assert preferences.save_global_entry_flags({})
+    assert preferences.save_global_entry_flags({"exampleLocalFlag": None})
     for patch in ({}, {"companionHobbies": "invalid"}, {"userLanguage": 1}):
         assert not path.exists()
         assert save(patch).snapshot.settings == {}
@@ -360,3 +370,31 @@ def test_empty_save_without_a_work_default_keeps_the_ordinary_revision(tmp_path,
     result = preferences.save_global_conversation_settings_versioned({})
     assert result.success and result.snapshot.revision == 1
     assert path.is_file() and preferences.load_global_conversation_settings(strict=True) == {}
+
+
+@pytest.mark.parametrize("initial", [None, {}, {"companionHobbies": False}, {"companionHobbies": True}])
+def test_mixed_first_writes_preserve_the_original_choice_and_revision(tmp_path, monkeypatch, initial):
+    from utils import preferences
+
+    config = fresh_manager(tmp_path, monkeypatch)
+    config.migrate_config_files()
+    path = config.config_dir / "user_preferences.json"
+    monkeypatch.setattr(preferences, "_config_manager", config)
+    monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    if initial is not None:
+        path.write_text(json.dumps([{"model_path": GLOBAL_CONVERSATION_KEY, **initial}]), encoding="utf-8")
+    assert preferences.save_global_entry_flags({"exampleLocalFlag": False})
+    assert preferences.save_ui_language_override("ja")
+    expected = True if initial is None else initial.get("companionHobbies")
+    flags = preferences.load_global_entry_flags()
+    assert flags.get("companionHobbies") is expected
+    assert flags["exampleLocalFlag"] is False and flags["uiLanguage"] == "ja"
+    save = preferences.save_global_conversation_settings_versioned
+    assert save({"userLanguage": "en"}, expected_revision=0).snapshot.revision == 1
+    assert preferences.save_ui_language_override(None)
+    assert preferences.save_global_entry_flags({"exampleLocalFlag": None})
+    flags = preferences.load_global_entry_flags()
+    assert "exampleLocalFlag" not in flags and "uiLanguage" not in flags
+    assert flags.get("companionHobbies") is expected
+    assert preferences.load_global_conversation_settings_snapshot().revision == 1
+    assert sum(row.get("model_path") == GLOBAL_CONVERSATION_KEY for row in json.loads(path.read_bytes())) == 1
