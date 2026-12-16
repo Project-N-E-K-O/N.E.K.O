@@ -657,6 +657,9 @@
                     }
                     case 'yui_guide_tutorial_lifecycle_ended': {
                         if (!I.isStandaloneChatPage() || !document.body) break;
+                        if (typeof I.resetAppliedYuiGuideChatMessageIds === 'function') {
+                            I.resetAppliedYuiGuideChatMessageIds();
+                        }
                         I.clearYuiGuidePcOverlayBridgeState(event.data.reason || '', event.data.tutorialRunId || '');
                         break;
                     }
@@ -692,11 +695,11 @@
                                     sourceDataUrl: captureOptions.includeSourceDataUrl ? (result.sourceDataUrl || '') : '',
                                     cropRectPixels: result.cropRectPixels || null
                                 };
-                                var sent = I.postYuiGuideMessageToChat('avatar_capture_result', capturePayload);
+                                var sent = I.postYuiGuideMessageToChat('avatar_capture_result', capturePayload, { skipNativeRelay: true });
                                 if (!sent) {
                                     // Preserve oversized manual-crop / character-reference binary
-                                    // captures in pure Web via same-partition BroadcastChannel
-                                    // without relaxing CrossWindowBus's 512 KiB IPC limit.
+                                    // captures in pure Web & legacy Electron via same-partition
+                                    // BroadcastChannel without relaxing CrossWindowBus's 512 KiB IPC limit.
                                     var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
                                         && I.isElectronCrossWindowBusActive();
                                     var deliveredFallback = false;
@@ -722,13 +725,13 @@
                                             modelType: capturePayload.modelType,
                                             sourceDataUrl: '',
                                             cropRectPixels: capturePayload.cropRectPixels
-                                        });
+                                        }, { skipNativeRelay: true });
                                     }
                                     if (!deliveredFallback) {
                                         I.postYuiGuideMessageToChat('avatar_capture_result', {
                                             requestId: captureRequestId,
                                             error: true
-                                        });
+                                        }, { skipNativeRelay: true });
                                     }
                                 }
                             }).catch(function (err) {

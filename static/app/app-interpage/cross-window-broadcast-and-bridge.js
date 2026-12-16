@@ -439,6 +439,10 @@
         }
     }
 
+    I.resetAppliedYuiGuideChatMessageIds = function resetAppliedYuiGuideChatMessageIds() {
+        _appliedYuiGuideChatMessageIds.clear();
+    };
+
     I.clearYuiGuideChatMessages = function clearYuiGuideChatMessages() {
         if (!I.isStandaloneChatPage()) return;
         _pendingYuiGuideChatMessages = [];
@@ -535,11 +539,25 @@
         prunePendingYuiGuideChatReplay(Date.now());
         if (!_pendingYuiGuideChatReplay.length) return 0;
         var replayed = 0;
+        var lastAnonymousTs = 0;
         var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
             && I.isElectronCrossWindowBusActive();
         _pendingYuiGuideChatReplay.slice().forEach(function (entry) {
             if (!entry || !entry.payload) return;
             var replayMsg = Object.assign({}, entry.payload, { __nekoReplay: true });
+            if (entry.messageId) {
+                // Receiver deduplicates appends by _appliedYuiGuideChatMessageIds
+                // and updates are idempotent, so bypassDedup prevents same-ms
+                // multi-message bursts from being dropped on fresh/reloaded chats.
+                replayMsg.bypassDedup = true;
+            } else {
+                var ts = Number(replayMsg.timestamp);
+                if (!Number.isFinite(ts) || ts <= lastAnonymousTs) {
+                    ts = lastAnonymousTs + 1;
+                }
+                lastAnonymousTs = ts;
+                replayMsg.timestamp = ts;
+            }
             var sent = I.postInterpageMessage(replayMsg, { targetScope: 'chat' });
             if (!electronBusActive) {
                 try {
@@ -1020,11 +1038,14 @@
         var posted = I.postInterpageMessage(outgoing, { targetScope: 'chat' });
         var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
             && I.isElectronCrossWindowBusActive();
+        var skipNativeRelay = !!(options && options.skipNativeRelay === true);
         // On new Electron (nekoDesktopHost.bus), CrossWindowBus already reaches
         // compact and full chat windows; only tutorial overlay actions still
         // invoke native relay for main-process takeover/hotkey hooks. Legacy
-        // desktops without nekoDesktopHost.bus retain full native relay fallback.
-        if (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action)) {
+        // desktops without nekoDesktopHost.bus retain native relay fallback
+        // unless the caller opts out (e.g. avatar_capture_result, which is never
+        // consumed on neko:tutorial-overlay-relay).
+        if (!skipNativeRelay && (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action))) {
             try {
                 if (relayYuiGuideMessageToNative('chat', outgoing)) {
                     posted = true;
@@ -1094,6 +1115,7 @@
                 return true;
             }
             case 'yui_guide_tutorial_lifecycle_ended': {
+                I.resetAppliedYuiGuideChatMessageIds();
                 I.clearYuiGuidePcOverlayBridgeState(message.reason || 'tutorial-ended', message.tutorialRunId || '');
                 return true;
             }
