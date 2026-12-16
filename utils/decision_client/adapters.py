@@ -550,7 +550,7 @@ class SystemOneAdapter(DecisionAdapter):
 
 
 class GeminiDecisionsAdapter(SystemOneAdapter):
-    """Google Gemini Decisions API (``POST /v1beta/decisions``, ``gemini-decision-1``).
+    """Google Gemini Decisions API (``POST /v1beta/decisions``, ``gemini-decision-2`` / ``gemini-decision-1``).
 
     Same question and answer shapes as System One (0-based ``score`` over
     ``criteria`` levels; answers keyed by question ID), with these differences
