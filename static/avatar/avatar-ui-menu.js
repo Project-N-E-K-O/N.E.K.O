@@ -1850,8 +1850,23 @@
         localSave.setAttribute('data-neko-screenshot-local-save-entry', '');
         screenChecks.appendChild(localSave);
         ensureStandaloneScreenshotReconciler();
-        if (!spending('screenshotLocalSave')) {
-            refreshScreenshotLocalSaveEntryStore(currentStore);
+        if (currentStore && currentStore.provider === 'page') {
+            if (
+                window.nekoScreenshotLocalSaveSettings
+                && typeof window.nekoScreenshotLocalSaveSettings.refresh === 'function'
+            ) {
+                // 有弹窗模块时统一走其 refresh 入口：非 pending 立即探测并同步旧版 getState() 快照；
+                // 若当前有在途写入，则登记 pendingRefreshAfterSave 待写入落定后补查一次。
+                void Promise.resolve(window.nekoScreenshotLocalSaveSettings.refresh({ force: true })).then(() => {
+                    syncMountedScreenshotLocalSaveEntries();
+                }, () => {});
+            } else if (spending('screenshotLocalSave')) {
+                if (getStandalonePageScreenshotStore()) {
+                    standaloneScreenshotPendingRefresh = true;
+                }
+            } else {
+                refreshScreenshotLocalSaveEntryStore(currentStore);
+            }
         }
         const parts = window.NekoAvatarPopupParts;
 

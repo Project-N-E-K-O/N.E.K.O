@@ -35,7 +35,10 @@ function createSettingsPopupShowSync(prefix) {
     const SYNC_KEYS = new Set([
         'mouseTrackingEnabled',
         'activityContextPromptEnabled',
-        'privacyMode'
+        'privacyMode',
+        'theme',
+        'palette',
+        'paletteOptions'
     ]);
     for (let i = 0; i < SYNC_SPECS.length; i++) {
         SYNC_KEYS.add(SYNC_SPECS[i][1]);

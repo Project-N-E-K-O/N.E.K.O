@@ -247,6 +247,10 @@ function refreshScreenshotLocalSaveToggles(options) {
             })
             .catch(() => screenshotLocalSaveState);
     }
+    // 非 page provider（如独立设置窗 / desktop provider）严格 fail-closed，不绕过 store 发 GET。
+    if (typeof window !== 'undefined' && window.NekoSettingsStore) {
+        return Promise.resolve(screenshotLocalSaveState);
+    }
     if (typeof fetch !== 'function') {
         return Promise.resolve(screenshotLocalSaveState);
     }

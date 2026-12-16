@@ -1174,6 +1174,13 @@ test('regression #535/#541: close settings, switch tab, reopen privacy, or exter
         });
         env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
         await new Promise((r) => setTimeout(r, 20));
+        // CodeRabbit #1: initial Privacy probe must keep legacy nekoScreenshotLocalSaveSettings.getState() hydrated & aligned.
+        assert.deepEqual(Object.assign({}, env.window.nekoScreenshotLocalSaveSettings.getState()), {
+            available: true,
+            enabled: false,
+            hydrated: true,
+            saving: false,
+        });
         const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
         const getsBeforeClick = availableGets;
         entry.click();
@@ -1201,6 +1208,35 @@ test('regression #535/#541: close settings, switch tab, reopen privacy, or exter
         env.document.getElementById('live2d-toggle-screenshot-local-save').click();
         await new Promise((r) => setTimeout(r, 30));
         assert.equal(availableGets - getsBeforeNext, 0, 'PROBE_X2: zero ghost GET after switching back');
+
+        // CodeRabbit Nitpick #1: real nav-button switch to appearance keeps privacy section connected but hidden,
+        // and the SAME control reconciles cleanly once POST 500 settles and user switches back via privacy nav.
+        postMode = '500';
+        resolvePost = null;
+        const hiddenEntry = env.document.getElementById('live2d-toggle-screenshot-local-save');
+        const hiddenInput = env.document.getElementById('live2d-screenshot-local-save');
+        const privacySection = env.document.querySelector('[data-nk-section="privacy"]');
+        assert.equal(hiddenInput.checked, false);
+        const getsBeforeNavSwitch = availableGets;
+        hiddenEntry.click();
+        serverEnabled = true;
+        dispatchSyncStorage(env);
+        const appearanceNav = env.document.querySelector('[data-nk-nav="appearance"]');
+        assert.ok(appearanceNav);
+        appearanceNav.click();
+        assert.equal(hiddenEntry.isConnected, true, 'nav switch keeps privacy control connected');
+        assert.equal(privacySection.hidden, true, 'nav switch hides privacy section');
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(availableGets - getsBeforeNavSwitch, 0, 'nav switch during pending must not fire premature GET');
+
+        assert.equal(typeof resolvePost, 'function');
+        resolvePost();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(availableGets - getsBeforeNavSwitch, 1, 'nav switch during pending must reconcile once after POST 500');
+        privacyNav.click();
+        assert.equal(privacySection.hidden, false);
+        assert.equal(env.document.getElementById('live2d-toggle-screenshot-local-save'), hiddenEntry, 'must be the exact same mounted control');
+        assert.equal(hiddenInput.checked, true, 'same hidden control must reflect reconciled enabled=true');
     }
 
     // 3. PROBE_Z (both loadPopup=false and loadPopup=true): close & reopen Privacy tab while POST #1 is still in flight, then storage arrives and POST fails 500.
@@ -1252,6 +1288,47 @@ test('regression #535/#541: close settings, switch tab, reopen privacy, or exter
         assert.equal(input2.disabled, false);
     }
 
+        // 3b. CodeRabbit #3: reopen Privacy during pending POST WITHOUT any storage event -> queues deferred probe and reconciles after HTTP 500.
+        for (const loadPopup of [false, true]) {
+            let availableGets = 0;
+            let serverEnabled = false;
+            let resolvePost = null;
+            const env = createHarness({
+                loadPopup,
+                fetch: async (url, init = {}) => {
+                    if (url === '/api/screenshot/available') {
+                        availableGets += 1;
+                        return { ok: true, status: 200, json: async () => ({ available: true, enabled: serverEnabled }) };
+                    }
+                    if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                        return new Promise((resolve) => {
+                            resolvePost = () => resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+                        });
+                    }
+                    return { ok: false, status: 404, json: async () => ({}) };
+                },
+            });
+            env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+            await new Promise((r) => setTimeout(r, 20));
+            const entry1 = env.document.getElementById('live2d-toggle-screenshot-local-save');
+            const getsBeforeClick = availableGets;
+            entry1.click();
+
+            // Backend state changed elsewhere without storage event; user closes & reopens Privacy while POST #1 is still in flight.
+            serverEnabled = true;
+            env.window.dispatchEvent(new env.sandbox.Event('live2d-goodbye-click'));
+            env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+            const input2 = env.document.getElementById('live2d-screenshot-local-save');
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(availableGets - getsBeforeClick, 0, `CodeRabbit #3 loadPopup=${loadPopup}: zero premature GET on reopen while pending`);
+
+            resolvePost();
+            await new Promise((r) => setTimeout(r, 30));
+            assert.equal(availableGets - getsBeforeClick, 1, `CodeRabbit #3 loadPopup=${loadPopup}: deferred reopen probe must fire once after POST 500`);
+            assert.equal(env.window.NekoSettingsStore.get('screenshotLocalSave'), true);
+            assert.equal(input2.checked, true, `CodeRabbit #3 loadPopup=${loadPopup}: checkbox must reflect server true after deferred reopen probe`);
+        }
+
     // 4. external_store_set_no_popup (#535 #2): external NekoSettingsStore.set while loadPopup=false + storage during pending + HTTP 500.
     {
         let availableGets = 0;
@@ -1274,7 +1351,6 @@ test('regression #535/#541: close settings, switch tab, reopen privacy, or exter
         });
         env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
         await new Promise((r) => setTimeout(r, 20));
-        const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
         const input = env.document.getElementById('live2d-screenshot-local-save');
         const getsBeforeExternal = availableGets;
 
@@ -1400,13 +1476,17 @@ test('regression cloud-pr-review R1: checkCell fires single paw flash via real n
         subscribers[0]({ key: 'menuOpacity', value: 80 });
         assert.equal(quickSyncCalls, 1, 'unrelated store keys must be ignored by popup show sync');
 
-        // Relevant key, alias key (privacyMode), and broadcast (no key) MUST sync.
+        // Relevant key, alias key (privacyMode), theme/palette (Greptile P2 4949450418), and broadcast (no key) MUST sync.
         subscribers[0]({ key: 'proactiveChatEnabled', value: true });
         assert.equal(quickSyncCalls, 2);
         subscribers[0]({ key: 'privacyMode', value: false });
         assert.equal(quickSyncCalls, 3);
+        subscribers[0]({ key: 'theme', value: 'dark' });
+        assert.equal(quickSyncCalls, 4, 'theme change must refresh quick panel sun/moon icon');
+        subscribers[0]({ key: 'palette', value: 'night' });
+        assert.equal(quickSyncCalls, 5, 'palette change must refresh quick panel theme state');
         subscribers[0]({});
-        assert.equal(quickSyncCalls, 4);
+        assert.equal(quickSyncCalls, 6);
     }
 
     // 3. Optional #2 (avatar-ui-menu.js:136): quick panel takes priority for shared tutorial anchors even when built
