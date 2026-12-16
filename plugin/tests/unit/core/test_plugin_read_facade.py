@@ -1135,3 +1135,64 @@ async def test_propagate_cancel_retries_after_deferred_timeout_and_stops_on_conf
         release_e.set()
         await asyncio.to_thread(thread_e.join, 2.0)
     assert len(runs_manager._pending_cancel_tasks) == 0
+
+    # Subcase 4: Attempt 0 sees TTL-expired old_host, then cache becomes invalidated ({}, False)
+    # for the remaining attempts -> must NOT fall back to the invalidated old_host on exhaustion.
+    monkeypatch.setattr(runs_manager, "_DEFERRED_CANCEL_MAX_ATTEMPTS", 3)
+    gs_inv_mid = GlobalState()
+    old_host_mid = _FakeHost(alive=True)
+    mid_calls = 0
+
+    def _expired_then_invalidated(
+        *, timeout: float = 0.5, force: bool = False
+    ) -> tuple[Dict[str, Any], bool]:
+        nonlocal mid_calls
+        mid_calls += 1
+        if mid_calls == 1:
+            return {"mid_p": old_host_mid}, False
+        return {}, False
+
+    monkeypatch.setattr(
+        gs_inv_mid, "get_plugin_hosts_snapshot_nowait_with_freshness", lambda: ({"mid_p": old_host_mid}, False)
+    )
+    monkeypatch.setattr(
+        gs_inv_mid, "get_plugin_hosts_snapshot_cached_with_freshness", _expired_then_invalidated
+    )
+    monkeypatch.setattr(state_module, "state", gs_inv_mid)
+    monkeypatch.setattr(runs_manager, "state", gs_inv_mid)
+    runs_manager._pending_cancel_tasks.clear()
+
+    runs_manager._propagate_cancel_to_plugin("mid_p", "run-mid-invalidated")
+    pending_mid = list(runs_manager._pending_cancel_tasks)
+    if pending_mid:
+        await asyncio.gather(*pending_mid)
+    assert mid_calls == 3
+    assert old_host_mid.cancelled_runs == []
+
+    # Subcase 5: Non-invalidated TTL-expired cache remains valid across all retries -> falls back
+    # to last_stale_host after exhaustion so cancellation is still delivered.
+    monkeypatch.setattr(runs_manager, "_DEFERRED_CANCEL_MAX_ATTEMPTS", 2)
+    gs_exp_fb = GlobalState()
+    live_host_fb = _FakeHost(alive=True)
+    with gs_exp_fb.acquire_plugin_hosts_write_lock():
+        gs_exp_fb.plugin_hosts["exp_p"] = live_host_fb
+    assert gs_exp_fb.get_plugin_hosts_snapshot_cached_with_freshness(timeout=0.5) == (
+        {"exp_p": live_host_fb},
+        True,
+    )
+    # Expire the cache TTL without invalidating it (timestamp > 0.0).
+    gs_exp_fb._snapshot_cache["hosts"]["timestamp"] = 1.0
+    monkeypatch.setattr(state_module, "state", gs_exp_fb)
+    monkeypatch.setattr(runs_manager, "state", gs_exp_fb)
+    runs_manager._pending_cancel_tasks.clear()
+
+    thread_fb, release_fb = _hold_write_lock(gs_exp_fb._plugin_hosts_rwlock)
+    try:
+        runs_manager._propagate_cancel_to_plugin("exp_p", "run-expired-fallback")
+        pending_fb = list(runs_manager._pending_cancel_tasks)
+        if pending_fb:
+            await asyncio.gather(*pending_fb)
+    finally:
+        release_fb.set()
+        await asyncio.to_thread(thread_fb.join, 2.0)
+    assert live_host_fb.cancelled_runs == ["run-expired-fallback"]

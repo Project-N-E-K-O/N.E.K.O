@@ -786,8 +786,7 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
                             if deferred_host is not None:
                                 await deferred_host.cancel_run(run_id)
                             return
-                        if deferred_host is not None:
-                            last_stale_host = deferred_host
+                        last_stale_host = deferred_host
                         if attempt + 1 < attempts:
                             await asyncio.sleep(_DEFERRED_CANCEL_RETRY_DELAY)
 
