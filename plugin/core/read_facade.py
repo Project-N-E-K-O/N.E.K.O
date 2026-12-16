@@ -142,7 +142,8 @@ def _extract_explicit_status_lifecycle(status_entry: Any) -> Optional[str]:
     return None
 
 
-def _try_snapshot_plugin_status_nowait(state_obj: Any) -> Dict[str, Any]:
+def _try_snapshot_plugin_status_nowait(state_obj: Any) -> Optional[Dict[str, Any]]:
+    """Snapshot ``plugin_status`` without blocking; return ``None`` if lock is contended."""
     status_map = getattr(state_obj, "plugin_status", None)
     if not isinstance(status_map, Mapping):
         return {}
@@ -151,19 +152,22 @@ def _try_snapshot_plugin_status_nowait(state_obj: Any) -> Dict[str, Any]:
         try:
             return dict(status_map)
         except Exception:
-            return {}
+            return None
     try:
         if not lock.acquire(blocking=False):
-            return {}
+            return None
     except Exception:
-        return {}
+        return None
     try:
         return dict(status_map)
+    except Exception:
+        return None
     finally:
         lock.release()
 
 
-def _try_snapshot_frozen_plugins_nowait(state_obj: Any) -> frozenset[str]:
+def _try_snapshot_frozen_plugins_nowait(state_obj: Any) -> Optional[frozenset[str]]:
+    """Snapshot ``_frozen_plugins`` without blocking; return ``None`` if lock is contended."""
     frozen = getattr(state_obj, "_frozen_plugins", None)
     if not isinstance(frozen, (set, frozenset)):
         return frozenset()
@@ -172,14 +176,16 @@ def _try_snapshot_frozen_plugins_nowait(state_obj: Any) -> frozenset[str]:
         try:
             return frozenset(str(pid) for pid in frozen)
         except Exception:
-            return frozenset()
+            return None
     try:
         if not lock.acquire(blocking=False):
-            return frozenset()
+            return None
     except Exception:
-        return frozenset()
+        return None
     try:
         return frozenset(str(pid) for pid in frozen)
+    except Exception:
+        return None
     finally:
         lock.release()
 
@@ -380,8 +386,10 @@ class PluginHostReadFacade:
     def get_plugin_summaries_nowait(self) -> Optional[tuple[PluginSummaryView, ...]]:
         """Return an immutable tuple of ``PluginSummaryView`` objects without blocking.
 
-        Returns ``None`` if either the plugins or plugin-hosts snapshot is
-        unavailable without blocking.
+        Returns ``None`` if any required runtime snapshot (``plugins``,
+        ``plugin_hosts``, ``plugin_status``, or ``_frozen_plugins``) is
+        unavailable without blocking, so callers never mistake lock contention
+        for a real lifecycle state change.
         """
         state_obj = self._resolve_state()
         plugins_meta = state_obj.get_plugins_snapshot_nowait()
@@ -390,6 +398,8 @@ class PluginHostReadFacade:
             return None
         status_snapshot = _try_snapshot_plugin_status_nowait(state_obj)
         frozen_plugins = _try_snapshot_frozen_plugins_nowait(state_obj)
+        if status_snapshot is None or frozen_plugins is None:
+            return None
         batch_lifecycle_states = _try_snapshot_lifecycle_states_nowait(state_obj)
 
         all_keys = sorted(set(plugins_meta.keys()) | set(hosts.keys()), key=str)
@@ -408,7 +418,12 @@ class PluginHostReadFacade:
         return tuple(summaries)
 
     def get_plugin_summary_nowait(self, plugin_id: str) -> Optional[PluginSummaryView]:
-        """Return one frozen ``PluginSummaryView`` without blocking, or ``None``."""
+        """Return one frozen ``PluginSummaryView`` without blocking, or ``None``.
+
+        Returns ``None`` for unknown plugins or whenever any required runtime
+        snapshot (``plugins``, ``plugin_hosts``, ``plugin_status``, or
+        ``_frozen_plugins``) cannot be read without blocking.
+        """
         if not isinstance(plugin_id, str) or not plugin_id.strip():
             return None
         state_obj = self._resolve_state()
@@ -420,6 +435,8 @@ class PluginHostReadFacade:
             return None
         status_snapshot = _try_snapshot_plugin_status_nowait(state_obj)
         frozen_plugins = _try_snapshot_frozen_plugins_nowait(state_obj)
+        if status_snapshot is None or frozen_plugins is None:
+            return None
         batch_lifecycle_states = _try_snapshot_lifecycle_states_nowait(state_obj)
         return self._build_summary_view(
             plugin_id,

@@ -405,30 +405,58 @@ def test_lifecycle_state_compatibility_with_explicit_and_derived_modes() -> None
         thread.join(timeout=2.0)
 
 
-def test_get_plugin_summaries_nowait_does_not_block_on_status_or_frozen_locks() -> None:
+def test_get_plugin_summaries_nowait_returns_none_without_blocking_on_contended_aux_locks() -> None:
     gs = GlobalState()
-    gs.plugins["p1"] = {"id": "p1", "name": "P1"}
-    gs.plugin_hosts["p1"] = _FakeHost(alive=True)
+    gs.plugins["p_frozen"] = {"id": "p_frozen", "name": "Frozen Plugin"}
+    gs.mark_plugin_frozen("p_frozen")
+    gs.plugins["p_standby"] = {"id": "p_standby", "name": "Standby Plugin"}
+    gs.plugin_status["p_standby"] = {"status": {"status": "standby"}}
     facade = PluginHostReadFacade(gs)
 
-    # Warm snapshots first so only auxiliary locks are contested.
-    assert facade.get_plugin_summaries_nowait() is not None
+    # Warm primary snapshots first so only auxiliary locks are contested.
+    warm = facade.get_plugin_summaries_nowait()
+    assert warm is not None
+    warm_by_id = {v.plugin_id: v for v in warm}
+    assert warm_by_id["p_frozen"].lifecycle_state == "frozen"
+    assert warm_by_id["p_standby"].lifecycle_state == "standby"
 
-    t_status, rel_status = _hold_mutex(gs.plugin_status_lock)
+    # Contended _frozen_plugins_lock must return None immediately rather than
+    # misreporting a frozen plugin (without host or explicit lifecycle_state) as "stopped".
     t_frozen, rel_frozen = _hold_mutex(gs._frozen_plugins_lock)
     try:
         t0 = time.monotonic()
-        summaries = facade.get_plugin_summaries_nowait()
-        elapsed = time.monotonic() - t0
+        summaries_frozen = facade.get_plugin_summaries_nowait()
+        single_frozen = facade.get_plugin_summary_nowait("p_frozen")
+        elapsed_frozen = time.monotonic() - t0
     finally:
-        rel_status.set()
         rel_frozen.set()
-        t_status.join(timeout=2.0)
         t_frozen.join(timeout=2.0)
 
-    assert summaries is not None and len(summaries) == 1
-    assert summaries[0].lifecycle_state == "running"
-    assert elapsed < 0.2
+    assert summaries_frozen is None
+    assert single_frozen is None
+    assert elapsed_frozen < 0.2
+
+    # Contended plugin_status_lock must also return None immediately rather than
+    # misreporting a standby plugin as "stopped".
+    t_status, rel_status = _hold_mutex(gs.plugin_status_lock)
+    try:
+        t0 = time.monotonic()
+        summaries_status = facade.get_plugin_summaries_nowait()
+        single_status = facade.get_plugin_summary_nowait("p_standby")
+        elapsed_status = time.monotonic() - t0
+    finally:
+        rel_status.set()
+        t_status.join(timeout=2.0)
+
+    assert summaries_status is None
+    assert single_status is None
+    assert elapsed_status < 0.2
+
+    # Once locks are released, exact frozen / standby states return immediately.
+    after_frozen = facade.get_plugin_summary_nowait("p_frozen")
+    after_standby = facade.get_plugin_summary_nowait("p_standby")
+    assert after_frozen is not None and after_frozen.lifecycle_state == "frozen"
+    assert after_standby is not None and after_standby.lifecycle_state == "standby"
 
 
 def test_subscribe_lifecycle_changes_late_binds_bus_change_hub_monkeypatch(
