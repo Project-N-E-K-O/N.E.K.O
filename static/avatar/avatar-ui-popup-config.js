@@ -10,49 +10,103 @@
 // 动画时长常量（由 avatar-ui-popup.js 中定义，此处仅引用）
 // AVATAR_POPUP_ANIMATION_DURATION_MS 已在 avatar-ui-popup.js 中声明
 
-// 设置弹窗打开时把各 checkbox 与全局状态对齐（防止 app.js 侧改动后弹窗显示过期状态）
-// Live2D / VRM / MMD 共用同一实现，仅 prefix 不同
+// 设置弹窗打开与状态变更时的同步代理（优先订阅并读取 NekoSettingsStore，无 store 时回退到全局状态）
+// Live2D / VRM / MMD 共用同一实现，仅 prefix 不同；函数体保持自包含以兼容隔离单测按函数块提取执行。
 function createSettingsPopupShowSync(prefix) {
     let lastPopup = null;
     let lastContext = null;
 
+    // [idSuffix, storeKey, globalKey, scope('doc'|'popup'), mode]
+    // mode: 'direct' | 'allowInterrupt' | 'proactiveVision' | 'defaultTrue'
+    const SYNC_SPECS = [
+        ['merge-messages', 'mergeMessagesEnabled', 'mergeMessagesEnabled', 'doc', 'direct'],
+        ['focus-mode', 'allowInterrupt', 'focusModeEnabled', 'doc', 'allowInterrupt'],
+        ['avatar-reaction-bubble', 'avatarReactionBubbleEnabled', 'avatarReactionBubbleEnabled', 'doc', 'direct'],
+        ['focus-cognition', 'focusCognitionEnabled', 'focusCognitionEnabled', 'doc', 'direct'],
+        ['auto-memory-recall', 'autoMemoryRecallEnabled', 'autoMemoryRecallEnabled', 'doc', 'direct'],
+        ['slop-filter', 'slopFilterEnabled', 'slopFilterEnabled', 'doc', 'direct'],
+        ['visit-enabled', 'visitEnabled', 'visitEnabled', 'doc', 'direct'],
+        ['visit-voice', 'visitVoiceEnabled', 'visitVoiceEnabled', 'doc', 'direct'],
+        ['proactive-chat', 'proactiveChatEnabled', 'proactiveChatEnabled', 'popup', 'direct'],
+        ['proactive-vision', 'proactiveVisionEnabled', 'proactiveVisionEnabled', 'popup', 'proactiveVision'],
+        ['capture-self-ui-mask', 'captureSelfUiMaskEnabled', 'captureSelfUiMaskEnabled', 'popup', 'defaultTrue']
+    ];
+
+    const getStore = () => (typeof window !== 'undefined' && window.NekoSettingsStore ? window.NekoSettingsStore : null);
+    const readStoreValue = (settingsStore, key) => {
+        if (!settingsStore || !key) return undefined;
+        if (typeof settingsStore.has === 'function' && !settingsStore.has(key)) return undefined;
+        if (typeof settingsStore.getDisplayState === 'function') {
+            return settingsStore.getDisplayState(key).value;
+        }
+        return typeof settingsStore.get === 'function' ? settingsStore.get(key) : undefined;
+    };
+
     const syncSettingsPopup = (popup, context) => {
         if (!popup) return;
-        // 守卫打在原始全局值上（反转在守卫之后做）：全局尚未初始化时保持
+        const settingsStore = getStore();
+        // 快捷面板使用声明式控件，直接交由其内部 _nkQuickSync 与 NekoSettingsStore 对齐
+        if (typeof popup._nkQuickSync === 'function') {
+            popup._nkQuickSync();
+        }
+        // 守卫打在原始值上（反转在守卫之后做）：全局尚未初始化时保持
         // checkbox 创建期的默认态，避免 undefined 被反转成 true 强写
         const syncCheckbox = (cb, rawValue, inverted) => {
             if (!cb || typeof rawValue === 'undefined') return;
             cb.checked = inverted ? !rawValue : !!rawValue;
             if (typeof cb.updateStyle === 'function') cb.updateStyle();
         };
-        syncCheckbox(document.querySelector(`#${prefix}-merge-messages`), window.mergeMessagesEnabled);
-        syncCheckbox(document.querySelector(`#${prefix}-focus-mode`), window.focusModeEnabled, true);
-        syncCheckbox(document.querySelector(`#${prefix}-avatar-reaction-bubble`), window.avatarReactionBubbleEnabled);
-        syncCheckbox(document.querySelector(`#${prefix}-focus-cognition`), window.focusCognitionEnabled);
-        syncCheckbox(document.querySelector(`#${prefix}-auto-memory-recall`), window.autoMemoryRecallEnabled);
-        syncCheckbox(document.querySelector(`#${prefix}-slop-filter`), window.slopFilterEnabled);
-        syncCheckbox(document.querySelector(`#${prefix}-visit-enabled`), window.visitEnabled);
-        syncCheckbox(document.querySelector(`#${prefix}-visit-voice`), window.visitVoiceEnabled);
-        syncCheckbox(popup.querySelector(`#${prefix}-proactive-chat`), window.proactiveChatEnabled);
-        // proactive-vision：旧菜单里是反着显示的「隐私模式」，快捷面板里是正着显示的「看屏幕」。
-        // 建开关时把是否取反记在了 checkbox 上（data-neko-inverted），这里按它对齐。
-        const visionCheckbox = popup.querySelector(`#${prefix}-proactive-vision`);
-        syncCheckbox(visionCheckbox, window.proactiveVisionEnabled,
-            !(visionCheckbox && visionCheckbox.dataset && visionCheckbox.dataset.nekoInverted === 'false'));
-        // Same reading as the mask module: only an explicit false is off.
-        syncCheckbox(popup.querySelector(`#${prefix}-capture-self-ui-mask`),
-            typeof window.captureSelfUiMaskEnabled === 'undefined' ? undefined : window.captureSelfUiMaskEnabled !== false);
+
+        for (let i = 0; i < SYNC_SPECS.length; i++) {
+            const [idSuffix, storeKey, globalKey, scope, mode] = SYNC_SPECS[i];
+            const selector = `#${prefix}-${idSuffix}`;
+            const cb = scope === 'popup'
+                ? (typeof popup.querySelector === 'function' ? popup.querySelector(selector) : null)
+                : (typeof document !== 'undefined' && typeof document.querySelector === 'function' ? document.querySelector(selector) : null);
+            if (!cb) continue;
+
+            const storeValue = readStoreValue(settingsStore, storeKey);
+            if (typeof storeValue !== 'undefined') {
+                if (mode === 'allowInterrupt') {
+                    // allowInterrupt 在 store 中已为正向值；仅当旧控件显式声明 data-neko-inverted="false" 才取反
+                    syncCheckbox(cb, storeValue, !!(cb.dataset && cb.dataset.nekoInverted === 'false'));
+                } else if (mode === 'proactiveVision') {
+                    syncCheckbox(cb, storeValue, !(cb.dataset && cb.dataset.nekoInverted === 'false'));
+                } else {
+                    syncCheckbox(cb, storeValue, false);
+                }
+                continue;
+            }
+
+            const rawGlobal = window[globalKey];
+            if (mode === 'allowInterrupt') {
+                syncCheckbox(cb, rawGlobal, true);
+            } else if (mode === 'proactiveVision') {
+                syncCheckbox(cb, rawGlobal, !(cb.dataset && cb.dataset.nekoInverted === 'false'));
+            } else if (mode === 'defaultTrue') {
+                syncCheckbox(cb, typeof rawGlobal === 'undefined' ? undefined : rawGlobal !== false, false);
+            } else {
+                syncCheckbox(cb, rawGlobal, false);
+            }
+        }
+
         // Same source as the checkbox at creation: each avatar type's own
         // getMouseTrackingState (MMD reads its cursorFollow, not the global).
+        const mouseTrackingStoreValue = readStoreValue(settingsStore, 'mouseTrackingEnabled');
         const mouseTracking = context && typeof context._getMouseTrackingState === 'function'
             ? context._getMouseTrackingState()
-            : window.mouseTrackingEnabled;
+            : (typeof mouseTrackingStoreValue !== 'undefined' ? mouseTrackingStoreValue : window.mouseTrackingEnabled);
         // The switch lives in the animation settings side panel, which is
         // appended to document.body, not to the popup.
-        syncCheckbox(document.querySelector(`#${prefix}-mouse-tracking-toggle`), mouseTracking);
+        syncCheckbox(document.querySelector(`#${prefix}-mouse-tracking-toggle`), mouseTracking, false);
+
         const contextPrompt = document.querySelector(`#${prefix}-activity-context-prompt`);
-        if (contextPrompt && typeof window.activityContextPromptEnabled !== 'undefined') {
-            contextPrompt.checked = window.activityContextPromptEnabled !== false;
+        const activityValue = readStoreValue(settingsStore, 'activityContextPromptEnabled');
+        const resolvedActivity = typeof activityValue !== 'undefined'
+            ? activityValue
+            : (typeof window.activityContextPromptEnabled === 'undefined' ? undefined : window.activityContextPromptEnabled !== false);
+        if (contextPrompt && typeof resolvedActivity !== 'undefined') {
+            contextPrompt.checked = resolvedActivity !== false;
             if (typeof window.updateChatModeStyle === 'function') {
                 requestAnimationFrame(() => window.updateChatModeStyle(contextPrompt));
             }
@@ -60,14 +114,46 @@ function createSettingsPopupShowSync(prefix) {
         if (window.CHAT_MODE_CONFIG) {
             window.CHAT_MODE_CONFIG.forEach(config => {
                 const cb = document.querySelector(`#${prefix}-proactive-${config.mode}-chat`);
-                if (cb && typeof window[config.globalVarName] !== 'undefined') {
-                    cb.checked = window[config.globalVarName];
+                const storeModeValue = readStoreValue(settingsStore, config.globalVarName);
+                const resolvedMode = typeof storeModeValue !== 'undefined' ? storeModeValue : window[config.globalVarName];
+                if (cb && typeof resolvedMode !== 'undefined') {
+                    cb.checked = !!resolvedMode;
                     if (typeof window.updateChatModeStyle === 'function') {
                         requestAnimationFrame(() => window.updateChatModeStyle(cb));
                     }
                 }
             });
         }
+    };
+
+    const syncIfVisible = () => {
+        const popup = (lastPopup && lastPopup.isConnected !== false)
+            ? lastPopup
+            : (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+                ? document.getElementById(`${prefix}-popup-settings`)
+                : null);
+        if (!popup || !popup.style || popup.style.display !== 'flex' || popup._hideTimeoutId) {
+            return;
+        }
+        syncSettingsPopup(popup, lastContext);
+    };
+
+    const ensureStoreSubscription = () => {
+        const currentStore = getStore();
+        if (!currentStore || typeof currentStore.subscribe !== 'function') return;
+        const subscriptions = createSettingsPopupShowSync._storeSubscriptions
+            || (createSettingsPopupShowSync._storeSubscriptions = Object.create(null));
+        const existing = subscriptions[prefix];
+        if (existing && existing.store === currentStore && existing.syncFn === syncIfVisible) {
+            return;
+        }
+        if (existing && typeof existing.off === 'function') {
+            try { existing.off(); } catch (_) {}
+        }
+        const off = currentStore.subscribe(() => {
+            syncIfVisible();
+        });
+        subscriptions[prefix] = { store: currentStore, syncFn: syncIfVisible, off };
     };
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -77,25 +163,21 @@ function createSettingsPopupShowSync(prefix) {
         if (previousHandler && typeof window.removeEventListener === 'function') {
             window.removeEventListener('neko:conversation-settings-hydrated', previousHandler);
         }
-        const hydratedHandler = () => {
-            const popup = (lastPopup && lastPopup.isConnected !== false)
-                ? lastPopup
-                : (typeof document !== 'undefined' && typeof document.getElementById === 'function'
-                    ? document.getElementById(`${prefix}-popup-settings`)
-                    : null);
-            if (!popup || !popup.style || popup.style.display !== 'flex' || popup._hideTimeoutId) {
-                return;
-            }
-            syncSettingsPopup(popup, lastContext);
+        const onHydrated = () => {
+            ensureStoreSubscription();
+            syncIfVisible();
         };
-        handlers[prefix] = hydratedHandler;
-        window.addEventListener('neko:conversation-settings-hydrated', hydratedHandler);
+        handlers[prefix] = onHydrated;
+        window.addEventListener('neko:conversation-settings-hydrated', onHydrated);
     }
+
+    ensureStoreSubscription();
 
     return function(popup, buttonId) {
         if (buttonId !== 'settings') return;
         lastPopup = popup;
         lastContext = this;
+        ensureStoreSubscription();
         syncSettingsPopup(popup, this);
     };
 }

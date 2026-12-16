@@ -215,8 +215,9 @@ def test_every_section_builds_without_a_manager_and_the_app_group_sits_below_a_d
     # Each section has at least its big title plus something under it.
     assert all(count >= 2 for count in built.values()), built
     nav = page.evaluate(
-        """() => Array.from(document.querySelector('.nk-set__nav').children).map((node) =>
-            node.classList.contains('nk-set__navsep') ? '|' : node.getAttribute('data-nk-nav'))"""
+        """() => Array.from(document.querySelector('.nk-set__nav').children)
+            .filter((node) => !node.classList.contains('nk-scrollhint'))
+            .map((node) => node.classList.contains('nk-set__navsep') ? '|' : node.getAttribute('data-nk-nav'))"""
     )
     assert nav == ["chat", "voice", "avatar", "privacy", "character", "appearance", "social", "advanced", "|", "desktop"]
     assert page.locator(".nk-set__navsep").get_attribute("role") == "separator"
@@ -336,12 +337,15 @@ def test_a_value_changed_elsewhere_redraws_its_own_row_and_no_other(page: Page) 
     assert {"allowInterrupt", "proactiveChatEnabled", "mergeMessagesEnabled", "proactiveChatInterval"} <= set(reads)
 
 
-# A stand-in for the pet page's popup manager: it builds the old toggle items the in-page
-# window reuses. Clicking one flips its own (possibly stale) checkbox, like the real item does.
+# A stand-in for the pet page's popup manager: even if it still exposes the legacy
+# _createSettingsToggleItem builder (kept for tutorial/preview compatibility), the
+# declarative in-page settings window must bypass it and bind straight to NekoSettingsStore.
 FAKE_LEGACY_MANAGER = """() => {
+    window.__legacyBuildCalls = [];
     window.__legacyClicks = [];
     window.__manager = {
         _createSettingsToggleItem(toggle) {
+            window.__legacyBuildCalls.push(toggle.id);
             const item = document.createElement('div');
             const checkbox = document.createElement('input');
             checkbox.type = 'checkbox';
@@ -366,8 +370,20 @@ def test_old_toggles_in_the_in_page_window_follow_values_that_change_while_it_is
     page.evaluate(FAKE_LEGACY_MANAGER)
     page.evaluate("() => { window.NekoAvatarMenu.openSettings(window.__manager, 'live2d', 'chat'); }")
     page.wait_for_selector(".nk-set__section[data-nk-section='chat']:not([hidden])")
-    merged = _cell(page, "合并消息").locator("input")
-    interrupt = _cell(page, "允许打断").locator("input")
+    assert page.evaluate("window.__legacyBuildCalls") == []
+
+    merged_cell = _cell(page, "合并消息")
+    interrupt_cell = _cell(page, "允许打断")
+    merged = merged_cell.locator("input")
+    interrupt = interrupt_cell.locator("input")
+    assert merged_cell.get_attribute("id") == "live2d-toggle-merge-messages"
+    assert merged_cell.get_attribute("role") == "switch"
+    assert merged.get_attribute("id") == "live2d-merge-messages"
+    assert merged.get_attribute("data-neko-setting") == "mergeMessagesEnabled"
+    assert interrupt_cell.get_attribute("id") == "live2d-toggle-focus-mode"
+    assert interrupt_cell.get_attribute("role") == "switch"
+    assert interrupt.get_attribute("id") == "live2d-focus-mode"
+    assert interrupt.get_attribute("data-neko-setting") == "allowInterrupt"
     assert merged.is_checked() is False
     assert interrupt.is_checked() is True
 
@@ -380,12 +396,15 @@ def test_old_toggles_in_the_in_page_window_follow_values_that_change_while_it_is
     )
     assert merged.is_checked() is True
     assert interrupt.is_checked() is False
-    assert _cell(page, "合并消息").get_attribute("data-styled") == "true"
+    assert merged_cell.get_attribute("aria-checked") == "true"
+    assert interrupt_cell.get_attribute("aria-checked") == "false"
 
-    # A click now flips the value the store holds, not the one the item was built with.
-    _cell(page, "允许打断").evaluate("(item) => item.click()")
-    _cell(page, "合并消息").evaluate("(item) => item.click()")
-    assert sorted(page.evaluate("window.__legacyClicks")) == [["focus-mode", True], ["merge-messages", False]]
+    # A click now writes directly to NekoSettingsStore without invoking any legacy toggle builder/click.
+    page.evaluate("window.__fake.writes.length = 0")
+    interrupt_cell.evaluate("(item) => item.click()")
+    merged_cell.evaluate("(item) => item.click()")
+    assert page.evaluate("window.__legacyClicks") == []
+    assert _writes(page) == [["allowInterrupt", True], ["mergeMessagesEnabled", False]]
 
 
 @pytest.mark.frontend

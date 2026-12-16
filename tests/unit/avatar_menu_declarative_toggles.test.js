@@ -1,0 +1,832 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const MENU_JS_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-menu.js');
+const POPUP_JS_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-popup.js');
+const POPUP_CONFIG_JS_PATH = path.join(ROOT, 'static', 'avatar', 'avatar-ui-popup-config.js');
+const MENU_CSS_PATH = path.join(ROOT, 'static', 'css', 'neko-avatar-menu.css');
+const STORE_JS_PATH = path.join(ROOT, 'static', 'app', 'app-settings-store.js');
+const NEKO_UI_JS_PATH = path.join(ROOT, 'static', 'neko-ui.js');
+
+function readText(filePath) {
+    return fs.readFileSync(filePath, 'utf8');
+}
+
+function createFakeDom() {
+    const idIndex = new Map();
+
+    class FakeClassList {
+        constructor(el) {
+            this._el = el;
+            this._set = new Set();
+        }
+        _syncFromString(str) {
+            this._set = new Set(String(str || '').split(/\s+/).filter(Boolean));
+        }
+        add(...names) {
+            names.forEach((n) => { if (n) this._set.add(n); });
+        }
+        remove(...names) {
+            names.forEach((n) => this._set.delete(n));
+        }
+        toggle(name, force) {
+            if (force === undefined) {
+                if (this._set.has(name)) { this._set.delete(name); return false; }
+                this._set.add(name);
+                return true;
+            }
+            if (force) { this._set.add(name); return true; }
+            this._set.delete(name);
+            return false;
+        }
+        contains(name) {
+            return this._set.has(name);
+        }
+        toString() {
+            return Array.from(this._set).join(' ');
+        }
+    }
+
+    function camelToAttr(key) {
+        return 'data-' + key.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase());
+    }
+
+    function attrToCamel(attr) {
+        return attr.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    }
+
+    function matchesSimpleSelector(el, selector) {
+        const s = selector.trim();
+        if (!s) return false;
+        if (s.includes(',')) {
+            return s.split(',').some((part) => matchesSimpleSelector(el, part));
+        }
+        // Handle simple compound selector: tag#id.cls1.cls2[attr="val"][attr2]
+        let rest = s;
+        const tagMatch = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(rest);
+        if (tagMatch) {
+            if (el.tagName.toLowerCase() !== tagMatch[0].toLowerCase()) return false;
+            rest = rest.slice(tagMatch[0].length);
+        }
+        const idMatches = rest.match(/#[a-zA-Z0-9_-]+/g) || [];
+        for (const m of idMatches) {
+            if (el.id !== m.slice(1)) return false;
+        }
+        rest = rest.replace(/#[a-zA-Z0-9_-]+/g, '');
+        const attrRegex = /\[([^\]=]+)(?:="([^"]*)")?\]/g;
+        let am;
+        while ((am = attrRegex.exec(rest)) !== null) {
+            const name = am[1].trim();
+            const expected = am[2];
+            if (expected === undefined) {
+                if (!el.hasAttribute(name)) return false;
+            } else if (el.getAttribute(name) !== expected) {
+                return false;
+            }
+        }
+        rest = rest.replace(attrRegex, '');
+        const clsMatches = rest.match(/\.[a-zA-Z0-9_-]+/g) || [];
+        for (const m of clsMatches) {
+            if (!el.classList.contains(m.slice(1))) return false;
+        }
+        return true;
+    }
+
+    function matchesSelector(el, selector) {
+        const parts = selector.trim().split(/\s+/);
+        if (parts.length === 1) return matchesSimpleSelector(el, parts[0]);
+        if (!matchesSimpleSelector(el, parts[parts.length - 1])) return false;
+        let cur = el.parentElement;
+        let idx = parts.length - 2;
+        while (cur && idx >= 0) {
+            if (matchesSimpleSelector(cur, parts[idx])) idx -= 1;
+            cur = cur.parentElement;
+        }
+        return idx < 0;
+    }
+
+    function reindexTree(node, connected) {
+        node._isConnected = connected;
+        if (node._id) {
+            if (connected) idIndex.set(node._id, node);
+            else if (idIndex.get(node._id) === node) idIndex.delete(node._id);
+        }
+        for (const child of node.children) reindexTree(child, connected);
+    }
+
+    class FakeElement {
+        constructor(tagName) {
+            this.tagName = String(tagName || 'DIV').toUpperCase();
+            this._id = '';
+            this.children = [];
+            this.parentElement = null;
+            this._isConnected = false;
+            this._attrs = new Map();
+            this._listeners = new Map();
+            this.classList = new FakeClassList(this);
+            this.style = {
+                setProperty(k, v) { this[k] = String(v); },
+                getPropertyValue(k) { return this[k] ? String(this[k]) : ''; },
+                removeProperty(k) { delete this[k]; }
+            };
+            this.hidden = false;
+            this.disabled = false;
+            this.checked = false;
+            this._value = '';
+            this.type = '';
+            this.tabIndex = 0;
+            this.title = '';
+            this.textContent = '';
+            this.innerText = '';
+            this.scrollTop = 0;
+            this.scrollHeight = 0;
+            this.clientHeight = 100;
+            this.offsetHeight = 0;
+            this.dataset = new Proxy({}, {
+                get: (_, prop) => {
+                    if (typeof prop !== 'string') return undefined;
+                    return this._attrs.get(camelToAttr(prop));
+                },
+                set: (_, prop, val) => {
+                    if (typeof prop === 'string') {
+                        this._attrs.set(camelToAttr(prop), String(val));
+                    }
+                    return true;
+                },
+                deleteProperty: (_, prop) => {
+                    if (typeof prop === 'string') {
+                        this._attrs.delete(camelToAttr(prop));
+                    }
+                    return true;
+                }
+            });
+        }
+
+        get isConnected() {
+            return this._isConnected;
+        }
+
+        get value() {
+            return this._value;
+        }
+        set value(v) {
+            this._value = String(v ?? '');
+        }
+
+        get id() {
+            return this._id;
+        }
+        set id(value) {
+            const next = String(value || '');
+            if (this._isConnected && this._id && idIndex.get(this._id) === this) {
+                idIndex.delete(this._id);
+            }
+            this._id = next;
+            if (next) this._attrs.set('id', next);
+            else this._attrs.delete('id');
+            if (this._isConnected && next) {
+                idIndex.set(next, this);
+            }
+        }
+
+        get className() {
+            return this.classList.toString();
+        }
+        set className(value) {
+            this.classList._syncFromString(value);
+        }
+
+        get firstChild() {
+            return this.children[0] || null;
+        }
+        get lastElementChild() {
+            return this.children[this.children.length - 1] || null;
+        }
+
+        setAttribute(name, value) {
+            if (name === 'id') { this.id = value; return; }
+            if (name === 'class') { this.className = value; return; }
+            if (name === 'tabIndex' || name === 'tabindex') { this.tabIndex = Number(value); }
+            this._attrs.set(name, String(value));
+            if (name.startsWith('data-')) {
+                void attrToCamel(name);
+            }
+        }
+        getAttribute(name) {
+            if (name === 'id') return this._id || null;
+            if (name === 'class') return this.className;
+            return this._attrs.has(name) ? this._attrs.get(name) : null;
+        }
+        hasAttribute(name) {
+            if (name === 'id') return !!this._id;
+            return this._attrs.has(name);
+        }
+        removeAttribute(name) {
+            if (name === 'id') { this.id = ''; return; }
+            this._attrs.delete(name);
+        }
+        toggleAttribute(name, force) {
+            const has = this.hasAttribute(name);
+            const next = force === undefined ? !has : !!force;
+            if (next) this.setAttribute(name, '');
+            else this.removeAttribute(name);
+            return next;
+        }
+
+        appendChild(child) {
+            if (!child) return child;
+            if (child.parentElement) child.parentElement.removeChild(child);
+            child.parentElement = this;
+            this.children.push(child);
+            if (this._isConnected) reindexTree(child, true);
+            return child;
+        }
+        insertBefore(child, ref) {
+            if (!child) return child;
+            if (child.parentElement) child.parentElement.removeChild(child);
+            const idx = ref ? this.children.indexOf(ref) : -1;
+            child.parentElement = this;
+            if (idx >= 0) this.children.splice(idx, 0, child);
+            else this.children.push(child);
+            if (this._isConnected) reindexTree(child, true);
+            return child;
+        }
+        removeChild(child) {
+            const idx = this.children.indexOf(child);
+            if (idx >= 0) {
+                this.children.splice(idx, 1);
+                child.parentElement = null;
+                if (this._isConnected) reindexTree(child, false);
+            }
+            return child;
+        }
+        replaceChildren(...nodes) {
+            while (this.children.length) this.removeChild(this.children[0]);
+            nodes.forEach((n) => this.appendChild(n));
+        }
+        replaceWith(next) {
+            if (!this.parentElement) return;
+            const parent = this.parentElement;
+            const idx = parent.children.indexOf(this);
+            if (idx >= 0) {
+                parent.children[idx] = next;
+                next.parentElement = parent;
+                this.parentElement = null;
+                if (parent._isConnected) {
+                    reindexTree(this, false);
+                    reindexTree(next, true);
+                }
+            }
+        }
+        remove() {
+            if (this.parentElement) this.parentElement.removeChild(this);
+        }
+
+        addEventListener(type, fn) {
+            if (!this._listeners.has(type)) this._listeners.set(type, new Set());
+            this._listeners.get(type).add(fn);
+        }
+        removeEventListener(type, fn) {
+            if (this._listeners.has(type)) this._listeners.get(type).delete(fn);
+        }
+        dispatchEvent(event) {
+            const ev = event || { type: '' };
+            if (!ev.target) ev.target = this;
+            if (typeof ev.stopPropagation !== 'function') ev.stopPropagation = () => { ev._stopped = true; };
+            if (typeof ev.preventDefault !== 'function') ev.preventDefault = () => { ev.defaultPrevented = true; };
+            let cur = this;
+            while (cur) {
+                const list = cur._listeners.get(ev.type);
+                if (list) {
+                    for (const fn of Array.from(list)) fn.call(cur, ev);
+                }
+                if (!ev.bubbles || ev._stopped) break;
+                cur = cur.parentElement;
+            }
+            return !ev.defaultPrevented;
+        }
+
+        click() {
+            // Mirror native <label> behavior wrapping an <input type="checkbox">.
+            if (this.tagName === 'LABEL') {
+                const input = this.querySelector('input');
+                if (input && input.type === 'checkbox') {
+                    if (input.disabled) return;
+                    input.checked = !input.checked;
+                    input.dispatchEvent({ type: 'change', bubbles: true });
+                    return;
+                }
+            }
+            if (this.tagName === 'INPUT' && this.type === 'checkbox') {
+                if (this.disabled) return;
+                this.checked = !this.checked;
+                this.dispatchEvent({ type: 'change', bubbles: true });
+                return;
+            }
+            this.dispatchEvent({ type: 'click', bubbles: true });
+        }
+
+        focus() {}
+        matches(selector) {
+            return matchesSelector(this, selector);
+        }
+        closest(selector) {
+            let cur = this;
+            while (cur) {
+                if (matchesSelector(cur, selector)) return cur;
+                cur = cur.parentElement;
+            }
+            return null;
+        }
+        getBoundingClientRect() {
+            return { left: 0, right: 100, top: 0, bottom: 50, width: 100, height: 50 };
+        }
+        getClientRects() {
+            return this.style.display === 'none' || this.hidden ? [] : [this.getBoundingClientRect()];
+        }
+        querySelectorAll(selector) {
+            const found = [];
+            const walk = (node) => {
+                for (const child of node.children) {
+                    if (matchesSelector(child, selector)) found.push(child);
+                    walk(child);
+                }
+            };
+            walk(this);
+            return found;
+        }
+        querySelector(selector) {
+            return this.querySelectorAll(selector)[0] || null;
+        }
+    }
+
+    const head = new FakeElement('head');
+    head._isConnected = true;
+    const body = new FakeElement('body');
+    body._isConnected = true;
+    const documentElement = new FakeElement('html');
+    documentElement._isConnected = true;
+    documentElement.appendChild(head);
+    documentElement.appendChild(body);
+
+    const docListeners = new Map();
+    const document = {
+        head,
+        body,
+        documentElement,
+        activeElement: null,
+        createElement(tag) { return new FakeElement(tag); },
+        createElementNS(_ns, tag) { return new FakeElement(tag); },
+        getElementById(id) {
+            const hit = idIndex.get(String(id || ''));
+            return hit && hit.isConnected ? hit : null;
+        },
+        querySelector(sel) { return documentElement.querySelector(sel); },
+        querySelectorAll(sel) { return documentElement.querySelectorAll(sel); },
+        addEventListener(type, fn) {
+            if (!docListeners.has(type)) docListeners.set(type, new Set());
+            docListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+            if (docListeners.has(type)) docListeners.get(type).delete(fn);
+        }
+    };
+
+    return { document, body, FakeElement };
+}
+
+function createHarness(options = {}) {
+    const { document, body, FakeElement } = createFakeDom();
+    const winListeners = new Map();
+    const dispatchedEvents = [];
+    const toasts = [];
+    const storageMap = new Map();
+    const saveCalls = [];
+    const sideEffects = [];
+
+    const window = {
+        document,
+        appState: {},
+        lanlan_config: { lanlan_name: 'Neko', model_type: 'live2d' },
+        proactiveChatEnabled: false,
+        proactiveVisionEnabled: true,
+        focusModeEnabled: false,
+        mergeMessagesEnabled: false,
+        avatarReactionBubbleEnabled: true,
+        mouseTrackingEnabled: true,
+        captureSelfUiMaskEnabled: true,
+        visitEnabled: false,
+        visitVoiceEnabled: true,
+        nekoVisitSettings: {
+            ENTRY_ATTR: 'data-neko-visit-settings-entry',
+            isReleased: () => true,
+            onVisitEnabledChanged: (v) => sideEffects.push(['visitEnabled', v]),
+        },
+        nekoAutoGoodbye: {
+            _enabled: true,
+            isAutoCatEnabled() { return this._enabled; },
+            setAutoCatEnabled(v) { this._enabled = !!v; sideEffects.push(['autoCat', !!v]); },
+        },
+        nekoIdleCat1Playground: {
+            _enabled: false,
+            isGravityCatEnabled() { return this._enabled; },
+            setGravityCatEnabled(v) { this._enabled = !!v; sideEffects.push(['gravityCat', !!v]); },
+        },
+        nekoIdleCatAudio: {
+            _enabled: true,
+            isEnabled() { return this._enabled; },
+            setEnabled(v) { this._enabled = !!v; sideEffects.push(['catAudio', !!v]); },
+        },
+        saveNEKOSettings() {
+            saveCalls.push({
+                proactiveChatEnabled: window.proactiveChatEnabled,
+                proactiveVisionEnabled: window.proactiveVisionEnabled,
+                focusModeEnabled: window.focusModeEnabled,
+                mergeMessagesEnabled: window.mergeMessagesEnabled,
+            });
+        },
+        resetProactiveChatBackoff() { sideEffects.push(['resetProactiveChatBackoff']); },
+        stopProactiveChatSchedule() { sideEffects.push(['stopProactiveChatSchedule']); },
+        acquireProactiveVisionAfterUserEnable() { sideEffects.push(['acquireProactiveVisionAfterUserEnable']); },
+        releaseProactiveVisionStream() { sideEffects.push(['releaseProactiveVisionStream']); },
+        stopProactiveVisionDuringSpeech() { sideEffects.push(['stopProactiveVisionDuringSpeech']); },
+        showStatusToast(message, duration) { toasts.push({ message, duration }); },
+        matchMedia: () => ({ matches: true }),
+        requestAnimationFrame: (fn) => { fn(); return 1; },
+        addEventListener(type, fn) {
+            if (!winListeners.has(type)) winListeners.set(type, new Set());
+            winListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+            if (winListeners.has(type)) winListeners.get(type).delete(fn);
+        },
+        dispatchEvent(event) {
+            dispatchedEvents.push(event);
+            const set = winListeners.get(event.type);
+            if (set) {
+                for (const fn of Array.from(set)) fn(event);
+            }
+            return true;
+        },
+    };
+
+    const localStorage = {
+        getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
+        setItem(k, v) { storageMap.set(k, String(v)); },
+        removeItem(k) { storageMap.delete(k); },
+    };
+
+    const fetchImpl = options.fetch || (async () => ({ ok: false, status: 404, json: async () => ({}) }));
+
+    const sandbox = {
+        window,
+        document,
+        localStorage,
+        navigator: { mediaDevices: null },
+        fetch: fetchImpl,
+        AbortController,
+        CustomEvent: class CustomEvent {
+            constructor(type, init = {}) {
+                this.type = type;
+                this.detail = init.detail;
+            }
+        },
+        Event: class Event {
+            constructor(type, init = {}) {
+                this.type = type;
+                this.bubbles = !!init.bubbles;
+            }
+        },
+        setTimeout: (fn, ms) => {
+            const t = setTimeout(fn, ms);
+            if (t && typeof t.unref === 'function') t.unref();
+            return t;
+        },
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        requestAnimationFrame: (fn) => { fn(); return 1; },
+        getComputedStyle: () => ({ lineHeight: '20px' }),
+        console: { log() {}, warn() {}, error() {} },
+    };
+    window.window = window;
+    window.HTMLInputElement = FakeElement;
+    window.HTMLElement = FakeElement;
+    window.Element = FakeElement;
+    window.localStorage = localStorage;
+    window.CustomEvent = sandbox.CustomEvent;
+    window.Event = sandbox.Event;
+    window.fetch = fetchImpl;
+
+    vm.createContext(sandbox);
+    vm.runInContext(readText(NEKO_UI_JS_PATH), sandbox, { filename: 'neko-ui.js' });
+    if (options.loadStore !== false) {
+        vm.runInContext(readText(STORE_JS_PATH), sandbox, { filename: 'app-settings-store.js' });
+    }
+    if (options.loadPopup !== false) {
+        vm.runInContext(readText(POPUP_JS_PATH), sandbox, { filename: 'avatar-ui-popup.js' });
+        vm.runInContext(readText(POPUP_CONFIG_JS_PATH), sandbox, { filename: 'avatar-ui-popup-config.js' });
+    }
+    if (options.loadMenu !== false) {
+        vm.runInContext(readText(MENU_JS_PATH), sandbox, { filename: 'avatar-ui-menu.js' });
+    }
+
+    return { sandbox, window, document, body, dispatchedEvents, toasts, storageMap, saveCalls, sideEffects };
+}
+
+test('static guard: avatar-ui-menu.js removes all legacyToggle and proxyRow synthetic clicks', () => {
+    const menuSrc = readText(MENU_JS_PATH);
+    assert.equal(/\blegacyToggle\b/.test(menuSrc), false, 'avatar-ui-menu.js must have 0 legacyToggle references');
+    assert.equal(/\bproxyRow\b/.test(menuSrc), false, 'avatar-ui-menu.js must have 0 proxyRow references');
+    assert.equal(/_createSettingsToggleItem/.test(menuSrc), false, 'avatar-ui-menu.js must not call _createSettingsToggleItem');
+    assert.equal(/legacy\.click\s*\(/.test(menuSrc), false, 'avatar-ui-menu.js must not synthesize legacy.click()');
+    assert.match(menuSrc, /function pillRow\(/, 'avatar-ui-menu.js must define declarative pillRow');
+    assert.match(menuSrc, /function switchRow\(/, 'avatar-ui-menu.js must define declarative switchRow');
+    assert.match(menuSrc, /function checkCell\(/, 'avatar-ui-menu.js must define declarative checkCell');
+});
+
+test('static guard: neko-avatar-menu.css removes legacy .nk-check[role="switch"] and !important overrides', () => {
+    const cssSrc = readText(MENU_CSS_PATH);
+    const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(/\.nk-check\[role="switch"\]/.test(stripComments(cssSrc)), false, 'neko-avatar-menu.css must remove legacy .nk-check[role="switch"] inline override rules');
+
+    const toggleBlock = stripComments(cssSrc.split('/* 快捷面板里的声明式开关行（pillRow）', 2)[1].split('/* ---------- 4.', 1)[0]);
+    assert.equal(toggleBlock.includes('!important'), false, 'toggle-row / switch-shim CSS block must not rely on !important');
+
+    const setrowBlock = stripComments(cssSrc.split('/* 设置行：左边一句人话', 2)[1].split('/* 话题：几列文字', 1)[0]);
+    assert.equal(setrowBlock.includes('!important'), false, 'setrow / switchRow CSS block must not rely on !important');
+});
+
+test('runtime guard: quick panel pillRow and settings window preserve dual anchors and avoid synthetic DOM clicks', async () => {
+    const { window, document, body, saveCalls, sideEffects } = createHarness();
+    const strictManager = {
+        _createSettingsToggleItem() {
+            throw new Error('legacy _createSettingsToggleItem must never be called by NekoAvatarMenu');
+        },
+        _getMouseTrackingState() {
+            return window.mouseTrackingEnabled !== false;
+        },
+        _onMouseTrackingToggle(enabled) {
+            window.mouseTrackingEnabled = enabled;
+            sideEffects.push(['mouseTracking', enabled]);
+        },
+    };
+
+    const popup = document.createElement('div');
+    popup.id = 'live2d-popup-settings';
+    body.appendChild(popup);
+    window.NekoAvatarMenu.buildQuickPanel(strictManager, 'live2d', popup);
+
+    // Quick panel dual anchors: outer #live2d-toggle-<id> (role="switch") + inner <input id="live2d-<id>" data-neko-setting="...">
+    const quickChatOuter = document.getElementById('live2d-toggle-proactive-chat');
+    const quickChatInput = document.getElementById('live2d-proactive-chat');
+    assert.ok(quickChatOuter, 'missing outer #live2d-toggle-proactive-chat');
+    assert.equal(quickChatOuter.getAttribute('role'), 'switch');
+    assert.ok(quickChatInput, 'missing inner #live2d-proactive-chat');
+    assert.equal(quickChatInput.type, 'checkbox');
+    assert.equal(quickChatInput.dataset.nekoSetting, 'proactiveChatEnabled');
+    assert.equal(quickChatOuter.querySelector('#live2d-proactive-chat'), quickChatInput);
+
+    const quickVisionOuter = document.getElementById('live2d-toggle-proactive-vision');
+    const quickVisionInput = document.getElementById('live2d-proactive-vision');
+    assert.ok(quickVisionOuter, 'missing outer #live2d-toggle-proactive-vision');
+    assert.equal(quickVisionOuter.getAttribute('role'), 'switch');
+    assert.ok(quickVisionInput, 'missing inner #live2d-proactive-vision');
+    assert.equal(quickVisionInput.type, 'checkbox');
+    assert.equal(quickVisionInput.dataset.nekoSetting, 'proactiveVisionEnabled');
+    assert.equal(quickVisionInput.dataset.nekoInverted, 'false');
+
+    // Guard against synthetic .click() on quick-panel anchors when toggling from settings window.
+    let quickChatClicks = 0;
+    let quickVisionClicks = 0;
+    const origChatClick = quickChatOuter.click.bind(quickChatOuter);
+    const origVisionClick = quickVisionOuter.click.bind(quickVisionOuter);
+    quickChatOuter.click = () => { quickChatClicks += 1; return origChatClick(); };
+    quickVisionOuter.click = () => { quickVisionClicks += 1; return origVisionClick(); };
+
+    // Open Settings Window and visit chat, avatar, privacy, social sections.
+    const settingsRoot = window.NekoAvatarMenu.openSettings(strictManager, 'live2d', 'chat');
+    for (const sec of ['avatar', 'privacy', 'social', 'chat']) {
+        const navBtn = settingsRoot.querySelector(`[data-nk-nav="${sec}"]`);
+        assert.ok(navBtn, `missing nav button for ${sec}`);
+        navBtn.click();
+    }
+
+    // All migrated settings controls must expose BOTH outer id="${prefix}-toggle-${id}" (role="switch")
+    // and inner <input type="checkbox" id="${prefix}-${id}" data-neko-setting="${key}">.
+    const expectedAnchors = [
+        ['focus-mode', 'allowInterrupt'],
+        ['merge-messages', 'mergeMessagesEnabled'],
+        ['avatar-reaction-bubble', 'avatarReactionBubbleEnabled'],
+        ['mouse-tracking-toggle', 'mouseTrackingEnabled'],
+        ['auto-cat', 'autoCatEnabled'],
+        ['cat-audio', 'catAudioEnabled'],
+        ['gravity-cat', 'gravityCatEnabled'],
+        ['capture-self-ui-mask', 'captureSelfUiMaskEnabled'],
+        ['screenshot-local-save', 'screenshotLocalSave'],
+        ['visit-enabled', 'visitEnabled'],
+        ['visit-voice', 'visitVoiceEnabled'],
+    ];
+
+    for (const [legacyId, storeKey] of expectedAnchors) {
+        const outer = document.getElementById(`live2d-toggle-${legacyId}`);
+        const input = document.getElementById(`live2d-${legacyId}`);
+        assert.ok(outer, `missing outer anchor #live2d-toggle-${legacyId}`);
+        assert.equal(outer.getAttribute('role'), 'switch', `outer #live2d-toggle-${legacyId} must have role="switch"`);
+        assert.ok(input, `missing inner checkbox #live2d-${legacyId}`);
+        assert.equal(input.type, 'checkbox', `#live2d-${legacyId} must be a checkbox`);
+        assert.equal(input.dataset.nekoSetting, storeKey, `#live2d-${legacyId} must carry data-neko-setting="${storeKey}"`);
+        assert.equal(input.closest('[role="switch"]'), outer, `#live2d-${legacyId} must resolve closest('[role="switch"]') to outer anchor`);
+    }
+
+    // Toggling settings-window proactiveChatEnabled must write directly to NekoSettingsStore without synthetic quick-panel click.
+    const settingsChatSwitch = settingsRoot.querySelector('[data-neko-setting="proactiveChatEnabled"]').closest('[role="switch"]');
+    assert.notEqual(settingsChatSwitch, quickChatOuter, 'settings window row must be distinct from quick panel row');
+    assert.equal(settingsChatSwitch.id, '', 'settings window must not duplicate quick panel #live2d-toggle-proactive-chat id');
+    settingsChatSwitch.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(quickChatClicks, 0, 'settings window must NOT synthesize .click() on quick panel');
+    assert.equal(window.NekoSettingsStore.get('proactiveChatEnabled'), true);
+    assert.equal(quickChatOuter.getAttribute('aria-checked'), 'true', 'quick panel must stay synced via NekoSettingsStore.subscribe');
+    assert.equal(quickChatInput.checked, true);
+    assert.ok(saveCalls.length >= 1, 'store write must trigger persistence');
+
+    // Toggling settings-window proactiveVisionEnabled must write directly to NekoSettingsStore without synthetic quick-panel click.
+    settingsRoot.querySelector('[data-nk-nav="privacy"]').click();
+    const settingsVisionSwitch = settingsRoot.querySelector('[data-neko-setting="proactiveVisionEnabled"]').closest('[role="switch"]');
+    assert.notEqual(settingsVisionSwitch, quickVisionOuter);
+    assert.equal(settingsVisionSwitch.id, '', 'settings window must not duplicate quick panel #live2d-toggle-proactive-vision id');
+    settingsVisionSwitch.click();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(quickVisionClicks, 0, 'settings window must NOT synthesize .click() on quick panel');
+    assert.equal(window.NekoSettingsStore.get('proactiveVisionEnabled'), false);
+    assert.equal(quickVisionOuter.getAttribute('aria-checked'), 'false');
+    assert.equal(quickVisionInput.checked, false);
+});
+
+test('runtime guard: screenshotLocalSave stays hidden remotely and reveals/persists/emits event locally', async () => {
+    // 1. Remote / reverse-proxy deployment: available = false -> stays hidden.
+    const remote = createHarness({
+        fetch: async (url) => {
+            if (url === '/api/screenshot/available') {
+                return { ok: true, status: 200, json: async () => ({ available: false, enabled: false }) };
+            }
+            return { ok: false, status: 404, json: async () => ({}) };
+        },
+    });
+    remote.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+    await new Promise((r) => setTimeout(r, 10));
+    const remoteEntry = remote.document.getElementById('live2d-toggle-screenshot-local-save');
+    assert.ok(remoteEntry, 'screenshot-local-save entry should exist in DOM');
+    assert.equal(remoteEntry.style.display, 'none', 'remote deployment must keep screenshotLocalSave hidden');
+    assert.equal(remoteEntry.getAttribute('aria-disabled'), 'true');
+
+    // 2. Local direct deployment: available = true -> reveals, persists, dispatches event, handles 500 toast + 403 hide.
+    const postBodies = [];
+    let postBehavior = 'ok';
+    const local = createHarness({
+        fetch: async (url, init = {}) => {
+            if (url === '/api/screenshot/available') {
+                return { ok: true, status: 200, json: async () => ({ available: true, enabled: false }) };
+            }
+            if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                const body = JSON.parse(init.body || '{}');
+                postBodies.push(body);
+                if (postBehavior === 'ok') {
+                    return { ok: true, status: 200, json: async () => ({ success: true, enabled: body.enabled }) };
+                }
+                if (postBehavior === '500') {
+                    return { ok: false, status: 500, json: async () => ({ success: false }) };
+                }
+                if (postBehavior === '403') {
+                    return { ok: false, status: 403, json: async () => ({ success: false, error: 'local_access_required' }) };
+                }
+            }
+            return { ok: false, status: 404, json: async () => ({}) };
+        },
+    });
+    local.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+    await new Promise((r) => setTimeout(r, 20));
+    const localEntry = local.document.getElementById('live2d-toggle-screenshot-local-save');
+    const localInput = local.document.getElementById('live2d-screenshot-local-save');
+    assert.ok(localEntry && localInput);
+    assert.equal(localEntry.style.display, '', 'local deployment must reveal screenshotLocalSave');
+    assert.equal(localInput.checked, false);
+
+    // Enable -> POST succeeds -> emits neko-screenshot-local-save-changed & writes localStorage sync key.
+    localEntry.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(postBodies, [{ enabled: true }]);
+    assert.equal(localInput.checked, true);
+    assert.equal(localEntry.getAttribute('aria-checked'), 'true');
+    const changeEvents = local.dispatchedEvents.filter((e) => e.type === 'neko-screenshot-local-save-changed');
+    assert.equal(changeEvents.length, 1);
+    assert.equal(changeEvents[0].detail.enabled, true);
+    assert.equal(JSON.parse(local.storageMap.get('nekoScreenshotLocalSaveSync')).enabled, true);
+
+    // Disable with 500 failure -> rolls back to true and shows status toast.
+    postBehavior = '500';
+    localEntry.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(localInput.checked, true, 'failed POST must roll back checkbox');
+    assert.equal(localEntry.getAttribute('aria-checked'), 'true');
+    assert.equal(local.toasts.length, 1, 'failed POST must display failure toast');
+
+    // Disable with 403 local_access_required -> re-hides control and shows failure toast.
+    postBehavior = '403';
+    localEntry.click();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(localEntry.style.display, 'none', '403 local_access_required must re-hide screenshotLocalSave');
+    assert.equal(local.toasts.length, 2);
+});
+
+test('runtime guard: avatar-ui-popup _createSettingsToggleItem and createSettingsPopupShowSync delegate to NekoSettingsStore', async () => {
+    const { sandbox, window, document, body } = createHarness();
+    const storeWrites = [];
+    const origSet = window.NekoSettingsStore.set.bind(window.NekoSettingsStore);
+    window.NekoSettingsStore.set = (key, value) => {
+        storeWrites.push([key, value]);
+        return origSet(key, value);
+    };
+
+    class TestManager {}
+    window.AvatarPopupMixin.apply(TestManager.prototype, 'live2d', {
+        getMouseTrackingState: () => window.mouseTrackingEnabled !== false,
+    });
+    const manager = new TestManager();
+
+    // Legacy toggle item (backward compatibility for tutorial/preview) delegates side effects to NekoSettingsStore.
+    const visionItem = manager._createSettingsToggleItem({
+        id: 'proactive-vision',
+        label: '隐私模式',
+        inverted: true,
+        controlStyle: 'slider',
+    });
+    body.appendChild(visionItem);
+    const visionCb = visionItem.querySelector('#live2d-proactive-vision');
+    assert.equal(visionCb.dataset.nekoSetting, 'proactiveVisionEnabled');
+    assert.equal(visionCb.checked, false, 'proactiveVisionEnabled=true with inverted=true starts unchecked');
+
+    visionItem.click();
+    await Promise.resolve();
+    assert.deepEqual(storeWrites, [['proactiveVisionEnabled', false]]);
+    assert.equal(window.NekoSettingsStore.get('proactiveVisionEnabled'), false);
+
+    // createSettingsPopupShowSync proxies through NekoSettingsStore.subscribe when popup is visible.
+    const popup = document.createElement('div');
+    popup.id = 'live2d-popup-settings';
+    popup.style.display = 'flex';
+    popup.appendChild(visionItem);
+    body.appendChild(popup);
+
+    const onShow = sandbox.createSettingsPopupShowSync('live2d');
+    onShow.call(manager, popup, 'settings');
+    assert.equal(visionCb.checked, true);
+
+    // External update through NekoSettingsStore updates visible popup automatically via subscription.
+    await origSet('proactiveVisionEnabled', true);
+    assert.equal(visionCb.checked, false, 'visible popup must follow NekoSettingsStore.subscribe updates');
+
+    // When popup is closed, subscription does not mutate hidden checkboxes.
+    popup.style.display = 'none';
+    await origSet('proactiveVisionEnabled', false);
+    assert.equal(visionCb.checked, false, 'hidden popup must not be mutated by subscription');
+});
+
+test('runtime guard: createSettingsPopupShowSync lazily subscribes when app-settings-store.js loads after avatar-ui-popup-config.js', async () => {
+    // Mirror exact templates/index.html load order: popup.js -> popup-config.js -> app-settings-store.js.
+    const { sandbox, window, document, body } = createHarness({ loadStore: false, loadMenu: false });
+    assert.equal(window.NekoSettingsStore, undefined, 'store must not be loaded before popup-config');
+
+    const onShow = sandbox.createSettingsPopupShowSync('live2d');
+    vm.runInContext(readText(STORE_JS_PATH), sandbox, { filename: 'app-settings-store.js' });
+    assert.ok(window.NekoSettingsStore, 'store loaded after popup-config');
+
+    class TestManager {}
+    window.AvatarPopupMixin.apply(TestManager.prototype, 'live2d', {});
+    const manager = new TestManager();
+    const chatItem = manager._createSettingsToggleItem({
+        id: 'proactive-chat',
+        label: '主动搭话',
+        controlStyle: 'slider',
+    });
+    const popup = document.createElement('div');
+    popup.id = 'live2d-popup-settings';
+    popup.style.display = 'flex';
+    popup.appendChild(chatItem);
+    body.appendChild(popup);
+    const chatCb = chatItem.querySelector('#live2d-proactive-chat');
+
+    // First popup show attaches the deferred store subscription and aligns checkbox state.
+    onShow.call(manager, popup, 'settings');
+    assert.equal(chatCb.checked, false);
+
+    await window.NekoSettingsStore.set('proactiveChatEnabled', true);
+    assert.equal(chatCb.checked, true, 'deferred store subscription must sync visible popup on store updates');
+});

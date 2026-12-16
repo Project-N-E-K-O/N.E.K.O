@@ -150,14 +150,42 @@ function syncScreenshotLocalSaveEntries() {
     getScreenshotLocalSaveEntries().forEach(syncScreenshotLocalSaveEntry);
 }
 
+let emittingScreenshotLocalSaveEvent = false;
+
+function getPageSettingsStoreForPopup() {
+    const settingsStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
+    if (!settingsStore || settingsStore.provider !== 'page') return null;
+    return settingsStore;
+}
+
+function syncScreenshotLocalSaveStateFromStore(settingsStore) {
+    if (!settingsStore) return;
+    const display = typeof settingsStore.getDisplayState === 'function'
+        ? settingsStore.getDisplayState('screenshotLocalSave')
+        : {
+            available: typeof settingsStore.isAvailable === 'function' && settingsStore.isAvailable('screenshotLocalSave'),
+            value: typeof settingsStore.get === 'function' && settingsStore.get('screenshotLocalSave') === true,
+            pending: typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave')
+        };
+    screenshotLocalSaveState.available = display.available === true;
+    screenshotLocalSaveState.enabled = screenshotLocalSaveState.available && display.value === true;
+    screenshotLocalSaveState.saving = display.pending === true;
+    screenshotLocalSaveState.hydrated = true;
+}
+
 function notifyScreenshotLocalSaveChanged(enabled) {
     const normalized = enabled === true;
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-        try {
-            window.dispatchEvent(new CustomEvent('neko-screenshot-local-save-changed', {
-                detail: { enabled: normalized }
-            }));
-        } catch (_) { /* ignore */ }
+    emittingScreenshotLocalSaveEvent = true;
+    try {
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            try {
+                window.dispatchEvent(new CustomEvent('neko-screenshot-local-save-changed', {
+                    detail: { enabled: normalized }
+                }));
+            } catch (_) { /* ignore */ }
+        }
+    } finally {
+        emittingScreenshotLocalSaveEvent = false;
     }
     try {
         if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
@@ -170,6 +198,20 @@ function notifyScreenshotLocalSaveChanged(enabled) {
 }
 
 function refreshScreenshotLocalSaveToggles(options) {
+    const settingsStore = getPageSettingsStoreForPopup();
+    if (settingsStore && typeof settingsStore.refreshScreenshotLocalSave === 'function') {
+        if (screenshotLocalSaveState.saving) {
+            screenshotLocalSaveState.pendingRefreshAfterSave = true;
+            return Promise.resolve(screenshotLocalSaveState);
+        }
+        return Promise.resolve(settingsStore.refreshScreenshotLocalSave())
+            .then(() => {
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                syncScreenshotLocalSaveEntries();
+                return screenshotLocalSaveState;
+            })
+            .catch(() => screenshotLocalSaveState);
+    }
     if (typeof fetch !== 'function') {
         return Promise.resolve(screenshotLocalSaveState);
     }
@@ -235,6 +277,45 @@ function showScreenshotLocalSaveUpdateFailedToast() {
 }
 
 function updateScreenshotLocalSaveSetting(nextEnabled) {
+    const settingsStore = getPageSettingsStoreForPopup();
+    if (settingsStore && typeof settingsStore.set === 'function') {
+        syncScreenshotLocalSaveStateFromStore(settingsStore);
+        if (screenshotLocalSaveState.saving || !screenshotLocalSaveState.available) {
+            syncScreenshotLocalSaveEntries();
+            return Promise.resolve(false);
+        }
+        const targetEnabled = nextEnabled === true;
+        screenshotLocalSaveState.pendingRefreshAfterSave = false;
+        screenshotLocalSaveState.saving = true;
+        screenshotLocalSaveState.enabled = targetEnabled;
+        syncScreenshotLocalSaveEntries();
+        return Promise.resolve(settingsStore.set('screenshotLocalSave', targetEnabled))
+            .then((result) => {
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                if (result && result.ok === true) {
+                    return true;
+                }
+                if (!result || result.stale !== true) {
+                    showScreenshotLocalSaveUpdateFailedToast();
+                }
+                return false;
+            })
+            .catch(() => {
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                showScreenshotLocalSaveUpdateFailedToast();
+                return false;
+            })
+            .finally(() => {
+                const shouldRefresh = screenshotLocalSaveState.pendingRefreshAfterSave === true;
+                screenshotLocalSaveState.pendingRefreshAfterSave = false;
+                syncScreenshotLocalSaveStateFromStore(settingsStore);
+                screenshotLocalSaveState.saving = false;
+                syncScreenshotLocalSaveEntries();
+                if (shouldRefresh && getScreenshotLocalSaveEntries().length > 0) {
+                    void refreshScreenshotLocalSaveToggles({ force: true });
+                }
+            });
+    }
     if (typeof fetch !== 'function' || screenshotLocalSaveState.saving || !screenshotLocalSaveState.available) {
         syncScreenshotLocalSaveEntries();
         return Promise.resolve(false);
@@ -324,6 +405,16 @@ if (typeof window !== 'undefined') {
         window.addEventListener('storage', (event) => {
             if (event && event.key === SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY && getScreenshotLocalSaveEntries().length > 0) {
                 void refreshScreenshotLocalSaveToggles({ force: true });
+            }
+        });
+        window.addEventListener('neko-screenshot-local-save-changed', (event) => {
+            if (emittingScreenshotLocalSaveEvent) return;
+            const detail = event && event.detail;
+            if (detail && typeof detail.enabled === 'boolean') {
+                screenshotLocalSaveState.available = true;
+                screenshotLocalSaveState.enabled = detail.enabled === true;
+                screenshotLocalSaveState.hydrated = true;
+                syncScreenshotLocalSaveEntries();
             }
         });
     }
@@ -3204,8 +3295,44 @@ function createToggleItem(manager, prefix, toggle, popup) {
     return toggleItem;
 }
 
+// 向后兼容旧开关（教程旧布局 / 预览页 / 旧单测）与 NekoSettingsStore 的键映射：
+// 已加载 NekoSettingsStore 时读写与业务副作用全部委托给 store，避免在 popup 层重复执行副作用。
+const LEGACY_TOGGLE_STORE_KEYS = Object.freeze({
+    'merge-messages': { key: 'mergeMessagesEnabled', invertFromToggle: false },
+    'focus-mode': { key: 'allowInterrupt', invertFromToggle: true },
+    'avatar-reaction-bubble': { key: 'avatarReactionBubbleEnabled', invertFromToggle: false },
+    'focus-cognition': { key: 'focusCognitionEnabled', invertFromToggle: false },
+    'auto-memory-recall': { key: 'autoMemoryRecallEnabled', invertFromToggle: false },
+    'slop-filter': { key: 'slopFilterEnabled', invertFromToggle: false },
+    'visit-enabled': { key: 'visitEnabled', invertFromToggle: false },
+    'visit-voice': { key: 'visitVoiceEnabled', invertFromToggle: false },
+    'proactive-chat': { key: 'proactiveChatEnabled', invertFromToggle: false },
+    'proactive-vision': { key: 'proactiveVisionEnabled', invertFromToggle: false },
+    'capture-self-ui-mask': { key: 'captureSelfUiMaskEnabled', invertFromToggle: false },
+    'screenshot-local-save': { key: 'screenshotLocalSave', invertFromToggle: false },
+    'fullscreen-tracking': { key: 'live2dFullscreenTrackingEnabled', invertFromToggle: false },
+    'auto-cat': { key: 'autoCatEnabled', invertFromToggle: false },
+    'gravity-cat': { key: 'gravityCatEnabled', invertFromToggle: false },
+    'cat-audio': { key: 'catAudioEnabled', invertFromToggle: false }
+});
+
+function getLegacyToggleStoreBinding(toggle) {
+    if (!toggle || !toggle.id) return null;
+    const spec = LEGACY_TOGGLE_STORE_KEYS[toggle.id];
+    if (!spec) return null;
+    const settingsStore = typeof window !== 'undefined' ? window.NekoSettingsStore : null;
+    if (!settingsStore || typeof settingsStore.has !== 'function' || !settingsStore.has(spec.key)) {
+        return null;
+    }
+    return {
+        store: settingsStore,
+        key: spec.key,
+        invert: spec.invertFromToggle ? !toggle.inverted : !!toggle.inverted
+    };
+}
+
 /**
- * 创建设置开关项
+ * 创建设置开关项（向后兼容入口：供新手教程旧布局、预览页与旧单测使用）
  */
 function createSettingsToggleItem(manager, prefix, toggle) {
     const usesSliderControl = toggle.controlStyle === 'slider';
@@ -3250,8 +3377,19 @@ function createSettingsToggleItem(manager, prefix, toggle) {
     checkbox.setAttribute('tabindex', '-1');
     // 这个开关是不是反着显示的（checked = 底层值取反）。弹窗打开时的同步逻辑按它对齐，不再写死在同步代码里。
     checkbox.dataset.nekoInverted = toggle.inverted ? 'true' : 'false';
+    if (toggle && toggle.id && LEGACY_TOGGLE_STORE_KEYS[toggle.id]) {
+        checkbox.dataset.nekoSetting = LEGACY_TOGGLE_STORE_KEYS[toggle.id].key;
+    }
 
-    if (toggle.id === 'merge-messages') {
+    const initialStoreBinding = getLegacyToggleStoreBinding(toggle);
+    if (initialStoreBinding) {
+        const rawStoreValue = typeof initialStoreBinding.store.getDisplayState === 'function'
+            ? initialStoreBinding.store.getDisplayState(initialStoreBinding.key).value
+            : initialStoreBinding.store.get(initialStoreBinding.key);
+        if (typeof rawStoreValue === 'boolean') {
+            checkbox.checked = initialStoreBinding.invert ? !rawStoreValue : rawStoreValue;
+        }
+    } else if (toggle.id === 'merge-messages') {
         if (typeof window.mergeMessagesEnabled !== 'undefined') {
             checkbox.checked = window.mergeMessagesEnabled;
         }
@@ -3398,6 +3536,29 @@ function createSettingsToggleItem(manager, prefix, toggle) {
 
     const handleToggleChange = (isChecked) => {
         updateStyle();
+
+        if (toggle.id === 'screenshot-local-save') {
+            void updateScreenshotLocalSaveSetting(isChecked);
+            return;
+        }
+
+        const activeStoreBinding = getLegacyToggleStoreBinding(toggle);
+        if (activeStoreBinding && typeof activeStoreBinding.store.set === 'function') {
+            const storeValue = activeStoreBinding.invert ? !isChecked : isChecked;
+            const pending = activeStoreBinding.store.set(activeStoreBinding.key, storeValue);
+            if (pending && typeof pending.then === 'function') {
+                pending.then(() => {
+                    const settled = typeof activeStoreBinding.store.getDisplayState === 'function'
+                        ? activeStoreBinding.store.getDisplayState(activeStoreBinding.key).value
+                        : activeStoreBinding.store.get(activeStoreBinding.key);
+                    if (typeof settled === 'boolean') {
+                        checkbox.checked = activeStoreBinding.invert ? !settled : settled;
+                        updateStyle();
+                    }
+                }, () => {});
+            }
+            return;
+        }
 
         if (toggle.id === 'merge-messages') {
             window.mergeMessagesEnabled = isChecked;

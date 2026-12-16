@@ -659,82 +659,79 @@
 :root .nk-powerask .nk-powerask__go { display: flex; width: 100%; height: 40px; margin: var(--nk-s-3) 0 0; }
 .nk-powerask__then { margin: var(--nk-s-2) 2px 0; color: var(--nk-ink-2); font: var(--nk-type-note); letter-spacing: var(--nk-type-note-track); text-align: center; text-wrap: balance; }
 
-/* 旧开关项套上「行」的样子：结构是 [隐藏的 checkbox][图标][文字][开关]，点哪里都能切换。行下面一条细线 */
-/* display 不能加 !important：有些旧开关会被原来的代码用内联样式隐藏（比如「保存截图到本地」在远程部署下不显示） */
+/* 快捷面板里的声明式开关行（pillRow）：结构是 [图标][文字][input.nk-switch]，点哪里都能切换。行下面一条细线 */
 .nk .nk-toggle-row { display: flex; }
 .nk-toggle-row {
   box-sizing: border-box; position: relative;
-  align-items: center !important; gap: 10px !important;
-  min-height: 50px; padding: 0 6px !important;
-  border-radius: 0 !important;
-  background: none !important;
+  display: flex; align-items: center; gap: 10px;
+  min-height: 50px; padding: 0 6px;
+  border-radius: 0;
+  background: none;
   border-bottom: 1px solid var(--nk-line);
-  cursor: pointer; outline: none !important; white-space: nowrap;
+  cursor: pointer; outline: none; white-space: nowrap;
 }
 .nk-toggle-row, .nk.nk-quick .nk-pillrow { transition: background-color var(--nk-t-fast) ease, opacity var(--nk-t-base) ease; }
 /* 悬停：名字变成悬停的字色（--nk-hover-ink，和设置窗口里的行是同一套；行不动、图标不动，总纲「动效」一节）；按下：整行垫一层浅底 */
-.nk-toggle-row > label, .nk.nk-quick .nk-pillrow__label { transition: color var(--nk-t-base) ease; }
-.nk-toggle-row:hover > label, .nk.nk-quick .nk-pillrow:hover .nk-pillrow__label { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
-.nk-toggle-row:active { background: var(--nk-primary-soft) !important; }
-.nk-toggle-row:focus-visible { outline: 2px solid var(--nk-primary-ink) !important; outline-offset: 2px; }
+.nk-toggle-row > .nk-toggle-row__label, .nk-toggle-row > label, .nk.nk-quick .nk-pillrow__label { transition: color var(--nk-t-base) ease; }
+.nk-toggle-row:hover:not([aria-disabled="true"]) > .nk-toggle-row__label,
+.nk-toggle-row:hover:not([aria-disabled="true"]) > label,
+.nk.nk-quick .nk-pillrow:hover .nk-pillrow__label { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+.nk-toggle-row:active:not([aria-disabled="true"]) { background: var(--nk-primary-soft); }
+.nk .nk-toggle-row:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: 2px; }
+.nk-toggle-row[aria-disabled="true"] { opacity: .5; cursor: default; }
 .nk-toggle-row > .nk-icon { width: 20px; height: 20px; color: var(--nk-menu-icon); }
-.nk-toggle-row > label {
-  flex: 1 1 auto; min-width: 0; height: auto !important; display: block !important;
-  font: var(--nk-type-row) !important; letter-spacing: var(--nk-type-row-track);
-  color: var(--nk-ink) !important; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis;
+.nk-toggle-row > .nk-toggle-row__label, .nk-toggle-row > label {
+  flex: 1 1 auto; min-width: 0; height: auto; display: block;
+  font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink); overflow-x: clip; overflow-y: visible; text-overflow: ellipsis;
   text-box: trim-both cap alphabetic;   /* 行首的图标、行尾的开关对着名字的中线：见样式库「同一行里的对齐」 */
 }
 
-/* 旧开关的滑块套上通用开关（neko-ui.css 的 .nk-switch）的样子：尺寸、颜色、动效和它一模一样。
-   旧设置项的开关是旧代码自己建的两层 div，没法直接换成组件，所以在这里照着组件画一遍；
-   新写的地方一律用 NekoUI.createSwitch()，不要用这个类。 */
+/* 向后兼容的开关垫片样式（保留给旧组件动效合同测试，新代码统一用 NekoUI.createSwitch()，不再依赖内联覆盖 !important） */
 .nk-switch-shim {
-  box-sizing: border-box !important; position: relative; flex: none;
-  width: 56px !important; min-width: 56px !important; height: 26px !important;
-  border-radius: var(--nk-r-pill) !important;
-  border: 1.5px solid var(--nk-edge) !important;
-  /* 底是三层，和样式库的开关是同一套：最上面是「铺过去」时最前面的那道柔光（只有晴窗看得见）；中间是点亮的渐变，宽度跟着 --nk-wash 走
-     （关着是 0，开着是 1，拨开时从左边铺过来、关上时收回去）；下面是槽 */
+  box-sizing: border-box; position: relative; flex: none;
+  width: 56px; min-width: 56px; height: 26px;
+  border-radius: var(--nk-r-pill);
+  border: 1.5px solid var(--nk-edge);
   --nk-wash: 0;
   background:
-    linear-gradient(90deg, transparent, color-mix(in srgb, #fff calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a, 0) * 100%), transparent), transparent) calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w, 40px)) 0 / var(--nk-wash-front-w, 40px) 100% no-repeat border-box,
+    linear-gradient(90deg, transparent, color-mix(in srgb, var(--nk-on-lit) calc(min(1, var(--nk-wash) * 6, (1 - var(--nk-wash)) * 4) * var(--nk-wash-front-a, 0) * 100%), transparent), transparent) calc(var(--nk-wash) * 100% + (var(--nk-wash) - .5) * var(--nk-wash-front-w, 40px)) 0 / var(--nk-wash-front-w, 40px) 100% no-repeat border-box,
     var(--nk-lit, var(--nk-primary)) 0 0 / calc(var(--nk-wash) * 100%) 100% no-repeat border-box,
-    var(--nk-groove) !important;
-  transition: --nk-wash var(--nk-t-lit, var(--nk-t-base)) var(--nk-ease-lit, var(--nk-ease)), border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease, filter var(--nk-t-base) ease !important;
+    var(--nk-groove);
+  transition: --nk-wash var(--nk-t-lit, var(--nk-t-base)) var(--nk-ease-lit, var(--nk-ease)), border-color var(--nk-t-base) ease, box-shadow var(--nk-t-base) ease, filter var(--nk-t-base) ease;
 }
 .nk-switch-shim > div {
-  position: absolute; top: 2px !important; left: 2px !important;
-  width: 26px !important; height: 19px !important; border-radius: 10px;
-  background: var(--nk-knob) !important; box-shadow: 0 1px 3px rgb(10 20 60 / .3) !important;
-  opacity: 1 !important; transform: translateX(0) !important;
-  transition: transform var(--nk-t-knob, var(--nk-t-base)) var(--nk-ease-lit, var(--nk-ease)), width var(--nk-t-base) var(--nk-ease), left var(--nk-t-base) var(--nk-ease) !important;
+  position: absolute; top: 2px; left: 2px;
+  width: 26px; height: 19px; border-radius: 10px;
+  background: var(--nk-knob); box-shadow: 0 1px 3px rgb(10 20 60 / .3);
+  opacity: 1; transform: translateX(0);
+  transition: transform var(--nk-t-knob, var(--nk-t-base)) var(--nk-ease-lit, var(--nk-ease)), width var(--nk-t-base) var(--nk-ease), left var(--nk-t-base) var(--nk-ease);
 }
-.nk-switch-shim[aria-checked="true"] { --nk-wash: 1; border-color: transparent !important; box-shadow: var(--nk-lit-glow, none); }
-/* 用户刚拨开（样式库的脚本看着旧开关，替它加 is-just-lit）：晴窗播 nk-wash（就是上面那个过渡），星辉播 nk-flare（过曝、一圈金光散开） */
+.nk-switch-shim[aria-checked="true"] { --nk-wash: 1; border-color: transparent; box-shadow: var(--nk-lit-glow, none); }
 .nk-switch-shim.is-just-lit {
   animation: var(--nk-lit-fx, nk-wash) var(--nk-t-fx, 520ms) var(--nk-ease-fx, ease) both;
-  transition: --nk-wash var(--nk-t-lit, var(--nk-t-base)) var(--nk-ease-lit, var(--nk-ease)), border-color var(--nk-t-base) ease !important;   /* 这一下期间不给亮度、柔光做过渡：它们是跟着 --nk-flare 逐帧算出来的，再套一层过渡会慢半拍、闪不出来 */
-  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain, 0))) !important;
-  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring, 0px)) color-mix(in srgb, var(--nk-lit-a, var(--nk-primary)) calc(var(--nk-flare) * var(--nk-flare-ring-a, 0) * 100%), transparent), var(--nk-lit-glow, 0 0 0 0 transparent) !important;
+  transition: --nk-wash var(--nk-t-lit, var(--nk-t-base)) var(--nk-ease-lit, var(--nk-ease)), border-color var(--nk-t-base) ease;
+  filter: brightness(calc(1 + var(--nk-flare) * var(--nk-flare-gain, 0)));
+  box-shadow: 0 0 0 calc((1 - var(--nk-flare)) * var(--nk-flare-ring, 0px)) color-mix(in srgb, var(--nk-lit-a, var(--nk-primary)) calc(var(--nk-flare) * var(--nk-flare-ring-a, 0) * 100%), transparent), var(--nk-lit-glow, 0 0 0 0 transparent);
 }
-/* 滑钮上的肉垫：铺满滑钮的一层，形状是蒙版，颜色是 --nk-pink（调粉只改样式库里那一个变量）。关着时看不见 */
 .nk-switch-shim > div::after {
   content: ""; position: absolute; inset: 0; pointer-events: none; background: var(--nk-pink, var(--nk-primary)); opacity: 0;
   -webkit-mask: var(--nk-paw-mask) center / 13px 13px no-repeat; mask: var(--nk-paw-mask) center / 13px 13px no-repeat;
   transition: opacity var(--nk-t-lit, var(--nk-t-base)) ease;
 }
 .nk-switch-shim[aria-checked="true"] > div::after { opacity: 1; }
-/* 悬停：关着和开着都亮一圈；开着的整颗提亮 */
-:is(.nk-toggle-row, .nk-setrow--legacy):hover:not([aria-disabled="true"]) .nk-switch-shim { border-color: var(--nk-primary) !important; box-shadow: 0 0 0 4px var(--nk-primary-soft); }
-:is(.nk-toggle-row, .nk-setrow--legacy):hover:not([aria-disabled="true"]) .nk-switch-shim[aria-checked="true"] { border-color: transparent !important; filter: var(--nk-hover, brightness(1.04)); box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow, 0 0 0 0 transparent); }
-:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) .nk-switch-shim > div { width: 31px !important; }
-:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) .nk-switch-shim[aria-checked="true"] > div { left: -3px !important; }
-/* 设置窗口里整行可点的那种：右边是真的通用开关（自己不接收鼠标），悬停效果由行触发 */
-.nk-setrow--legacy:hover:not([aria-disabled="true"]) > input.nk-switch { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
-.nk-setrow--legacy:hover:not([aria-disabled="true"]) > input.nk-switch:checked { border-color: transparent; filter: var(--nk-hover, brightness(1.04)); box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow, 0 0 0 0 transparent); }
-.nk-setrow--legacy:active:not([aria-disabled="true"]) > input.nk-switch::after { width: 31px; }
-.nk-setrow--legacy:active:not([aria-disabled="true"]) > input.nk-switch:checked::after { left: -3px; }
-.nk-switch-shim[aria-checked="true"] > div { transform: translateX(23px) !important; background: var(--nk-knob-on) !important; }
+:is(.nk-toggle-row, .nk-setrow--legacy):hover:not([aria-disabled="true"]) .nk-switch-shim { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+:is(.nk-toggle-row, .nk-setrow--legacy):hover:not([aria-disabled="true"]) .nk-switch-shim[aria-checked="true"] { border-color: transparent; filter: var(--nk-hover, brightness(1.04)); box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow, 0 0 0 0 transparent); }
+:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) .nk-switch-shim > div { width: 31px; }
+:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) .nk-switch-shim[aria-checked="true"] > div { left: -3px; }
+/* 快捷面板与设置窗口里整行可点的开关行：右边是通用 NekoUI.createSwitch()，悬停与按下效果由整行触发 */
+:is(.nk-toggle-row, .nk-setrow--legacy):hover:not([aria-disabled="true"]) > input.nk-switch { border-color: var(--nk-primary); box-shadow: 0 0 0 4px var(--nk-primary-soft); }
+:is(.nk-toggle-row, .nk-setrow--legacy):hover:not([aria-disabled="true"]) > input.nk-switch:checked { border-color: transparent; filter: var(--nk-hover, brightness(1.04)); box-shadow: 0 0 0 4px var(--nk-primary-soft), var(--nk-lit-glow, 0 0 0 0 transparent); }
+:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) > input.nk-switch::after,
+:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) > input.nk-switch::before { width: 31px; }
+:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) > input.nk-switch:checked::after,
+:is(.nk-toggle-row, .nk-setrow--legacy):active:not([aria-disabled="true"]) > input.nk-switch:checked::before { left: -3px; }
+.nk-switch-shim[aria-checked="true"] > div { transform: translateX(23px); background: var(--nk-knob-on); }
 
 /* ---------- 4. 页面内的「设置」窗口 ---------- */
 .nk.nk-set-scrim {
@@ -878,12 +875,11 @@
 
 /* 一组设置一张卡（.nk-groupcard，样式库里的通用件）。卡里的行用细线隔开；
    这一组有总开关时，那一行开关就是卡头（nk-setrow--head）：名字用卡头的字，总开关关着时下面几项变淡 */
-.nk-groupcard > .nk-setrow { border-bottom: 0; border-top: 1px solid var(--nk-line); padding: 11px 0 !important; min-height: 60px; }
+.nk-groupcard > .nk-setrow { border-bottom: 0; border-top: 1px solid var(--nk-line); padding: 11px 0; min-height: 60px; }
 .nk-groupcard > .nk-setrow:first-child { border-top: 0; }
 .nk-groupcard > * { transition: opacity var(--nk-t-base) ease; }
 .nk-groupcard > .nk-setrow--head { min-height: 66px; }
-/* 前面多写一层 .nk-groupcard：旧开关项的名字是 <label>，不然会被后面「行里的名字」那条同样带 !important 的规则盖回去（「串门」的卡头就是这样变成了小字） */
-.nk-groupcard > .nk-setrow--head > label, .nk-groupcard > .nk-setrow--head > .nk-setrow__title { font: var(--nk-type-card) !important; letter-spacing: var(--nk-type-card-track); }
+.nk-groupcard > .nk-setrow--head > .nk-setrow__title { font: var(--nk-type-card); letter-spacing: var(--nk-type-card-track); }
 .nk-groupcard[data-nk-off="true"] > :not(.nk-setrow--head) { opacity: .5; }
 /* 整块已经变淡了，里面点不了的那几格不再淡一次（两层叠起来只剩四分之一，看不清） */
 .nk-groupcard[data-nk-off="true"] .nk-check[aria-disabled="true"] { opacity: 1; }
@@ -914,53 +910,33 @@
 @starting-style {
   .nk-groupcard > .nk-setreveal.is-revealing:not([hidden]) { height: 0; padding-block: 0; border-top-width: 0; opacity: 0; }
 }
-/* 旧开关项套上勾选格的样子：结构是 [隐藏的 checkbox][名字][记号][说明]，读写、保存都是它自己的。
-   旧代码往它身上写了内联的内边距、底色（鼠标移上去时还会改），记号身上有内联的尺寸和颜色，这里逐项压过去；
-   新写的地方一律用 NekoUI.createCheck()，不要照这个抄 */
-.nk-check[role="switch"] { padding: 8px 10px 8px 38px !important; gap: 2px !important; align-items: start !important; background: none !important; outline: none !important; white-space: normal !important; }
-.nk-check[role="switch"]:hover:not([aria-disabled="true"]) { background: var(--nk-primary-soft) !important; }
-.nk-check[role="switch"]:focus-visible { outline: 2px solid var(--nk-primary-ink) !important; outline-offset: -2px; }
-.nk-check[role="switch"] > label.nk-check__title {
-  display: block !important; height: auto !important; font: var(--nk-type-row) !important; letter-spacing: var(--nk-type-row-track);
-  color: var(--nk-ink-3) !important; cursor: inherit !important;
-}
-.nk-check[role="switch"][aria-checked="true"] > label.nk-check__title { color: var(--nk-ink) !important; }
-.nk-check[role="switch"] > .nk-pawmark {
-  width: 20px !important; min-width: 20px !important; height: 20px !important; margin: 0 !important; padding: 0 !important;
-  border: 1.5px solid var(--nk-edge) !important; border-radius: var(--nk-r-mark) !important; background-color: transparent !important; box-shadow: none !important;
-  transition: --nk-wash var(--nk-t-lit, var(--nk-t-base)) var(--nk-ease-lit, var(--nk-ease)), background-color var(--nk-t-base) ease, border-color var(--nk-t-base) ease, transform var(--nk-t-base) var(--nk-ease) !important;
-}
-.nk-check[role="switch"] > .nk-pawmark > * { display: none !important; }
-.nk-check[role="switch"]:hover:not([aria-disabled="true"]) > .nk-pawmark { border-color: var(--nk-primary) !important; }
-.nk-check[role="switch"][aria-checked="true"] > .nk-pawmark { --nk-wash: 1; border-color: transparent !important; }
-.nk-check[role="switch"][aria-checked="true"] > .nk-pawmark::after { opacity: 1; }
 
 /* 屏幕来源子窗标题栏里的「记住窗口」：没有说明的小勾选格，收紧一点，字用小号 */
 .neko-screen-source-remember-control .nk-check { min-height: 28px; padding: 4px 8px 4px 32px; }
 .neko-screen-source-remember-control .nk-check > .nk-pawmark { left: 6px; top: 4px; }
 .neko-screen-source-remember-control .nk-check__title { font-size: var(--nk-fs-sm); line-height: 20px; white-space: nowrap; }
 
-/* 设置行：左边一句人话，右边一个控件。旧开关项（.nk-setrow--legacy）和新建的行共用这套样式 */
+/* 设置行：左边一句人话，右边一个控件。整行开关（.nk-setrow--legacy）和普通设置行共用这套声明式样式 */
 .nk .nk-setrow { display: grid; }
 .nk-setrow {
   box-sizing: border-box; position: relative;
-  grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 18px !important;
-  padding: 13px 6px !important; min-height: 54px;
-  border-bottom: 1px solid var(--nk-line); border-radius: 0 !important;
-  background: none !important; outline: none !important; white-space: normal !important;
+  grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 18px;
+  padding: 13px 6px; min-height: 54px;
+  border-bottom: 1px solid var(--nk-line); border-radius: 0;
+  background: none; outline: none; white-space: normal;
 }
 /* 右边有两颗以上按钮的行：名字至少留这么宽，按钮放不下就折行，别把旁边的字挤到一起 */
 .nk-setrow:has(> .nk-setrow__ctl > .nk-btn ~ .nk-btn) { grid-template-columns: minmax(96px, 1fr) auto; }
 .nk-setrow__ctl:has(> .nk-btn ~ .nk-btn) { flex-wrap: wrap; justify-content: flex-end; }
 .nk-setrow--legacy { cursor: pointer; }
-.nk-setrow > label, .nk-setrow__title { transition: color var(--nk-t-base) ease; }
-.nk-setrow--legacy:hover:not([aria-disabled="true"]) > label, .nk-setrow--legacy:hover:not([aria-disabled="true"]) > .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
-.nk-setrow--legacy:focus-visible { outline: 2px solid var(--nk-primary-ink) !important; outline-offset: -2px; border-radius: var(--nk-r-row) !important; }
+.nk-setrow__title { transition: color var(--nk-t-base) ease; }
+.nk-setrow--legacy:hover:not([aria-disabled="true"]) > .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
+.nk .nk-setrow--legacy:focus-visible { outline: 2px solid var(--nk-primary-ink); outline-offset: -2px; border-radius: var(--nk-r-row); }
 .nk-setrow[aria-disabled="true"] { opacity: .5; }
-.nk-setrow > label, .nk-setrow__title {
-  grid-column: 1; grid-row: 1; display: block !important; height: auto !important;
-  font: var(--nk-type-row) !important; letter-spacing: var(--nk-type-row-track);
-  color: var(--nk-ink) !important; cursor: inherit;
+.nk-setrow__title {
+  grid-column: 1; grid-row: 1; display: block; height: auto;
+  font: var(--nk-type-row); letter-spacing: var(--nk-type-row-track);
+  color: var(--nk-ink); cursor: inherit;
 }
 .nk-setrow__hint { grid-column: 1; grid-row: 2; font: var(--nk-type-hint); color: var(--nk-ink-3); letter-spacing: var(--nk-type-hint-track); }
 .nk-setrow > .nk-switch-shim, .nk-setrow > .nk-switch, .nk-setrow__ctl { grid-column: 2; grid-row: 1 / span 2; }
@@ -992,16 +968,16 @@
 /* 停用的档位行（离开后形态被启动形态定死时）：整行已经变淡，档位线不再响应鼠标 */
 .nk-setrow--track[aria-disabled="true"] > .nk-setrow__ctl { pointer-events: none; }
 .nk.nk-set-scrim .nk-setrow--link { width: 100%; text-align: left; cursor: pointer; }
-.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)) !important; }
+.nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__title { color: var(--nk-hover-ink, var(--nk-primary-ink)); }
 /* 链接行：悬停时右边的箭头往外探，按下时整行垫一层浅蓝、箭头再探出去一点 */
 .nk.nk-set-scrim .nk-setrow--link { transition: background-color var(--nk-t-fast) ease; }
 .nk.nk-set-scrim .nk-setrow--link .nk-setrow__ctl .nk-icon { transition: transform var(--nk-t-base) var(--nk-ease), color var(--nk-t-base) ease; }
 .nk.nk-set-scrim .nk-setrow--link:hover .nk-setrow__ctl .nk-icon { transform: translate(2px, -2px); color: var(--nk-hover-ink, var(--nk-primary-ink)); }
-.nk.nk-set-scrim .nk-setrow--link:active { background: var(--nk-primary-soft) !important; }
+.nk.nk-set-scrim .nk-setrow--link:active { background: var(--nk-primary-soft); }
 .nk.nk-set-scrim .nk-setrow--link:active .nk-setrow__ctl .nk-icon { transform: translate(4px, -4px) scale(.9); transition-duration: var(--nk-t-fast); }
-/* 旧开关行按下：整行也垫一层浅蓝（滑钮同时会拉长） */
+/* 整行开关按下：整行垫一层浅蓝（滑钮同时会拉长） */
 .nk.nk-set-scrim .nk-setrow--legacy { transition: background-color var(--nk-t-fast) ease; }
-.nk.nk-set-scrim .nk-setrow--legacy:active:not([aria-disabled="true"]) { background: var(--nk-primary-soft) !important; }
+.nk.nk-set-scrim .nk-setrow--legacy:active:not([aria-disabled="true"]) { background: var(--nk-primary-soft); }
 /* 话题胶囊里的「进入」、串门里手搭的两个选项：补上悬停和按下 */
 .nk.nk-set-scrim .theater-market-enter { transition: background .15s ease, border-color .15s ease, transform var(--nk-t-base) var(--nk-ease); }
 
@@ -1012,8 +988,7 @@
 .nk-setrow--stack > .nk-setrow__ctl { grid-column: 1; grid-row: 3; margin-top: 8px; flex-wrap: wrap; }
 
 /* 档位行：名字在左，档位线在右。放不下时档位线折到下一行、仍然靠右 */
-.nk .nk-setrow--track { display: flex; flex-wrap: wrap; align-items: center; }
-.nk-setrow--track { gap: 8px 18px !important; }
+.nk .nk-setrow--track { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
 .nk-setrow__text { flex: 1 1 180px; min-width: 0; display: grid; gap: 2px; }
 .nk-setrow--track > .nk-setrow__ctl { margin-left: auto; max-width: 100%; }
 /* 档位线往右挪一点，让最后一档的圆点落在控件右缘往里 --nk-track-end（默认 32px，即最窄一档 64px 的正中），
@@ -1063,16 +1038,16 @@
 }
 .nk-topic:hover .nk-pawmark { border-color: var(--nk-primary) !important; }
 .nk-topic:has(input:checked) .nk-pawmark { --nk-wash: 1; border-color: transparent !important; }
-/* 这两种勾选框是旧代码建的，身上有内联的底色：点亮的那一层（跟着 --nk-wash 从左铺过去的渐变）在这里压过去，
+/* 话题勾选框是旧代码建的，身上有内联的底色：点亮的那一层（跟着 --nk-wash 从左铺过去的渐变）在这里压过去，
    写法和样式库的 .nk-pawmark 一样。没勾是 0，勾上是 1（上面两条）。肉垫和它底下的投影、踩爪印的动作都是样式库那两个伪元素，这里只管显不显示 */
-:is(.nk-check[role="switch"] > .nk-pawmark, .nk-topic .nk-pawmark) {
+.nk-topic .nk-pawmark {
   --nk-wash: 0;
   background-image: var(--nk-lit, var(--nk-primary)) !important;
   background-repeat: no-repeat !important; background-origin: border-box !important; background-clip: border-box !important;
   background-size: calc(var(--nk-wash) * 100%) 100% !important;
   background-position: 0 0 !important;
 }
-.nk-check[role="switch"][aria-checked="true"] > .nk-pawmark::before, .nk-topic:has(input:checked) .nk-pawmark::before,
+.nk-topic:has(input:checked) .nk-pawmark::before,
 .nk-topic:has(input:checked) .nk-pawmark::after { opacity: 1; }
 .nk-topic:active .nk-pawmark { transform: scale(.86); }
 /* 名字和左边的勾选框、右边的小按钮中线对齐：把字的盒子裁到大写字高（样式库「同一行里的对齐」）。
