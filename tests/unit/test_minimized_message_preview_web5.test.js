@@ -1817,6 +1817,104 @@ test('PR #4945 review (Architecture): deferred preview-closed shrink works with 
     ['preview-room'],
     'must not shrink after leaving minimized mode',
   );
+
+  // Case E (#777 Probe 6B): Preview expands -> hostDrag starts -> surface hides (visible:false)
+  // -> drag ends while hidden (snapshot hostDragActive:false + stopDrag()) -> surface becomes visible again ->
+  // stopDrag() during hidden MUST preserve pendingDragShrinkCleanup so visibility recovery shrinks to ball size!
+  const hiddenDragPage = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
+  const hiddenDragInit = { ...hiddenDragPage.state.bounds };
+  hiddenDragPage.setMessage({ key: 'drag-shrink-hidden', text: 'hidden during stopDrag recovery' });
+  await hiddenDragPage.hoverBall();
+  await hiddenDragPage.deliverViewportResizeObserver();
+  assert.equal(hiddenDragPage.isOpen(), true);
+  assert.ok(hiddenDragPage.state.bounds.height > hiddenDragInit.height);
+  const callsAfterOpen = hiddenDragPage.syncBoundsCalls.map((c) => c.reason);
+  assert.deepEqual(callsAfterOpen, ['preview-room', 'preview-open']);
+
+  hiddenDragPage.parts.dragState = { hostDrag: true, moved: true };
+  hiddenDragPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: true,
+    hostDragActive: true,
+  });
+  await flush();
+  assert.equal(hiddenDragPage.isOpen(), false, 'preview closes on hostDragActive:true');
+  // Surface becomes hidden while drag is still active.
+  hiddenDragPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: false,
+    hostDragActive: true,
+  });
+  // Drag finishes while surface is still hidden (both snapshot and stopDrag).
+  hiddenDragPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: false,
+    hostDragActive: false,
+  });
+  hiddenDragPage.parts.stopDrag({});
+  assert.deepEqual(
+    hiddenDragPage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+    'must not emit preview-closed while surface is hidden',
+  );
+  // Surface becomes visible again (even without repeating hostDragActive:false) -> shrinks back to ball size!
+  hiddenDragPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: true,
+  });
+  assert.deepEqual(
+    hiddenDragPage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-closed'],
+    'visibility recovery after hidden stopDrag must shrink expanded view back to ball size',
+  );
+  assert.equal(hiddenDragPage.state.bounds.width, hiddenDragInit.width);
+  assert.equal(hiddenDragPage.state.bounds.height, hiddenDragInit.height);
+
+  // Case F (#777 defensive): syncBounds('preview-closed') rejects with { accepted: false, reason: 'host-drag-active' }
+  // WITHOUT an embedded snapshot -> must still re-arm pendingDragShrinkCleanup and retry on next non-drag snapshot.
+  let rejectNoSnapOnce = true;
+  const noSnapRacePage = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state }) => {
+      if (reason === 'preview-closed' && rejectNoSnapOnce) {
+        rejectNoSnapOnce = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'host-drag-active' };
+      }
+      return null;
+    },
+  });
+  noSnapRacePage.w._chatAdapterActive = true;
+  const noSnapInit = { ...noSnapRacePage.state.bounds };
+  noSnapRacePage.setMessage({ key: 'drag-shrink-nosnap', text: 'host-drag-active reject without snapshot' });
+  await noSnapRacePage.hoverBall();
+  assert.deepEqual(noSnapRacePage.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  noSnapRacePage.w.dispatchEvent(new noSnapRacePage.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.deepEqual(noSnapRacePage.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed']);
+  assert.equal(noSnapRacePage.state.bounds.height, 411);
+  noSnapRacePage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: true,
+    hostDragActive: false,
+  });
+  assert.deepEqual(
+    noSnapRacePage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-closed'],
+    'rejectedReason host-drag-active without embedded snapshot must still re-arm and retry',
+  );
+  assert.equal(noSnapRacePage.state.bounds.width, noSnapInit.width);
+  assert.equal(noSnapRacePage.state.bounds.height, noSnapInit.height);
 });
 
 test('PR #4945 review: idle-dock position deferred by hostDragActive automatically retries when hostDragActive becomes false', async (t) => {

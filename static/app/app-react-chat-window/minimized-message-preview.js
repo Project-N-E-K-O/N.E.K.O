@@ -356,6 +356,12 @@
         return null;
     }
 
+    function isHostDragRejectedResult(result) {
+        if (isHostDragActive()) return true;
+        const reason = result && typeof result.rejectedReason === 'string' ? result.rejectedReason : '';
+        return reason === 'host-drag-active' || reason === 'host_drag_active';
+    }
+
     function requestPreviewClosedShrink() {
         if (!isSameWindowHost() || !I.minimized) {
             pendingDragShrinkCleanup = false;
@@ -367,7 +373,7 @@
         }
         pendingDragShrinkCleanup = false;
         const result = fitSameWindowView('preview-closed');
-        if (!result.applied && isHostDragActive() && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
+        if (!result.applied && isHostDragRejectedResult(result) && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
             pendingDragShrinkCleanup = true;
             return false;
         }
@@ -387,12 +393,11 @@
             return false;
         }
         if (isAuthoritativeSurfaceHidden()) {
-            pendingDragShrinkCleanup = false;
             return false;
         }
         pendingDragShrinkCleanup = false;
         const result = fitSameWindowView('preview-closed');
-        if (!result.applied && isHostDragActive() && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
+        if (!result.applied && isHostDragRejectedResult(result) && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
             pendingDragShrinkCleanup = true;
             return false;
         }
@@ -529,6 +534,7 @@
             zoomFactor: 1,
             viewportRevision: null,
             snapshot: null,
+            rejectedReason: null,
         };
         if (!isSameWindowHost() || !I.minimized || isHostDragActive()) return emptyResult;
         const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
@@ -607,7 +613,8 @@
                 };
             }
             if (explicitlyRejected || isHostDragActive() || !I.minimized || isAuthoritativeSurfaceHidden()) {
-                return emptyResult;
+                const rejectedReason = isObjectReply && typeof reply.reason === 'string' ? reply.reason : null;
+                return rejectedReason ? { ...emptyResult, rejectedReason } : emptyResult;
             }
         }
 
@@ -967,9 +974,7 @@
             }
             return;
         }
-        if (snapshot.hostDragActive === false) {
-            I.resumeDeferredMinimizedPreviewShrink();
-        }
+        I.resumeDeferredMinimizedPreviewShrink();
     }
 
     // 气泡里的内容自己变了大小（字体晚到、换行变了）。
@@ -1218,6 +1223,9 @@
     function onViewportResize() {
         // 同窗：由 pendingViewportWait 专属的 ResizeObserver + AbortController 监听驱动，
         // 不再在空闲态按收紧后的视口重摆气泡，也无 placedTooEarly 补摆。
+        // 150ms 兜底早排的几何不变式：最小化球仅用内联 left/top 定位且 syncBounds 返回前已同步触发
+        // view-shift；气泡为 position:fixed + width:max-content，且 placePreview 显式写入权威 DIP
+        // 换算的 --message-available-inline-size（不依赖 100vw），若内容后续仍变尺寸则由 observeLayout 补摆。
         if (isSameWindowHost()) return;
         if (view?.isOpen()) placePreview();
     }
