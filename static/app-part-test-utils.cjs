@@ -1514,13 +1514,17 @@ function loadRemainingUnmigratedDiskJsParts(
 
 
 function domainSourcePaths(directory, options = {}) {
+    const repoRoot = path.resolve(options.repoRoot || REPO_ROOT);
     const migrated = loadDomainDirectoryPartPaths(directory, options);
-    const manifestPaths = loadManifestPartPaths(directory);
+    const resolvedDir = path.isAbsolute(directory)
+        ? path.resolve(directory)
+        : path.resolve(repoRoot, directory);
+    const manifestPaths = loadManifestPartPaths(resolvedDir);
     if (migrated !== null) {
         const remainingPaths = manifestPaths !== null
             ? manifestPaths
             : loadRemainingUnmigratedDiskJsParts(
-                directory,
+                resolvedDir,
                 migrated.relKey,
                 migrated.repoRoot,
                 migrated.manifest.files,
@@ -1540,12 +1544,12 @@ function domainSourcePaths(directory, options = {}) {
     if (manifestPaths !== null) {
         return manifestPaths;
     }
-    const partPaths = fs.readdirSync(directory)
+    const partPaths = fs.readdirSync(resolvedDir)
         .filter((name) => name.endsWith('.js'))
         .sort()
-        .map((name) => path.join(directory, name));
+        .map((name) => path.join(resolvedDir, name));
     if (partPaths.length === 0) {
-        throw new Error(`no JavaScript parts found under ${directory}`);
+        throw new Error(`no JavaScript parts found under ${resolvedDir}`);
     }
     return partPaths;
 }

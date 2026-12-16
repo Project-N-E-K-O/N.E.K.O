@@ -1247,3 +1247,109 @@ assert.deepEqual(interpageCtx.window, {});
     )
     result = run_node_script(node_path, node_script, rerun_safe=True)
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_domain_source_paths_resolves_relative_directory_against_repo_root_not_cwd(
+    tmp_path: Path,
+) -> None:
+    """Verify domainSourcePaths resolves relative directories against repoRoot, never process.cwd()."""
+    node_path = shutil.which("node")
+    assert node_path, "node binary must be available for app-part-test-utils tests"
+
+    target_repo = tmp_path / "target_repo"
+    stale_cwd = tmp_path / "stale_cwd"
+
+    # Target repo: two migrated directories (deleted on disk) + one unmigrated directory.
+    ts_dir = target_repo / "frontend" / "app-shell" / "src" / "demo"
+    ts_dir.mkdir(parents=True)
+    migrated_a = ts_dir / "part-a.ts"
+    migrated_b = ts_dir / "part-b.ts"
+    migrated_a.write_text("export const fromTargetA = true;\n", encoding="utf-8")
+    migrated_b.write_text("export const fromTargetB = true;\n", encoding="utf-8")
+
+    manifest_path = target_repo / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/app-demo-manifest": {
+                        "domain": "demo-manifest",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": ["frontend/app-shell/src/demo/part-a.ts"],
+                    },
+                    "static/app/app-demo-nomani": {
+                        "domain": "demo-nomani",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": ["frontend/app-shell/src/demo/part-b.ts"],
+                    },
+                },
+                "files": {
+                    "static/app/app-demo-manifest/part-a.js": "frontend/app-shell/src/demo/part-a.ts",
+                    "static/app/app-demo-nomani/part-b.js": "frontend/app-shell/src/demo/part-b.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    target_unmigrated = target_repo / "static" / "app" / "app-legacy"
+    target_unmigrated.mkdir(parents=True)
+    target_legacy_js = target_unmigrated / "target-only.js"
+    target_legacy_js.write_text("window.__fromTargetLegacy = true;\n", encoding="utf-8")
+
+    # Separate CWD containing stale legacy files under the exact same relative paths:
+    # (1) with parts-manifest.json, (2) without parts-manifest.json, (3) unmigrated directory.
+    stale_with_manifest = stale_cwd / "static" / "app" / "app-demo-manifest"
+    stale_with_manifest.mkdir(parents=True)
+    (stale_with_manifest / "stale-manifest-part.js").write_text("// stale CWD manifest file\n", encoding="utf-8")
+    (stale_with_manifest / "parts-manifest.json").write_text(
+        json.dumps({"parts": ["stale-manifest-part.js"]}),
+        encoding="utf-8",
+    )
+
+    stale_no_manifest = stale_cwd / "static" / "app" / "app-demo-nomani"
+    stale_no_manifest.mkdir(parents=True)
+    (stale_no_manifest / "stale-nomani-part.js").write_text("// stale CWD disk file\n", encoding="utf-8")
+
+    stale_unmigrated = stale_cwd / "static" / "app" / "app-legacy"
+    stale_unmigrated.mkdir(parents=True)
+    (stale_unmigrated / "wrong-cwd.js").write_text("// wrong CWD legacy file\n", encoding="utf-8")
+
+    node_script = (
+        """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+
+const targetRepo = __TARGET_REPO__;
+const staleCwd = __STALE_CWD__;
+const expectedMigratedA = path.resolve(__EXPECTED_MIGRATED_A__);
+const expectedMigratedB = path.resolve(__EXPECTED_MIGRATED_B__);
+const expectedLegacy = path.resolve(__EXPECTED_LEGACY__);
+
+process.chdir(staleCwd);
+
+const migratedManifestPaths = utils.domainSourcePaths('static/app/app-demo-manifest', { repoRoot: targetRepo });
+assert.deepEqual(migratedManifestPaths.map((p) => path.resolve(p)), [expectedMigratedA]);
+
+const migratedDiskPaths = utils.domainSourcePaths('static/app/app-demo-nomani', { repoRoot: targetRepo });
+assert.deepEqual(migratedDiskPaths.map((p) => path.resolve(p)), [expectedMigratedB]);
+
+const unmigratedPaths = utils.domainSourcePaths('static/app/app-legacy', { repoRoot: targetRepo });
+assert.deepEqual(unmigratedPaths.map((p) => path.resolve(p)), [expectedLegacy]);
+
+const readLegacy = utils.readJsParts('static/app/app-legacy', { repoRoot: targetRepo });
+assert.ok(readLegacy.includes('__fromTargetLegacy'));
+assert.ok(!readLegacy.includes('wrong CWD'));
+"""
+        .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
+        .replace("__TARGET_REPO__", json.dumps(str(target_repo)))
+        .replace("__STALE_CWD__", json.dumps(str(stale_cwd)))
+        .replace("__EXPECTED_MIGRATED_A__", json.dumps(str(migrated_a)))
+        .replace("__EXPECTED_MIGRATED_B__", json.dumps(str(migrated_b)))
+        .replace("__EXPECTED_LEGACY__", json.dumps(str(target_legacy_js)))
+    )
+    result = run_node_script(node_path, node_script, rerun_safe=True)
+    assert result.returncode == 0, result.stderr or result.stdout
