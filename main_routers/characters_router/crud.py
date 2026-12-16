@@ -1467,7 +1467,9 @@ def _find_card_asset_co_owner_sync(
         if other_path is None:
             continue
         # Another character's asset may sit under a name differing only in case.
-        candidates = {other_path, resolve_card_asset_path(other_path, other_name, names)}
+        # A tuple, not a set: Windows paths compare equal ignoring case, and a set
+        # would drop the resolved spelling in a case-sensitive directory.
+        candidates = (other_path, resolve_card_asset_path(other_path, other_name, names))
         if any(paths_refer_to_same_entry(candidate, asset_path) for candidate in candidates):
             return other_name
     return None

@@ -108,6 +108,9 @@ def test_resolve_and_normalize_on_disk(tmp_path):
     assert resolve_card_asset_path(tmp_path / "YUI.png", "YUI", _boom) == tmp_path / "YUI.png"
     # An unreadable roster disables the fallback instead of guessing.
     assert resolve_card_asset_path(canonical, "Yui", _boom) == canonical
+    # A name that is not registered (e.g. sent by a request) adopts nothing.
+    assert resolve_card_asset_path(canonical, "Yui", ["Mio"]) == canonical
+    assert resolve_card_asset_path(canonical, "Yui", []) == canonical
 
     assert normalize_card_asset_path(canonical, "Yui", ["Yui", "YUI"]) == canonical
     assert sorted(os.listdir(tmp_path)) == ["YUI.png"]
@@ -150,6 +153,43 @@ def test_delete_keeps_a_face_shared_with_another_characters_case_variant(tmp_pat
     assert crud._find_card_asset_co_owner_sync(
         cm, "Yui", tmp_path / "Yui.png", is_meta=False, existing_names=["Yui", "Rin"],
     ) is None
+
+
+class _CaseBlindPath(type(Path())):
+    # Path equality and hashing as on Windows, where they ignore case.
+    def __eq__(self, other):
+        return str(self).lower() == str(other).lower()
+
+    def __hash__(self):
+        return hash(str(self).lower())
+
+
+@pytest.mark.unit
+def test_delete_co_owner_check_survives_case_blind_path_equality(tmp_path, monkeypatch):
+    from main_routers.characters_router import crud
+
+    # Every path the check builds compares case-blind, as WindowsPath does.
+    real_resolve = crud.resolve_card_asset_path
+    monkeypatch.setattr(
+        crud, "resolve_card_asset_path", lambda *args: _CaseBlindPath(real_resolve(*args)),
+    )
+    monkeypatch.setattr(crud, "Path", _CaseBlindPath)
+    faces = _CaseBlindPath(tmp_path)
+    (faces / "MIO.png").write_bytes(b"mio")
+    try:
+        os.symlink(faces / "MIO.png", faces / "Yui.png")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available")
+    if _fs_ignores_case(tmp_path):
+        pytest.skip("needs a case-sensitive directory")
+    cm = SimpleNamespace(
+        card_faces_dir=faces,
+        card_face_meta_path=lambda name: faces / f"{name}.json",
+    )
+    # "Mio.png" and the resolved "MIO.png" compare equal here; both must be checked.
+    assert crud._find_card_asset_co_owner_sync(
+        cm, "Yui", faces / "Yui.png", is_meta=False, existing_names=["Yui", "Mio"],
+    ) == "Mio"
 
 
 def _fs_ignores_case(directory: Path) -> bool:

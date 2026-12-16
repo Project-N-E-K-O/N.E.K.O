@@ -157,9 +157,10 @@ def resolve_card_asset_path(
     if not related:
         return canonical
     names = _load_names(character_names)
-    if names is None:
+    # Only a registered character adopts a case variant: an arbitrary name from
+    # a request must not claim an unowned leftover file.
+    if names is None or name not in names:
         return canonical
-    names = [*names, name]
     matched = match_card_asset_files(related, names, suffix).get(name)
     return canonical.parent / matched if matched else canonical
 
