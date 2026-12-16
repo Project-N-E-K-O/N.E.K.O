@@ -360,13 +360,13 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
     assert len(import_threads) == 1 and import_threads[0] is not loop_thread
     assert len(model_json_opens) >= 1 and all(t is not loop_thread for t in model_json_opens)
 
-    # Oversized single file must close handle and remove .uploading staging dir cleanly.
+    # Oversized single file must close handle and remove staging dir cleanly.
     monkeypatch.setattr(pngtuber_router, "MAX_FILE_SIZE", 4)
     big_upload = _ChunkedUploadFile("big.pngRemix", [b"123", b"456"])
     resp_big = await pngtuber_router.upload_pngtuber_model([big_upload])
     assert resp_big.status_code == 400
     assert big_upload.closed is True
-    assert not (tmp_path / ".big.uploading").exists()
+    assert list(tmp_path.glob(".*.uploading")) == []
 
     # Mid-write cancellation must retire write, close handle, and remove .uploading dir.
     monkeypatch.setattr(pngtuber_router, "MAX_FILE_SIZE", 1024)
@@ -409,7 +409,137 @@ async def test_pngtuber_upload_offloads_streaming_write_import_and_finalize(tmp_
 
     assert write_finished.is_set()
     assert cancel_upload.closed is True
-    assert not (tmp_path / ".cancel.uploading").exists()
+    assert list(tmp_path.glob(".*.uploading")) == []
+
+
+@pytest.mark.asyncio
+async def test_pngtuber_overlapping_same_name_uploads_isolate_staging_and_serialize_publish(
+    tmp_path, monkeypatch
+):
+    """Concurrent same-name PNGTuber uploads must not mix staging dirs or overwrite each other."""
+    from main_routers import pngtuber_router
+
+    cm = SimpleNamespace(
+        pngtuber_dir=tmp_path,
+        ensure_pngtuber_directory=lambda: True,
+    )
+    monkeypatch.setattr(pngtuber_router, "get_config_manager", lambda: cm)
+
+    first_in_import = threading.Event()
+    release_first = threading.Event()
+    staging_dirs: list[Path] = []
+    call_lock = threading.Lock()
+
+    def fake_import(package_dir: Path, fallback_model_name: str):
+        with call_lock:
+            staging_dirs.append(package_dir)
+            is_first = len(staging_dirs) == 1
+        raw = (package_dir / "cat.pngRemix").read_bytes()
+        tag = raw.decode("utf-8")
+        if is_first:
+            first_in_import.set()
+            assert release_first.wait(5)
+        (package_dir / "idle.png").write_bytes(f"img-{tag}".encode("utf-8"))
+        return SimpleNamespace(
+            source_format="pngtube_remix_pngremix",
+            model_name=fallback_model_name,
+            model_json={
+                "name": f"cat-{tag}",
+                "model_type": "pngtuber",
+                "pngtuber": {
+                    "idle_image": "idle.png",
+                    "talking_image": "idle.png",
+                },
+            },
+            warnings=[],
+            message="ok",
+        )
+
+    monkeypatch.setattr(pngtuber_router, "import_pngtuber_package", fake_import)
+
+    task_a = asyncio.create_task(
+        pngtuber_router.upload_pngtuber_model([_ChunkedUploadFile("cat.pngRemix", [b"A"])])
+    )
+    assert await asyncio.to_thread(first_in_import.wait, 5)
+
+    # While request A is paused in import, request B uploads the exact same name and finishes first.
+    resp_b = await pngtuber_router.upload_pngtuber_model([_ChunkedUploadFile("cat.pngRemix", [b"B"])])
+    release_first.set()
+    resp_a = await task_a
+
+    assert len(staging_dirs) == 2
+    assert staging_dirs[0] != staging_dirs[1]
+    assert resp_b.status_code == 200
+    assert resp_a.status_code == 400
+    # Published directory must belong solely to winner B with no mixed files from A.
+    published_model = json.loads((tmp_path / "cat" / "model.json").read_text(encoding="utf-8"))
+    assert published_model["name"] == "cat-B"
+    assert (tmp_path / "cat" / "idle.png").read_bytes() == b"img-B"
+    assert (tmp_path / "cat" / "cat.pngRemix").read_bytes() == b"B"
+    assert list(tmp_path.glob(".*.uploading")) == []
+
+
+@pytest.mark.asyncio
+async def test_pngtuber_overlapping_publish_race_returns_400_without_overwriting(
+    tmp_path, monkeypatch
+):
+    """If two uploads both pass the pre-check, the late publisher must get 400 and clean up."""
+    from main_routers import pngtuber_router
+
+    cm = SimpleNamespace(
+        pngtuber_dir=tmp_path,
+        ensure_pngtuber_directory=lambda: True,
+    )
+    monkeypatch.setattr(pngtuber_router, "get_config_manager", lambda: cm)
+
+    def fake_import(package_dir: Path, fallback_model_name: str):
+        tag = (package_dir / "race.pngRemix").read_bytes().decode("utf-8")
+        (package_dir / "idle.png").write_bytes(f"img-{tag}".encode("utf-8"))
+        return SimpleNamespace(
+            source_format="pngtube_remix_pngremix",
+            model_name=fallback_model_name,
+            model_json={
+                "name": f"race-{tag}",
+                "model_type": "pngtuber",
+                "pngtuber": {
+                    "idle_image": "idle.png",
+                    "talking_image": "idle.png",
+                },
+            },
+            warnings=[],
+            message="ok",
+        )
+
+    monkeypatch.setattr(pngtuber_router, "import_pngtuber_package", fake_import)
+
+    first_dumping = threading.Event()
+    release_first_dump = threading.Event()
+    real_dump = json.dump
+
+    def staged_dump(obj, fp, *args, **kwargs):
+        real_dump(obj, fp, *args, **kwargs)
+        if obj.get("name") == "race-A":
+            first_dumping.set()
+            assert release_first_dump.wait(5)
+
+    monkeypatch.setattr(pngtuber_router.json, "dump", staged_dump)
+
+    task_a = asyncio.create_task(
+        pngtuber_router.upload_pngtuber_model([_ChunkedUploadFile("race.pngRemix", [b"A"])])
+    )
+    assert await asyncio.to_thread(first_dumping.wait, 5)
+
+    # Request B runs through pre-check and publishes while A is already inside _finalize_pngtuber_model.
+    resp_b = await pngtuber_router.upload_pngtuber_model([_ChunkedUploadFile("race.pngRemix", [b"B"])])
+    release_first_dump.set()
+    resp_a = await task_a
+
+    assert resp_b.status_code == 200
+    assert resp_a.status_code == 400
+    published = json.loads((tmp_path / "race" / "model.json").read_text(encoding="utf-8"))
+    assert published["name"] == "race-B"
+    assert (tmp_path / "race" / "idle.png").read_bytes() == b"img-B"
+    assert list(tmp_path.glob(".*.uploading")) == []
 
 
 @pytest.mark.asyncio
