@@ -2618,8 +2618,15 @@
 
         // 仅在条件满足时启动：已开启主动视觉 && 正在录音 && 未手动屏幕共享
         if (!canProactiveVisionRunDuringSpeech() || !S.isRecording) return;
-        var screenButton = document.getElementById('screenButton');
-        if (screenButton && screenButton.classList.contains('active')) return; // 手动共享时不启动
+        function isManualScreenShareActive() {
+            var sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return sessionControl.isScreenSharing();
+            }
+            var screenButton = document.getElementById('screenButton');
+            return !!(screenButton && screenButton.classList && screenButton.classList.contains('active'));
+        }
+        if (isManualScreenShareActive()) return; // 手动共享时不启动
         noteProactiveVisionInUse();
 
         S.proactiveVisionFrameTimer = setInterval(async function () {
@@ -2636,8 +2643,7 @@
             }
 
             // 如果手动开启了屏幕共享，重置计数器（即跳过发送）
-            var sb = document.getElementById('screenButton');
-            if (sb && sb.classList.contains('active')) {
+            if (isManualScreenShareActive()) {
                 // do nothing this tick, just wait for next interval
                 return;
             }
@@ -3208,8 +3214,11 @@
 
     function releaseProactiveVisionStream() {
         // 如果用户手动开启了屏幕共享，不要释放流
-        var screenButton = document.getElementById('screenButton');
-        if (screenButton && screenButton.classList.contains('active')) {
+        var sessionControl = window.nekoSessionControl;
+        var manualScreenShareActive = sessionControl && typeof sessionControl.isScreenSharing === 'function'
+            ? sessionControl.isScreenSharing()
+            : !!(document.getElementById('screenButton') && document.getElementById('screenButton').classList.contains('active'));
+        if (manualScreenShareActive) {
             console.log('[主动视觉] 手动屏幕共享活跃中，不释放流');
             return;
         }

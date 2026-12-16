@@ -555,6 +555,39 @@
     function stopButton()         { return $id('stopButton'); }
     function resetSessionButton() { return $id('resetSessionButton'); }
     function returnSessionButton(){ return $id('returnSessionButton'); }
+
+    function patchSessionControls(updates, reason) {
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.patch === 'function') {
+            sessionControl.patch(updates, reason);
+            return;
+        }
+        var pairs = [
+            ['mic', micButton],
+            ['mute', muteButton],
+            ['screen', screenButton],
+            ['stop', stopButton],
+            ['reset', resetSessionButton],
+            ['returnSession', returnSessionButton]
+        ];
+        for (var i = 0; i < pairs.length; i += 1) {
+            var spec = updates[pairs[i][0]];
+            if (!spec) continue;
+            var el = pairs[i][1]();
+            if (!el) continue;
+            if (typeof spec.disabled === 'boolean') el.disabled = spec.disabled;
+            if (el.classList) {
+                if (typeof spec.active === 'boolean') {
+                    if (spec.active) el.classList.add('active');
+                    else el.classList.remove('active');
+                }
+                if (typeof spec.recording === 'boolean') {
+                    if (spec.recording) el.classList.add('recording');
+                    else el.classList.remove('recording');
+                }
+            }
+        }
+    }
     function textInputBox()       { return $id('textInputBox'); }
     function textSendButton()     { return $id('textSendButton'); }
     function screenshotButton()   { return $id('screenshotButton'); }
@@ -759,21 +792,14 @@
         S.lastVoiceUserMessage = null;
         S.lastVoiceUserMessageTime = 0;
 
-        var mb = micButton();
-        if (mb) {
-            mb.classList.remove('active');
-            mb.classList.remove('recording');
-            mb.disabled = false;
-        }
-        var sb = screenButton();
-        if (sb) {
-            sb.classList.remove('active');
-            sb.disabled = true;
-        }
-        var mu = muteButton(); if (mu) mu.disabled = true;
-        var st = stopButton(); if (st) st.disabled = true;
-        var rs = resetSessionButton(); if (rs) rs.disabled = false;
-        var rt = returnSessionButton(); if (rt) rt.disabled = true;
+        patchSessionControls({
+            mic: { active: false, recording: false, disabled: false },
+            screen: { active: false, disabled: true },
+            mute: { disabled: true },
+            stop: { disabled: true },
+            reset: { disabled: false },
+            returnSession: { disabled: true }
+        }, 'auto-close-mic');
         var ts = textSendButton(); if (ts) ts.disabled = false;
         var ti = textInputBox(); if (ti) ti.disabled = false;
         var ss = screenshotButton(); if (ss) ss.disabled = false;
@@ -4509,11 +4535,13 @@
                     }
 
                     if (S.isRecording) {
-                        var mb = micButton(); if (mb) mb.disabled = true;
-                        var mu = muteButton(); if (mu) mu.disabled = false;
-                        var sb = screenButton(); if (sb) sb.disabled = false;
-                        var st = stopButton(); if (st) st.disabled = true;
-                        var rs = resetSessionButton(); if (rs) rs.disabled = false;
+                        patchSessionControls({
+                            mic: { disabled: true },
+                            mute: { disabled: false },
+                            screen: { disabled: false },
+                            stop: { disabled: true },
+                            reset: { disabled: false }
+                        }, 'screen-share-error');
                     } else if (S.isTextSessionActive) {
                         var ss = screenshotButton(); if (ss) ss.disabled = false;
                     }
@@ -5216,12 +5244,14 @@
                             }
                             if (typeof window.hideLive2d === 'function') window.hideLive2d();
 
-                            var _mb = micButton(); if (_mb) _mb.disabled = true;
-                            var _mu = muteButton(); if (_mu) _mu.disabled = true;
-                            var _sb = screenButton(); if (_sb) _sb.disabled = true;
-                            var _st = stopButton(); if (_st) _st.disabled = true;
-                            var _rs = resetSessionButton(); if (_rs) _rs.disabled = true;
-                            var _rt = returnSessionButton(); if (_rt) _rt.disabled = true;
+                            patchSessionControls({
+                                mic: { disabled: true },
+                                mute: { disabled: true },
+                                screen: { disabled: true },
+                                stop: { disabled: true },
+                                reset: { disabled: true },
+                                returnSession: { disabled: true }
+                            }, 'disconnect-restart-pending');
 
                             // Snapshot the voice-start intent this restart is acting on --
                             // HERE, where the restart is decided, not inside the callback
@@ -5438,11 +5468,13 @@
                                         if (typeof window.abortVoiceStartForBlockedRoute === 'function') {
                                             window.abortVoiceStartForBlockedRoute();
                                         }
-                                        var _muB = muteButton(); if (_muB) _muB.disabled = true;
-                                        var _sbB = screenButton(); if (_sbB) _sbB.disabled = true;
-                                        var _stB = stopButton(); if (_stB) _stB.disabled = true;
-                                        var _rsB = resetSessionButton(); if (_rsB) _rsB.disabled = false;
-                                        var _rtB = returnSessionButton(); if (_rtB) _rtB.disabled = false;
+                                        patchSessionControls({
+                                            mute: { disabled: true },
+                                            screen: { disabled: true },
+                                            stop: { disabled: true },
+                                            reset: { disabled: false },
+                                            returnSession: { disabled: false }
+                                        }, 'disconnect-restart-blocked-route');
                                         if (typeof window.syncFloatingMicButtonState === 'function') {
                                             window.syncFloatingMicButtonState(false);
                                         }
@@ -5525,10 +5557,10 @@
                                         window.showStatusToast(window.t ? window.t('app.restartFailed', { error: error.message }) : ('重启失败: ' + error.message), 5000);
                                     }
 
-                                    var mb2 = micButton();
-                                    if (mb2) { mb2.classList.remove('recording'); mb2.classList.remove('active'); }
-                                    var sb2 = screenButton();
-                                    if (sb2) sb2.classList.remove('active');
+                                    patchSessionControls({
+                                        mic: { recording: false, active: false },
+                                        screen: { active: false }
+                                    }, 'disconnect-restart-failed-clear');
 
                                     S.isRecording = false;
                                     S.voiceChatActive = false;
@@ -5542,15 +5574,16 @@
                                     if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(false);
                                     if (typeof window.syncFloatingScreenButtonState === 'function') window.syncFloatingScreenButtonState(false);
 
-                                    var mb3 = micButton(); if (mb3) mb3.disabled = false;
+                                    patchSessionControls({
+                                        mic: { disabled: false },
+                                        reset: { disabled: false },
+                                        mute: { disabled: true },
+                                        screen: { disabled: true },
+                                        stop: { disabled: true }
+                                    }, 'disconnect-restart-failed-controls');
                                     var ts2 = textSendButton(); if (ts2) ts2.disabled = false;
                                     var ti2 = textInputBox(); if (ti2) ti2.disabled = false;
                                     var ss2 = screenshotButton(); if (ss2) ss2.disabled = false;
-                                    var rs2 = resetSessionButton(); if (rs2) rs2.disabled = false;
-
-                                    var mu2 = muteButton(); if (mu2) mu2.disabled = true;
-                                    var sb3 = screenButton(); if (sb3) sb3.disabled = true;
-                                    var st2 = stopButton(); if (st2) st2.disabled = true;
 
                                     var tia = document.getElementById('text-input-area');
                                     if (tia) tia.classList.remove('hidden');
@@ -6760,12 +6793,22 @@
                         S.sessionStartedRejecter(new Error(response.message || (window.t ? window.t('app.sessionFailed') : 'Session启动失败')));
                     } else {
                         // Fallback: reset UI when Promise already consumed
-                        var _mb2 = micButton();
-                        if (_mb2) { _mb2.classList.remove('active'); _mb2.classList.remove('recording'); _mb2.disabled = false; }
-                        var _mu2 = muteButton(); if (_mu2) _mu2.disabled = true;
-                        var _sb2 = screenButton(); if (_sb2) _sb2.disabled = true;
-                        var _st2 = stopButton(); if (_st2) _st2.disabled = true;
-                        var _rs2 = resetSessionButton(); if (_rs2) _rs2.disabled = false;
+                        if (window.nekoSessionControl && typeof window.nekoSessionControl.patch === 'function') {
+                            window.nekoSessionControl.patch({
+                                mic: { active: false, recording: false, disabled: false },
+                                mute: { disabled: true },
+                                screen: { disabled: true },
+                                stop: { disabled: true },
+                                reset: { disabled: false }
+                            }, 'session-failed-fallback');
+                        } else {
+                            var _mb2 = micButton();
+                            if (_mb2) { _mb2.classList.remove('active'); _mb2.classList.remove('recording'); _mb2.disabled = false; }
+                            var _mu2 = muteButton(); if (_mu2) _mu2.disabled = true;
+                            var _sb2 = screenButton(); if (_sb2) _sb2.disabled = true;
+                            var _st2 = stopButton(); if (_st2) _st2.disabled = true;
+                            var _rs2 = resetSessionButton(); if (_rs2) _rs2.disabled = false;
+                        }
                         if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(false);
                         if (typeof window.syncFloatingScreenButtonState === 'function') window.syncFloatingScreenButtonState(false);
                         window.isMicStarting = false;
@@ -6828,17 +6871,17 @@
                     clearLocalAsrPreparingNotice({ force: true });
 
                     // Restore UI to idle state
-                    var _mb3 = micButton();
-                    if (_mb3) { _mb3.classList.remove('active'); _mb3.classList.remove('recording'); _mb3.disabled = false; }
-                    var _sb3 = screenButton(); if (_sb3) _sb3.classList.remove('active');
+                    patchSessionControls({
+                        mic: { active: false, recording: false, disabled: false },
+                        screen: { active: false, disabled: true },
+                        mute: { disabled: true },
+                        stop: { disabled: true },
+                        reset: { disabled: true },
+                        returnSession: { disabled: true }
+                    }, 'session-ended-by-server');
                     var _ts = textSendButton(); if (_ts) _ts.disabled = false;
                     var _ti = textInputBox(); if (_ti) _ti.disabled = false;
                     var _ss = screenshotButton(); if (_ss) _ss.disabled = false;
-                    var _mu3 = muteButton(); if (_mu3) _mu3.disabled = true;
-                    var _sb4 = screenButton(); if (_sb4) _sb4.disabled = true;
-                    var _st3 = stopButton(); if (_st3) _st3.disabled = true;
-                    var _rs3 = resetSessionButton(); if (_rs3) _rs3.disabled = true;
-                    var _rt2 = returnSessionButton(); if (_rt2) _rt2.disabled = true;
 
                     var _tia2 = document.getElementById('text-input-area');
                     if (_tia2) _tia2.classList.remove('hidden');
@@ -7140,18 +7183,17 @@
             clearLocalAsrPreparingNotice({ force: true });
 
             // Reset button states
-            var _mb5 = micButton();
-            if (_mb5) { _mb5.classList.remove('active'); _mb5.classList.remove('recording'); _mb5.disabled = false; }
-            var _sb5 = screenButton(); if (_sb5) _sb5.classList.remove('active');
+            patchSessionControls({
+                mic: { active: false, recording: false, disabled: false },
+                screen: { active: false, disabled: true },
+                mute: { disabled: true },
+                stop: { disabled: true },
+                reset: { disabled: true },
+                returnSession: { disabled: true }
+            }, 'socket-onclose');
             var _ts2 = textSendButton(); if (_ts2) _ts2.disabled = false;
             var _ti2 = textInputBox(); if (_ti2) _ti2.disabled = false;
             var _ss2 = screenshotButton(); if (_ss2) _ss2.disabled = false;
-
-            var _mu5 = muteButton(); if (_mu5) _mu5.disabled = true;
-            var _sb6 = screenButton(); if (_sb6) _sb6.disabled = true;
-            var _st4 = stopButton(); if (_st4) _st4.disabled = true;
-            var _rs4 = resetSessionButton(); if (_rs4) _rs4.disabled = true;
-            var _rt3 = returnSessionButton(); if (_rt3) _rt3.disabled = true;
 
             var _tia3 = document.getElementById('text-input-area');
             if (_tia3) _tia3.classList.remove('hidden');

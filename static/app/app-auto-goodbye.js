@@ -181,7 +181,13 @@
         if (!document.body) {
             return false;
         }
-        if (!document.getElementById('resetSessionButton')) {
+        const sessionControl = window.nekoSessionControl;
+        const hasSessionControl = !!(
+            sessionControl
+            && typeof sessionControl.isReady === 'function'
+            && sessionControl.isReady()
+        );
+        if (!hasSessionControl && !document.getElementById('resetSessionButton')) {
             return false;
         }
         if (!window.appState || !window.appConst) {
@@ -356,11 +362,14 @@
             return false;
         }
 
-        const screenButton = document && typeof document.getElementById === 'function'
+        const sessionControl = window.nekoSessionControl;
+        const screenButton = !sessionControl && document && typeof document.getElementById === 'function'
             ? document.getElementById('screenButton')
             : null;
         const manualScreenShareActive = !!(
-            (screenButton && screenButton.classList && screenButton.classList.contains('active'))
+            (sessionControl && typeof sessionControl.isScreenSharing === 'function'
+                ? sessionControl.isScreenSharing()
+                : (screenButton && screenButton.classList && screenButton.classList.contains('active')))
             || appState.videoSenderInterval
         );
 

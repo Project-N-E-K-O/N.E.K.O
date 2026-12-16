@@ -1126,7 +1126,7 @@ def test_model_cat_transition_contract_is_present():
     )
     assert "window._goodbyeResetClickTimerId = setTimeout(() => {" in source
     assert "const goodbyeStillActive = !!(" in source
-    assert "跳过过期的 resetSessionButton.click()" in source
+    assert "跳过过期的 resetSession" in source
     assert "const hadPendingGoodbyeReset = !!window._goodbyeResetClickTimerId;" in source
     assert "runGoodbyeResetClickIfActive('return-viewport-blocked')" in source
     _assert_source_order(

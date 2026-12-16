@@ -1175,7 +1175,7 @@ for (const timeoutFirst of [false, true]) {
 for (const cancelled of [false, true]) {
     test(`the microphone button waits for enrollment cleanup before starting the server${cancelled ? ' and honors cancellation' : ''}`, async () => {
         const source = fs.readFileSync(path.join(__dirname, 'app/app-buttons.js'), 'utf8');
-        const marker = "micButton.addEventListener('click', async function () {";
+        const marker = "async function handleStartVoiceAction() {";
         const start = source.indexOf(marker) + marker.length;
         const end = source.indexOf('// Timeout (15s)', start);
         assert.ok(start >= marker.length && end > start);

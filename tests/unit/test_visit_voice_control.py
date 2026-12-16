@@ -28,7 +28,7 @@ def _prelude():
         .replace("__PACER_PATH__", json.dumps(str(PACER_PATH)))
         .replace("__RELAY_SAMPLES__", json.dumps(RELAY_SAMPLES))
     )
-    click = _mic_button_start_flow(BUTTONS.read_text(encoding="utf-8")) + ");"
+    click = _mic_button_start_flow(BUTTONS.read_text(encoding="utf-8"))
     capture = "async " + _js_function_block(CAPTURE.read_text(encoding="utf-8"), "startMicCapture")
     return _BRIDGE_JS + "\nfunction makeChatHarness() {\n" + chat + "\nreturn createHarness();\n}\n" + f"""
 const MIC_CLICK = {json.dumps(click)};
@@ -41,11 +41,10 @@ function installMic(ctx) {{
   ctx.micButton = {{
     disabled: false,
     classList: {{ contains: () => false, add() {{ throw Error('ordinary voice start reached'); }} }},
-    addEventListener(_type, listener) {{ ctx.clickMic = listener; }},
   }};
   ctx.showStatusToast = text => toasts.push(text);
   ctx.t = key => key;
-  vm.runInContext(MIC_CLICK + '\\n' + MIC_CAPTURE, ctx);
+  vm.runInContext(MIC_CLICK + '\\nwindow.clickMic = handleStartVoiceAction;\\n' + MIC_CAPTURE, ctx);
   return toasts;
 }}
 async function clickMic(ctx) {{

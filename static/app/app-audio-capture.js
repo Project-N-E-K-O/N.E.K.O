@@ -461,15 +461,52 @@
     function resetSessionButton() { return document.getElementById('resetSessionButton'); }
     function statusElement()      { return document.getElementById('status'); }
 
+    function patchSessionControls(updates, reason) {
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.patch === 'function') {
+            sessionControl.patch(updates, reason);
+            return;
+        }
+        var pairs = [
+            ['mic', micButton],
+            ['mute', muteButton],
+            ['screen', screenButton],
+            ['stop', stopButton],
+            ['reset', resetSessionButton]
+        ];
+        for (var i = 0; i < pairs.length; i += 1) {
+            var key = pairs[i][0];
+            var spec = updates[key];
+            if (!spec) continue;
+            var el = pairs[i][1]();
+            if (!el) continue;
+            if (typeof spec.disabled === 'boolean') el.disabled = spec.disabled;
+            if (el.classList) {
+                if (typeof spec.active === 'boolean') {
+                    if (spec.active) el.classList.add('active');
+                    else el.classList.remove('active');
+                }
+                if (typeof spec.recording === 'boolean') {
+                    if (spec.recording) el.classList.add('recording');
+                    else el.classList.remove('recording');
+                }
+            }
+        }
+    }
+
     // ======================== 屏幕共享：开始 / 停止（语音面板里的入口） ========================
     // 语音面板里「屏幕共享」那一行只负责选来源，没有开关。开始、停止共享走别的入口：
     // 通话中麦克风圆钮旁边的小钮、手机布局的屏幕圆钮、桌面端快捷键，以及网页端（没有桌面捕获能力时）
     // 来源子窗里那颗「屏幕共享」按钮——最后这一处走下面的 toggleScreenSharingFromPanel。
-    // 共享状态以隐藏的 #screenButton 的 .active class 为准（见 common_ui.js）。
+    // 共享状态以 SessionControlStore 为准（无 store 的隔离环境下回退隐藏 #screenButton）。
 
     function isScreenShareActive() {
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+            return sessionControl.isScreenSharing();
+        }
         var btn = screenButton();
-        return !!(btn && btn.classList.contains('active'));
+        return !!(btn && btn.classList && btn.classList.contains('active'));
     }
 
     var panelShareBusy = false;
@@ -1106,15 +1143,12 @@
                 window.isRecording = false;
 
                 // 重置所有按钮状态
-                const _mic = micButton();
-                const _mute = muteButton();
-                const _screen = screenButton();
-                const _stop = stopButton();
-
-                if (_mic) _mic.classList.remove('recording', 'active');
-                if (_mute) _mute.classList.remove('recording', 'active');
-                if (_screen) _screen.classList.remove('active');
-                if (_stop) _stop.classList.remove('recording', 'active');
+                patchSessionControls({
+                    mic: { recording: false, active: false, disabled: false },
+                    mute: { recording: false, active: false, disabled: true },
+                    screen: { active: false, disabled: true },
+                    stop: { recording: false, active: false, disabled: true }
+                }, 'mic-switch-failed');
 
                 // 同步浮动按钮状态
                 if (typeof window.syncFloatingMicButtonState === 'function') {
@@ -1123,12 +1157,6 @@
                 if (typeof window.syncFloatingScreenButtonState === 'function') {
                     window.syncFloatingScreenButtonState(false);
                 }
-
-                // 启用/禁用按钮状态
-                if (_mic)  _mic.disabled = false;
-                if (_mute) _mute.disabled = true;
-                if (_screen) _screen.disabled = true;
-                if (_stop) _stop.disabled = true;
 
                 // 显示文本输入区域
                 S.voiceChatActive = false;
@@ -1557,21 +1585,18 @@
                 } catch (e) {
                     console.warn('关闭旧音频上下文时出错:', e);
                     // 强制复位所有状态，防止状态不一致
-                    const _mic = micButton();
-                    if (_mic) _mic.classList.remove('recording', 'active');
+                    patchSessionControls({
+                        mic: { recording: false, active: false, disabled: false },
+                        mute: { disabled: true },
+                        screen: { disabled: true },
+                        stop: { disabled: true }
+                    }, 'audio-context-close-error');
                     if (typeof window.syncFloatingMicButtonState === 'function') {
                         window.syncFloatingMicButtonState(false);
                     }
                     if (typeof window.syncFloatingScreenButtonState === 'function') {
                         window.syncFloatingScreenButtonState(false);
                     }
-                    const _mute = muteButton();
-                    const _screen = screenButton();
-                    const _stop = stopButton();
-                    if (_mic) _mic.disabled = false;
-                    if (_mute) _mute.disabled = true;
-                    if (_screen) _screen.disabled = true;
-                    if (_stop) _stop.disabled = true;
                     window.showStatusToast(window.t ? window.t('app.audioContextError') : '音频系统异常，请重试', 3000);
                     throw e;
                 }
@@ -1891,16 +1916,11 @@
         // fail-closed route. Deliberately NOT a thrown error: the generic
         // catch would replace the accurate ASR failure toast with a generic
         // "session start failed".
-        const _mic = micButton();
-        const _mute = muteButton();
-        const _screen = screenButton();
-        if (_mic) {
-            _mic.classList.remove('recording');
-            _mic.classList.remove('active');
-            _mic.disabled = false;
-        }
-        if (_mute) _mute.disabled = true;
-        if (_screen) _screen.disabled = true;
+        patchSessionControls({
+            mic: { recording: false, active: false, disabled: false },
+            mute: { disabled: true },
+            screen: { disabled: true }
+        }, 'voice-start-blocked-route');
         // Also cancel a start still inside its getUserMedia/addModule window:
         // clearing S.isRecording cannot reach one that has not set it yet.
         invalidatePendingMicStart();
@@ -1968,10 +1988,9 @@
         }
         S.isRecording = false;
         window.isRecording = false;
-        if (micElement) {
-            micElement.classList.remove('recording');
-            micElement.classList.remove('active');
-        }
+        patchSessionControls({
+            mic: { recording: false, active: false }
+        }, 'mic-start-cancelled');
         const cancelledTextInputArea = document.getElementById('text-input-area');
         if (cancelledTextInputArea) {
             cancelledTextInputArea.classList.remove('hidden');
@@ -2174,11 +2193,6 @@
         // probe 还开着会让正式录音的 getUserMedia 以 NotReadableError 失败。
         // 没能提交时 finally 会把试麦还回去。
         yieldSettingsMicVolumeProbeToLive();
-        const _mic = micButton();
-        const _mute = muteButton();
-        const _screen = screenButton();
-        const _stop = stopButton();
-        const _reset = resetSessionButton();
 
         // Declared OUTSIDE the try so the catch below can still reach it.
         // `const` inside the try block is invisible to `catch (err)` -- a
@@ -2193,8 +2207,8 @@
             // Indexed inside the try so its finally always drops the entry,
             // even if something between here and the first await throws.
             if (startReceipt) micStartReceipts.set(micStartToken, startReceipt);
-            // 开始录音前添加录音状态类到两个按钮
-            if (_mic) _mic.classList.add('recording');
+            // 开始录音前标记录音状态
+            patchSessionControls({ mic: { recording: true } }, 'mic-capture-starting');
 
             // 隐藏文本输入区（仅非移动端），确保语音/文本互斥
             const textInputArea = document.getElementById('text-input-area');
@@ -2219,7 +2233,7 @@
                 micStartToken !== micStartGeneration
                 || S.voiceInputRouteBlocked === true
             ) {
-                return finishCancelledMicStart(_mic, micStartToken);
+                return finishCancelledMicStart(null, micStartToken);
             }
 
             if (S.audioPlayerContext.state === 'suspended') {
@@ -2228,7 +2242,7 @@
                     micStartToken !== micStartGeneration
                     || S.voiceInputRouteBlocked === true
                 ) {
-                    return finishCancelledMicStart(_mic, micStartToken);
+                    return finishCancelledMicStart(null, micStartToken);
                 }
             }
 
@@ -2260,7 +2274,7 @@
                 // getUserMedia. Its pipeline and UI are shared globals, so the
                 // late loser must report the live winner instead of painting
                 // "not recording" over it.
-                return finishCancelledMicStart(_mic, micStartToken);
+                return finishCancelledMicStart(null, micStartToken);
             }
             ownStream = microphoneOpenResult.stream;
 
@@ -2316,7 +2330,7 @@
                 // A normal cancellation has no device/worklet error to
                 // propagate, but the outer voice starter must distinguish it
                 // from a committed capture before publishing session success.
-                return finishCancelledMicStart(_mic, micStartToken);
+                return finishCancelledMicStart(null, micStartToken);
             }
             if (
                 microphoneOpenResult.fallbackFromMicrophoneId
@@ -2337,21 +2351,19 @@
                 startGameVoiceSttGate();
             }
 
-            if (_mic)    _mic.disabled = true;
-            if (_mute)   _mute.disabled = false;
-            if (_screen) _screen.disabled = false;
-            if (_stop)   _stop.disabled = true;
-            if (_reset)  _reset.disabled = false;
+            patchSessionControls({
+                mic: { disabled: true, active: true },
+                mute: { disabled: false },
+                screen: { disabled: false },
+                stop: { disabled: true },
+                reset: { disabled: false }
+            }, 'mic-capture-started');
             window.showStatusToast(window.t ? window.t('app.speaking') : '正在语音...', 2000);
             // 本地语音识别模型还在准备：麦克风打开时的提示不能把准备提示盖掉。
             if (S.localAsrPreparingMessage && typeof window.showVoicePreparingToast === 'function') {
                 window.showVoicePreparingToast(S.localAsrPreparingMessage);
             }
 
-            // 确保active类存在
-            if (_mic && !_mic.classList.contains('active')) {
-                _mic.classList.add('active');
-            }
             if (typeof window.syncFloatingMicButtonState === 'function') {
                 window.syncFloatingMicButtonState(true);
             }
@@ -2389,9 +2401,10 @@
             const hasOuterVoiceStartLifecycle = !!(S.voiceStartPending || window.isMicStarting);
 
             const ownsPendingMicUi = pendingMicStartUiOwnerToken === micStartToken;
-            if (_mic && ownsPendingMicUi) {
-                _mic.classList.remove('recording');
-                _mic.classList.remove('active');
+            if (ownsPendingMicUi) {
+                patchSessionControls({
+                    mic: { recording: false, active: false }
+                }, 'mic-capture-failed');
             }
             if (!hasOuterVoiceStartLifecycle && ownsPendingMicUi) {
                 S.isRecording = false;
@@ -2442,18 +2455,11 @@
             S.sessionStartedResolver = null;
         }
 
-        const _mic = micButton();
-        const _mute = muteButton();
-        const _screen = screenButton();
-        const _stop = stopButton();
-        const _reset = resetSessionButton();
-
         // 停止录音时移除录音状态类
-        if (_mic) {
-            _mic.classList.remove('recording');
-            _mic.classList.remove('active');
-        }
-        if (_screen) _screen.classList.remove('active');
+        patchSessionControls({
+            mic: { recording: false, active: false },
+            screen: { active: false }
+        }, 'mic-capture-stopping');
 
         // 同步浮动按钮状态
         if (typeof window.syncFloatingMicButtonState === 'function') {
@@ -2468,11 +2474,13 @@
 
         stopRecording({ normalEnd: options.normalEnd !== false });
 
-        if (_mic)    _mic.disabled = false;
-        if (_mute)   _mute.disabled = true;
-        if (_screen) _screen.disabled = true;
-        if (_stop)   _stop.disabled = true;
-        if (_reset)  _reset.disabled = false;
+        patchSessionControls({
+            mic: { disabled: false },
+            mute: { disabled: true },
+            screen: { disabled: true },
+            stop: { disabled: true },
+            reset: { disabled: false }
+        }, 'mic-capture-stopped');
 
         // 显示文本输入区
         S.voiceChatActive = false;
@@ -3121,8 +3129,9 @@
         window.nekoVoiceCaptureReadiness = window.createVoiceCaptureReadiness(S, async function () {
             invalidatePendingMicStart();
             stopRecording({ notifyServer: false });
-            const button = micButton();
-            if (button) { button.classList.remove('recording'); button.classList.remove('active'); button.disabled = false; }
+            patchSessionControls({
+                mic: { recording: false, active: false, disabled: false }
+            }, 'voice-capture-readiness-reset');
             if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(false);
             S.voiceChatActive = false;
             if (typeof window.syncVoiceChatComposerHidden === 'function') window.syncVoiceChatComposerHidden(false);
@@ -3640,8 +3649,9 @@
             }
 
             var voicePopupObserver = null;
-            // 看 #screenButton 的 class：开始、停止共享时「屏幕共享」那一行下面的小字跟着换
+            // 订阅 SessionControlStore 的屏幕共享状态（隔离测试无 store 时回落观测 #screenButton）
             var screenShareStateObserver = null;
+            var unsubscribeScreenShareState = null;
             var voiceControlsDisposed = false;
             var voiceWindowListeners = [];
 
@@ -3656,6 +3666,10 @@
                 if (voicePopupObserver) {
                     voicePopupObserver.disconnect();
                     voicePopupObserver = null;
+                }
+                if (unsubscribeScreenShareState) {
+                    unsubscribeScreenShareState();
+                    unsubscribeScreenShareState = null;
                 }
                 if (screenShareStateObserver) {
                     screenShareStateObserver.disconnect();
@@ -5033,18 +5047,25 @@
                 screenSummary.title = nextLabel;
             }
             // 开始、停止共享时小字在「当前共享」和「已选 / 选择屏幕或窗口」之间换，网页端来源子窗里那颗按钮的文字也跟着换：
-            // 共享状态就是 #screenButton 的 active class，看着它变，不轮询
+            // 优先订阅 SessionControlStore，不轮询；隔离环境无 store 时回落观测 #screenButton
             function refreshScreenShareState() {
                 refreshScreenSummary();
                 refreshBrowserShareButtonLabel();
             }
-            var screenShareStateTarget = screenButton();
-            if (screenShareStateTarget && !voiceControlsDisposed) {
-                screenShareStateObserver = new MutationObserver(refreshScreenShareState);
-                screenShareStateObserver.observe(screenShareStateTarget, {
-                    attributes: true,
-                    attributeFilter: ['class']
-                });
+            if (!voiceControlsDisposed) {
+                var sessionControl = window.nekoSessionControl;
+                if (sessionControl && typeof sessionControl.subscribeScreenSharing === 'function') {
+                    unsubscribeScreenShareState = sessionControl.subscribeScreenSharing(refreshScreenShareState);
+                } else {
+                    var screenShareStateTarget = screenButton();
+                    if (screenShareStateTarget) {
+                        screenShareStateObserver = new MutationObserver(refreshScreenShareState);
+                        screenShareStateObserver.observe(screenShareStateTarget, {
+                            attributes: true,
+                            attributeFilter: ['class']
+                        });
+                    }
+                }
             }
             // 选择、自动回退和其他窗口的选择都会派发该事件。
             addVoiceWindowListener('neko:screen-source-changed', function () {

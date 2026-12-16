@@ -194,7 +194,7 @@ def test_microphone_switch_requires_a_live_committed_replacement():
     )
     assert (
         start_fn.count(
-            "return finishCancelledMicStart(_mic, micStartToken);"
+            "return finishCancelledMicStart(null, micStartToken);"
         )
         == 4
     )

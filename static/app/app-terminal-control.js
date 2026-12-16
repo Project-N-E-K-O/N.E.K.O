@@ -931,21 +931,42 @@
         try {
             goodbye = typeof window.isNekoGoodbyeModeActive === 'function' && !!window.isNekoGoodbyeModeActive();
         } catch (_) { /* treat as not in goodbye mode */ }
-        var mic = document.getElementById('micButton');
-        if (mic) {
-            mic.classList.remove('active');
-            mic.classList.remove('recording');
-            if (!goodbye) mic.disabled = false;
-        }
-        var screen = document.getElementById('screenButton');
-        if (screen) screen.classList.remove('active');
-        if (!goodbye) {
-            // Disabled as session_ended_by_server leaves them, the session
-            // buttons (goodbye / return) included: there is no session now.
-            ['muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton'].forEach(function (id) {
-                var button = document.getElementById(id);
-                if (button) button.disabled = true;
-            });
+        var sessionControl = window.nekoSessionControl;
+        if (sessionControl && typeof sessionControl.patch === 'function') {
+            var demotePatch = {
+                mic: goodbye
+                    ? { active: false, recording: false }
+                    : { active: false, recording: false, disabled: false },
+                screen: goodbye
+                    ? { active: false }
+                    : { active: false, disabled: true }
+            };
+            if (!goodbye) {
+                // Disabled as session_ended_by_server leaves them, the session
+                // buttons (goodbye / return) included: there is no session now.
+                demotePatch.mute = { disabled: true };
+                demotePatch.stop = { disabled: true };
+                demotePatch.reset = { disabled: true };
+                demotePatch.returnSession = { disabled: true };
+            }
+            sessionControl.patch(demotePatch, 'terminal-control-demote');
+        } else {
+            var mic = document.getElementById('micButton');
+            if (mic) {
+                mic.classList.remove('active');
+                mic.classList.remove('recording');
+                if (!goodbye) mic.disabled = false;
+            }
+            var screen = document.getElementById('screenButton');
+            if (screen) screen.classList.remove('active');
+            if (!goodbye) {
+                // Disabled as session_ended_by_server leaves them, the session
+                // buttons (goodbye / return) included: there is no session now.
+                ['muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton'].forEach(function (id) {
+                    var button = document.getElementById(id);
+                    if (button) button.disabled = true;
+                });
+            }
         }
         var inputArea = document.getElementById('text-input-area');
         if (inputArea) inputArea.classList.remove('hidden');
