@@ -28,9 +28,14 @@
 - 写「截图里还有没有字形」这类像素级守卫时，**不要先转灰度再比**（实测观察）：白字压在浅色选中底色上，亮度差很小，灰度判据放未脱敏的原图照样过；逐通道比才咬得住。判据里要排除本来就高对比的标注箭头。
 - 全平台共用的提交按钮，恢复可点击状态时要用代际判断，不能在 `finally` 里无条件恢复，否则旧请求返回时会解开新请求刚上的锁。切换平台时除了作废旧代际，还要直接放行按钮；同平台的语言切换重渲染不放行。
 
-## 4. 破冰教程的选项池
+## 4. 破冰教程的选项池与空闲 TTL 租约契约
 
 - 存储层 `utils/prompt_state/tutorial_choices.py`（`utils/tutorial_choices_state.py` 是兼容别名），落在全局配置目录的 `tutorial_choices.json`，按角色名归档。写入接口是 `POST /api/icebreaker/choice`（`main_routers/icebreaker_router.py`），前端在 `static/tutorial/icebreaker/new-user-icebreaker.js` 的 `recordChoiceToPool()`。
 - **这个池子是有意只写不读的**：现在不进记忆、不影响模型，先把信号留下来，以后再逐步做消费侧。评审提「写了没人读」「死代码」时按设计意图回复。
 - 它和 `/api/icebreaker/context` 是分开的：后者写的是喂给模型的临时会话上下文，前者是独立的持久留存。
 - 选项里的 `node_id` 是不透明的字符串，不当结构键用，也不假设顺序。
+- **`ICEBREAKER` 租约基于 `last_activity` 的安全空闲 TTL**：
+  - 破冰前端没有定时心跳，只靠新手引导交互轮次请求推进。`utils/takeover_lease.py` 定义默认保守空闲 TTL `ICEBREAKER_IDLE_TTL_SECONDS = 1800.0`（30 分钟），兼顾慢读用户不被误踢与崩溃/断连遗留标签页自愈；需要无上限的场景可通过 `acquire(..., ttl_seconds=None)` 或 `activate_icebreaker_route(..., ttl_seconds=None)` 显式关闭。
+  - 内部以单调时钟 `_last_activity_monotonic` 对齐 `TakeoverLease.last_refreshed_at`（与公开墙钟 `last_activity` 分离，防止系统时间跳变误驱逐）。
+  - 所有活跃交互轮次接口（`/api/icebreaker/context` 含去重重试、`/free-text/interpret`、`/choice`、`/speak`）成功时均经 `touch_icebreaker_route()` 续期；只读 `GET /api/icebreaker/route/state` 不续期，超时后触发惰性驱逐。
+  - 超时驱逐在注册表查询、`_IcebreakerRouteStatesView` 读取、竞争路由写入与 `sweep_expired()` 路径统一惰性触发，标记 `LeasePhase.EXPIRED`、同步清空兼容状态字典，并在**锁外**执行 `_on_release_hooks`（含 `bind_session_manager_takeover_lease` 绑定的 `TakeoverToken` 释放），确保角色永不永久锁死或永久静音。

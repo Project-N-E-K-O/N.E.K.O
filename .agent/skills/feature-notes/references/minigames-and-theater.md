@@ -54,6 +54,20 @@ SDK 的用法和状态机见 `static/game/sdk/README.md`。README 之外需要�
 - `window.open('', name)` 不会清空已经存在的同名窗口（实测观察）。所以「已有窗口不是 `about:blank`」可以用来判断这个窗口是不是本次新建的；只对本次新建的空白窗口写占位内容或关闭它。
 - 在 Windows 上读内置剧本 JSON 必须显式 `encoding='utf-8'`，否则按系统默认编码读会失败。
 
+### 小剧场接管租约：多角色 Claim、改名谱系与重放墓碑不变量
+
+定义在 `utils/takeover_lease.py`（L1 纯同步注册表）与 `main_routers/numeric_theater_router.py`（路由句柄追踪），改动时必须守住以下不变量：
+
+- **重放墓碑（Replay Tombstone）与改名谱系（Rename Lineage）彻底解耦**：`_theater_released_claims` / `_theater_released_char_claims`（5×TTL）只用于拦截迟到响应重放，到期自动清理；改名谱系 `_theater_claim_lineages`（及每个迁移后继的 `_migrated_from_ids`）锚定在活跃后继租约 / claim 上。旧名墓碑过期绝不能删掉指向存活后继的谱系，否则长会话改名后会被旧路由句柄击穿围栏；仅当后继真正结束、过期或被 claim 级释放后才回收谱系。
+- **多角色同 claim 存在活跃围栏时禁止回退到 claim 级释放**：同一 `activity_claim_id` 下既有外部接任围栏角色（如 `Lan`），又有路由自有伴随角色（如 `Mika` 或改名后的 `Mika2`）时：
+  - 省略角色名的关闭请求必须逐一以 `scope="character"` + `follow_rename_lineage=True` 释放所有非围栏的路由自有角色（含改名后继），同时完整保留受围栏角色与围栏条目；
+  - 带旧名（`"Mika"`）或新名（`"Mika2"`）关闭已改名伴随角色时，通过 `resolve_owned_theater_lease` / `follow_rename_lineage=True` 定位并精确释放后继，绝不误杀围栏角色，也不误杀已被外部接任的伴随角色；
+  - `_prune_dead_theater_leases()` 必须保留「仍构成活跃围栏」或「仍拥有存活改名后继」的句柄，避免跨窗口请求过早清掉索引。
+- **改名迁移按实际写入槽位预清理 + 兼容有效期不缩短 + 改回原名按谱系精准解墓碑**：
+  - `release_character_theater_leases(..., renamed_to=...)` 仅预清理本次确实要迁移的目标槽位；目标角色上无关槽位若存在对抗性自重装过期钩子，不得阻塞健康槽位迁移，只有实际目标槽位超轮次上限时才对该槽位 fail-closed；
+  - 目标槽位已有未过期的兼容时间戳时，迁入短自定义 TTL 源租约不得缩短目标既有有效截止时间（claimed 与 legacy 槽位对称）；
+  - `A -> B -> A` 改回原名按已确认归属的 `_theater_claim_lineages` 精准解除 `(A, claim)` 字符墓碑，不受同 claim 下其他存活伴随角色阻挡，同时永不误解 claim 级墓碑或无关改名产生的墓碑。
+
 ## 5. 卡片锻造（记忆候选）
 
 - 本仓库这侧的入口是 `main_logic/card_forge_facts.py` 的 `build_forge_facts_payload`，经 `main_routers/card_drop_router.py` 的 `/api/card-drop/facts` 和 `/api/card-drop/facts/query` 暴露给社区端页面。

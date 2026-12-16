@@ -30,12 +30,14 @@ from utils import (
     visit_route_state,
 )
 from utils.takeover_lease import (
+    ICEBREAKER_IDLE_TTL_SECONDS,
     THEATER_ACTIVITY_TTL_SECONDS,
     LeaseMode,
     LeasePhase,
     TakeoverConflictError,
     TakeoverKind,
     TakeoverLeaseRegistry,
+    bind_session_manager_takeover_lease,
     get_takeover_lease_registry,
     normalize_takeover_kind,
 )
@@ -3878,19 +3880,20 @@ def test_release_character_theater_leases_preflushes_target_expiry_hooks_before_
         is live_from_hook[0]
     )
 
-    # 3. Adversarial self-reinstalling expired target hook hits the bounded pre-flush cap and fails closed on migration.
-    reinstall_calls: list[int] = []
+    # 3a. Adversarial self-reinstalling expired hook on an UNRELATED target slot (CapDst/"")
+    # must NOT block healthy migration of CapSrc/win-cap -> CapDst/win-cap (slot-scoped pre-flush).
+    unrelated_reinstall_calls: list[int] = []
 
-    def _adversarial_hook() -> None:
-        reinstall_calls.append(len(reinstall_calls) + 1)
-        if len(reinstall_calls) <= 12:
+    def _unrelated_adversarial_hook() -> None:
+        unrelated_reinstall_calls.append(len(unrelated_reinstall_calls) + 1)
+        if len(unrelated_reinstall_calls) <= 12:
             isolated_registry.acquire(
                 "CapDst",
                 TakeoverKind.THEATER,
                 owner_id="",
                 ttl_seconds=1.0,
                 now=300.0,
-                on_release=_adversarial_hook,
+                on_release=_unrelated_adversarial_hook,
             )
 
     isolated_registry.acquire(
@@ -3899,7 +3902,7 @@ def test_release_character_theater_leases_preflushes_target_expiry_hooks_before_
         owner_id="",
         ttl_seconds=1.0,
         now=300.0,
-        on_release=_adversarial_hook,
+        on_release=_unrelated_adversarial_hook,
     )
     isolated_registry.acquire(
         "CapSrc",
@@ -3912,14 +3915,72 @@ def test_release_character_theater_leases_preflushes_target_expiry_hooks_before_
         "CapSrc", renamed_to="CapDst", now=360.0, ttl_seconds=60.0
     )
     assert cap_released == 1
-    assert len(reinstall_calls) == 9
+    assert unrelated_reinstall_calls == []
     assert isolated_registry.is_theater_active("CapSrc", now=360.0, ttl_seconds=60.0) is False
+    migrated_cap = isolated_registry.get_theater_lease(
+        "CapDst", owner_id="win-cap", now=360.0, ttl_seconds=60.0
+    )
+    assert migrated_cap is not None and migrated_cap.phase is LeasePhase.ACTIVE
+    assert ("CapSrc", "win-cap") in isolated_registry._theater_released_char_claims
+    assert isolated_registry._theater_rename_retired_char_claims[("CapSrc", "win-cap")] == "CapDst"
+
+    # 3b. Adversarial self-reinstalling expired hook on the ACTUAL target slot hits the bounded
+    # pre-flush cap and fails closed on that slot ONLY, while a healthy sibling slot still migrates.
+    reinstall_calls: list[int] = []
+
+    def _adversarial_hook() -> None:
+        reinstall_calls.append(len(reinstall_calls) + 1)
+        if len(reinstall_calls) <= 12:
+            isolated_registry.acquire(
+                "FailDst",
+                TakeoverKind.THEATER,
+                owner_id="win-cap-bad",
+                ttl_seconds=1.0,
+                now=400.0,
+                on_release=_adversarial_hook,
+            )
+
+    isolated_registry.acquire(
+        "FailDst",
+        TakeoverKind.THEATER,
+        owner_id="win-cap-bad",
+        ttl_seconds=1.0,
+        now=400.0,
+        on_release=_adversarial_hook,
+    )
+    isolated_registry.acquire(
+        "FailSrc",
+        TakeoverKind.THEATER,
+        owner_id="win-cap-bad",
+        ttl_seconds=60.0,
+        now=450.0,
+    )
+    isolated_registry.acquire(
+        "FailSrc",
+        TakeoverKind.THEATER,
+        owner_id="win-cap-ok",
+        ttl_seconds=60.0,
+        now=450.0,
+    )
+    fail_released = isolated_registry.release_character_theater_leases(
+        "FailSrc", renamed_to="FailDst", now=460.0, ttl_seconds=60.0
+    )
+    assert fail_released == 2
+    assert len(reinstall_calls) == 9
+    assert isolated_registry.is_theater_active("FailSrc", now=460.0, ttl_seconds=60.0) is False
     assert (
-        isolated_registry.get_theater_lease("CapDst", owner_id="win-cap", now=360.0, ttl_seconds=60.0)
+        isolated_registry.get_theater_lease(
+            "FailDst", owner_id="win-cap-bad", now=460.0, ttl_seconds=60.0
+        )
         is None
     )
-    assert ("CapSrc", "win-cap") in isolated_registry._theater_released_char_claims
-    assert ("CapSrc", "win-cap") not in isolated_registry._theater_rename_retired_char_claims
+    assert ("FailSrc", "win-cap-bad") in isolated_registry._theater_released_char_claims
+    assert ("FailSrc", "win-cap-bad") not in isolated_registry._theater_rename_retired_char_claims
+    ok_migrated = isolated_registry.get_theater_lease(
+        "FailDst", owner_id="win-cap-ok", now=460.0, ttl_seconds=60.0
+    )
+    assert ok_migrated is not None and ok_migrated.phase is LeasePhase.ACTIVE
+    assert isolated_registry._theater_rename_retired_char_claims[("FailSrc", "win-cap-ok")] == "FailDst"
 
 
 def test_end_theater_session_legacy_rename_pointer_and_sweep_expired_orphans(
@@ -3998,3 +4059,374 @@ def test_end_theater_session_legacy_rename_pointer_and_sweep_expired_orphans(
     assert sorted(orphan_hooks) == ["claim", "legacy"]
     assert ("OrphClaim", "win-orph") not in isolated_registry._theater_claim_leases
     assert "OrphLeg" not in isolated_registry._theater_legacy_leases
+
+
+def test_theater_rename_lineage_decoupled_from_replay_tombstone_expiry(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Expiring a 5x-TTL replay tombstone must NOT drop rename lineage for a still-live successor."""
+    claim = "win-long-lineage"
+    lan_gen1 = isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id=claim, isolated=True, now=100.0
+    )
+    lan_gen2 = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id=claim,
+        isolated=True,
+        allow_same_kind_supersede=True,
+        now=100.0,
+    )
+    assert lan_gen1.phase is LeasePhase.REVOKED
+    assert lan_gen2.phase is LeasePhase.ACTIVE
+
+    # Rename Lan -> Yui at t=101; replay tombstone expires at 101 + 5 * 120 = 701.
+    assert (
+        isolated_registry.release_character_theater_leases("Lan", renamed_to="Yui", now=101.0)
+        == 1
+    )
+    yui_lease = isolated_registry.get_theater_lease("Yui", owner_id=claim, now=101.0)
+    assert yui_lease is not None
+
+    # Keep Yui alive past Lan's 5x-TTL replay tombstone window (through t=700).
+    for tick in (200.0, 300.0, 400.0, 500.0, 600.0, 700.0):
+        assert isolated_registry.refresh(yui_lease, now=tick) is True
+
+    # At t=702, pruning drops the expired replay tombstone on ("Lan", claim)
+    # while keeping rename lineage anchored to live Yui.
+    isolated_registry.sweep_expired(now=702.0)
+    assert ("Lan", claim) not in isolated_registry._theater_released_char_claims
+    assert ("Lan", claim) in isolated_registry._theater_claim_lineages
+    assert isolated_registry._theater_claim_lineages[("Lan", claim)].current_char == "Yui"
+    assert (
+        isolated_registry.has_newer_live_theater_lease(
+            "Lan", owner_id=claim, after_generation=lan_gen1.generation, now=702.0
+        )
+        is True
+    )
+    assert isolated_registry.is_theater_handle_fenced(lan_gen1, now=702.0) is True
+
+    # A subsequent rename Yui -> Zed AFTER Lan's replay tombstone expired still advances lineage.
+    assert (
+        isolated_registry.release_character_theater_leases("Yui", renamed_to="Zed", now=705.0)
+        == 1
+    )
+    zed_lease = isolated_registry.get_theater_lease("Zed", owner_id=claim, now=705.0)
+    assert zed_lease is not None
+    assert isolated_registry._theater_claim_lineages[("Lan", claim)].current_char == "Zed"
+    assert isolated_registry.is_theater_handle_fenced(lan_gen1, now=705.0) is True
+
+    # Once Zed expires and is swept, lineage is pruned cleanly.
+    isolated_registry.sweep_expired(now=900.0)
+    assert zed_lease.phase is LeasePhase.EXPIRED
+    assert ("Lan", claim) not in isolated_registry._theater_claim_lineages
+    assert ("Lan", claim) not in isolated_registry._theater_rename_retired_char_claims
+    assert isolated_registry.is_theater_handle_fenced(lan_gen1, now=900.0) is False
+
+
+def test_theater_rename_back_lifts_char_tombstone_despite_live_peer_character(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Rename-back (A -> B -> A) lifts A's per-character tombstone via lineage even with live peer Mika/C."""
+    claim = "win-peer-rename-back"
+    isolated_registry.acquire("Lan", TakeoverKind.THEATER, owner_id=claim, now=100.0)
+    mika_lease = isolated_registry.acquire("Mika", TakeoverKind.THEATER, owner_id=claim, now=100.0)
+    assert isolated_registry.refresh(mika_lease, now=180.0) is True
+
+    # Lan expires by t=250 while Mika stays live; rename Lan -> Yui records expired lineage.
+    isolated_registry.release_character_theater_leases("Lan", renamed_to="Yui", now=250.0)
+    assert ("Lan", claim) in isolated_registry._theater_released_char_claims
+    assert ("Lan", claim) in isolated_registry._theater_claim_lineages
+    assert isolated_registry.is_theater_active("Mika", now=250.0) is True
+
+    # Unrelated rename Other -> Lan must NOT lift ("Lan", claim).
+    isolated_registry.release_character_theater_leases("Other", renamed_to="Lan", now=252.0)
+    assert ("Lan", claim) in isolated_registry._theater_released_char_claims
+
+    # Multi-hop rename Yui -> Hana -> Lan while Mika is STILL live MUST lift ("Lan", claim).
+    isolated_registry.release_character_theater_leases("Yui", renamed_to="Hana", now=255.0)
+    assert isolated_registry._theater_claim_lineages[("Lan", claim)].current_char == "Hana"
+    isolated_registry.release_character_theater_leases("Hana", renamed_to="Lan", now=260.0)
+    assert ("Lan", claim) not in isolated_registry._theater_released_char_claims
+    assert ("Lan", claim) not in isolated_registry._theater_claim_lineages
+    assert isolated_registry.is_theater_active("Mika", now=260.0) is True
+
+    reacquired = isolated_registry.acquire("Lan", TakeoverKind.THEATER, owner_id=claim, now=261.0)
+    assert reacquired.phase is LeasePhase.ACTIVE
+
+    # Deleting the renamed character drops lineage so a later unrelated rename cannot lift the tombstone.
+    assert isolated_registry.refresh(mika_lease, now=290.0) is True
+    isolated_registry.release_character_theater_leases("Lan", renamed_to="Yui", now=400.0)
+    assert ("Lan", claim) in isolated_registry._theater_released_char_claims
+    isolated_registry.release_character_theater_leases("Yui", renamed_to=None, now=405.0)
+    assert ("Lan", claim) not in isolated_registry._theater_claim_lineages
+    isolated_registry.release_character_theater_leases("Yui", renamed_to="Lan", now=406.0)
+    assert ("Lan", claim) in isolated_registry._theater_released_char_claims
+
+    # Claim-wide tombstones are never lifted by rename-back.
+    isolated_registry.release_theater_claim("Mika", activity_claim_id=claim, scope="claim", now=410.0)
+    assert claim in isolated_registry._theater_released_claims
+    isolated_registry.release_character_theater_leases("Mika", renamed_to="Yui", now=411.0)
+    isolated_registry.release_character_theater_leases("Yui", renamed_to="Mika", now=412.0)
+    assert claim in isolated_registry._theater_released_claims
+
+
+def test_theater_rename_migration_does_not_shorten_target_compat_expiry(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Migrating a short-TTL source lease onto an unexpired compat-view target must not shorten target expiry."""
+    # 1. Claimed slot: target compat timestamp 105 (default TTL 120 -> expires at 225);
+    # source short TTL 10 at t=106 (expires at 116) must not shorten Yui.
+    isolated_registry._theater_activity_claims["Yui"] = {"win-ttl": 105.0}
+    isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="win-ttl", ttl_seconds=10.0, now=106.0
+    )
+    isolated_registry.release_character_theater_leases("Lan", renamed_to="Yui", now=110.0)
+    assert isolated_registry.is_theater_active("Yui", now=120.0) is True
+    assert isolated_registry.is_theater_active("Yui", now=220.0) is True
+    assert isolated_registry.is_theater_active("Yui", now=225.0) is False
+
+    # 2. Legacy slot: same non-shortening invariant.
+    isolated_registry._theater_last_activity["YuiLeg"] = 105.0
+    isolated_registry.acquire(
+        "LanLeg", TakeoverKind.THEATER, owner_id="", ttl_seconds=10.0, now=106.0
+    )
+    isolated_registry.release_character_theater_leases("LanLeg", renamed_to="YuiLeg", now=110.0)
+    assert isolated_registry.is_theater_active("YuiLeg", now=120.0) is True
+    assert isolated_registry.is_theater_active("YuiLeg", now=220.0) is True
+    assert isolated_registry.is_theater_active("YuiLeg", now=225.0) is False
+
+    # 3. Longer custom TTL source (300s -> expires at 406) still extends target past 225.
+    isolated_registry._theater_activity_claims["YuiExt"] = {"win-ext": 105.0}
+    isolated_registry.acquire(
+        "LanExt", TakeoverKind.THEATER, owner_id="win-ext", ttl_seconds=300.0, now=106.0
+    )
+    isolated_registry.release_character_theater_leases("LanExt", renamed_to="YuiExt", now=110.0)
+    assert isolated_registry.is_theater_active("YuiExt", now=350.0) is True
+
+    # 4. Expired target compat record is evicted and replaced normally by source timestamp & TTL.
+    isolated_registry._theater_activity_claims["YuiExp"] = {"win-exp": 10.0}
+    isolated_registry.acquire(
+        "LanExp", TakeoverKind.THEATER, owner_id="win-exp", ttl_seconds=10.0, now=195.0
+    )
+    isolated_registry.release_character_theater_leases("LanExp", renamed_to="YuiExp", now=200.0)
+    assert isolated_registry.is_theater_active("YuiExp", now=204.0) is True
+    assert isolated_registry.is_theater_active("YuiExp", now=206.0) is False
+
+
+def test_theater_follow_rename_lineage_and_revoked_successor_fencing(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """follow_rename_lineage releases untouched multi-hop successors and fences externally revoked ones."""
+    claim = "win-follow"
+    lan_lease = isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id=claim, isolated=True, now=100.0
+    )
+    mika_gen1 = isolated_registry.acquire(
+        "Mika", TakeoverKind.THEATER, owner_id=claim, isolated=True, now=100.0
+    )
+
+    isolated_registry.release_character_theater_leases("Mika", renamed_to="Mika2", now=105.0)
+    isolated_registry.release_character_theater_leases("Mika2", renamed_to="Mika3", now=110.0)
+    mika3 = isolated_registry.get_theater_lease("Mika3", owner_id=claim, now=110.0)
+    assert mika3 is not None
+    assert isolated_registry.resolve_owned_theater_lease(mika_gen1, now=110.0) is mika3
+    assert isolated_registry.is_theater_handle_fenced(mika_gen1, now=110.0) is False
+
+    # Releasing old handle with follow_rename_lineage=True & scope="character" releases Mika3 only.
+    released = isolated_registry.release_theater_claim(
+        "Mika",
+        activity_claim_id=claim,
+        expected_lease=mika_gen1,
+        scope="character",
+        include_isolated=True,
+        follow_rename_lineage=True,
+        now=115.0,
+    )
+    assert released is True
+    assert mika3.phase is LeasePhase.RELEASED
+    assert lan_lease.phase is LeasePhase.ACTIVE
+    assert claim not in isolated_registry._theater_released_claims
+
+    # If a renamed successor is externally superseded, old handle becomes fenced (even across rename-back & re-rename).
+    sora_gen1 = isolated_registry.acquire(
+        "Sora", TakeoverKind.THEATER, owner_id=claim, isolated=True, now=120.0
+    )
+    isolated_registry.release_character_theater_leases("Sora", renamed_to="Sora2", now=121.0)
+    sora2_ext = isolated_registry.acquire(
+        "Sora2",
+        TakeoverKind.THEATER,
+        owner_id=claim,
+        isolated=True,
+        allow_same_kind_supersede=True,
+        now=122.0,
+    )
+    assert isolated_registry.resolve_owned_theater_lease(sora_gen1, now=122.0) is None
+    assert isolated_registry.is_theater_handle_fenced(sora_gen1, now=122.0) is True
+    assert (
+        isolated_registry.release_theater_claim(
+            "Sora",
+            activity_claim_id=claim,
+            expected_lease=sora_gen1,
+            scope="character",
+            include_isolated=True,
+            follow_rename_lineage=True,
+            now=123.0,
+        )
+        is False
+    )
+    assert sora2_ext.phase is LeasePhase.ACTIVE
+
+    # Rename back Sora2 -> Sora and onward Sora -> Sora4 must keep sora_gen1 fenced.
+    isolated_registry.release_character_theater_leases("Sora2", renamed_to="Sora", now=124.0)
+    assert isolated_registry.is_theater_handle_fenced(sora_gen1, now=124.0) is True
+    isolated_registry.release_character_theater_leases("Sora", renamed_to="Sora4", now=125.0)
+    assert isolated_registry.is_theater_handle_fenced(sora_gen1, now=125.0) is True
+    sora4 = isolated_registry.get_theater_lease("Sora4", owner_id=claim, now=125.0)
+    assert sora4 is not None
+    sora4.release(scope="character", now=126.0)
+    assert isolated_registry.is_theater_handle_fenced(sora_gen1, now=126.0) is False
+
+
+def test_icebreaker_default_idle_ttl_refresh_and_lazy_expiry_releases_takeover_token(
+    clean_global_registry: TakeoverLeaseRegistry,
+    monkeypatch,
+):
+    """ICEBREAKER leases default to ICEBREAKER_IDLE_TTL_SECONDS, refresh on last_activity, and release bound tokens on expiry."""
+    clock = [100.0]
+    patch_module_clock(
+        monkeypatch,
+        takeover_lease,
+        monotonic=lambda: clock[0],
+    )
+    patch_module_clock(
+        monkeypatch,
+        icebreaker_route_state,
+        monotonic=lambda: clock[0],
+        time=lambda: 1_700_000_000.0 + clock[0],
+    )
+
+    # 1. Explicit acquire defaults to ICEBREAKER_IDLE_TTL_SECONDS; ttl_seconds=None opts out.
+    explicit_default = clean_global_registry.acquire(
+        "ExplicitDefault", TakeoverKind.ICEBREAKER, owner_id="s-def", now=100.0
+    )
+    assert explicit_default.ttl_seconds == ICEBREAKER_IDLE_TTL_SECONDS
+    assert clean_global_registry.is_active(
+        "ExplicitDefault", kind=TakeoverKind.ICEBREAKER, now=100.0 + ICEBREAKER_IDLE_TTL_SECONDS - 1.0
+    ) is True
+    assert clean_global_registry.is_active(
+        "ExplicitDefault", kind=TakeoverKind.ICEBREAKER, now=100.0 + ICEBREAKER_IDLE_TTL_SECONDS
+    ) is False
+    assert explicit_default.phase is LeasePhase.EXPIRED
+
+    explicit_unbounded = clean_global_registry.acquire(
+        "ExplicitUnbounded",
+        TakeoverKind.ICEBREAKER,
+        owner_id="s-unb",
+        ttl_seconds=None,
+        now=100.0,
+    )
+    assert explicit_unbounded.ttl_seconds is None
+    assert clean_global_registry.is_active(
+        "ExplicitUnbounded", kind=TakeoverKind.ICEBREAKER, now=100_000.0
+    ) is True
+    explicit_unbounded.release()
+
+    # Invalid negative/NaN TTL rejected by activate_icebreaker_route.
+    with pytest.raises(ValueError):
+        icebreaker_route_state.activate_icebreaker_route("Lan", "bad", ttl_seconds=-1.0)
+    with pytest.raises(ValueError):
+        icebreaker_route_state.activate_icebreaker_route("Lan", "bad", ttl_seconds=float("nan"))
+
+    # 2. Legacy route activation tracks last_activity, refreshes TTL, and releases bound TakeoverToken outside lock on expiry.
+    state = icebreaker_route_state.activate_icebreaker_route("Lan", "ice-ttl-1")
+    lease = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER)
+    assert lease is not None
+    assert lease.ttl_seconds == ICEBREAKER_IDLE_TTL_SECONDS
+    assert lease.last_refreshed_at == 100.0
+    assert state["_last_activity_monotonic"] == 100.0
+
+    released_tokens: list[tuple[object, bool]] = []
+    token = object()
+
+    class _FakeManager:
+        def __init__(self) -> None:
+            self._takeover_token = token
+
+        def release_takeover(self, tok: object) -> None:
+            # Verify release hook executes OUTSIDE the registry lock.
+            acquired = clean_global_registry._lock.acquire(blocking=False)
+            if acquired:
+                clean_global_registry._lock.release()
+            released_tokens.append((tok, acquired))
+            if self._takeover_token is tok:
+                self._takeover_token = None
+
+    mgr = _FakeManager()
+    assert bind_session_manager_takeover_lease(mgr, token, lease) is True
+
+    # Refresh at t=1000 extends deadline to 1000 + 1800 = 2800.
+    clock[0] = 1000.0
+    assert icebreaker_route_state.touch_icebreaker_route(state) is True
+    assert lease.last_refreshed_at == 1000.0
+    assert state["_last_activity_monotonic"] == 1000.0
+    assert state["last_activity"] == 1_700_001_000.0
+
+    # Still live past initial 1900 deadline.
+    clock[0] = 2799.0
+    assert icebreaker_route_state.is_icebreaker_route_active("Lan") is True
+    assert "Lan" in icebreaker_route_state._icebreaker_route_states
+    assert released_tokens == []
+
+    # At t=2800 (idle TTL reached), reading the view lazily evicts, sets EXPIRED, and releases TakeoverToken outside lock.
+    clock[0] = 2800.0
+    assert "Lan" not in icebreaker_route_state._icebreaker_route_states
+    assert lease.phase is LeasePhase.EXPIRED
+    assert state["icebreaker_active"] is False
+    assert released_tokens == [(token, True)]
+    assert mgr._takeover_token is None
+    assert external_route_registry.is_external_route_locked("Lan") is False
+    assert external_route_registry.is_character_lifecycle_locked("Lan") is False
+
+    # Touching an expired state returns False and never revives it.
+    assert icebreaker_route_state.touch_icebreaker_route(state) is False
+
+    # After expiry, GAME / CHARACTER_MUTATION / new ICEBREAKER acquire freely without conflict.
+    game_lease = clean_global_registry.acquire("Lan", TakeoverKind.GAME, owner_id="g-after-ice")
+    assert game_lease.is_active is True
+    game_lease.release()
+
+    # 3. Overdue ICEBREAKER is also lazily evicted when a legacy GAME state dict is written directly.
+    clock[0] = 3000.0
+    ice_state_2 = icebreaker_route_state.activate_icebreaker_route("Lan", "ice-ttl-2", ttl_seconds=60.0)
+    ice_lease_2 = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER)
+    assert ice_lease_2 is not None
+    token_2 = object()
+    mgr_2 = _FakeManager()
+    mgr_2._takeover_token = token_2
+    assert bind_session_manager_takeover_lease(mgr_2, token_2, ice_lease_2) is True
+
+    clock[0] = 3060.0
+    game_key = game_route_state._route_state_key("Lan", "soccer")
+    game_route_state._game_route_states[game_key] = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "g-takeover",
+        "game_route_active": True,
+    }
+    assert ice_lease_2.phase is LeasePhase.EXPIRED
+    assert ice_state_2["icebreaker_active"] is False
+    assert mgr_2._takeover_token is None
+    active_after = clean_global_registry.get_exclusive_lease("Lan")
+    assert active_after is not None and active_after.kind is TakeoverKind.GAME
+    game_route_state._game_route_states.pop(game_key, None)
+
+    # 4. Explicit ttl_seconds=None on activate_icebreaker_route stays unbounded.
+    clock[0] = 4000.0
+    unbounded_state = icebreaker_route_state.activate_icebreaker_route(
+        "Lan", "ice-unbounded", ttl_seconds=None
+    )
+    clock[0] = 999_999.0
+    assert icebreaker_route_state.is_icebreaker_route_active("Lan") is True
+    assert icebreaker_route_state._get_active_icebreaker_route_state("Lan") is unbounded_state
+    icebreaker_route_state.finalize_icebreaker_route("Lan")

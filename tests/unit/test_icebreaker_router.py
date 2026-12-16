@@ -1264,3 +1264,157 @@ def test_icebreaker_free_text_system_prompts_enforce_50_char_cap_and_watermark(l
     assert "50" in sys_prompt
     assert ICEBREAKER_FREE_TEXT_WATERMARK in sys_prompt
     assert sys_prompt == f"{prompt}\n{ICEBREAKER_FREE_TEXT_WATERMARK}"
+
+
+@pytest.mark.asyncio
+async def test_icebreaker_router_endpoints_refresh_last_activity_and_lazily_expire_idle_route(
+    monkeypatch,
+):
+    """Active onboarding turns refresh ICEBREAKER last_activity; idle expiry releases TakeoverToken and unlocks the slot."""
+    from utils import external_route_registry, takeover_lease
+    from utils.takeover_lease import (
+        ICEBREAKER_IDLE_TTL_SECONDS,
+        LeasePhase,
+        TakeoverKind,
+        bind_session_manager_takeover_lease,
+        get_takeover_lease_registry,
+    )
+
+    clock = [100.0]
+    patch_module_clock(monkeypatch, takeover_lease, monotonic=lambda: clock[0])
+    patch_module_clock(
+        monkeypatch,
+        icebreaker_route_state,
+        monotonic=lambda: clock[0],
+        time=lambda: 1_700_000_000.0 + clock[0],
+    )
+
+    mgr = _FakeAppendContextManager()
+    monkeypatch.setattr(icebreaker_router, "get_session_manager", lambda: {"Lan": mgr})
+    monkeypatch.setattr(system_router, "_validate_local_mutation_request", _allow_local_mutation)
+    monkeypatch.setattr(
+        icebreaker_router,
+        "_cache_icebreaker_context_memory",
+        lambda **kwargs: _async_return((True, "")),
+    )
+    monkeypatch.setattr(
+        icebreaker_router,
+        "record_tutorial_choice",
+        lambda payload: {"ok": True, "recorded": True},
+    )
+
+    registry = get_takeover_lease_registry()
+
+    start_res = await icebreaker_router.icebreaker_route_start(
+        _FakeRequest({"lanlan_name": "Lan", "session_id": "ice-turn-ttl"})
+    )
+    assert start_res["ok"] is True
+    lease = registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER)
+    assert lease is not None
+    assert lease.ttl_seconds == ICEBREAKER_IDLE_TTL_SECONDS
+    assert lease.last_refreshed_at == 100.0
+
+    # Bind a TakeoverToken to verify idle expiry triggers unmute outside the lock.
+    released_tokens: list[object] = []
+    token = object()
+    mgr._takeover_token = token
+    mgr.release_takeover = lambda tok: released_tokens.append(tok)
+    assert bind_session_manager_takeover_lease(mgr, token, lease) is True
+
+    # 1. /choice refreshes last_activity.
+    clock[0] = 1000.0
+    choice_res = await icebreaker_router.icebreaker_choice(
+        _FakeRequest({
+            "lanlan_name": "Lan",
+            "session_id": "ice-turn-ttl",
+            "day": "day1",
+            "node_id": "n1",
+            "choice": "A",
+        })
+    )
+    assert choice_res["ok"] is True
+    assert lease.last_refreshed_at == 1000.0
+
+    # 2. /context (normal and deduped) refreshes last_activity.
+    clock[0] = 2000.0
+    ctx_res = await icebreaker_router.icebreaker_context(
+        _FakeRequest({
+            "lanlan_name": "Lan",
+            "session_id": "ice-turn-ttl",
+            "role": "user",
+            "text": "hi",
+        })
+    )
+    assert ctx_res["ok"] is True
+    assert lease.last_refreshed_at == 2000.0
+
+    clock[0] = 2100.0
+    mgr.result = SimpleNamespace(appended=False, deduped=True, reason=None)
+    ctx_dedup = await icebreaker_router.icebreaker_context(
+        _FakeRequest({
+            "lanlan_name": "Lan",
+            "session_id": "ice-turn-ttl",
+            "role": "user",
+            "text": "hi",
+            "request_id": "dup-1",
+        })
+    )
+    assert ctx_dedup["ok"] is True and ctx_dedup["deduped"] is True
+    assert lease.last_refreshed_at == 2100.0
+
+    # 3. /free-text/interpret refreshes last_activity.
+    monkeypatch.setattr(icebreaker_router, "get_config_manager", lambda: _FakeConfigManager())
+    monkeypatch.setattr(
+        icebreaker_router,
+        "create_chat_llm_async",
+        lambda *args, **kwargs: _async_return(_FakeLlm('{"action":"choose","choice":"A","reply":""}')),
+        raising=False,
+    )
+    clock[0] = 2500.0
+    ft_res = await icebreaker_router.icebreaker_free_text_interpret(
+        _FakeRequest({
+            "lanlan_name": "Lan",
+            "session_id": "ice-turn-ttl",
+            "day": "1",
+            "node_id": "1",
+            "i18n_language": "zh-CN",
+            "assistant_line": "Hi",
+            "options": [{"choice": "A", "label": "Opt A"}, {"choice": "B", "label": "Opt B"}],
+            "user_text": "Opt A",
+        }, path="/api/icebreaker/free-text/interpret")
+    )
+    assert ft_res["ok"] is True
+    assert lease.last_refreshed_at == 2500.0
+
+    # 4. /speak refreshes last_activity.
+    clock[0] = 3000.0
+    speak_res = await icebreaker_router.icebreaker_speak(
+        _FakeRequest({
+            "lanlan_name": "Lan",
+            "session_id": "ice-turn-ttl",
+            "line": "hello",
+        })
+    )
+    assert speak_res["ok"] is True
+    assert lease.last_refreshed_at == 3000.0
+
+    # 5. Read-only GET /route/state reports active WITHOUT refreshing last_activity.
+    clock[0] = 3500.0
+    state_res = await icebreaker_router.icebreaker_route_state("Lan")
+    assert state_res["ok"] is True
+    assert state_res["state"]["icebreaker_active"] is True
+    assert lease.last_refreshed_at == 3000.0
+    assert released_tokens == []
+
+    # 6. Advancing past 3000 + ICEBREAKER_IDLE_TTL_SECONDS lazily expires the route,
+    # fires TakeoverToken release, and unlocks the slot for new routes.
+    clock[0] = 3000.0 + ICEBREAKER_IDLE_TTL_SECONDS
+    expired_state_res = await icebreaker_router.icebreaker_route_state("Lan")
+    assert expired_state_res == {"ok": True, "state": {"icebreaker_active": False}}
+    assert lease.phase is LeasePhase.EXPIRED
+    assert released_tokens == [token]
+    assert external_route_registry.is_external_route_locked("Lan") is False
+
+
+async def _async_return(value):
+    return value

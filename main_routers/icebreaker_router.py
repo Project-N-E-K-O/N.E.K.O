@@ -439,6 +439,7 @@ async def icebreaker_context(request: Request):
             "session_id": session_id,
         }
     if getattr(append_result, "deduped", False):
+        touch_icebreaker_route(state)
         return {
             "ok": True,
             "deduped": True,
@@ -704,6 +705,7 @@ async def icebreaker_choice(request: Request):
             "lanlan_name": lanlan_name,
             "source": ICEBREAKER_SOURCE,
         }
+    touch_icebreaker_route(active_state)
     result.setdefault("source", ICEBREAKER_SOURCE)
     return result
 

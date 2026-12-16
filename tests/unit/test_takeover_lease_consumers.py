@@ -38,6 +38,7 @@ from main_routers.game_router.route_lifecycle import (
 from main_routers.system_router import AUTOSTART_CSRF_TOKEN, proactive_chat_flow
 from main_routers.visit_router import runtime as visit_rtm
 from main_routers.visit_router import transport_ws as visit_transport_ws
+from tests.fake_clock import patch_module_clock
 from tests.unit.game_route_test_helpers import (
     TakeoverManagerDouble,
     gr_patch_all,
@@ -63,6 +64,7 @@ from utils import (
     external_route_registry,
     game_route_state,
     icebreaker_route_state,
+    takeover_lease,
     theater_activity,
     visit_route_state,
 )
@@ -1593,25 +1595,33 @@ def test_numeric_theater_revoked_handle_fencing_after_rename_and_multi_key_claim
         assert lan_gen2.phase is LeasePhase.ACTIVE
         assert mika_lease.phase is LeasePhase.ACTIVE
 
+        # Claim-only close while Lan is fenced releases router-owned peer Mika (scope="character")
+        # while preserving Lan's fenced higher-generation lease and avoiding a claim-wide tombstone.
         stale_multi_claim_only = client.post(
             "/api/theater-numeric/session/release",
             json={"activity_claim_id": "win-multi"},
         )
         assert stale_multi_claim_only.status_code == 200
         assert lan_gen2.phase is LeasePhase.ACTIVE
-        assert mika_lease.phase is LeasePhase.ACTIVE
+        assert mika_lease.phase is LeasePhase.RELEASED
+        assert ("Mika", "win-multi") not in numeric_theater_router._theater_activity_leases
         assert "win-multi" not in registry._theater_released_claims
 
-        # Even if secondary alias Mika expires, releasing Mika does not bypass Lan's active REVOKED fence.
-        mika_lease.phase = LeasePhase.EXPIRED
+        # Even if another secondary alias Sora expires, releasing Sora does not bypass Lan's active REVOKED fence.
+        rec_sora = numeric_theater_router._record_theater_session_activity(
+            _payload("Sora", "s-b2-sora"), activity_claim_id="win-multi"
+        )
+        assert rec_sora is True
+        sora_lease = numeric_theater_router._theater_activity_leases[("Sora", "win-multi")]
+        sora_lease.phase = LeasePhase.EXPIRED
         stale_expired_alias = client.post(
             "/api/theater-numeric/session/release",
-            json={"activity_claim_id": "win-multi", "catgirl_name": "Mika"},
+            json={"activity_claim_id": "win-multi", "catgirl_name": "Sora"},
         )
         assert stale_expired_alias.status_code == 200
         assert lan_gen2.phase is LeasePhase.ACTIVE
         assert "win-multi" not in registry._theater_released_claims
-        assert ("Mika", "win-multi") not in numeric_theater_router._theater_activity_leases
+        assert ("Sora", "win-multi") not in numeric_theater_router._theater_activity_leases
         assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-multi")) is lan_gen1
 
         lan_gen2.release(scope="claim")
@@ -1895,3 +1905,256 @@ def test_numeric_theater_revoked_fence_lineage_scoping_reacquire_and_multikey_is
         al_lan_gen2.release(scope="claim")
         numeric_theater_router._prune_dead_theater_leases()
         assert ("Lan", "win-al") not in numeric_theater_router._theater_activity_leases
+
+
+def test_numeric_theater_multi_char_fenced_claim_only_and_renamed_companion_release(
+    tmp_path: Path, monkeypatch
+):
+    """Unified multi-character claim lineage: tombstone-decoupled fence, claim-only peer release, and renamed companion close."""
+    clock = [100.0]
+    patch_module_clock(monkeypatch, takeover_lease, monotonic=lambda: clock[0])
+    registry = get_takeover_lease_registry()
+    client = numeric_client(tmp_path, monkeypatch)
+
+    def _payload(catgirl: str, story_id: str, session_id: str) -> dict:
+        return {
+            "ok": True,
+            "session": {
+                "status": "active",
+                "story_package_id": story_id,
+                "session_id": session_id,
+                "lifecycle_revision": 1,
+            },
+            "participants": {"catgirl_name": catgirl},
+        }
+
+    with client:
+        # 1. Tombstone-decoupled rename lineage (pc=4954151919):
+        # Lan superseded -> renamed to Yui -> Yui refreshed past Lan tombstone expiry (t=702);
+        # router close requests (old name, claim-only, new name) must all keep Yui protected.
+        claim_long = "win-decoupled"
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Lan", "st-dec", "s-dec"), activity_claim_id=claim_long
+            )
+            is True
+        )
+        lan_gen1 = numeric_theater_router._theater_activity_leases[("Lan", claim_long)]
+        lan_ext = registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id=claim_long,
+            isolated=True,
+            allow_same_kind_supersede=True,
+        )
+        assert lan_gen1.phase is LeasePhase.REVOKED
+        assert lan_ext.phase is LeasePhase.ACTIVE
+
+        clock[0] = 101.0
+        assert registry.release_character_theater_leases("Lan", renamed_to="Yui") == 1
+        yui_ext = registry.get_theater_lease("Yui", owner_id=claim_long)
+        assert yui_ext is not None
+
+        for tick in (200.0, 300.0, 400.0, 500.0, 600.0, 700.0):
+            clock[0] = tick
+            assert registry.refresh(yui_ext) is True
+
+        clock[0] = 702.0
+        registry.sweep_expired()
+        assert ("Lan", claim_long) not in registry._theater_released_char_claims
+        assert ("Lan", claim_long) in registry._theater_claim_lineages
+
+        for rel_body in (
+            {"catgirl_name": "Lan", "activity_claim_id": claim_long},
+            {"activity_claim_id": claim_long},
+            {"catgirl_name": "Yui", "activity_claim_id": claim_long},
+        ):
+            resp = client.post("/api/theater-numeric/session/release", json=rel_body)
+            assert resp.status_code == 200
+            assert yui_ext.phase is LeasePhase.ACTIVE
+            assert claim_long not in registry._theater_released_claims
+
+        yui_ext.release(scope="claim")
+        numeric_theater_router._prune_dead_theater_leases()
+        assert ("Lan", claim_long) not in numeric_theater_router._theater_activity_leases
+
+        # 2. Multi-character same claim with active fence (CodeRabbit R4 Arch):
+        # claim-only close releases all router-owned peers (including renamed Sora -> Sora2)
+        # while protecting fenced Lan.
+        clock[0] = 800.0
+        claim_arch = "win-arch"
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Lan", "st-a", "s-a-lan"), activity_claim_id=claim_arch
+            )
+            is True
+        )
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Mika", "st-a", "s-a-mika"), activity_claim_id=claim_arch
+            )
+            is True
+        )
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Sora", "st-a", "s-a-sora"), activity_claim_id=claim_arch
+            )
+            is True
+        )
+        arch_lan_gen1 = numeric_theater_router._theater_activity_leases[("Lan", claim_arch)]
+        arch_mika = numeric_theater_router._theater_activity_leases[("Mika", claim_arch)]
+        arch_sora_gen1 = numeric_theater_router._theater_activity_leases[("Sora", claim_arch)]
+        arch_lan_ext = registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id=claim_arch,
+            isolated=True,
+            allow_same_kind_supersede=True,
+        )
+        assert arch_lan_gen1.phase is LeasePhase.REVOKED
+
+        # Rename companion Sora -> Sora2; unrelated _prune_dead_theater_leases must retain ("Sora", claim_arch).
+        clock[0] = 805.0
+        assert registry.release_character_theater_leases("Sora", renamed_to="Sora2") == 1
+        arch_sora2 = registry.get_theater_lease("Sora2", owner_id=claim_arch)
+        assert arch_sora2 is not None
+        numeric_theater_router._prune_dead_theater_leases()
+        assert numeric_theater_router._theater_activity_leases.get(("Sora", claim_arch)) is arch_sora_gen1
+
+        resp_claim_only = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": claim_arch},
+        )
+        assert resp_claim_only.status_code == 200
+        assert arch_mika.phase is LeasePhase.RELEASED
+        assert arch_sora2.phase is LeasePhase.RELEASED
+        assert registry.is_theater_active("Mika") is False
+        assert registry.is_theater_active("Sora2") is False
+        assert arch_lan_ext.phase is LeasePhase.ACTIVE
+        assert claim_arch not in registry._theater_released_claims
+        assert ("Mika", claim_arch) not in numeric_theater_router._theater_activity_leases
+        assert ("Sora", claim_arch) not in numeric_theater_router._theater_activity_leases
+        assert numeric_theater_router._theater_activity_leases.get(("Lan", claim_arch)) is arch_lan_gen1
+        arch_lan_ext.release(scope="claim")
+        numeric_theater_router._prune_dead_theater_leases()
+
+        # 3. Closing a renamed companion by old name (or new name) while peer Lan is fenced
+        # follows lineage to release Mika3 without touching Lan, AND fences externally superseded Hana2.
+        clock[0] = 900.0
+        claim_ren = "win-ren-peer"
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Lan", "st-r", "s-r-lan"), activity_claim_id=claim_ren
+            )
+            is True
+        )
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Mika", "st-r", "s-r-mika"), activity_claim_id=claim_ren
+            )
+            is True
+        )
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Nana", "st-r", "s-r-nana"), activity_claim_id=claim_ren
+            )
+            is True
+        )
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Hana", "st-r", "s-r-hana"), activity_claim_id=claim_ren
+            )
+            is True
+        )
+        ren_lan_ext = registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id=claim_ren,
+            isolated=True,
+            allow_same_kind_supersede=True,
+        )
+
+        # Mika -> Mika2 -> Mika3 (router-owned), Nana -> Nana2 (router-owned), Hana -> Hana2 (externally superseded).
+        clock[0] = 905.0
+        registry.release_character_theater_leases("Mika", renamed_to="Mika2")
+        registry.release_character_theater_leases("Mika2", renamed_to="Mika3")
+        registry.release_character_theater_leases("Nana", renamed_to="Nana2")
+        registry.release_character_theater_leases("Hana", renamed_to="Hana2")
+        mika3_lease = registry.get_theater_lease("Mika3", owner_id=claim_ren)
+        nana2_lease = registry.get_theater_lease("Nana2", owner_id=claim_ren)
+        assert mika3_lease is not None and nana2_lease is not None
+        hana2_ext = registry.acquire(
+            "Hana2",
+            TakeoverKind.THEATER,
+            owner_id=claim_ren,
+            isolated=True,
+            allow_same_kind_supersede=True,
+        )
+
+        # Old-name close on Mika releases Mika3 only; Lan, Nana2, and Hana2 remain ACTIVE.
+        resp_old = client.post(
+            "/api/theater-numeric/session/release",
+            json={"catgirl_name": "Mika", "activity_claim_id": claim_ren},
+        )
+        assert resp_old.status_code == 200
+        assert mika3_lease.phase is LeasePhase.RELEASED
+        assert ("Mika", claim_ren) not in numeric_theater_router._theater_activity_leases
+        assert ren_lan_ext.phase is LeasePhase.ACTIVE
+        assert nana2_lease.phase is LeasePhase.ACTIVE
+        assert hana2_ext.phase is LeasePhase.ACTIVE
+
+        # Post-rename-name close on Nana2 releases Nana2 only; Lan and Hana2 remain ACTIVE.
+        resp_new = client.post(
+            "/api/theater-numeric/session/release",
+            json={"catgirl_name": "Nana2", "activity_claim_id": claim_ren},
+        )
+        assert resp_new.status_code == 200
+        assert nana2_lease.phase is LeasePhase.RELEASED
+        assert ("Nana", claim_ren) not in numeric_theater_router._theater_activity_leases
+        assert ren_lan_ext.phase is LeasePhase.ACTIVE
+        assert hana2_ext.phase is LeasePhase.ACTIVE
+
+        # Old-name close on Hana must NOT kill externally superseded Hana2 or Lan.
+        resp_fenced_hana = client.post(
+            "/api/theater-numeric/session/release",
+            json={"catgirl_name": "Hana", "activity_claim_id": claim_ren},
+        )
+        assert resp_fenced_hana.status_code == 200
+        assert hana2_ext.phase is LeasePhase.ACTIVE
+        assert ren_lan_ext.phase is LeasePhase.ACTIVE
+        assert claim_ren not in registry._theater_released_claims
+
+        # Post-observed rename under peer fence: when router already observes Rin2
+        # after Rin -> Rin2 (pruning ("Rin", claim_ren) and indexing ("Rin2", claim_ren)),
+        # an un-notified tab closing with old name "Rin" resolves Rin -> Rin2 and
+        # releases Rin2 without disturbing fenced Lan or Hana2.
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Rin", "st-r", "s-r-rin"), activity_claim_id=claim_ren
+            )
+            is True
+        )
+        clock[0] = 910.0
+        registry.release_character_theater_leases("Rin", renamed_to="Rin2")
+        assert (
+            numeric_theater_router._record_theater_session_activity(
+                _payload("Rin2", "st-r", "s-r-rin"), activity_claim_id=claim_ren
+            )
+            is True
+        )
+        assert ("Rin", claim_ren) not in numeric_theater_router._theater_activity_leases
+        rin2_lease = numeric_theater_router._theater_activity_leases[("Rin2", claim_ren)]
+        assert rin2_lease.phase is LeasePhase.ACTIVE
+        resp_old_after_obs = client.post(
+            "/api/theater-numeric/session/release",
+            json={"catgirl_name": "Rin", "activity_claim_id": claim_ren},
+        )
+        assert resp_old_after_obs.status_code == 200
+        assert rin2_lease.phase is LeasePhase.RELEASED
+        assert ("Rin2", claim_ren) not in numeric_theater_router._theater_activity_leases
+        assert ren_lan_ext.phase is LeasePhase.ACTIVE
+        assert hana2_ext.phase is LeasePhase.ACTIVE
+
+        ren_lan_ext.release(scope="claim")
+        numeric_theater_router._prune_dead_theater_leases()
+        assert not [k for k in numeric_theater_router._theater_activity_leases if k[1] == claim_ren]
