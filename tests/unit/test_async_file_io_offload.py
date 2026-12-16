@@ -469,6 +469,7 @@ async def test_pngtuber_overlapping_same_name_uploads_isolate_staging_and_serial
 
     assert len(staging_dirs) == 2
     assert staging_dirs[0] != staging_dirs[1]
+    assert all(len(d.name) <= 32 and d.name.startswith(".") for d in staging_dirs)
     assert resp_b.status_code == 200
     assert resp_a.status_code == 400
     # Published directory must belong solely to winner B with no mixed files from A.

@@ -34,10 +34,10 @@ CHUNK_SIZE = 1024 * 1024
 _PNGTUBER_PUBLISH_LOCK = threading.Lock()
 
 
-def _create_upload_staging_dir(base_dir: Path, model_dir_name: str) -> Path:
-    """Create an exclusive per-request staging directory for a PNGTuber upload."""
+def _create_upload_staging_dir(base_dir: Path) -> Path:
+    """Create an exclusive, short per-request staging directory for a PNGTuber upload."""
     for _ in range(32):
-        candidate = base_dir / f".{model_dir_name}.{secrets.token_hex(8)}.uploading"
+        candidate = base_dir / f".{secrets.token_hex(8)}.uploading"
         try:
             candidate.mkdir(parents=True, exist_ok=False)
             return candidate
@@ -258,7 +258,7 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
     temp_dir_holder: list[Path] = []
 
     def _alloc_staging_dir() -> Path:
-        created = _create_upload_staging_dir(config_mgr.pngtuber_dir, model_dir_name)
+        created = _create_upload_staging_dir(config_mgr.pngtuber_dir)
         temp_dir_holder.append(created)
         return created
 
