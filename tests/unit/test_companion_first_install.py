@@ -340,3 +340,23 @@ def test_rejected_or_empty_first_save_does_not_materialize_a_default(tmp_path, m
     assert save({"userLanguage": "zh-CN"}).snapshot.settings["companionHobbies"] is True
     assert save({"companionHobbies": False}).snapshot.settings["companionHobbies"] is False
     assert save({"userLanguage": "en"}).snapshot.settings["companionHobbies"] is False
+
+
+@pytest.mark.parametrize("profile", ["unmarked", "NEKO_ROLE_RUNTIME", "NEKO_HOBBIES"])
+def test_empty_save_without_a_work_default_keeps_the_ordinary_revision(tmp_path, monkeypatch, profile):
+    from utils import preferences
+
+    config = fresh_manager(tmp_path, monkeypatch)
+    if profile == "unmarked":
+        config.memory_dir.mkdir(parents=True)
+        (config.memory_dir / "existing").touch()
+    config.migrate_config_files()
+    assert (config.config_dir / FIRST_WORK_MARKER).exists() == (profile != "unmarked")
+    if profile != "unmarked":
+        monkeypatch.setenv(profile, "0")
+    path = config.config_dir / "user_preferences.json"
+    monkeypatch.setattr(preferences, "_config_manager", config)
+    monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
+    result = preferences.save_global_conversation_settings_versioned({})
+    assert result.success and result.snapshot.revision == 1
+    assert path.is_file() and preferences.load_global_conversation_settings(strict=True) == {}

@@ -1067,17 +1067,21 @@ def save_global_conversation_settings_versioned(
                     break
             global_pref = data[global_index].copy() if global_index >= 0 else {}
             previous_asr_value = global_pref.get("independentAsrEnabled")
-            changed = global_index < 0 and bool(validated)
+            changed = global_index < 0
             # The frontend can save unrelated defaults before the first visit
             # to the work desk. Carry the local default into that first real
             # record only. An existing record without a choice stays unchanged.
-            hobby_key = WORK_COMPANION_KEYS["hobbies"]
-            if changed and hobby_key not in settings:
+            if changed:
                 from config.session_settings import role_runtime_enabled
 
                 if (role_runtime_enabled() and os.getenv("NEKO_HOBBIES", "1") == "1"
                         and Path(_get_preferences_write_path()).with_name(FIRST_WORK_MARKER).is_file()):
-                    global_pref[hobby_key] = True
+                    # Only a fresh, enabled profile must defer an empty first
+                    # save. Other profiles keep the existing write semantics.
+                    changed = bool(validated)
+                    hobby_key = WORK_COMPANION_KEYS["hobbies"]
+                    if changed and hobby_key not in settings:
+                        global_pref[hobby_key] = True
             if (
                 full_snapshot
                 and global_pref.pop(CONVERSATION_SETTINGS_RESET_KEY, None) is not None
