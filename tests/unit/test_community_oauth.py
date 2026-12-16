@@ -2736,10 +2736,11 @@ async def test_refresh_refuses_to_write_into_invalidated_primary_social_session(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("primary_mode", ["empty_token", "missing_file"])
 async def test_refresh_skips_hydra_when_primary_token_mismatches_fallback_snapshot(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, primary_mode,
 ):
-    """When primary social_session.json exists without matching the fallback snapshot, do not call Hydra."""
+    """When primary social_session.json is missing or has an empty token, skip Hydra and clear the rejected fallback."""
     from utils.community_session import status_session_saved
 
     social = tmp_path / "social_session.json"
@@ -2750,18 +2751,18 @@ async def test_refresh_skips_hydra_when_primary_token_mismatches_fallback_snapsh
     monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
     monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.0)
 
-    # Primary exists without session_invalidated, but has an empty token so snapshot falls back to auth.
-    social.write_text(
-        json.dumps(
-            {
-                "schema_version": 2,
-                "baseUrl": "https://community.example",
-                "token": "",
-                "refresh_token": "",
-            }
-        ),
-        encoding="utf-8",
-    )
+    if primary_mode == "empty_token":
+        social.write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "baseUrl": "https://community.example",
+                    "token": "",
+                    "refresh_token": "",
+                }
+            ),
+            encoding="utf-8",
+        )
     auth.write_text(
         json.dumps(
             {
@@ -2776,6 +2777,15 @@ async def test_refresh_skips_hydra_when_primary_token_mismatches_fallback_snapsh
         ),
         encoding="utf-8",
     )
+
+    fallback_snapshot = C._desktop_session_snapshot()
+    delegate = C._issue_native_delegate(
+        local_user_id=USER_ID,
+        audience="https://community.example",
+        session_fingerprint=C._desktop_session_fingerprint(fallback_snapshot),
+        account_fingerprint=C._delegate_account_fingerprint(fallback_snapshot),
+    )
+    assert C._native_delegate_entry(delegate) is not None
 
     refresh_calls = 0
 
@@ -2792,9 +2802,10 @@ async def test_refresh_skips_hydra_when_primary_token_mismatches_fallback_snapsh
 
     status = await O._resolve_saved_oauth_status()
     assert status["logged_in"] is False
-    assert status.get("rejected") is True
     assert status_session_saved(status) is False
     assert refresh_calls == 0
+    assert not auth.exists()
+    assert C._native_delegate_entry(delegate) is None
 
 
 @pytest.mark.unit
@@ -2954,6 +2965,50 @@ def test_refresh_lock_waits_for_persist_thread_on_asyncio_run_shutdown(
     assert events == ["persist_done", "lock_released"]
     assert not lock_path.exists()
     assert json.loads(social.read_text(encoding="utf-8"))["token"] == "new-access"
+
+
+@pytest.mark.unit
+async def test_refresh_lock_propagates_cancelled_error_when_acquire_thread_raises_oserror(
+    tmp_path, monkeypatch,
+):
+    """If cancelled while waiting on threaded lock acquisition and the thread raises OSError, still propagate CancelledError."""
+    social = tmp_path / "social_session.json"
+    worker_started = threading.Event()
+    allow_worker_fail = threading.Event()
+
+    def failing_acquire(_path, _token, _stale_sec):
+        worker_started.set()
+        assert allow_worker_fail.wait(timeout=5)
+        raise OSError("disk busy")
+
+    monkeypatch.setattr(C, "_try_acquire_file_lock", failing_acquire)
+
+    async def waiter():
+        async with C._social_session_refresh_lock(social):
+            raise AssertionError("must not enter critical section")
+
+    task = asyncio.create_task(waiter())
+    assert await asyncio.to_thread(worker_started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    allow_worker_fail.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.unit
+def test_try_acquire_file_lock_treats_existing_permission_error_as_contention(
+    tmp_path, monkeypatch,
+):
+    """Windows-style PermissionError while lockfile exists is treated as lock contention instead of failing immediately."""
+    lock_path = tmp_path / "busy.refresh.lock"
+    lock_path.write_text(json.dumps({"token": "peer:1", "created_at": time.time()}), encoding="utf-8")
+
+    def raise_perm(*_args, **_kwargs):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(C.os, "open", raise_perm)
+    assert C._try_acquire_file_lock(lock_path, "me:2", stale_sec=35.0) is False
 
 
 @pytest.mark.unit

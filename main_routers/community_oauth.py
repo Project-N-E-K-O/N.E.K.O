@@ -325,6 +325,10 @@ async def _run_to_thread_uninterruptible(func, /, *args):
             break
         except asyncio.CancelledError:
             cancelled = True
+        except Exception:
+            if cancelled:
+                break
+            raise
     if cancelled:
         if not exec_future.cancelled():
             exec_future.exception()
@@ -627,24 +631,11 @@ async def _resolve_saved_oauth_status(
                                 "snapshot": current,
                                 "auth": current_auth,
                             }
-                    elif primary_social is not None and not _social_record_matches_expected(
-                        primary_social, current
-                    ):
+                    elif (
+                        primary_social is not None
+                        or bool(current.get("session_record_source"))
+                    ) and not _social_record_matches_expected(primary_social, current):
                         if (
-                            isinstance(primary_social, dict)
-                            and primary_social.get("session_invalidated") is True
-                        ):
-                            # Primary social_session.json is explicitly invalidated
-                            # and the fallback record was rejected by the cloud:
-                            # clear the rejected fallback copy while holding the
-                            # refresh lock and fall through to the definite
-                            # logged-out / rejected return path instead of calling
-                            # Hydra or reporting a transient outage.
-                            cleared_outcome = await _run_to_thread_uninterruptible(
-                                _clear_rejected_oauth_snapshot, snapshot
-                            )
-                            cleared_in_lock = True
-                        elif (
                             isinstance(primary_social, dict)
                             and bool(str(primary_social.get("token") or "").strip())
                             and _attempt < 2
@@ -654,15 +645,17 @@ async def _resolve_saved_oauth_status(
                             # spending the fallback refresh token at Hydra.
                             should_retry_resolution = True
                         else:
-                            # Primary is absent, empty, or persistently mismatched
-                            # so _persist_refreshed_oauth_tokens would reject the
-                            # write anyway: do not burn the refresh token at Hydra.
-                            refresh_result = {
-                                "logged_in": False,
-                                "snapshot": current,
-                                "auth": current_auth,
-                                "rejected": True,
-                            }
+                            # Primary social_session.json is invalidated, absent,
+                            # empty, or persistently mismatched with the fallback
+                            # snapshot, so _persist_refreshed_oauth_tokens would
+                            # refuse the write anyway. Do not spend the refresh
+                            # token at Hydra; clear the already cloud-rejected
+                            # fallback snapshot under the lock and fall through
+                            # to the definite logged-out / rejected return path.
+                            cleared_outcome = await _run_to_thread_uninterruptible(
+                                _clear_rejected_oauth_snapshot, snapshot
+                            )
+                            cleared_in_lock = True
                 if refresh_result is None and not should_retry_resolution and not cleared_in_lock:
                     outcome, payload = await _refresh_oauth_token(
                         refresh_token=refresh_token,

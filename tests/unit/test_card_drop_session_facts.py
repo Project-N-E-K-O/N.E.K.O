@@ -4254,3 +4254,93 @@ def test_native_delegate_cap_retains_more_than_8_active_windows():
         for idx in range(12)
     ]
     assert all(C._native_delegate_entry(tok) is not None for tok in tokens)
+
+
+@pytest.mark.parametrize("login_epoch", ["epoch-live-1", ""])
+def test_native_delegate_rejected_when_primary_social_marked_invalidated_by_electron(
+    client,
+    tmp_path,
+    monkeypatch,
+    login_epoch,
+):
+    """When NEKO-PC stamps session_invalidated=True on social_session.json, old delegates fail 401 even if auth mirror remains."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+
+    social_record = {
+        "schema_version": 2,
+        "baseUrl": "https://community.example",
+        "token": "live-access-token",
+        "access_token": "live-access-token",
+        "refresh_token": "live-refresh-token",
+        "local_user_id": USER_A_ID,
+        "auth_source": "oauth",
+    }
+    auth_record = {
+        "access_token": "live-access-token",
+        "refresh_token": "live-refresh-token",
+        "local_user_id": USER_A_ID,
+        "auth_source": "oauth",
+    }
+    if login_epoch:
+        social_record["login_epoch"] = login_epoch
+        auth_record["login_epoch"] = login_epoch
+    social.write_text(json.dumps(social_record), encoding="utf-8")
+    auth.write_text(json.dumps(auth_record), encoding="utf-8")
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": C._desktop_session_snapshot(), "auth": auth_record}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    token = issued.json()["native_delegate"]
+
+    before = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert before.status_code == 200
+
+    # Simulate NEKO-PC clearInvalidSession(): only social_session.json is stamped invalidated;
+    # community_auth.json and Python's in-memory _native_delegates are untouched.
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "",
+                "access_token": "",
+                "refresh_token": "",
+                "local_user_id": "",
+                "auth_source": "oauth",
+                "session_invalidated": True,
+                "session_generation": 2,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    after = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert after.status_code == 401
+    assert C._native_delegate_entry(token) is None

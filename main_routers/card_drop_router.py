@@ -248,7 +248,7 @@ def _desktop_session_fingerprint(snapshot: dict | None) -> str:
 
 
 def _delegate_account_fingerprint(snapshot: dict | None) -> str:
-    """Bind a delegate to the signed-in login epoch and community origin across token refreshes.
+    """Bind a delegate to the signed-in login epoch, record source, and community origin across token refreshes.
 
     Requires a non-empty ``login_epoch``; epochless snapshots (such as legacy
     0.9.1 files or external writes without an epoch) return ``""`` so
@@ -262,6 +262,7 @@ def _delegate_account_fingerprint(snapshot: dict | None) -> str:
     access_token = str(snapshot.get("access_token") or "").strip()
     base_url = str(snapshot.get("base_url") or "").strip().rstrip("/")
     login_epoch = str(snapshot.get("login_epoch") or "").strip()
+    record_source = str(snapshot.get("session_record_source") or "").strip()
     if (
         not local_user_id
         or not auth_source
@@ -270,13 +271,16 @@ def _delegate_account_fingerprint(snapshot: dict | None) -> str:
         or not login_epoch
     ):
         return ""
+    payload = {
+        "auth_source": auth_source,
+        "base_url": base_url,
+        "local_user_id": local_user_id,
+        "login_epoch": login_epoch,
+    }
+    if record_source:
+        payload["session_record_source"] = record_source
     serialized = json.dumps(
-        {
-            "auth_source": auth_source,
-            "base_url": base_url,
-            "local_user_id": local_user_id,
-            "login_epoch": login_epoch,
-        },
+        payload,
         ensure_ascii=True,
         separators=(",", ":"),
         sort_keys=True,
@@ -662,6 +666,11 @@ def _load_social_session() -> dict | None:
     return None
 
 
+def _primary_social_session_invalidated() -> bool:
+    primary = _read_json_dict(_social_session_path())
+    return isinstance(primary, dict) and primary.get("session_invalidated") is True
+
+
 def _normalize_local_user_id(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         return ""
@@ -680,9 +689,17 @@ def _desktop_session_snapshot() -> dict | None:
     """Normalize the desktop session while preferring Electron's refreshed token."""
     social = _load_social_session()
     if social is not None:
+        social_token = str(social.get("token") or "").strip()
+        primary_social = _read_json_dict(_social_session_path())
+        is_primary = (
+            isinstance(primary_social, dict)
+            and bool(social_token)
+            and str(primary_social.get("token") or "").strip() == social_token
+        )
+        record_source = "primary_social" if is_primary else "legacy_social"
         return {
             "base_url": str(social.get("baseUrl") or _social_base_url()).strip().rstrip("/"),
-            "access_token": str(social.get("token") or "").strip(),
+            "access_token": social_token,
             "refresh_token": (
                 str(social.get("refresh_token") or "").strip() or None
             ),
@@ -691,6 +708,7 @@ def _desktop_session_snapshot() -> dict | None:
             "auth_public_url": str(social.get("auth_public_url") or "").strip().rstrip("/"),
             "client_id": str(social.get("client_id") or "").strip(),
             "login_epoch": str(social.get("login_epoch") or "").strip(),
+            "session_record_source": record_source,
         }
 
     auth = _load_auth()
@@ -710,6 +728,7 @@ def _desktop_session_snapshot() -> dict | None:
         "auth_public_url": str(auth.get("auth_public_url") or "").strip().rstrip("/"),
         "client_id": str(auth.get("client_id") or "").strip(),
         "login_epoch": str(auth.get("login_epoch") or "").strip(),
+        "session_record_source": "auth_mirror",
     }
 
 
@@ -767,6 +786,13 @@ def _try_acquire_file_lock(
     for _ in range(2):
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except PermissionError:
+            # On Windows, opening a lockfile held by a peer or in pending-delete
+            # state raises PermissionError rather than FileExistsError; treat it
+            # as contention so the caller polls instead of failing immediately.
+            if os.name == "nt" or lock_path.exists():
+                return False
+            raise
         except FileExistsError:
             try:
                 if (time.time() - lock_path.stat().st_mtime) <= stale_sec:
@@ -786,6 +812,8 @@ def _try_acquire_file_lock(
                 continue
             except FileNotFoundError:
                 continue
+            except PermissionError:
+                return False
         payload = json.dumps({"token": token, "created_at": time.time()}).encode("utf-8")
         try:
             _write_all_fd(fd, payload)
@@ -863,6 +891,10 @@ async def _social_session_refresh_lock(path: Path):
                 break
             except asyncio.CancelledError:
                 cancelled = True
+            except Exception:
+                if cancelled:
+                    break
+                raise
         if cancelled:
             worker_acquired = False
             if not acquire_future.cancelled():
@@ -2675,6 +2707,13 @@ async def _scoped_native_auth(
     if not bound_user or not expected_user or expected_user != bound_user:
         return _BrowserAuth("mismatch")
     snapshot = await asyncio.to_thread(_desktop_session_snapshot)
+    if (
+        isinstance(snapshot, dict)
+        and snapshot.get("session_record_source") == "auth_mirror"
+        and await asyncio.to_thread(_primary_social_session_invalidated)
+    ):
+        _discard_native_delegate(supplied)
+        return _BrowserAuth("mismatch")
     current_user = _normalize_local_user_id((snapshot or {}).get("local_user_id"))
     current_fingerprint = _desktop_session_fingerprint(snapshot)
     bound_account_fingerprint = str(entry.get("account_fingerprint") or "")
