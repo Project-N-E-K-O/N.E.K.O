@@ -586,6 +586,7 @@ function hissHarness() {
   const prepared = [];
   const played = [];
   const stopped = [];
+  const faded = [];
   let audioEnabled = true;
   h.context._getNekoCatVoiceUrl = (slot) => slot === 'cat1.hiss' ? 'hiss.mp3' : '';
   h.context.isNekoIdleCatAudioEnabled = () => audioEnabled;
@@ -600,8 +601,12 @@ function hissHarness() {
     stopped.push(state.audio);
     state.audio = null;
   };
+  h.context._fadeOutNekoIdleSoundAudio = (state, durationMs) => {
+    faded.push({ audio: state.audio, durationMs });
+    state.audio = null;
+  };
   return Object.assign(h, {
-    prepared, played, stopped,
+    prepared, played, stopped, faded,
     setAudioEnabled(value) { audioEnabled = value; },
   });
 }
@@ -672,17 +677,34 @@ test('dragging the cat mid-hiss interrupts it cleanly without forcing anger', as
   assert.equal(finish.cleared, true);
   finish.callback();
   assert.deepEqual(h.terminals, ['interrupted']);
-  assert.deepEqual(h.stopped, h.played);
+  assert.deepEqual(h.faded, [{ audio: h.played[0], durationMs: 200 }],
+    'drag interruption fades out active hiss voice instead of hard-cutting');
+  assert.deepEqual(h.stopped, []);
   assert.equal(h.attributes.has('data-neko-cat1-visual-action'), false);
   assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true,
     'the shared owner is free again after the interruption');
+});
+
+test('dragging the cat mid-hiss hard-stops instead of fading when hiss audio is still awaiting gesture retry', async () => {
+  const h = hissHarness();
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true);
+  h.art.dispatch('load');
+  await flush();
+  h.button.__nekoIdleCat1VisualActionState.audioRetryCleanup = () => {};
+  h.cancel({ reason: 'return-ball-drag-active' });
+  assert.deepEqual(h.faded, []);
+  assert.deepEqual(h.stopped, h.played);
 });
 
 test('return or tier interruption releases the hiss slot', async () => {
   for (const reason of ['return-click', 'tier-change']) {
     const h = hissHarness();
     assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true);
+    h.art.dispatch('load');
+    await flush();
     h.cancel({ reason });
+    assert.deepEqual(h.faded, [], 'non-drag interruptions keep immediate stop');
+    assert.deepEqual(h.stopped, h.played);
     assert.equal(h.attributes.has('data-neko-cat1-visual-action'), false);
   }
 });
@@ -1870,7 +1892,28 @@ test('_startNekoIdleSound logs rejection, retries once on pointerdown for NotAll
   });
   vm.runInContext(soundSlice, ctx);
 
-  // Case 1: NotAllowedError retries on next pointerdown while action is still active.
+  // Case 0: Default callers (sleep/ambient/eat) keep the original contract on NotAllowedError.
+  let defaultErrorEvents = 0;
+  const audio0 = {
+    __nekoIdleBaseVolume: 0.12,
+    volume: 0.12,
+    pause() {},
+    currentTime: 0,
+    dispatchEvent(ev) { if (ev.type === 'error') defaultErrorEvents += 1; },
+    play() {
+      const err = new Error('user gesture required');
+      err.name = 'NotAllowedError';
+      return Promise.reject(err);
+    },
+  };
+  const state0 = { audio: audio0 };
+  ctx._startNekoIdleSound(state0, audio0);
+  await flush();
+  assert.equal(state0.audio, null, 'default callers clear state.audio on NotAllowedError');
+  assert.equal(defaultErrorEvents, 1, 'default callers still dispatch error event');
+  assert.equal(listeners.get('pointerdown')?.size || 0, 0, 'default callers do not register gesture retry');
+
+  // Case 1: Opt-in NotAllowedError retries on next pointerdown while action is still active.
   let playCalls = 0;
   let errorEvents = 0;
   const audio1 = {
@@ -1890,10 +1933,10 @@ test('_startNekoIdleSound logs rejection, retries once on pointerdown for NotAll
     },
   };
   const state1 = { audio: audio1 };
-  ctx._startNekoIdleSound(state1, audio1);
+  ctx._startNekoIdleSound(state1, audio1, { retryOnNotAllowed: true });
   await flush();
-  assert.equal(warnings.length, 1);
-  assert.equal(warnings[0][1], 'NotAllowedError');
+  assert.equal(warnings.length, 2);
+  assert.equal(warnings[1][1], 'NotAllowedError');
   assert.equal(state1.audio, audio1, 'audio stays attached waiting for gesture retry');
   assert.equal(errorEvents, 0);
   assert.equal(listeners.get('pointerdown')?.size, 1);
@@ -1917,7 +1960,7 @@ test('_startNekoIdleSound logs rejection, retries once on pointerdown for NotAll
     },
   };
   const state2 = { audio: audio2 };
-  ctx._startNekoIdleSound(state2, audio2);
+  ctx._startNekoIdleSound(state2, audio2, { retryOnNotAllowed: true });
   await flush();
   assert.equal(listeners.get('pointerdown')?.size, 1);
   ctx._stopNekoIdleSoundAudio(state2);
@@ -1939,7 +1982,7 @@ test('_startNekoIdleSound logs rejection, retries once on pointerdown for NotAll
     },
   };
   const state3 = { audio: audio3 };
-  ctx._startNekoIdleSound(state3, audio3);
+  ctx._startNekoIdleSound(state3, audio3, { retryOnNotAllowed: true });
   await flush();
   assert.equal(state3.audio, null);
   assert.equal(errorEvents3, 1);

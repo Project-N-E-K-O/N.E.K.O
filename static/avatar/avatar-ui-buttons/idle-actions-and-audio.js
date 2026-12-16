@@ -791,7 +791,20 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
         clearTimeout(state.audioStartTimer);
         state.audioStartTimer = 0;
     }
-    if (state.audio) _stopNekoIdleSoundAudio(state);
+    const requestedReason = options.reason || profile.cancelledReason;
+    if (state.audio) {
+        const shouldFadeOutHissOnDrag = profile.key === 'hiss' &&
+            requestedReason === 'return-ball-drag-active' &&
+            !state.audioRetryCleanup &&
+            !state.audio.paused &&
+            !state.audio.ended &&
+            typeof _fadeOutNekoIdleSoundAudio === 'function';
+        if (shouldFadeOutHissOnDrag) {
+            _fadeOutNekoIdleSoundAudio(state, 200);
+        } else {
+            _stopNekoIdleSoundAudio(state);
+        }
+    }
     if (state.sourceLoadCleanup) {
         state.sourceLoadCleanup();
         state.sourceLoadCleanup = null;
@@ -805,7 +818,6 @@ function _cancelNekoIdleCat1VisualAction(button, options = {}) {
         state.entryTimer = 0;
     }
     _setNekoIdleCat1VisualActionClass(button, null);
-    const requestedReason = options.reason || profile.cancelledReason;
     const isFinished = requestedReason === profile.finishedReason;
     const tierTransitionRequired = isFinished &&
         _getNekoIdleVisualActionTerminalTier(profile) !== _getNekoIdleVisualActionTier(profile);
@@ -840,7 +852,7 @@ function _startNekoIdleCat1VisualActionSoundCycle(state, sound) {
     const audio = _prepareNekoIdleSound(state, src, sound.volume);
     if (!audio || state.audio !== audio) return false;
     if (isNekoIdleCatAudioEnabled()) {
-        _startNekoIdleSound(state, audio);
+        _startNekoIdleSound(state, audio, { retryOnNotAllowed: true });
     } else {
         _stopNekoIdleSoundAudio(state);
     }
