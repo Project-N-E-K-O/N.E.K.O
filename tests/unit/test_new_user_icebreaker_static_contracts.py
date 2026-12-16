@@ -1349,12 +1349,13 @@ def test_yui_guide_chat_bridge_has_storage_queue_fallback():
     assert "action: 'yui_guide_update_chat_message'" in director
     assert "action: 'yui_guide_clear_chat_messages'" in director
 
-    assert "YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY" in interpage
-    assert "drainPendingYuiGuideChatBridgeQueue" in interpage
+    # WEB-PR-6: app-interpage abolished the localStorage write/delete queue and
+    # routes tutorial chat messages exclusively through CrossWindowBus.
+    assert "YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY" not in interpage
+    assert "neko_yui_guide_chat_bridge_queue_v1" not in interpage
+    assert "handleYuiGuideChatBridgeStorageEvent" not in interpage
+    assert "getCrossWindowBus" in interpage
     assert "bindStandaloneChatIdleActivityRelay();" in interpage
-    assert "drainPendingYuiGuideChatBridgeQueue();" in interpage
-    assert "handleYuiGuideChatBridgeStorageEvent" in interpage
-    assert "yuiGuideInterpageResources.addEventListener(window, 'storage', handleYuiGuideChatBridgeStorageEvent)" in interpage
     assert "clearYuiGuideChatMessages" in interpage
     assert "case 'yui_guide_clear_chat_messages':" in interpage
 

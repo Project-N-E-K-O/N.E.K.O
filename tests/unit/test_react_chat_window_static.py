@@ -1879,12 +1879,14 @@ def test_externalized_tutorial_chat_ready_replays_input_lock():
     interpage = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
     assert "yui_guide_set_chat_input_locked: true" in bridge_bus
-    bridge_replay_block = interpage.split("function handleYuiGuideChatBridgeData(data)", 1)[1].split(
-        "function drainPendingYuiGuideChatBridgeQueue",
+    relay_handler_block = interpage.split("function handleYuiGuideRelayedMessage(message)", 1)[1].split(
+        "function handleYuiGuideRelayedCustomEvent",
         1,
     )[0]
-    assert "case 'yui_guide_set_chat_input_locked':" in bridge_replay_block
-    assert "applyYuiGuideChatInputLocked(data.locked === true, data.reason || '')" in bridge_replay_block
+    assert "case 'yui_guide_set_chat_input_locked':" in relay_handler_block
+    assert "applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_handler_block
+    assert "case 'yui_guide_set_chat_input_locked':" in interpage
+    assert "applyYuiGuideChatInputLocked(event.data.locked === true, event.data.reason || '')" in interpage
     ready_block = takeover.split("onExternalChatReady()", 1)[1].split(
         "destroy()",
         1,

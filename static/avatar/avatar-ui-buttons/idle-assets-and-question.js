@@ -267,6 +267,11 @@ function _isNekoIdleThoughtBubbleEventHit(button, event) {
 }
 
 function _stopNekoIdleSoundAudio(state) {
+    if (state && typeof state.audioRetryCleanup === 'function') {
+        const cleanup = state.audioRetryCleanup;
+        state.audioRetryCleanup = null;
+        try { cleanup(); } catch (_) {}
+    }
     if (state && state.fadeFrame) {
         if (typeof state.fadeFrame === 'function') {
             try { state.fadeFrame(); } catch (_) {}
@@ -288,6 +293,11 @@ function _stopNekoIdleSoundAudio(state) {
 }
 
 function _fadeOutNekoIdleSoundAudio(state, durationMs, { stopAtEnd = true } = {}) {
+    if (state && typeof state.audioRetryCleanup === 'function') {
+        const cleanup = state.audioRetryCleanup;
+        state.audioRetryCleanup = null;
+        try { cleanup(); } catch (_) {}
+    }
     const audio = state && state.audio;
     if (!state || !audio) return;
 
@@ -385,8 +395,13 @@ function _prepareNekoIdleSound(state, src, volume) {
     }
 }
 
-function _startNekoIdleSound(state, audio) {
+function _startNekoIdleSound(state, audio, options = {}) {
     if (!audio || state.audio !== audio) return null;
+    if (typeof state.audioRetryCleanup === 'function') {
+        const cleanup = state.audioRetryCleanup;
+        state.audioRetryCleanup = null;
+        try { cleanup(); } catch (_) {}
+    }
     // 准备和真正开播之间可能隔了一会儿（动作先摆姿势再出声），这期间音效音量可能改过：按现在的算
     const sfxGain = _readNekoIdleSfxGain();
     if (sfxGain <= 0) {
@@ -394,6 +409,7 @@ function _startNekoIdleSound(state, audio) {
         return null;
     }
     if (typeof audio.__nekoIdleBaseVolume === 'number') audio.volume = audio.__nekoIdleBaseVolume * sfxGain;
+    const allowAutoplayRetry = !!(options && options.retryOnNotAllowed === true);
     try {
         const playResult = audio.play();
         if (playResult && typeof playResult.then === 'function') {
@@ -404,7 +420,38 @@ function _startNekoIdleSound(state, audio) {
             audio.__nekoIdlePlayStarted = null;
         }
         if (playResult && typeof playResult.catch === 'function') {
-            playResult.catch(() => {
+            playResult.catch((err) => {
+                if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+                    console.warn(
+                        '[NekoIdleSound] audio.play() rejected:',
+                        err && err.name ? err.name : err,
+                        err && err.message ? err.message : ''
+                    );
+                }
+                if (allowAutoplayRetry &&
+                    err && err.name === 'NotAllowedError' &&
+                    state.audio === audio &&
+                    !audio.__nekoIdleAutoplayRetried &&
+                    typeof window !== 'undefined' &&
+                    typeof window.addEventListener === 'function') {
+                    audio.__nekoIdleAutoplayRetried = true;
+                    const onGesture = () => {
+                        if (state.audioRetryCleanup === cleanup) {
+                            state.audioRetryCleanup = null;
+                        }
+                        cleanup();
+                        if (state.audio !== audio || !isNekoIdleCatAudioEnabled()) return;
+                        _startNekoIdleSound(state, audio);
+                    };
+                    const cleanup = () => {
+                        if (typeof window.removeEventListener === 'function') {
+                            window.removeEventListener('pointerdown', onGesture, true);
+                        }
+                    };
+                    state.audioRetryCleanup = cleanup;
+                    window.addEventListener('pointerdown', onGesture, { once: true, capture: true });
+                    return;
+                }
                 if (state.audio === audio) {
                     state.audio = null;
                 }

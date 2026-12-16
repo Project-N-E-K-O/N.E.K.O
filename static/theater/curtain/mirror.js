@@ -16,13 +16,29 @@
   if (global.nekoGalMirror) return;
   if (global.__LANLAN_IS_ELECTRON_PET__ !== true) return;   // desktop pet window only
 
+  var THEATER_MIRROR_BUS_TOPIC = 'theater-mirror';
+  var bus = global.nekoCrossWindowBus
+    && typeof global.nekoCrossWindowBus.publish === 'function'
+    && typeof global.nekoCrossWindowBus.subscribe === 'function'
+    ? global.nekoCrossWindowBus
+    : null;
+  var busUnsubscribe = null;
   var chan = null;
-  try { chan = new BroadcastChannel('neko-gal-mirror'); } catch (e) { return; }
+  if (!bus) {
+    try { chan = new BroadcastChannel('neko-gal-mirror'); } catch (e) { return; }
+  }
   var on = false, lastProps = null, shownAt = 0, sessionId = '';
 
   function host() { return global.reactChatWindowHost || null; }
   function overlay() { return document.getElementById('react-chat-window-overlay'); }
-  function send(m) { try { chan.postMessage(m); } catch (e) { } }
+  function send(m) {
+    if (bus) {
+      try { bus.publish(THEATER_MIRROR_BUS_TOPIC, m, { targetScope: 'chat' }); } catch (e) { }
+      return;
+    }
+    if (!chan) return;
+    try { chan.postMessage(m); } catch (e) { }
+  }
   // The show on this window's curtain owns the box: with two theater windows running, only its
   // props, its stop and its heartbeat count ('' while the curtain has no show yet).
   function owner() {
@@ -79,8 +95,8 @@
     if (sessionId && owner() !== sessionId) send({ t: 'dropped', sessionId: sessionId });
   }
 
-  chan.onmessage = function (ev) {
-    var m = ev && ev.data || {};
+  function handleMirrorMessage(m) {
+    m = m || {};
     if (m.t === 'props') {
       var curtain = global.nekoGalCurtain;
       if (curtain && typeof curtain.enabled === 'function' && !curtain.enabled()) return;
@@ -95,7 +111,30 @@
     } else if (m.t === 'stop') {
       if (!otherSession(m.sessionId)) hide();
     }
-  };
+  }
+
+  if (bus) {
+    busUnsubscribe = bus.subscribe(THEATER_MIRROR_BUS_TOPIC, function (envelope) {
+      handleMirrorMessage(envelope && envelope.payload);
+    });
+  } else if (chan) {
+    chan.onmessage = function (ev) {
+      handleMirrorMessage(ev && ev.data);
+    };
+  }
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('pagehide', function (event) {
+      if (event && event.persisted) return;
+      if (typeof busUnsubscribe === 'function') {
+        try { busUnsubscribe(); } catch (e) { }
+        busUnsubscribe = null;
+      }
+      if (chan && typeof chan.close === 'function') {
+        try { chan.close(); } catch (e) { }
+        chan = null;
+      }
+    });
+  }
 
   // Heartbeat: while alive, the theater mirrors its box here and hides the chat window.
   // Safety: the box only lives here while the curtain is up; otherwise put things back.

@@ -41,6 +41,29 @@
         return sequence;
     };
 
+    function watchAsyncPublishAck(result, onAsyncFailure) {
+        if (
+            typeof onAsyncFailure !== 'function'
+            || !result
+            || typeof result !== 'object'
+            || !result.ack
+            || typeof result.ack.then !== 'function'
+        ) {
+            return;
+        }
+        result.ack.then(function (ackResult) {
+            if (!ackResult || ackResult.ok !== true) {
+                try {
+                    onAsyncFailure(ackResult || { ok: false, reason: 'ipc-publish-failed' });
+                } catch (_) {}
+            }
+        }, function () {
+            try {
+                onAsyncFailure({ ok: false, reason: 'ipc-publish-failed' });
+            } catch (_) {}
+        });
+    }
+
     I.postInterpageMessage = function postInterpageMessage(message, options) {
         if (!message || typeof message !== 'object') {
             return false;
@@ -48,10 +71,48 @@
         var normalizedOptions = options || {};
         if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
             try {
-                I.nekoBroadcastChannel.postMessage(message);
-                return true;
+                var channelResult = normalizedOptions.targetScope
+                    ? I.nekoBroadcastChannel.postMessage(message, normalizedOptions)
+                    : I.nekoBroadcastChannel.postMessage(message);
+                if (
+                    channelResult
+                    && typeof channelResult === 'object'
+                    && Object.prototype.hasOwnProperty.call(channelResult, 'ok')
+                ) {
+                    if (channelResult.ok === true) {
+                        watchAsyncPublishAck(channelResult, normalizedOptions.onAsyncFailure);
+                        return true;
+                    }
+                    if (
+                        channelResult.reason
+                        && channelResult.reason !== 'transport-unavailable'
+                        && channelResult.reason !== 'bus-destroyed'
+                    ) {
+                        return false;
+                    }
+                } else {
+                    return true;
+                }
             } catch (_) {
-                // Fall through to opener fallback when BroadcastChannel is temporarily unavailable.
+                // Fall through to CrossWindowBus / opener fallback when channel is temporarily unavailable.
+            }
+        }
+        var bus = typeof I.getCrossWindowBus === 'function' ? I.getCrossWindowBus() : null;
+        if (bus && typeof bus.publish === 'function') {
+            var busResult = bus.publish(I.INTERPAGE_BUS_TOPIC || 'interpage', message, {
+                targetScope: normalizedOptions.targetScope || 'others'
+            });
+            if (busResult && busResult.ok === true) {
+                watchAsyncPublishAck(busResult, normalizedOptions.onAsyncFailure);
+                return true;
+            }
+            if (
+                busResult
+                && busResult.reason
+                && busResult.reason !== 'transport-unavailable'
+                && busResult.reason !== 'bus-destroyed'
+            ) {
+                return false;
             }
         }
         if (
@@ -117,6 +178,22 @@
         return wasUnavailable;
     }
 
+    function handleIdleChatCompactSurfaceAsyncPublishFailure(payload) {
+        if (!payload || typeof payload !== 'object') return;
+        if (payload.available === false) {
+            if (idleChatCompactSurfaceTerminalWatermark === payload) {
+                scheduleIdleChatCompactSurfaceStateRetry(payload);
+            }
+            return;
+        }
+        if (
+            idleChatCompactSurfaceLastPayload === payload
+            && I.canResumeIdleChatCompactSurfaceLifecycle(payload)
+        ) {
+            scheduleIdleChatCompactSurfaceStateRetry(payload);
+        }
+    }
+
     function tryPostIdleChatCompactSurfaceStateRetry() {
         var pendingPayload = idleChatCompactSurfaceStateRetryPayload;
         if (!pendingPayload) return true;
@@ -125,7 +202,11 @@
             I.stopIdleChatCompactSurfaceStateRetry();
             return true;
         }
-        if (!I.postInterpageMessage(pendingPayload)) return false;
+        if (!I.postInterpageMessage(pendingPayload, {
+            onAsyncFailure: function () {
+                handleIdleChatCompactSurfaceAsyncPublishFailure(pendingPayload);
+            }
+        })) return false;
         if (pendingPayload.available !== false) {
             I.resumeIdleChatCompactSurfaceLifecycle(pendingPayload);
         } else {
@@ -253,7 +334,11 @@
             !I.canResumeIdleChatCompactSurfaceLifecycle(payload)) {
             return false;
         }
-        var posted = I.postInterpageMessage(payload);
+        var posted = I.postInterpageMessage(payload, {
+            onAsyncFailure: function () {
+                handleIdleChatCompactSurfaceAsyncPublishFailure(payload);
+            }
+        });
         // Keep the original lifecycle timestamp and retry independently. This
         // also covers available:true states without a positive geometry heartbeat.
         if (!posted) {
@@ -309,6 +394,14 @@
         _yuiGuideChatFlushTimer = null;
     }
 
+    var _pendingYuiGuideChatMessageIds = new Set();
+    var _appliedYuiGuideChatMessageIds = new Set();
+    var YUI_GUIDE_APPLIED_IDS_MAX = 256;
+
+    function getYuiGuideMessageId(message) {
+        return message && message.id !== undefined && message.id !== null ? String(message.id) : '';
+    }
+
     function flushPendingYuiGuideChatMessages() {
         _yuiGuideChatFlushTimer = null;
         if (!_pendingYuiGuideChatMessages.length) {
@@ -324,6 +417,7 @@
             } else {
                 console.warn('[YuiGuide] Chat host was not ready; dropped guide chat messages:', _pendingYuiGuideChatMessages.length);
                 _pendingYuiGuideChatMessages = [];
+                _pendingYuiGuideChatMessageIds.clear();
                 _yuiGuideChatFlushAttempts = 0;
             }
             return;
@@ -332,8 +426,18 @@
         _yuiGuideChatFlushAttempts = 0;
         var batch = _pendingYuiGuideChatMessages.splice(0);
         batch.forEach(function (message) {
+            var msgId = getYuiGuideMessageId(message);
+            if (msgId) {
+                _pendingYuiGuideChatMessageIds.delete(msgId);
+            }
             try {
-                host.appendMessage(message);
+                var appendResult = host.appendMessage(message);
+                if (msgId && appendResult !== null && appendResult !== false) {
+                    _appliedYuiGuideChatMessageIds.add(msgId);
+                    if (_appliedYuiGuideChatMessageIds.size > YUI_GUIDE_APPLIED_IDS_MAX) {
+                        _appliedYuiGuideChatMessageIds.delete(_appliedYuiGuideChatMessageIds.values().next().value);
+                    }
+                }
             } catch (error) {
                 console.warn('[YuiGuide] Failed to append guide chat message:', error);
             }
@@ -351,6 +455,11 @@
     I.appendYuiGuideChatMessage = function appendYuiGuideChatMessage(message) {
         if (!I.isStandaloneChatPage()) return;
         if (!message || typeof message !== 'object') return;
+        var msgId = getYuiGuideMessageId(message);
+        if (msgId) {
+            if (_appliedYuiGuideChatMessageIds.has(msgId) || _pendingYuiGuideChatMessageIds.has(msgId)) return;
+            _pendingYuiGuideChatMessageIds.add(msgId);
+        }
         _pendingYuiGuideChatMessages.push(message);
         scheduleYuiGuideChatMessageFlush(0);
     }
@@ -393,9 +502,16 @@
         }
     }
 
+    I.resetAppliedYuiGuideChatMessageIds = function resetAppliedYuiGuideChatMessageIds() {
+        _pendingYuiGuideChatMessageIds.clear();
+        _appliedYuiGuideChatMessageIds.clear();
+    };
+
     I.clearYuiGuideChatMessages = function clearYuiGuideChatMessages() {
         if (!I.isStandaloneChatPage()) return;
         _pendingYuiGuideChatMessages = [];
+        _pendingYuiGuideChatMessageIds.clear();
+        _appliedYuiGuideChatMessageIds.clear();
         if (_yuiGuideChatFlushTimer) {
             I.clearYuiGuideChatFlushTimer();
         }
@@ -408,57 +524,150 @@
             }
         }
     }
-    function handleYuiGuideChatBridgeData(data) {
-        if (!data || !data.action) return false;
-        switch (data.action) {
-            case 'yui_guide_append_chat_message':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.appendYuiGuideChatMessage(data.message);
-                return true;
-            case 'yui_guide_update_chat_message':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.updateYuiGuideChatMessage(data.messageId, data.patch);
-                return true;
-            case 'yui_guide_clear_chat_messages':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.clearYuiGuideChatMessages();
-                return true;
-            case 'yui_guide_set_chat_input_locked':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.applyYuiGuideChatInputLocked(data.locked === true, data.reason || '');
-                return true;
-            case 'tutorial_chat_identity_override':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.applyTutorialChatIdentityOverride(data);
-                return true;
-            default:
-                return false;
-        }
-    }
+    // Legacy no-op retained only so callers outside this part (e.g. listeners-and-api)
+    // do not throw; tutorial chat recovery uses Pet's in-memory bus replay buffer below
+    // (zero localStorage writes, works across isolated /chat_full partitions).
+    I.drainPendingYuiGuideChatBridgeQueue = function drainPendingYuiGuideChatBridgeQueue() {};
 
-    I.drainPendingYuiGuideChatBridgeQueue = function drainPendingYuiGuideChatBridgeQueue() {
-        if (!I.isStandaloneChatPage()) return;
-        var queue = [];
-        try {
-            var raw = localStorage.getItem(I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-            var parsed = raw ? JSON.parse(raw) : [];
-            queue = Array.isArray(parsed) ? parsed.filter(Boolean) : [];
-            localStorage.removeItem(I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-        } catch (error) {
-            console.warn('[YuiGuide] 读取教程聊天消息缓存失败:', error);
-            try {
-                localStorage.removeItem(I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-            } catch (_) {}
-        }
-        queue.forEach(function (message) {
-            handleYuiGuideChatBridgeData(message);
+    // Cover an entire Yui tutorial round (cleared explicitly on clear / lifecycle_ended)
+    // and match legacy queue depth (160). Group append + updates per messageId into one
+    // atomic retention unit so an append can never expire or be evicted before its update.
+    var YUI_GUIDE_CHAT_REPLAY_TTL_MS = 30 * 60 * 1000;
+    var YUI_GUIDE_CHAT_REPLAY_MAX_ITEMS = 160;
+    var _pendingYuiGuideChatReplay = [];
+
+    function prunePendingYuiGuideChatReplay(now) {
+        var cutoff = (typeof now === 'number' ? now : Date.now()) - YUI_GUIDE_CHAT_REPLAY_TTL_MS;
+        if (!_pendingYuiGuideChatReplay.length) return;
+        _pendingYuiGuideChatReplay = _pendingYuiGuideChatReplay.filter(function (entry) {
+            return entry && entry.recordedAt >= cutoff;
         });
     }
 
-    function handleYuiGuideChatBridgeStorageEvent(event) {
-        if (!event || event.key !== I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY || !event.newValue) return;
-        I.drainPendingYuiGuideChatBridgeQueue();
+    function mergeYuiGuideUpdatePayloads(previousPayload, nextPayload) {
+        if (!previousPayload) {
+            return nextPayload;
+        }
+        var prevPatch = previousPayload.patch && typeof previousPayload.patch === 'object'
+            ? previousPayload.patch
+            : null;
+        var nextPatch = nextPayload.patch && typeof nextPayload.patch === 'object'
+            ? nextPayload.patch
+            : null;
+        if (prevPatch && nextPatch) {
+            return Object.assign({}, previousPayload, nextPayload, {
+                patch: Object.assign({}, prevPatch, nextPatch)
+            });
+        }
+        return nextPayload;
     }
+
+    I.recordPendingYuiGuideChatReplay = function recordPendingYuiGuideChatReplay(message) {
+        if (I.isStandaloneChatPage() || !message || typeof message !== 'object' || message.__nekoReplay === true) {
+            return;
+        }
+        var action = message.action;
+        if (action === 'yui_guide_clear_chat_messages' || action === 'yui_guide_tutorial_lifecycle_ended') {
+            _pendingYuiGuideChatReplay = [];
+            return;
+        }
+        if (action !== 'yui_guide_append_chat_message' && action !== 'yui_guide_update_chat_message') {
+            return;
+        }
+        var now = Date.now();
+        prunePendingYuiGuideChatReplay(now);
+        var cloned = Object.assign({}, message);
+        if (!Number.isFinite(cloned.timestamp)) {
+            cloned.timestamp = now;
+        }
+        var entryMessageId = action === 'yui_guide_append_chat_message'
+            ? String((cloned.message && cloned.message.id) || '')
+            : String(cloned.messageId || '');
+
+        // Group append and streaming updates for the same messageId into a single
+        // retention/eviction unit with shared recordedAt; deduplicate identical
+        // anonymous calls across postYuiGuideMessageToChat and channel.postMessage.
+        var matched = false;
+        for (var i = 0; i < _pendingYuiGuideChatReplay.length; i += 1) {
+            var existing = _pendingYuiGuideChatReplay[i];
+            if (!existing) continue;
+            if (entryMessageId && existing.messageId === entryMessageId) {
+                if (action === 'yui_guide_append_chat_message') {
+                    existing.appendPayload = cloned;
+                } else {
+                    existing.updatePayload = mergeYuiGuideUpdatePayloads(existing.updatePayload, cloned);
+                }
+                existing.timestamp = cloned.timestamp;
+                existing.recordedAt = now;
+                matched = true;
+                break;
+            }
+            if (!entryMessageId && !existing.messageId && existing.action === action && existing.timestamp === cloned.timestamp) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            _pendingYuiGuideChatReplay.push({
+                action: action,
+                messageId: entryMessageId,
+                appendPayload: action === 'yui_guide_append_chat_message' ? cloned : null,
+                updatePayload: action === 'yui_guide_update_chat_message' ? cloned : null,
+                timestamp: cloned.timestamp,
+                recordedAt: now
+            });
+            if (_pendingYuiGuideChatReplay.length > YUI_GUIDE_CHAT_REPLAY_MAX_ITEMS) {
+                _pendingYuiGuideChatReplay = _pendingYuiGuideChatReplay.slice(-YUI_GUIDE_CHAT_REPLAY_MAX_ITEMS);
+            }
+        }
+    };
+
+    I.replayPendingYuiGuideChatMessages = function replayPendingYuiGuideChatMessages() {
+        if (I.isStandaloneChatPage()) return 0;
+        prunePendingYuiGuideChatReplay(Date.now());
+        if (!_pendingYuiGuideChatReplay.length) return 0;
+        var replayed = 0;
+        var lastAnonymousTs = 0;
+        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+            && I.isElectronCrossWindowBusActive();
+        function emitReplayPayload(basePayload, hasMessageId) {
+            if (!basePayload) return;
+            var replayMsg = Object.assign({}, basePayload, { __nekoReplay: true });
+            if (hasMessageId) {
+                // Receiver deduplicates appends by _appliedYuiGuideChatMessageIds
+                // and updates are idempotent, so bypassDedup prevents same-ms
+                // multi-message bursts from being dropped on fresh/reloaded chats.
+                replayMsg.bypassDedup = true;
+            } else {
+                var ts = Number(replayMsg.timestamp);
+                if (!Number.isFinite(ts) || ts <= lastAnonymousTs) {
+                    ts = lastAnonymousTs + 1;
+                }
+                lastAnonymousTs = ts;
+                replayMsg.timestamp = ts;
+            }
+            var sent = I.postInterpageMessage(replayMsg, { targetScope: 'chat' });
+            if (!electronBusActive) {
+                try {
+                    if (relayYuiGuideMessageToNative('chat', replayMsg)) {
+                        sent = true;
+                    }
+                } catch (_) {}
+            }
+            if (sent) replayed += 1;
+        }
+        _pendingYuiGuideChatReplay.slice().forEach(function (entry) {
+            if (!entry) return;
+            var hasId = !!entry.messageId;
+            if (entry.appendPayload) {
+                emitReplayPayload(entry.appendPayload, hasId);
+            }
+            if (entry.updatePayload) {
+                emitReplayPayload(entry.updatePayload, hasId);
+            }
+        });
+        return replayed;
+    };
 
     var _pendingIcebreakerBridgeActions = [];
     var _icebreakerBridgeFlushTimer = null;
@@ -823,30 +1032,40 @@
             lanlan_name: I.getCurrentLanlanName(),
             timestamp: Date.now()
         }, payload || {});
+        var deliveredViaChannel = false;
         if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
             try {
-                I.nekoBroadcastChannel.postMessage(message);
+                var channelRes = I.nekoBroadcastChannel.postMessage(message);
+                deliveredViaChannel = !(channelRes && typeof channelRes === 'object' && channelRes.ok === false);
             } catch (error) {
-                console.warn('[NewUserIcebreaker] BroadcastChannel bridge post failed:', action, error);
+                console.warn('[NewUserIcebreaker] CrossWindowBus bridge post failed:', action, error);
             }
         }
-        try {
-            localStorage.setItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY, JSON.stringify(message));
-            setTimeout(function () {
-                try {
-                    localStorage.removeItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY);
-                } catch (_) {}
-            }, 0);
-        } catch (error) {
-            console.warn('[NewUserIcebreaker] storage bridge post failed:', action, error);
-        }
+        // Always notify window.nekoElectronIcebreakerBridge when present so the
+        // Electron main process keeps stateful icebreakerReplayState up to date
+        // for late-opened or compact<->full switched chat windows; receiver-side
+        // handleIcebreakerBridgeData deduplicates by (action, timestamp).
+        var deliveredViaElectron = false;
         try {
             var electronBridge = window.nekoElectronIcebreakerBridge;
             if (electronBridge && typeof electronBridge.send === 'function') {
                 electronBridge.send(message);
+                deliveredViaElectron = true;
             }
         } catch (error) {
             console.warn('[NewUserIcebreaker] Electron bridge post failed:', action, error);
+        }
+        if (!deliveredViaChannel && !deliveredViaElectron) {
+            try {
+                localStorage.setItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY, JSON.stringify(message));
+                setTimeout(function () {
+                    try {
+                        localStorage.removeItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY);
+                    } catch (_) {}
+                }, 0);
+            } catch (error) {
+                console.warn('[NewUserIcebreaker] storage bridge post failed:', action, error);
+            }
         }
     }
 
@@ -877,28 +1096,13 @@
         return false;
     }
 
-    function getYuiGuideBridgeCommandBus() {
-        if (I.yuiGuideBridgeCommandBus) {
-            return I.yuiGuideBridgeCommandBus;
-        }
-        if (
-            window.YuiGuideCommon
-            && typeof window.YuiGuideCommon.createTutorialBridgeCommandBus === 'function'
-        ) {
-            I.yuiGuideBridgeCommandBus = window.YuiGuideCommon.createTutorialBridgeCommandBus({
-                window: window,
-                channelProvider: function () {
-                    return I.nekoBroadcastChannel || null;
-                },
-                nativeRelayProvider: function () {
-                    return window.nekoTutorialOverlay || null;
-                }
-            });
-        }
-        return I.yuiGuideBridgeCommandBus;
+    function isNativeTutorialOverlayAction(action) {
+        return typeof action === 'string'
+            && (action.indexOf('yui_guide_') === 0 || action === 'click_guide');
     }
 
     function normalizeYuiGuideBridgeMessage(action, payload) {
+        var options = arguments.length > 2 ? arguments[2] : null;
         var message = action && typeof action === 'object'
             ? Object.assign({}, action)
             : Object.assign({}, payload || {}, {
@@ -909,6 +1113,9 @@
         }
         if (!Number.isFinite(message.timestamp)) {
             message.timestamp = Date.now();
+        }
+        if (options && options.bypassDedup === true) {
+            message.bypassDedup = true;
         }
         try {
             var canonicalRunId = I.resolveCanonicalYuiGuideBridgeRunId(message);
@@ -921,52 +1128,46 @@
     }
 
     I.postYuiGuideMessageToChat = function postYuiGuideMessageToChat(action, payload, options) {
-        var bus = getYuiGuideBridgeCommandBus();
-        var message = normalizeYuiGuideBridgeMessage(action, payload);
-        if (!message) {
+        var outgoing = normalizeYuiGuideBridgeMessage(action, payload, options);
+        if (!outgoing) {
             return false;
         }
-        if (bus && typeof bus.post === 'function') {
-            return bus.post(message, options || {});
+        I.recordPendingYuiGuideChatReplay(outgoing);
+        var posted = I.postInterpageMessage(outgoing, { targetScope: 'chat' });
+        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+            && I.isElectronCrossWindowBusActive();
+        var skipNativeRelay = !!(options && options.skipNativeRelay === true);
+        // On new Electron (nekoDesktopHost.bus), CrossWindowBus already reaches
+        // compact and full chat windows; only tutorial overlay actions still
+        // invoke native relay for main-process takeover/hotkey hooks. Legacy
+        // desktops without nekoDesktopHost.bus retain native relay fallback
+        // unless the caller opts out (e.g. avatar_capture_result, which is never
+        // consumed on neko:tutorial-overlay-relay).
+        if (!skipNativeRelay && (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action))) {
+            try {
+                if (relayYuiGuideMessageToNative('chat', outgoing)) {
+                    posted = true;
+                }
+            } catch (_) {}
         }
-
-        var posted = false;
-        try {
-            if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
-                I.nekoBroadcastChannel.postMessage(message);
-                posted = true;
-            }
-        } catch (_) {}
-        try {
-            if (relayYuiGuideMessageToNative('chat', message)) {
-                posted = true;
-            }
-        } catch (_) {}
         return posted;
     }
 
     I.postYuiGuideMessageToPet = function postYuiGuideMessageToPet(action, payload, options) {
-        var bus = getYuiGuideBridgeCommandBus();
-        if (bus && typeof bus.postToPet === 'function') {
-            return bus.postToPet(action, payload, options || {});
-        }
-
-        var message = normalizeYuiGuideBridgeMessage(action, payload);
-        if (!message) {
+        var outgoing = normalizeYuiGuideBridgeMessage(action, payload, options);
+        if (!outgoing) {
             return false;
         }
-        var posted = false;
-        try {
-            if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
-                I.nekoBroadcastChannel.postMessage(message);
-                posted = true;
-            }
-        } catch (_) {}
-        try {
-            if (relayYuiGuideMessageToNative('pet', message)) {
-                posted = true;
-            }
-        } catch (_) {}
+        var posted = I.postInterpageMessage(outgoing, { targetScope: 'pet' });
+        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+            && I.isElectronCrossWindowBusActive();
+        if (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action)) {
+            try {
+                if (relayYuiGuideMessageToNative('pet', outgoing)) {
+                    posted = true;
+                }
+            } catch (_) {}
+        }
         return posted;
     }
 
@@ -1012,6 +1213,7 @@
                 return true;
             }
             case 'yui_guide_tutorial_lifecycle_ended': {
+                I.resetAppliedYuiGuideChatMessageIds();
                 I.clearYuiGuidePcOverlayBridgeState(message.reason || 'tutorial-ended', message.tutorialRunId || '');
                 return true;
             }
@@ -1176,6 +1378,7 @@
             }
             case 'yui_guide_chat_ready': {
                 if (I.isStandaloneChatPage()) return true;
+                I.replayPendingYuiGuideChatMessages();
                 window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-ready', {
                     detail: {
                         timestamp: message.timestamp || Date.now()
@@ -1276,7 +1479,6 @@
     }
 
     I.yuiGuideInterpageResources.addEventListener(window, 'storage', handleIcebreakerStorageBridgeEvent);
-    I.yuiGuideInterpageResources.addEventListener(window, 'storage', handleYuiGuideChatBridgeStorageEvent);
 
     Object.assign(window.appInterpage, I.mod || {});
 })();

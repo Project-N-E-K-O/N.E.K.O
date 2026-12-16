@@ -66,10 +66,175 @@
         else postScopedOwnerAvatar(scope);
     });
 
-    try {
+    var LEGACY_EXTERNAL_CHILD_ACTIONS = Object.freeze({
+        catgirl_switched: true,
+        catgirl_switch_recovery_state: true,
+        catgirl_switch_recovery_retry_superseded: true
+    });
+
+    function createInterpageCrossWindowChannel() {
+        var bus = (typeof I.getCrossWindowBus === 'function' ? I.getCrossWindowBus() : null)
+            || (window.nekoCrossWindowBus
+                && typeof window.nekoCrossWindowBus.publish === 'function'
+                && typeof window.nekoCrossWindowBus.subscribe === 'function'
+                ? window.nekoCrossWindowBus
+                : null);
+
+        if (!bus) {
+            if (typeof BroadcastChannel !== 'undefined') {
+                return new BroadcastChannel('neko_page_channel');
+            }
+            return null;
+        }
+
+        var topic = I.INTERPAGE_BUS_TOPIC || 'interpage';
+        var listeners = new Set();
+        var closed = false;
+        var legacyChildChannel = null;
+
+        function dispatchToListeners(data, envelope) {
+            if (closed || !data || typeof data !== 'object') return;
+            var eventObj = { data: data, envelope: envelope || null };
+            if (typeof adapter.onmessage === 'function') {
+                try { adapter.onmessage(eventObj); } catch (err) {
+                    console.warn('[CrossWindowBus] interpage onmessage failed:', err);
+                }
+            }
+            Array.from(listeners).forEach(function (fn) {
+                try { fn(eventObj); } catch (err) {
+                    console.warn('[CrossWindowBus] interpage listener failed:', err);
+                }
+            });
+        }
+
+        var busUnsubscribe = bus.subscribe(topic, function (envelope) {
+            if (!envelope || typeof envelope !== 'object') return;
+            dispatchToListeners(envelope.payload, envelope);
+        });
+
+        // External management pages (character_card_manager, memory_browser,
+        // model_manager, voice_clone) still communicate on neko_page_channel.
+        // Mirror only the 3 child-page-consumed actions outward with a tag that
+        // main-window peers skip on receive so main windows never double-deliver.
         if (typeof BroadcastChannel !== 'undefined') {
-            I.nekoBroadcastChannel = new BroadcastChannel('neko_page_channel');
-            console.log('[BroadcastChannel] 主页面 BroadcastChannel 已初始化');
+            try {
+                legacyChildChannel = new BroadcastChannel('neko_page_channel');
+                legacyChildChannel.onmessage = function (event) {
+                    var data = event && event.data;
+                    if (!data || typeof data !== 'object') return;
+                    if (data.__nekoBusMirrored === true) return;
+                    dispatchToListeners(data, null);
+                };
+            } catch (_) {
+                legacyChildChannel = null;
+            }
+        }
+
+        var pendingCloseTimer = null;
+        var unloadBound = false;
+        function handleAdapterUnload() {
+            adapter.close();
+        }
+
+        var adapter = {
+            name: topic,
+            onmessage: null,
+            addEventListener: function (type, handler) {
+                if (closed || type !== 'message' || typeof handler !== 'function') return;
+                listeners.add(handler);
+            },
+            removeEventListener: function (type, handler) {
+                if (type !== 'message' || typeof handler !== 'function') return;
+                listeners.delete(handler);
+            },
+            postMessage: function (payload, options) {
+                if (closed || !payload || typeof payload !== 'object') {
+                    return { ok: false, reason: 'bus-destroyed' };
+                }
+                if (typeof I.recordPendingYuiGuideChatReplay === 'function') {
+                    I.recordPendingYuiGuideChatReplay(payload);
+                }
+                var opts = options && typeof options === 'object' ? options : {};
+                var result = bus.publish(topic, payload, {
+                    targetScope: opts.targetScope || 'others'
+                });
+                if (
+                    result
+                    && result.ok === true
+                    && legacyChildChannel
+                    && typeof payload.action === 'string'
+                    && LEGACY_EXTERNAL_CHILD_ACTIONS[payload.action]
+                ) {
+                    try {
+                        legacyChildChannel.postMessage(Object.assign({}, payload, {
+                            __nekoBusMirrored: true
+                        }));
+                    } catch (_) {}
+                }
+                return result;
+            },
+            postLargeLocalBroadcastFallback: function (payload) {
+                if (closed || !legacyChildChannel || !payload || typeof payload !== 'object') {
+                    return false;
+                }
+                try {
+                    legacyChildChannel.postMessage(payload);
+                    return true;
+                } catch (_) {
+                    return false;
+                }
+            },
+            close: function () {
+                if (closed) return;
+                closed = true;
+                if (pendingCloseTimer !== null) {
+                    try { clearTimeout(pendingCloseTimer); } catch (_) {}
+                    pendingCloseTimer = null;
+                }
+                if (unloadBound && typeof window.removeEventListener === 'function') {
+                    try { window.removeEventListener('unload', handleAdapterUnload); } catch (_) {}
+                    unloadBound = false;
+                }
+                adapter.onmessage = null;
+                listeners.clear();
+                if (typeof busUnsubscribe === 'function') {
+                    try { busUnsubscribe(); } catch (_) {}
+                    busUnsubscribe = null;
+                }
+                if (legacyChildChannel) {
+                    try { legacyChildChannel.close(); } catch (_) {}
+                    legacyChildChannel = null;
+                }
+            }
+        };
+
+        if (I.yuiGuideInterpageResources && typeof I.yuiGuideInterpageResources.addEventListener === 'function') {
+            I.yuiGuideInterpageResources.addEventListener(window, 'pagehide', function (event) {
+                if (event && event.persisted) return;
+                // Defer close to unload / next macrotask (not a microtask, which
+                // native browser pagehide can drain between individual listeners)
+                // so listeners-and-api.js still publishes compact-surface-unavailable.
+                if (!unloadBound && typeof window.addEventListener === 'function') {
+                    try {
+                        window.addEventListener('unload', handleAdapterUnload, { once: true });
+                        unloadBound = true;
+                    } catch (_) {}
+                }
+                if (pendingCloseTimer === null) {
+                    pendingCloseTimer = setTimeout(function () {
+                        pendingCloseTimer = null;
+                        adapter.close();
+                    }, 0);
+                }
+            });
+        }
+        return adapter;
+    }
+
+    try {
+        I.nekoBroadcastChannel = createInterpageCrossWindowChannel();
+        if (I.nekoBroadcastChannel) {
+            console.log('[CrossWindowBus] 主页面跨窗通道已初始化');
 
             I.handleNekoBroadcastMessage = async function (event) {
                 var message = event.data;
@@ -460,6 +625,9 @@
                     }
                     case 'yui_guide_chat_ready': {
                         if (I.isStandaloneChatPage()) break;
+                        if (typeof I.replayPendingYuiGuideChatMessages === 'function') {
+                            I.replayPendingYuiGuideChatMessages();
+                        }
                         window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-ready', {
                             detail: {
                                 timestamp: event.data.timestamp || Date.now()
@@ -489,6 +657,9 @@
                     }
                     case 'yui_guide_tutorial_lifecycle_ended': {
                         if (!I.isStandaloneChatPage() || !document.body) break;
+                        if (typeof I.resetAppliedYuiGuideChatMessageIds === 'function') {
+                            I.resetAppliedYuiGuideChatMessageIds();
+                        }
                         I.clearYuiGuidePcOverlayBridgeState(event.data.reason || '', event.data.tutorialRunId || '');
                         break;
                     }
@@ -517,14 +688,46 @@
                                     includeSourceDataUrl: includeSource
                                 };
                             window.avatarPortrait.capture(captureOptions).then(function (result) {
-	                                I.postYuiGuideMessageToChat('avatar_capture_result', {
-	                                    requestId: captureRequestId,
-	                                    dataUrl: result.dataUrl || '',
-	                                    modelType: result.modelType || '',
-	                                    sourceDataUrl: captureOptions.includeSourceDataUrl ? (result.sourceDataUrl || '') : '',
-	                                    cropRectPixels: result.cropRectPixels || null
-	                                });
-	                            }).catch(function (err) {
+                                var capturePayload = {
+                                    requestId: captureRequestId,
+                                    dataUrl: result.dataUrl || '',
+                                    modelType: result.modelType || '',
+                                    sourceDataUrl: captureOptions.includeSourceDataUrl ? (result.sourceDataUrl || '') : '',
+                                    cropRectPixels: result.cropRectPixels || null
+                                };
+                                var sent = I.postYuiGuideMessageToChat('avatar_capture_result', capturePayload, { skipNativeRelay: true });
+                                if (!sent) {
+                                    // Preserve oversized manual-crop / character-reference binary
+                                    // captures in pure Web & legacy Electron via same-partition
+                                    // BroadcastChannel without relaxing CrossWindowBus's 512 KiB IPC limit.
+                                    var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+                                        && I.isElectronCrossWindowBusActive();
+                                    var deliveredFallback = false;
+                                    if (
+                                        !electronBusActive
+                                        && I.nekoBroadcastChannel
+                                        && typeof I.nekoBroadcastChannel.postLargeLocalBroadcastFallback === 'function'
+                                    ) {
+                                        deliveredFallback = I.nekoBroadcastChannel.postLargeLocalBroadcastFallback(
+                                            Object.assign({
+                                                action: 'avatar_capture_result',
+                                                timestamp: Date.now()
+                                            }, capturePayload)
+                                        );
+                                    }
+                                    // In Electron IPC mode (or when no local BC exists), fail fast
+                                    // with an explicit error instead of silently stripping a manual-crop
+                                    // sourceDataUrl (which would skip the cropper and auto-apply preview)
+                                    // or hanging the caller for 15 seconds.
+                                    if (!deliveredFallback) {
+                                        I.postYuiGuideMessageToChat('avatar_capture_result', {
+                                            requestId: captureRequestId,
+                                            error: true,
+                                            reason: capturePayload.sourceDataUrl ? 'source-payload-too-large' : 'payload-too-large'
+                                        }, { skipNativeRelay: true });
+                                    }
+                                }
+                            }).catch(function (err) {
 	                                console.error('[BroadcastChannel] avatar capture failed:', err);
 	                                I.postYuiGuideMessageToChat('avatar_capture_result', {
 	                                    requestId: captureRequestId,
@@ -547,7 +750,6 @@
     }
 
     bindStandaloneChatIdleActivityRelay();
-    I.drainPendingYuiGuideChatBridgeQueue();
 
     var yuiGuideStandaloneInteractionShield = null;
     var yuiGuideStandaloneInteractionShieldBlocker = null;

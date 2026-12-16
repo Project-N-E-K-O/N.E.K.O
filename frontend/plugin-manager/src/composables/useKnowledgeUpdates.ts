@@ -52,14 +52,16 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       const joined = Boolean(checking)
       let result = await check(true)
       if (disposed || !result) return
+      const targetUnchecked = (r: NonNullable<typeof result>) =>
+        Boolean(r.incomplete && (r.unchecked?.includes(key) ?? true))
       // The older check may have skipped this pack while its previous job was active.
-      if (joined && !result.incomplete && !running.value[key] && !result.items.some(row => row.pack_id === key)) {
+      if (joined && !targetUnchecked(result) && !running.value[key] && !result.items.some(row => row.pack_id === key)) {
         result = await check(true)
       }
       // A failed follow-up leaves the last successful catalogue and its other notices intact.
       waiting.value = items.value.some(row => row.unread && row.pack_id !== key)
       if (disposed || !result) return
-      if (!result.incomplete || result.items.some(row => row.pack_id === key)) {
+      if (!targetUnchecked(result) || result.items.some(row => row.pack_id === key)) {
         if (find(key)) open(available.value.filter(row => row.pack_id === key))
         else ElMessage.info(t('knowledge.reasons.market_update_conflict'))
       }
