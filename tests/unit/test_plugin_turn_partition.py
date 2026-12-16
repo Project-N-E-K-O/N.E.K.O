@@ -98,3 +98,109 @@ async def test_cancelling_plugin_turn_returns_the_slot(chat):
     with pytest.raises(asyncio.CancelledError):
         await ask(chat)
     assert not any(s.kind == "plugin_call" for s in get_runtime(chat).kernel.list_sessions())
+
+
+def _register_local(mgr, handler):
+    mgr.tool_registry.register(ToolDefinition(
+        name="score", description="Local score", handler=handler,
+        metadata={"source": "plugin:fixture"},
+    ))
+
+
+async def test_two_roles_can_run_the_same_local_tool_without_sharing_receipts(chat, monkeypatch):
+    other = ToolCallingMixin()
+    other.lanlan_name = "Other"
+    other.lanlan_basic_config = {"Other": {"_reserved": {"character_uid": "b" * 32}}}
+    other.session = object()
+    other.tool_registry = ToolRegistry()
+    running = asyncio.Event()
+    resume = asyncio.Event()
+    recorded = []
+    views = []
+
+    def observe(manager):
+        host = get_runtime(manager)
+        read = host.kernel.read
+
+        def track(parent, branch, **kwargs):
+            receipt = read(parent, branch, **kwargs)
+            views.append((manager.lanlan_name, parent is host.root, receipt))
+            return receipt
+
+        monkeypatch.setattr(host.kernel, "read", track)
+
+    async def first(_):
+        recorded.append("first")
+        running.set()
+        await resume.wait()
+        return {"score": 3}
+
+    def second(_):
+        recorded.append("second")
+        return {"score": 5}
+
+    for mgr, handler in ((chat, first), (other, second)):
+        observe(mgr)
+        _register_local(mgr, handler)
+
+    pending = asyncio.create_task(ask(chat))
+    try:
+        await asyncio.wait_for(running.wait(), 1)
+        result = await ask(other)
+        assert not result.is_error and result.output == {"score": 5}
+    finally:
+        resume.set()
+        answer = await pending
+    assert not answer.is_error and answer.output == {"score": 3}
+    assert recorded == ["first", "second"]
+    assert views == [("Other", True, {"ok": True}), ("Test", True, {"ok": True})]
+    for mgr in (chat, other):
+        assert not any(s.kind == "plugin_call" for s in get_runtime(mgr).kernel.list_sessions())
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+async def test_inflight_local_plugin_leaves_no_replay_after_stop(chat, stop):
+    from main_logic.role_runtime.runtime import close_all
+
+    host = get_runtime(chat)
+    started = asyncio.Event()
+    release = asyncio.Event()
+    events = []
+
+    async def local(_):
+        events.append("start")
+        started.set()
+        try:
+            await release.wait()
+            return {"score": 7}
+        finally:
+            events.append("finish")
+
+    _register_local(chat, local)
+    pending = asyncio.create_task(ask(chat))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        if stop == "cancel":
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        else:
+            await close_all([chat])
+            await close_all([chat])
+            release.set()
+            result = await pending
+            assert result.is_error and result.output == {"error": "plugin_outcome_unknown", "retry": False}
+    finally:
+        release.set()
+        await asyncio.gather(pending, return_exceptions=True)
+    assert events == ["start", "finish"]
+    assert not any(s.kind == "plugin_call" for s in host.kernel.list_sessions())
+
+
+async def test_disabled_partition_preserves_local_callback_and_result(chat, monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    handler = AsyncMock(return_value={"score": 8})
+    _register_local(chat, handler)
+    assert (await ask(chat)).output == {"score": 8}
+    handler.assert_awaited_once_with({})
+    assert getattr(chat, "_role_runtime", None) is None

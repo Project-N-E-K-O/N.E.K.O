@@ -20,7 +20,7 @@ def unavailable(call, *, attempted=False):
 def capture(manager, session, call):
     """Keep the current plugin and dialogue through the existing wait bubble."""
     tool = manager.tool_registry.get(call.name)
-    if tool is None or tool.handler is not None or not str(tool.metadata.get("source", "")).startswith("plugin:"):
+    if tool is None or not str((tool.metadata or {}).get("source", "")).startswith("plugin:"):
         return None
     host = get_runtime(manager)
     if host is None:
