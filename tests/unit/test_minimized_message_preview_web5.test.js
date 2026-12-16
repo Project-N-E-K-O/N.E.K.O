@@ -2661,8 +2661,11 @@ test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in 
   const slowSeenBadges = [];
   slowPage.parts.markBallBadgeSeen = (keys) => slowSeenBadges.push(...keys);
   slowPage.parts.syncAgentTaskBadge([
-    { id: 'task-r8-slow', type: 'task_agent', status: 'succeeded', outcome_brief: 'done', familiar: { title: 'Scout' } },
+    { id: 'task-r8-slow', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: 'done', familiar: { title: 'Scout' } },
   ]);
+  const slowInitialTasks = slowPage.parts.getBallTasksPreview();
+  const slowInitialKey = slowInitialTasks[0] && slowInitialTasks[0]._terminalSeenKey;
+  assert.ok(slowInitialKey, 'slow path: completed task must produce a non-empty _terminalSeenKey');
   slowPage.setMessage({ key: 'r8-slow-unread', text: 'slow path preview-open hidden must stay unread' });
   await slowPage.hoverBall();
   hideOnOpenSlow = true;
@@ -2675,9 +2678,33 @@ test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in 
   );
   assert.deepEqual(slowSeenBadges, [], 'slow path: unshown terminal tasks must not be flushed as seen');
 
+  // Recover surface and open+close a second completed task: spy must receive ONLY the followup key,
+  // proving both that normal flushing works AND that slowInitialKey never leaked into previewShownTaskKeys.
+  slowPage.w._chatAdapterActive = true;
+  slowPage.pushSnapshot({ visible: true, hostDragActive: false });
+  slowPage.setCssViewport(slowPage.state.bounds.width, slowPage.state.bounds.height);
+  slowPage.parts.syncAgentTaskBadge([
+    { id: 'task-r8-slow-followup', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: 'done 2', familiar: { title: 'Scout' } },
+  ]);
+  const slowFollowupTasks = slowPage.parts.getBallTasksPreview();
+  const slowFollowupKey = slowFollowupTasks[0] && slowFollowupTasks[0]._terminalSeenKey;
+  assert.ok(slowFollowupKey && slowFollowupKey !== slowInitialKey, 'slow path: followup completed task has distinct _terminalSeenKey');
+  await slowPage.hoverBall();
+  await slowPage.deliverViewportResizeObserver();
+  assert.equal(slowPage.isOpen(), true, 'slow path followup: preview opens normally after recovery');
+  slowPage.w.dispatchEvent(new slowPage.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await slowPage.clock.advance(400);
+  assert.equal(slowPage.isOpen(), false);
+  assert.deepEqual(
+    slowSeenBadges,
+    [slowFollowupKey],
+    'slow path: closing followup preview flushes only the followup task key (never leaked unshown task key)',
+  );
+
   // Part 1b (Outside diff #1 — fast path showPreview):
   // First commit viewportRevision so second open takes A5.1 sync fast-path, then return
-  // hostDragActive:true snapshot on fitSameWindowView('preview-open') -> message MUST stay unread.
+  // hostDragActive:true snapshot on fitSameWindowView('preview-open') -> message MUST stay unread
+  // and terminal task MUST NOT leak into previewShownTaskKeys.
   let dragOnOpenFast = false;
   const fastPage = await createWeb5Harness(t, {
     initialBounds: { x: 400, y: 300, width: 400, height: 430 },
@@ -2698,6 +2725,7 @@ test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in 
       return null;
     },
   });
+  fastPage.w._chatAdapterActive = true;
   const fastSeenBadges = [];
   fastPage.parts.markBallBadgeSeen = (keys) => fastSeenBadges.push(...keys);
   fastPage.setMessage({ key: 'r8-fast-warmup', text: 'warmup to commit viewportRevision=3' });
@@ -2708,8 +2736,11 @@ test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in 
   assert.equal(fastPage.isOpen(), false);
 
   fastPage.parts.syncAgentTaskBadge([
-    { id: 'task-r8-fast', type: 'task_agent', status: 'succeeded', outcome_brief: 'done', familiar: { title: 'Scout' } },
+    { id: 'task-r8-fast', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: 'done', familiar: { title: 'Scout' } },
   ]);
+  const fastInitialTasks = fastPage.parts.getBallTasksPreview();
+  const fastInitialKey = fastInitialTasks[0] && fastInitialTasks[0]._terminalSeenKey;
+  assert.ok(fastInitialKey, 'fast path: completed task must produce a non-empty _terminalSeenKey');
   fastPage.setMessage({ key: 'r8-fast-unread', text: 'fast path preview-open hostDragActive must stay unread' });
   dragOnOpenFast = true;
   await fastPage.hoverBall();
@@ -2720,6 +2751,25 @@ test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in 
     'fast path: message remains unread when preview-open synchronously closes preview',
   );
   assert.deepEqual(fastSeenBadges, [], 'fast path: unshown terminal tasks must not be flushed as seen');
+
+  // Recover and open+close a followup completed task: spy must receive ONLY the followup key.
+  fastPage.pushSnapshot({ visible: true, hostDragActive: false });
+  fastPage.parts.syncAgentTaskBadge([
+    { id: 'task-r8-fast-followup', type: 'task_agent', status: 'completed', terminal_at: Date.now(), outcome_brief: 'done 2', familiar: { title: 'Scout' } },
+  ]);
+  const fastFollowupTasks = fastPage.parts.getBallTasksPreview();
+  const fastFollowupKey = fastFollowupTasks[0] && fastFollowupTasks[0]._terminalSeenKey;
+  assert.ok(fastFollowupKey && fastFollowupKey !== fastInitialKey, 'fast path: followup completed task has distinct _terminalSeenKey');
+  await fastPage.hoverBall();
+  assert.equal(fastPage.isOpen(), true, 'fast path followup: preview opens normally after recovery');
+  fastPage.w.dispatchEvent(new fastPage.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await fastPage.clock.advance(400);
+  assert.equal(fastPage.isOpen(), false);
+  assert.deepEqual(
+    fastSeenBadges,
+    [fastFollowupKey],
+    'fast path: closing followup preview flushes only the followup task key (never leaked unshown task key)',
+  );
 
   // Part 2 (Architecture Finding — resize-drag-and-api.js:219):
   // Local touch drag starts WITHOUT calling beginHostDrag (dragState.hostDrag falsy);
@@ -2769,4 +2819,146 @@ test('PR #4945 CodeRabbit R3: sync preview-open close preserves unread/tasks in 
   assert.equal(moveHostDragCalls[0].clientX, -920);
   assert.equal(moveHostDragCalls[0].clientY, 45);
   dragPage.parts.stopDrag({ suppressClick: true });
+});
+
+test('PR #4945 CodeRabbit R4: B7.2 sync open failure does not hijack long-press gesture, and hostSession switch cancels stale pendingViewportWait', async (t) => {
+  // Part A1 (pc=4953533481): viewportChanged=false + CSS viewport already matches + revision not yet
+  // committed -> showPreview('pin') enters waitForSameWindowViewport() and hits B7.2 sync settlement.
+  // When fitSameWindowView('preview-open') synchronously returns visible:false and closes the preview,
+  // showPreview('pin') MUST return false so the long-press timer does NOT call stopDrag or suppress touchend.
+  let hideOnB72Open = true;
+  const pageA = await createWeb5Harness(t, {
+    initialBounds: { x: 400, y: 300, width: 400, height: 430 },
+    initialViewport: { width: 400, height: 430 },
+    viewportRevision: 5,
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-open' && hideOnB72Open) {
+        hideOnB72Open = false;
+        state.seq += 1;
+        state.visible = false;
+        return {
+          accepted: false,
+          reason: 'surface-hidden',
+          snapshot: buildCurrentSnapshot('b72-hidden-on-open'),
+        };
+      }
+      return null;
+    },
+  });
+  let stopDragCallsA = 0;
+  const origStopDragA = pageA.parts.stopDrag;
+  pageA.parts.stopDrag = (...args) => {
+    stopDragCallsA += 1;
+    return origStopDragA ? origStopDragA(...args) : undefined;
+  };
+  pageA.setMessage({ key: 'r9-b72-longpress', text: 'b72 sync close must not hijack long press' });
+  const handleA = pageA.w.document.getElementById('react-chat-window-drag-handle');
+  const touchDownA = Object.assign(
+    new pageA.w.Event('pointerdown', { bubbles: true, cancelable: true }),
+    { pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: 24, clientY: 24 },
+  );
+  handleA.dispatchEvent(touchDownA);
+  await pageA.clock.advance(520);
+  await flush();
+  assert.deepEqual(
+    pageA.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-closed'],
+    'Part A1: long-press timer fired and executed B7.2 preview-open sync close',
+  );
+  assert.equal(pageA.isOpen(), false, 'Part A1: preview closed synchronously in B7.2');
+  assert.equal(stopDragCallsA, 0, 'Part A1: failed B7.2 sync open must NOT invoke stopDrag');
+  const touchEndA = new pageA.w.Event('touchend', { bubbles: true, cancelable: true });
+  pageA.w.dispatchEvent(touchEndA);
+  assert.equal(touchEndA.defaultPrevented, false, 'Part A1: failed B7.2 sync open must NOT preventDefault on touchend');
+
+  // Part A2 (control): normal async wait (viewportChanged=true) keeps pendingViewportWait active,
+  // so showPreview('pin') returns true, calls stopDrag({ suppressClick: true }), and suppresses touchend.
+  const pageA2 = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
+  let stopDragCallsA2 = 0;
+  const origStopDragA2 = pageA2.parts.stopDrag;
+  pageA2.parts.stopDrag = (...args) => {
+    stopDragCallsA2 += 1;
+    return origStopDragA2 ? origStopDragA2(...args) : undefined;
+  };
+  pageA2.setMessage({ key: 'r9-async-longpress', text: 'async wait still takes long press' });
+  const handleA2 = pageA2.w.document.getElementById('react-chat-window-drag-handle');
+  const touchDownA2 = Object.assign(
+    new pageA2.w.Event('pointerdown', { bubbles: true, cancelable: true }),
+    { pointerId: 8, pointerType: 'touch', isPrimary: true, clientX: 24, clientY: 24 },
+  );
+  handleA2.dispatchEvent(touchDownA2);
+  await pageA2.clock.advance(520);
+  await flush();
+  assert.equal(pageA2.isOpen(), false, 'Part A2 control: still awaiting viewport resize');
+  assert.equal(stopDragCallsA2, 1, 'Part A2 control: async pending wait DOES invoke stopDrag');
+  const touchEndA2 = new pageA2.w.Event('touchend', { bubbles: true, cancelable: true });
+  pageA2.w.dispatchEvent(touchEndA2);
+  assert.equal(touchEndA2.defaultPrevented, true, 'Part A2 control: async pending wait DOES suppress touchend');
+  await pageA2.deliverViewportResizeObserver();
+  assert.equal(pageA2.isOpen(), true, 'Part A2 control: preview opens once viewport catches up');
+
+  // Part B (Architecture Finding — pendingViewportWait bound to hostSession):
+  // Hover starts an async wait in host-session-web5-1; before resize arrives, a new authoritative
+  // snapshot switches to host-session-web5-2 while remaining visible, minimized, and not dragging.
+  // The stale pending wait MUST be canceled immediately: neither ResizeObserver nor the 150ms fallback
+  // may open the preview, mark the message read, emit preview-open/preview-closed, or commit a stale
+  // viewportRevision into host-session-web5-2. A fresh hover in host-session-web5-2 then opens normally.
+  const pageB = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
+  pageB.setMessage({ key: 'r9-session-wait', text: 'stale wait must not settle across hostSession switch' });
+  await pageB.hoverBall();
+  assert.equal(pageB.isOpen(), false, 'Part B: waiting for resize in session 1');
+  assert.deepEqual(pageB.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  const commandsBeforeSwitch = pageB.commands.length;
+  const activeObserversBeforeSwitch = pageB.observers.filter(
+    (obs) => !obs.disconnected && obs.targets.includes(pageB.w.document.documentElement),
+  );
+  assert.equal(activeObserversBeforeSwitch.length, 1, 'Part B: active ResizeObserver armed during wait');
+
+  pageB.pushSnapshot({
+    hostSession: 'host-session-web5-2',
+    seq: 1,
+    visible: true,
+    hostDragActive: false,
+    viewportRevision: 1,
+  });
+  await flush();
+  assert.equal(activeObserversBeforeSwitch[0].disconnected, true, 'Part B: hostSession switch disconnects stale wait ResizeObserver');
+  assert.equal(pageB.bubble().hidden, true, 'Part B: panel hidden after stale pending open canceled');
+
+  // Advance past 150ms fallback and dispatch window resize: nothing may settle into session 2.
+  pageB.setCssViewport(pageB.state.bounds.width, pageB.state.bounds.height);
+  pageB.w.dispatchEvent(new pageB.w.Event('resize'));
+  await pageB.clock.advance(200);
+  await flush();
+  assert.equal(pageB.isOpen(), false, 'Part B: stale wait does not open preview in new hostSession');
+  assert.equal(
+    pageB.shell.hasAttribute('data-minimized-message-unread'),
+    true,
+    'Part B: message remains unread after stale wait canceled by hostSession switch',
+  );
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part B: no stale preview-open or preview-closed emitted into new hostSession',
+  );
+  assert.equal(
+    pageB.commands.slice(commandsBeforeSwitch).filter((c) => c.kind === 'report-viewport-committed').length,
+    0,
+    'Part B: no stale report-viewport-committed dispatched into new hostSession',
+  );
+
+  // Fresh hover in host-session-web5-2 opens cleanly (whether via B7.2 or resize wait).
+  pageB.pushSnapshot({
+    hostSession: 'host-session-web5-2',
+    bounds: { x: 600, y: 400, width: 92, height: 92 },
+    visible: true,
+    hostDragActive: false,
+    viewportRevision: 2,
+  });
+  pageB.setCssViewport(92, 92);
+  await pageB.hoverBall();
+  assert.deepEqual(pageB.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-room']);
+  await pageB.deliverViewportResizeObserver();
+  assert.equal(pageB.isOpen(), true, 'Part B: fresh hover in new hostSession opens cleanly');
 });

@@ -793,10 +793,31 @@
         return isViewportMatched(targetBounds, targetZoom);
     }
 
+    function cancelStaleHostSessionViewportWait(sessionKey) {
+        if (!pendingViewportWait || !sessionKey || !pendingViewportWait.hostSession) return false;
+        if (pendingViewportWait.hostSession === sessionKey) return false;
+        const staleWait = cancelPendingViewportWait();
+        if (staleWait && staleWait.open && !view?.isOpen()) {
+            hovering = false;
+            stopLegacyHiddenWatch();
+            if (panel) panel.hidden = true;
+        }
+        return true;
+    }
+
     // 视口就绪（或 150ms 安全兜底到期）：按权威几何排版一次、打开一次、收紧视图。
     function settlePendingViewportWait(matched) {
         const wait = cancelPendingViewportWait();
         if (!wait) return;
+        const currentSession = readCurrentHostSessionKey();
+        if (wait.hostSession && currentSession && currentSession !== wait.hostSession) {
+            if (wait.open && !view?.isOpen()) {
+                hovering = false;
+                stopLegacyHiddenWatch();
+                if (panel) panel.hidden = true;
+            }
+            return;
+        }
         if (matched && wait.targetRevision !== null) {
             reportViewportCommitted(wait.targetRevision);
         }
@@ -848,6 +869,9 @@
     }
 
     function waitForSameWindowViewport(reason, open, syncResult) {
+        const currentSession = readCurrentHostSessionKey();
+        syncCommittedHostSession(currentSession);
+        cancelStaleHostSessionViewportWait(currentSession);
         const geo = getSurfaceGeometry();
         const targetBounds = syncResult?.bounds || geo?.bounds || null;
         const targetZoom = normalizeZoomFactor(syncResult?.zoomFactor ?? geo?.zoomFactor ?? 1);
@@ -864,6 +888,7 @@
             const revChanged = targetRevision !== null && targetRevision !== activeWait.targetRevision;
             activeWait.reason = reason;
             activeWait.open = activeWait.open || open;
+            if (!activeWait.hostSession && currentSession) activeWait.hostSession = currentSession;
             if (targetBounds) activeWait.targetBounds = targetBounds;
             activeWait.targetZoom = targetZoom;
             if (targetRevision !== null) activeWait.targetRevision = targetRevision;
@@ -881,6 +906,7 @@
         const wait = {
             reason,
             open,
+            hostSession: currentSession,
             targetBounds,
             targetZoom,
             targetRevision,
@@ -969,9 +995,10 @@
             return true;
         }
         // 已经在等视口时一并等：地方已经按最大的腾好了，尺寸没变也不代表视口跟上了上一次的变化。
+        cancelStaleHostSessionViewportWait(readCurrentHostSessionKey());
         if (pendingViewportWait) {
             waitForSameWindowViewport(reason, false, null);
-            return true;
+            return Boolean(view.isOpen() || pendingViewportWait);
         }
         const syncResult = reserveSameWindowPreviewRoom();
         if (!canPreview() || !hasPreviewContent()) {
@@ -987,15 +1014,17 @@
         if (canUseSyncFastPath(syncResult)) {
             placePreview();
             fitSameWindowView(reason);
-            return true;
+            return view.isOpen();
         }
         waitForSameWindowViewport(reason, false, syncResult);
-        return true;
+        return Boolean(view.isOpen() || pendingViewportWait);
     }
 
     function handleAuthoritativeSnapshot(snapshot) {
         if (!snapshot || typeof snapshot !== 'object') return;
-        syncCommittedHostSession(extractHostSessionKey(snapshot));
+        const incomingSession = extractHostSessionKey(snapshot);
+        syncCommittedHostSession(incomingSession);
+        cancelStaleHostSessionViewportWait(incomingSession);
         const effectiveMode = deriveSnapshotEffectiveMode(snapshot);
         if (effectiveMode && effectiveMode !== 'minimized') {
             pendingDragShrinkCleanup = false;
@@ -1138,9 +1167,13 @@
         view.update(webPayload);
         previewOpenGeneration += 1;
         if (sameWindow) {
+            cancelStaleHostSessionViewportWait(readCurrentHostSessionKey());
             if (pendingViewportWait) {
                 pendingDragShrinkCleanup = false;
                 waitForSameWindowViewport('preview-open', true, null);
+                if (!view.isOpen() && !pendingViewportWait) {
+                    return false;
+                }
                 startLegacyHiddenWatchIfNeeded();
                 return true;
             }
@@ -1177,6 +1210,9 @@
             if (!canUseSyncFastPath(syncResult)) {
                 // 视口尚未匹配或 revision 未提交：走事件驱动等待（ResizeObserver + resize + 150ms 安全兜底）。
                 waitForSameWindowViewport('preview-open', true, syncResult);
+                if (!view.isOpen() && !pendingViewportWait) {
+                    return false;
+                }
             } else {
                 panel.hidden = false;
                 placePreview();
@@ -1291,6 +1327,7 @@
             }
         });
     }
+    syncCommittedHostSession(readCurrentHostSessionKey());
     if (typeof document.addEventListener === 'function') {
         document.addEventListener('visibilitychange', () => {
             if (document.hidden && (isPreviewShowing() || desktopRequested)) {
