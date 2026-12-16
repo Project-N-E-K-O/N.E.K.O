@@ -18,7 +18,7 @@ _FOLLOW_UP_SECONDS = 15.0
 _POSITION = re.compile(
     r"(?:我们|我們|刚才|剛才|现在|現在|视频|影片|这个视频|這個影片|这段视频|這段影片){0,3}"
     r"(?:看到哪(?:儿|裡|里)?了?|播(?:放)?到哪(?:儿|裡|里)?了?|播(?:放)?到第几秒了?)"
-    r"|where (?:are we|were we) in (?:the|this) video", re.I,
+    r"|where are we|where (?:are we|were we) in (?:the|this) video", re.I,
 )
 _QUIP = re.compile(
     r"(?:你|刚才|剛才|刚刚|剛剛){0,2}(?:为什么|為什麼|怎么|怎麼)(?:要|会|會)?"

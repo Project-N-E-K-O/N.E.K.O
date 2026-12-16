@@ -114,6 +114,93 @@ def test_wall_clock_cannot_reveal_or_resurrect_a_frozen_position():
     assert not s.ready(owner, ticket)
 
 
+def test_stationary_rate_changes_count_played_segments_without_refreshing_progress():
+    p = Player()
+    s = p.session
+    owner = s.share(captions=True)
+    p.now += 0.75
+    assert s.progress(owner, 0, rate=16)
+    assert not s.progress(owner, 8)
+
+    owner = s.share(captions=True, rate=2)
+    p.now += 0.5
+    assert s.progress(owner, 0, rate=0.5)
+    p.now += 0.25
+    assert s.progress(owner, 1.125)
+    p.now += 0.9
+    assert s.progress(owner, 1.125, rate=4)
+    p.now += 0.2
+    assert not s.progress(owner, 1.5)
+
+
+def test_ended_edit_retires_only_the_changed_current_evidence():
+    p = Player()
+    s, owner = p.session, p.owner
+    setup, result = p.pair()
+    ticket = s.prepare(owner, setup, result, keyword="没", until_s=13)
+    assert s.heard(owner, ticket, "没")
+    p.at(10)
+    assert not s.cue(owner, "earlier", "旧台词", start_s=5, end_s=7)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    assert s.ready(owner, ticket)
+    assert not s.cue(owner, result.key, "其实获奖了", start_s=9, end_s=10)
+    assert not s.claim(owner, ticket)
+    assert result not in s.read(owner)
+
+
+def test_shortened_to_current_position_retires_the_visible_line():
+    p = Player()
+    s, owner = p.session, p.owner
+    setup, result = p.pair()
+    ticket = s.prepare(owner, setup, result, keyword="没", until_s=13)
+    p.at(9.5)
+    assert s.heard(owner, ticket, "没") and s.ready(owner, ticket)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=9.5)
+    assert not s.ready(owner, ticket) and not s.claim(owner, ticket)
+    assert result not in s.read(owner)
+
+
+@pytest.mark.parametrize("first_end, allowed", [(11, False), (9, True), (None, True)])
+def test_known_overlap_is_not_an_exchange(first_end, allowed):
+    p = Player()
+    s, owner = p.session, p.owner
+    first = s.cue(owner, "a", "前句", start_s=8, end_s=first_end)
+    p.at(9)
+    second = s.cue(owner, "b", "后句", start_s=9, end_s=10)
+    assert bool(second) is allowed
+    if allowed:
+        ticket = s.prepare(owner, first, second, until_s=12)
+        p.at(10)
+        assert s.claim(owner, ticket)
+
+
+@pytest.mark.parametrize("at, wait", [(9.6, 0), (9, 0.6), (9, 1.1)])
+def test_retiming_cannot_rescue_expired_unrevealed_work(at, wait):
+    p = Player()
+    s, owner = p.session, p.owner
+    ticket = s.prepare(owner, *p.pair(), until_s=12 if wait > 1 else 9.5)
+    p.at(at)
+    p.now += wait
+    assert s.retime_native(owner, ticket, 12.5) is ticket
+    assert not s.pending(owner, ticket)
+    assert not s.claim(owner, ticket)
+
+
+@pytest.mark.parametrize("rate, wait", [(2, 0), (16, 0.75)])
+def test_unrevealed_native_cue_can_retime_while_the_old_window_is_open(rate, wait):
+    p = Player()
+    s, owner = p.session, p.owner
+    ticket = s.prepare(owner, *p.pair(), until_s=12.5)
+    p.now += wait
+    p.at(9, rate=rate)
+    until = 10 + 2.5 * rate
+    updated = s.retime_native(owner, ticket, until)
+    assert updated is not ticket and not s.pending(owner, ticket)
+    assert s.retime_native(owner, ticket, until) is ticket
+    p.at(10)
+    assert s.claim(owner, updated)
+
+
 def test_two_x_one_second_wall_gap_reduced_by_preparation_once():
     p = Player()
     s, owner = p.session, p.owner

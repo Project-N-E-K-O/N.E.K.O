@@ -13,7 +13,7 @@ event-loop turn. An early read returns no fact. The request proceeds without
 waiting or starting another inference. Native voice observations without a reader
 cannot look up either fact or trigger a playback action.
 
-- The built-in player reports progress every five seconds. “我们看到哪了？”
+- The built-in player reports progress every five seconds. “我们看到哪了？” and “Where are we?”
   can use the last position and event successfully recorded for this role's
   current watch. The sample expires 7.5 seconds after observation, even if
   the write took time. Selecting a video alone supplies no position. Changing
@@ -249,6 +249,14 @@ admission only when a bounded, cancellable resume can retain the exact window
 without repeating a model call. Audio artifacts remain separate until an
 actual per-synthesis receipt is available. Disabling the role runtime restores
 serial frame preparation and the original usage fields and tags.
+
+Job history uses the same receipt selection rule with either setting. It takes
+the first complete provider receipt, or the first nonempty partial receipt if
+none is complete. It never combines fields from different receipts. New jobs
+may therefore show different totals or fewer missing receipts than older
+versions. Switching the runtime off leaves this rule in place. Restoring the
+previous rule for future jobs requires reverting the engine change. Neither
+operation recalculates saved jobs.
 
 ## Validation and remaining boundaries
 

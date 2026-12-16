@@ -44,7 +44,8 @@ def test_host_off(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_builtin_position_requires_a_successful_write_for_the_same_watch(roles, monkeypatch):
+@pytest.mark.parametrize("question", ["我们看到哪了？", "Where are we?"])
+async def test_builtin_position_requires_a_successful_write_for_the_same_watch(roles, monkeypatch, question):
     from main_routers import shared_state
     from main_routers import watch_together_router as scene
 
@@ -70,10 +71,11 @@ async def test_builtin_position_requires_a_successful_write_for_the_same_watch(r
     monkeypatch.setattr(scene, "_library_call", save)
     with pytest.raises(ValueError, match="save failed"):
         await scene._record_watch(state, "Pine", "watch", 2, event)
-    assert ask(b) is None
+    assert ask(b, question) is None
     await scene._record_watch(state, "Pine", "watch", 3, event)
-    assert ask(a) is None
-    read = ask(b)
+    assert ask(a, question) is None
+    read = ask(b, question)
+    assert read is not None
     assert activity(read)["last_reported_video_position_s"] == 3
     assert "ignored" not in read()
     await scene._record_watch(state, "Pine", "watch", 5, event)
@@ -87,6 +89,32 @@ async def test_builtin_position_requires_a_successful_write_for_the_same_watch(r
     monkeypatch.setattr(shared_state, "get_session_manager", lambda: pytest.fail("unexpected lookup"))
     await scene._record_watch(state, "Pine", "next", 6, event)
     assert written == [("watch", 3, event), ("watch", 5, event), ("next", 6, event)]
+
+
+def test_english_position_needs_a_whole_question_and_a_fresh_sample(roles):
+    owner, _ = roles
+    view = owner.component("viewing")
+    now = 10.0
+    view._clock = lambda: now
+    assert ask(owner, "Where are we?") is None
+    view.selected("current")
+    assert ask(owner, "Where are we?") is None
+    view.record("current", "progress", 12.5, now)
+    for question in ("Where are we going?", "Where were we?", "She asked where are we?"):
+        assert ask(owner, question) is None
+    for question in ("Where are we in the video?", "Where were we in this video?"):
+        read = ask(owner, question)
+        assert read is not None
+        assert activity(read)["last_reported_video_position_s"] == 12.5
+    read = ask(owner, "Where are we?")
+    assert read is not None and activity(read)["last_reported_video_position_s"] == 12.5
+    now += 7.5
+    assert read() is None
+    view.record("current", "progress", 20, now)
+    fresh = ask(owner, "Where are we?")
+    assert fresh is not None and activity(fresh)["last_reported_video_position_s"] == 20
+    view.selected("next")
+    assert fresh() is None and ask(owner, "Where are we?") is None
 
 
 def test_reports_do_not_cross_roles_or_selections(roles):

@@ -131,6 +131,8 @@ class MediaSession:
         self._position = position_s
         self._rate = rate
         self._sampled = self._clock()
+        self._rate_since = self._sampled
+        self._accrued_s = 0.0
         self._paused = paused
         self._owner = Playback()
         return self._owner
@@ -184,6 +186,15 @@ class MediaSession:
         if self._live(owner):
             self._withdraw()
 
+    def _elapsed_media(self, now: float) -> float:
+        """Account for each speed since the last observed advance, never reveal text."""
+        return self._accrued_s + (now - self._rate_since) * self._rate
+
+    def _remaining(self, until_s: float, now: float) -> float:
+        if now - self._sampled > 1.0:
+            return 0.0
+        return (until_s - self._position - self._elapsed_media(now)) / self._rate
+
     def progress(
         self, owner: Playback, position_s: float, *, rate: float | None = None,
         gap_until_s: float | None = None,
@@ -201,15 +212,17 @@ class MediaSession:
             self._paused = True
             return False
         now = self._clock()
-        age = now - self._sampled
+        elapsed = self._elapsed_media(now)
         # No catch-up after a stalled clock or an unannounced jump. A repeated
         # sample at the same position must not extend the playback lease.
-        if age > 1.0 or position_s - self._position > age * self._rate + 0.5:
+        if now - self._sampled > 1.0 or position_s - self._position > elapsed + 0.5:
             self._reset()
             self._paused = True
             return False
         if position_s > self._position:
             self._sampled = now
+            elapsed = 0.0
+        self._rate_since, self._accrued_s = now, elapsed
         self._position, self._rate, self._gap = position_s, rate, gap_until_s
         if self._history and self._ended is None:
             end = self._history[-1].end_s
@@ -224,9 +237,15 @@ class MediaSession:
         """One displayed cue. An edit replaces its version and invalidates old work."""
         if not self._live(owner) or not self._captions or not _seconds(start_s):
             return None
-        if start_s > self._position or (
-            end_s is not None and (not _seconds(end_s) or end_s <= self._position)
-        ):
+        if start_s > self._position or (end_s is not None and not _seconds(end_s)):
+            return None
+        current = self._history[-1] if self._history else None
+        if end_s is not None and end_s <= self._position:
+            # Ignore history and duplicate end reports, but an edit to the
+            # current line still invalidates its evidence even if already over.
+            if (current and current.key == key and current.start_s == start_s
+                    and (text != self._visible or end_s != current.end_s)):
+                self._reset()
             return None
         if (
             type(key) is not str or not 0 < len(key) <= 128
@@ -235,7 +254,6 @@ class MediaSession:
             # A currently visible but unusable line still supersedes the last one.
             self._reset()
             return None
-        current = self._history[-1] if self._history else None
         if current and current.key == key:
             if current.start_s != start_s or self._ended is not None:
                 # A still-visible correction can extend a cue that previously
@@ -257,7 +275,9 @@ class MediaSession:
                 # The setup itself was reopened while another line is visible.
                 self._reset()
                 return None
-            if current and start_s < current.start_s:
+            if current and (start_s < current.start_s or (
+                current.end_s is not None and start_s < current.end_s
+            )):
                 # Overlapping or out-of-order dialogue. Do not speak over it.
                 self._withdraw()
                 return None
@@ -352,15 +372,13 @@ class MediaSession:
     ) -> tuple[Cue, ...]:
         """Check before spending on a reading. Do not reserve the opportunity."""
         now = self._clock()
-        delay = now - self._sampled
         if (
             not self._live(owner) or self._blocked or self._speaking
             or self._candidate is not None or len(self._history) < 2
             or result is not self._history[-1]
             or not _seconds(until_s) or until_s <= self._position
             or not _seconds(max_age_s) or max_age_s <= 0
-            or not _seconds(reserve_s) or delay > 1.0
-            or (until_s - self._position) / self._rate <= delay + reserve_s
+            or not _seconds(reserve_s) or self._remaining(until_s, now) <= reserve_s
             or (self._ended is not None and now - self._ended + reserve_s >= max_age_s)
             or self._displayed(self._presentation(result))
         ):
@@ -403,6 +421,9 @@ class MediaSession:
                 and self._revealed is None and self._ended is None
                 and candidate.result.end_s is not None
                 and until_s == candidate.result.end_s + candidate.max_age_s * self._rate):
+            if self._remaining(candidate.until_s, self._clock()) <= 0:
+                self._withdraw()
+                return candidate
             self._candidate = replace(candidate, until_s=until_s)
             return self._candidate
         return candidate
@@ -412,19 +433,15 @@ class MediaSession:
         if not self.pending(owner, candidate):
             return False
         now = self._clock()
-        delay = now - self._sampled
+        remaining = self._remaining(candidate.until_s, now)
         revealed = self._revealed if self._revealed is not None else self._ended
         if (
-            self._speaking or delay > 1.0 or self._position >= candidate.until_s
+            self._speaking or remaining <= 0
             or (revealed is not None and now - revealed >= candidate.max_age_s)
         ):
             self._withdraw()
             return False
         if revealed is None:
-            return False
-        remaining = (candidate.until_s - self._position) / self._rate - delay
-        if remaining <= 0:
-            self._withdraw()
             return False
         if voice_s is None:
             voice_s = self._voice_s
@@ -433,7 +450,7 @@ class MediaSession:
         if self._gap is None or not _seconds(voice_s) or voice_s <= 0:
             return False
         available = min(
-            remaining, (self._gap - self._position) / self._rate - delay,
+            remaining, self._remaining(self._gap, now),
             candidate.max_age_s - (now - revealed),
         )
         return voice_s + 0.1 <= available
