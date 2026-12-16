@@ -1441,3 +1441,94 @@ async def test_character_rename_and_delete_refusal_messages_match_blocking_kind(
         assert "串门或小游戏" in del_game_body["error"]
     finally:
         game_lease.release()
+
+
+def test_numeric_theater_revoked_handle_fencing_after_rename_and_multi_key_claim(
+    tmp_path: Path, monkeypatch
+):
+    """A REVOKED tracked handle never kills a migrated newer generation after rename or bypasses fencing on multi-key claims."""
+    registry = get_takeover_lease_registry()
+    client = numeric_client(tmp_path, monkeypatch)
+
+    def _payload(catgirl: str, session_id: str) -> dict:
+        return {
+            "ok": True,
+            "session": {
+                "status": "active",
+                "story_package_id": "story-revoked-fence",
+                "session_id": session_id,
+                "lifecycle_revision": 0,
+            },
+            "participants": {"catgirl_name": catgirl},
+        }
+
+    with client:
+        # 1. Probe B1: REVOKED gen1 on Lan, then Lan -> Yui migrates gen2 to gen2_yui;
+        # stale release with old name Lan must NOT kill gen2_yui or tombstone win-gen.
+        rec_b1 = numeric_theater_router._record_theater_session_activity(
+            _payload("Lan", "s-b1"), activity_claim_id="win-gen-ren"
+        )
+        assert rec_b1 is True
+        gen1 = numeric_theater_router._theater_activity_leases[("Lan", "win-gen-ren")]
+        gen2 = registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id="win-gen-ren",
+            isolated=True,
+            allow_same_kind_supersede=True,
+        )
+        assert gen1.phase is LeasePhase.REVOKED
+        assert gen2.phase is LeasePhase.ACTIVE
+
+        ren_count = registry.release_character_theater_leases("Lan", renamed_to="Yui")
+        assert ren_count == 1
+        gen2_yui = registry.get_theater_lease("Yui", owner_id="win-gen-ren")
+        assert gen2_yui is not None and gen2_yui.phase is LeasePhase.ACTIVE
+        assert registry.get_theater_lease("Lan", owner_id="win-gen-ren") is None
+        assert numeric_theater_router._theater_activity_leases[("Lan", "win-gen-ren")] is gen1
+
+        stale_after_ren = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-gen-ren", "catgirl_name": "Lan"},
+        )
+        assert stale_after_ren.status_code == 200
+        assert stale_after_ren.json() == {"ok": True}
+        assert gen2_yui.phase is LeasePhase.ACTIVE
+        assert registry.is_theater_active("Yui") is True
+        assert "win-gen-ren" not in registry._theater_released_claims
+        assert ("Lan", "win-gen-ren") not in numeric_theater_router._theater_activity_leases
+
+        # 2. Probe B2: Same claim has >1 tracked keys (Mika active + Lan REVOKED with live lan_gen2);
+        # releasing stale Lan must still apply generational fencing and preserve both lan_gen2 and mika_lease.
+        rec_mika = numeric_theater_router._record_theater_session_activity(
+            _payload("Mika", "s-b2-mika"), activity_claim_id="win-multi"
+        )
+        rec_lan = numeric_theater_router._record_theater_session_activity(
+            _payload("Lan", "s-b2-lan"), activity_claim_id="win-multi"
+        )
+        assert rec_mika is True
+        assert rec_lan is True
+        mika_lease = numeric_theater_router._theater_activity_leases[("Mika", "win-multi")]
+        lan_gen1 = numeric_theater_router._theater_activity_leases[("Lan", "win-multi")]
+        lan_gen2 = registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id="win-multi",
+            isolated=True,
+            allow_same_kind_supersede=True,
+        )
+        assert lan_gen1.phase is LeasePhase.REVOKED
+        assert lan_gen2.phase is LeasePhase.ACTIVE
+        assert mika_lease.phase is LeasePhase.ACTIVE
+
+        stale_multi = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-multi", "catgirl_name": "Lan"},
+        )
+        assert stale_multi.status_code == 200
+        assert stale_multi.json() == {"ok": True}
+        assert lan_gen2.phase is LeasePhase.ACTIVE
+        assert mika_lease.phase is LeasePhase.ACTIVE
+        assert "win-multi" not in registry._theater_released_claims
+        assert ("Lan", "win-multi") not in numeric_theater_router._theater_activity_leases
+        assert numeric_theater_router._theater_activity_leases.get(("Mika", "win-multi")) is mika_lease

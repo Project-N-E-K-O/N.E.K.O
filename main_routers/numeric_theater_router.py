@@ -1568,7 +1568,7 @@ async def release_numeric_session_activity(request: Request):
         # preserving generational fencing for a REVOKED tracked handle.
         tracked_keys = [k for k in _theater_activity_leases if k[1] == claim]
         tracked = _theater_activity_leases.get((catgirl_name, claim)) if catgirl_name else None
-        if tracked is not None and len(tracked_keys) == 1:
+        if tracked is not None:
             released = registry.release_theater_claim(
                 catgirl_name,
                 activity_claim_id=claim,
@@ -1578,10 +1578,13 @@ async def release_numeric_session_activity(request: Request):
             )
             if _theater_activity_leases.get((catgirl_name, claim)) is tracked:
                 _theater_activity_leases.pop((catgirl_name, claim), None)
-            if not released and (
-                tracked.phase is not LeasePhase.REVOKED
-                or registry.get_theater_lease(catgirl_name, owner_id=claim) is None
-            ):
+            if released:
+                for lease_key in tracked_keys:
+                    if lease_key != (catgirl_name, claim):
+                        _theater_activity_leases.pop(lease_key, None)
+            elif tracked.phase is not LeasePhase.REVOKED:
+                for lease_key in tracked_keys:
+                    _theater_activity_leases.pop(lease_key, None)
                 registry.release_theater_claim(
                     "",
                     activity_claim_id=claim,

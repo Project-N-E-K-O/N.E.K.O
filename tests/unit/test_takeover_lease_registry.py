@@ -3310,3 +3310,222 @@ def test_external_route_and_lifecycle_guards_align_on_active_icebreaker(
     assert external_route_registry.is_external_route_locked("Lan") is False
     assert external_route_registry.is_route_slot_taken("Lan", kind="game") is False
     assert external_route_registry.is_character_lifecycle_locked("Lan") is False
+
+
+def test_rename_tombstone_lifting_requires_ownership_and_survives_unrelated_renames_swaps_and_deletes(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Per-character rename tombstones only lift for the owning renamed lineage, never for unrelated renames or deletes."""
+    # 1. Unrelated rename Mika -> Lan while Yui holds win-1 (both live and after expiry) keeps ("Lan", "win-1") tombstoned.
+    isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="win-1", ttl_seconds=10.0, now=100.0
+    )
+    rel_1 = isolated_registry.release_character_theater_leases(
+        "Lan", renamed_to="Yui", now=101.0, ttl_seconds=10.0
+    )
+    assert rel_1 == 1
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Lan", "win-1")) == "Yui"
+
+    # While Yui still holds win-1 live, unrelated Mika -> Lan must NOT lift ("Lan", "win-1").
+    rel_mika_live = isolated_registry.release_character_theater_leases(
+        "Mika", renamed_to="Lan", now=102.0, ttl_seconds=10.0
+    )
+    assert rel_mika_live == 0
+    assert ("Lan", "win-1") in isolated_registry._theater_released_char_claims
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="win-1", ttl_seconds=10.0, now=103.0
+        )
+    assert isolated_registry.is_theater_active("Yui", now=103.0, ttl_seconds=10.0) is True
+    assert isolated_registry.is_theater_active("Lan", now=103.0, ttl_seconds=10.0) is False
+
+    # Even after win-1 expires on Yui (while tombstone retention is still active), another unrelated rename to Lan must NOT lift it.
+    rel_sora_exp = isolated_registry.release_character_theater_leases(
+        "Sora", renamed_to="Lan", now=115.0, ttl_seconds=10.0
+    )
+    assert rel_sora_exp == 0
+    assert ("Lan", "win-1") in isolated_registry._theater_released_char_claims
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="win-1", ttl_seconds=10.0, now=116.0
+        )
+
+    # 2. Three-way swap Lan -> Temp, Yui -> Lan, Temp -> Yui (only Lan had win-lan): ("Lan", "win-lan") stays tombstoned.
+    isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="win-lan", ttl_seconds=10.0, now=200.0
+    )
+    swap_1 = isolated_registry.release_character_theater_leases(
+        "Lan", renamed_to="Temp", now=201.0, ttl_seconds=10.0
+    )
+    assert swap_1 == 1
+    swap_2 = isolated_registry.release_character_theater_leases(
+        "Yui", renamed_to="Lan", now=202.0, ttl_seconds=10.0
+    )
+    assert swap_2 == 0
+    assert ("Lan", "win-lan") in isolated_registry._theater_released_char_claims
+    swap_3 = isolated_registry.release_character_theater_leases(
+        "Temp", renamed_to="Yui", now=203.0, ttl_seconds=10.0
+    )
+    assert swap_3 == 1
+    assert ("Lan", "win-lan") in isolated_registry._theater_released_char_claims
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Lan", "win-lan")) == "Yui"
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="win-lan", ttl_seconds=10.0, now=204.0
+        )
+    assert isolated_registry.is_theater_active("Lan", now=204.0, ttl_seconds=10.0) is False
+    assert isolated_registry.is_theater_active("Yui", now=204.0, ttl_seconds=10.0) is True
+
+    # 3. Non-migrating release_character_theater_leases(renamed_to=None) never marks rename-retired; Mika -> Lan cannot lift it.
+    isolated_registry.acquire(
+        "Rei", TakeoverKind.THEATER, owner_id="win-del", ttl_seconds=10.0, now=300.0
+    )
+    del_rel = isolated_registry.release_character_theater_leases(
+        "Rei", now=301.0, ttl_seconds=10.0
+    )
+    assert del_rel == 1
+    assert ("Rei", "win-del") not in isolated_registry._theater_rename_retired_char_claims
+    mika_to_rei = isolated_registry.release_character_theater_leases(
+        "Mika", renamed_to="Rei", now=302.0, ttl_seconds=10.0
+    )
+    assert mika_to_rei == 0
+    assert ("Rei", "win-del") in isolated_registry._theater_released_char_claims
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Rei", TakeoverKind.THEATER, owner_id="win-del", ttl_seconds=10.0, now=303.0
+        )
+
+    # 4. Deleting the renamed target (whether lease is live or already expired) drops lineage ownership so a newly renamed character of the same name cannot lift the original tombstone.
+    isolated_registry.acquire(
+        "Aoi", TakeoverKind.THEATER, owner_id="win-del-chain", ttl_seconds=10.0, now=400.0
+    )
+    isolated_registry.acquire(
+        "Aoi", TakeoverKind.THEATER, owner_id="win-del-chain-exp", ttl_seconds=5.0, now=400.0
+    )
+    chain_1 = isolated_registry.release_character_theater_leases(
+        "Aoi", renamed_to="Rin", now=401.0, ttl_seconds=10.0
+    )
+    assert chain_1 == 2
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Aoi", "win-del-chain")) == "Rin"
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Aoi", "win-del-chain-exp")) == "Rin"
+    # At t=406.0: win-del-chain is live on Rin while win-del-chain-exp has already expired on Rin.
+    chain_del = isolated_registry.release_character_theater_leases(
+        "Rin", now=406.0, ttl_seconds=10.0
+    )
+    assert chain_del == 1
+    assert ("Aoi", "win-del-chain") not in isolated_registry._theater_rename_retired_char_claims
+    assert ("Aoi", "win-del-chain-exp") not in isolated_registry._theater_rename_retired_char_claims
+    fresh_rin_to_aoi = isolated_registry.release_character_theater_leases(
+        "Rin", renamed_to="Aoi", now=407.0, ttl_seconds=10.0
+    )
+    assert fresh_rin_to_aoi == 0
+    assert ("Aoi", "win-del-chain") in isolated_registry._theater_released_char_claims
+    assert ("Aoi", "win-del-chain-exp") in isolated_registry._theater_released_char_claims
+
+    # 5. Multi-hop rename-back Koko -> Nori -> Momo -> Koko lifts tombstones cleanly both when live and after mid-chain expiry.
+    isolated_registry.acquire(
+        "Koko", TakeoverKind.THEATER, owner_id="win-hop-live", ttl_seconds=10.0, now=500.0
+    )
+    isolated_registry.acquire(
+        "Koko", TakeoverKind.THEATER, owner_id="win-hop-exp", ttl_seconds=5.0, now=500.0
+    )
+    hop_1 = isolated_registry.release_character_theater_leases(
+        "Koko", renamed_to="Nori", now=501.0, ttl_seconds=10.0
+    )
+    assert hop_1 == 2
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Koko", "win-hop-live")) == "Nori"
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Koko", "win-hop-exp")) == "Nori"
+
+    # At t=506.0: win-hop-exp expired on Nori, win-hop-live is still active.
+    hop_2 = isolated_registry.release_character_theater_leases(
+        "Nori", renamed_to="Momo", now=506.0, ttl_seconds=10.0
+    )
+    assert hop_2 == 1
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Koko", "win-hop-live")) == "Momo"
+    assert isolated_registry._theater_rename_retired_char_claims.get(("Koko", "win-hop-exp")) == "Momo"
+
+    hop_3 = isolated_registry.release_character_theater_leases(
+        "Momo", renamed_to="Koko", now=507.0, ttl_seconds=10.0
+    )
+    assert hop_3 == 1
+    assert ("Koko", "win-hop-live") not in isolated_registry._theater_released_char_claims
+    assert ("Koko", "win-hop-exp") not in isolated_registry._theater_released_char_claims
+    assert isolated_registry.is_theater_active("Koko", now=507.0, ttl_seconds=10.0) is True
+    reacq_exp = isolated_registry.acquire(
+        "Koko", TakeoverKind.THEATER, owner_id="win-hop-exp", ttl_seconds=10.0, now=508.0
+    )
+    assert reacq_exp.phase is LeasePhase.ACTIVE
+    assert reacq_exp.lanlan_name == "Koko"
+
+
+def test_release_character_theater_leases_honors_compat_view_refresh_without_timestamp_drift(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Compat-view timestamp refreshes prevent false expiry on rename and sync migrated lease timestamps with zero drift."""
+    # 1. Claimed lease refreshed via compat view past initial TTL still migrates with synced timestamp.
+    isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="win-compat", ttl_seconds=60.0, now=100.0
+    )
+    isolated_registry._theater_activity_claims["Lan"]["win-compat"] = 150.0
+    assert isolated_registry.is_theater_active("Lan", now=170.0, ttl_seconds=60.0) is True
+
+    migrated_claimed = isolated_registry.release_character_theater_leases(
+        "Lan", renamed_to="Yui", now=170.0, ttl_seconds=60.0
+    )
+    assert migrated_claimed == 1
+    assert isolated_registry.is_theater_active("Lan", now=170.0, ttl_seconds=60.0) is False
+    assert isolated_registry.is_theater_active("Yui", now=170.0, ttl_seconds=60.0) is True
+    yui_lease = isolated_registry.get_theater_lease(
+        "Yui", owner_id="win-compat", now=170.0, ttl_seconds=60.0
+    )
+    assert yui_lease is not None
+    assert yui_lease.last_refreshed_at == 150.0
+    assert isolated_registry._theater_activity_claims["Yui"]["win-compat"] == 150.0
+
+    # Second hop immediately after keeps exact 150.0 timestamp without drifting or expiring.
+    migrated_claimed_hop2 = isolated_registry.release_character_theater_leases(
+        "Yui", renamed_to="Hana", now=175.0, ttl_seconds=60.0
+    )
+    assert migrated_claimed_hop2 == 1
+    hana_lease = isolated_registry.get_theater_lease(
+        "Hana", owner_id="win-compat", now=175.0, ttl_seconds=60.0
+    )
+    assert hana_lease is not None
+    assert hana_lease.last_refreshed_at == 150.0
+    assert isolated_registry._theater_activity_claims["Hana"]["win-compat"] == 150.0
+
+    # 2. Legacy lease refreshed via compat view past initial TTL also migrates with zero timestamp drift.
+    isolated_registry.acquire(
+        "Mika", TakeoverKind.THEATER, owner_id="", ttl_seconds=60.0, now=100.0
+    )
+    isolated_registry._theater_last_activity["Mika"] = 150.0
+    assert isolated_registry.is_theater_active("Mika", now=170.0, ttl_seconds=60.0) is True
+
+    migrated_legacy = isolated_registry.release_character_theater_leases(
+        "Mika", renamed_to="Sora", now=170.0, ttl_seconds=60.0
+    )
+    assert migrated_legacy == 1
+    assert isolated_registry.is_theater_active("Mika", now=170.0, ttl_seconds=60.0) is False
+    assert isolated_registry.is_theater_active("Sora", now=170.0, ttl_seconds=60.0) is True
+    sora_legacy = isolated_registry.get_theater_lease(
+        "Sora", owner_id="", now=170.0, ttl_seconds=60.0
+    )
+    assert sora_legacy is not None
+    assert sora_legacy.last_refreshed_at == 150.0
+    assert isolated_registry._theater_last_activity["Sora"] == 150.0
+
+    # 3. Even before initial TTL expires, compat-view refresh produces zero lease-vs-dict drift on rename.
+    isolated_registry.acquire(
+        "Rei", TakeoverKind.THEATER, owner_id="win-drift", ttl_seconds=60.0, now=100.0
+    )
+    isolated_registry._theater_activity_claims["Rei"]["win-drift"] = 140.0
+    migrated_nodrift = isolated_registry.release_character_theater_leases(
+        "Rei", renamed_to="Aoi", now=145.0, ttl_seconds=60.0
+    )
+    assert migrated_nodrift == 1
+    aoi_lease = isolated_registry.get_theater_lease(
+        "Aoi", owner_id="win-drift", now=145.0, ttl_seconds=60.0
+    )
+    assert aoi_lease is not None
+    assert aoi_lease.last_refreshed_at == 140.0
+    assert isolated_registry._theater_activity_claims["Aoi"]["win-drift"] == 140.0

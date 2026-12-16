@@ -288,7 +288,7 @@ class TakeoverLeaseRegistry:
         self._theater_activity_claims: dict[str, dict[str, float]] = {}
         self._theater_released_claims: dict[str, float] = {}
         self._theater_released_char_claims: dict[tuple[str, str], float] = {}
-        self._theater_rename_retired_char_claims: set[tuple[str, str]] = set()
+        self._theater_rename_retired_char_claims: dict[tuple[str, str], str] = {}
         self._theater_claim_sessions: dict[str, tuple[str, str, int]] = {}
         self._theater_lease_sessions: dict[tuple[str, str], tuple[str, str, int]] = {}
         self._theater_legacy_sessions: dict[str, tuple[str, str, int]] = {}
@@ -695,7 +695,7 @@ class TakeoverLeaseRegistry:
             max(prev_expiry, new_expiry) if prev_expiry is not None else new_expiry
         )
         for pair in [p for p in self._theater_rename_retired_char_claims if p[1] == claim_id]:
-            self._theater_rename_retired_char_claims.discard(pair)
+            self._theater_rename_retired_char_claims.pop(pair, None)
 
     def _record_released_char_claim_locked(
         self,
@@ -704,7 +704,7 @@ class TakeoverLeaseRegistry:
         current: float,
         ttl_seconds: float,
         *,
-        from_rename: bool = False,
+        rename_target: str | None = None,
     ) -> None:
         if not char_key or not claim_id:
             return
@@ -715,10 +715,13 @@ class TakeoverLeaseRegistry:
         self._theater_released_char_claim_expiries[pair] = (
             max(prev_expiry, new_expiry) if prev_expiry is not None else new_expiry
         )
-        if from_rename:
-            self._theater_rename_retired_char_claims.add(pair)
+        if rename_target:
+            self._theater_rename_retired_char_claims[pair] = rename_target
         else:
-            self._theater_rename_retired_char_claims.discard(pair)
+            self._theater_rename_retired_char_claims.pop(pair, None)
+            for retired_pair, owner_char in list(self._theater_rename_retired_char_claims.items()):
+                if owner_char == char_key and retired_pair[1] == claim_id:
+                    self._theater_rename_retired_char_claims.pop(retired_pair, None)
 
     def _is_claim_released_locked(self, char_key: str, claim_id: str) -> bool:
         if not claim_id:
@@ -774,13 +777,13 @@ class TakeoverLeaseRegistry:
             if expired:
                 self._theater_released_char_claims.pop(pair, None)
                 self._theater_released_char_claim_expiries.pop(pair, None)
-                self._theater_rename_retired_char_claims.discard(pair)
+                self._theater_rename_retired_char_claims.pop(pair, None)
         for pair in list(self._theater_released_char_claim_expiries.keys()):
             if pair not in self._theater_released_char_claims:
                 self._theater_released_char_claim_expiries.pop(pair, None)
-        for pair in list(self._theater_rename_retired_char_claims):
+        for pair in list(self._theater_rename_retired_char_claims.keys()):
             if pair not in self._theater_released_char_claims:
-                self._theater_rename_retired_char_claims.discard(pair)
+                self._theater_rename_retired_char_claims.pop(pair, None)
         for ended_identity, (_, stamp) in list(self._theater_ended_sessions.items()):
             expires_at = self._theater_ended_session_expiries.get(ended_identity)
             expired = (
@@ -2533,14 +2536,16 @@ class TakeoverLeaseRegistry:
         using their ``activity_claim_id`` under the renamed character.
 
         When ``renamed_to`` names the new active character, migrates unexpired
-        claimed and legacy theater leases onto ``renamed_to`` (preserving their
-        original refresh timestamps, TTLs, isolation flags, and session scopes)
-        and lifts prior per-character tombstones on ``renamed_to`` for migrated
-        claims or claims previously retired by a rename (never lifting
-        claim-wide tombstones or ended-session fences). This keeps protection
-        continuous across renames (including multiple concurrent windows and
-        ``A -> B -> A`` rename-backs) without leaving stale leases on the old
-        name.
+        claimed and legacy theater leases onto ``renamed_to`` (using the
+        authoritative backing-dict timestamp when present so compat-view
+        refreshes never drift or falsely expire, while preserving TTLs,
+        isolation flags, and session scopes) and lifts prior per-character
+        tombstones on ``renamed_to`` only for migrated claims or rename-retired
+        lineages owned by ``lanlan_name`` (never lifting unrelated characters'
+        tombstones, claim-wide tombstones, or ended-session fences). This keeps
+        protection continuous across renames (including multiple concurrent
+        windows and multi-hop ``A -> B -> ... -> A`` rename-backs) without
+        leaving stale leases on the old name.
         """
         key = self._theater_key(lanlan_name)
         if not key:
@@ -2578,10 +2583,15 @@ class TakeoverLeaseRegistry:
                     if existing is not None and existing.ttl_seconds is not None
                     else ttl_seconds
                 )
+                effective_stamp = (
+                    raw_stamp
+                    if raw_stamp is not None
+                    else (existing.last_refreshed_at if existing is not None else current)
+                )
                 if (
                     existing is not None
                     and existing.is_live
-                    and (current - existing.last_refreshed_at) >= eff_lease_ttl
+                    and (current - effective_stamp) >= eff_lease_ttl
                 ):
                     self._terminate_theater_claim_locked(
                         cid,
@@ -2616,25 +2626,32 @@ class TakeoverLeaseRegistry:
                         self._theater_activity_claims.pop(key, None)
                     popped_claim = True
                 self._theater_lease_sessions.pop((key, cid), None)
-                self._record_released_char_claim_locked(
-                    key, cid, current, eff_ttl, from_rename=True
-                )
-                if (
+                can_migrate_claim = (
                     should_migrate
                     and (terminated or popped_claim)
                     and cid not in self._theater_released_claims
-                ):
+                )
+                self._record_released_char_claim_locked(
+                    key,
+                    cid,
+                    current,
+                    eff_ttl,
+                    rename_target=target_key if can_migrate_claim else None,
+                )
+                if can_migrate_claim:
                     target_pair = (target_key, cid)
                     self._theater_released_char_claims.pop(target_pair, None)
                     self._theater_released_char_claim_expiries.pop(target_pair, None)
-                    self._theater_rename_retired_char_claims.discard(target_pair)
+                    self._theater_rename_retired_char_claims.pop(target_pair, None)
                     target_existing = self._theater_claim_leases.get(target_pair)
-                    stamp = (
-                        raw_stamp
-                        if raw_stamp is not None
-                        else (existing.last_refreshed_at if existing is not None else current)
-                    )
                     if target_existing is None or not target_existing.is_live:
+                        target_claims = self._theater_activity_claims.setdefault(target_key, {})
+                        prev_stamp = target_claims.get(cid)
+                        migrated_stamp = (
+                            effective_stamp
+                            if prev_stamp is None
+                            else max(prev_stamp, effective_stamp)
+                        )
                         if existing is not None:
                             migrated = TakeoverLease(
                                 lease_id=uuid.uuid4().hex,
@@ -2646,7 +2663,7 @@ class TakeoverLeaseRegistry:
                                 generation=self._next_generation_locked(),
                                 phase=LeasePhase.ACTIVE,
                                 ttl_seconds=existing.ttl_seconds,
-                                last_refreshed_at=existing.last_refreshed_at,
+                                last_refreshed_at=migrated_stamp,
                                 payload=dict(existing.payload),
                                 _registry=self,
                                 _legacy_managed=existing._legacy_managed,
@@ -2655,11 +2672,7 @@ class TakeoverLeaseRegistry:
                             self._theater_claim_leases[target_pair] = migrated
                             if old_scope is not None:
                                 self._theater_lease_sessions[target_pair] = old_scope
-                        target_claims = self._theater_activity_claims.setdefault(target_key, {})
-                        prev_stamp = target_claims.get(cid)
-                        target_claims[cid] = (
-                            stamp if prev_stamp is None else max(prev_stamp, stamp)
-                        )
+                        target_claims[cid] = migrated_stamp
                         if old_scope is not None:
                             self._theater_claim_sessions[cid] = old_scope
                     migrated_claims.add(cid)
@@ -2667,19 +2680,31 @@ class TakeoverLeaseRegistry:
                 if terminated or popped_claim:
                     released += 1
             if should_migrate:
-                for pair in list(self._theater_released_char_claims.keys()):
+                for pair, owner_char in list(self._theater_rename_retired_char_claims.items()):
+                    if owner_char != key:
+                        continue
                     pair_char, pair_cid = pair
-                    if pair_char != target_key:
-                        continue
                     if pair_cid in self._theater_released_claims:
+                        self._theater_rename_retired_char_claims.pop(pair, None)
                         continue
-                    if (
-                        pair_cid in migrated_claims
-                        or pair in self._theater_rename_retired_char_claims
-                    ):
-                        self._theater_released_char_claims.pop(pair, None)
-                        self._theater_released_char_claim_expiries.pop(pair, None)
-                        self._theater_rename_retired_char_claims.discard(pair)
+                    if pair_char == target_key:
+                        if pair_cid not in migrated_claims:
+                            self._evict_expired_theater_claim_locked(
+                                pair_cid, current, ttl_seconds, hooks
+                            )
+                        if (
+                            pair_cid in migrated_claims
+                            or not self._has_live_theater_claim_locked(pair_cid)
+                        ):
+                            self._theater_released_char_claims.pop(pair, None)
+                            self._theater_released_char_claim_expiries.pop(pair, None)
+                        self._theater_rename_retired_char_claims.pop(pair, None)
+                    else:
+                        self._theater_rename_retired_char_claims[pair] = target_key
+            else:
+                for pair, owner_char in list(self._theater_rename_retired_char_claims.items()):
+                    if owner_char == key:
+                        self._theater_rename_retired_char_claims.pop(pair, None)
             existing_legacy = self._theater_legacy_leases.get(key)
             legacy_stamp = self._theater_last_activity.get(key)
             legacy_scope = self._theater_legacy_sessions.get(key)
@@ -2688,10 +2713,19 @@ class TakeoverLeaseRegistry:
                 if existing_legacy is not None and existing_legacy.ttl_seconds is not None
                 else ttl_seconds
             )
+            effective_legacy_stamp = (
+                legacy_stamp
+                if legacy_stamp is not None
+                else (
+                    existing_legacy.last_refreshed_at
+                    if existing_legacy is not None
+                    else current
+                )
+            )
             if (
                 existing_legacy is not None
                 and existing_legacy.is_live
-                and (current - existing_legacy.last_refreshed_at) >= eff_legacy_ttl
+                and (current - effective_legacy_stamp) >= eff_legacy_ttl
             ):
                 self._terminate_theater_legacy_locked(
                     key,
@@ -2713,6 +2747,12 @@ class TakeoverLeaseRegistry:
                 if should_migrate and (legacy_terminated or had_legacy_stamp):
                     target_legacy = self._theater_legacy_leases.get(target_key)
                     if target_legacy is None or not target_legacy.is_live:
+                        prev_legacy_stamp = self._theater_last_activity.get(target_key)
+                        final_legacy_stamp = (
+                            effective_legacy_stamp
+                            if prev_legacy_stamp is None
+                            else max(prev_legacy_stamp, effective_legacy_stamp)
+                        )
                         if existing_legacy is not None:
                             migrated_legacy = TakeoverLease(
                                 lease_id=uuid.uuid4().hex,
@@ -2724,28 +2764,14 @@ class TakeoverLeaseRegistry:
                                 generation=self._next_generation_locked(),
                                 phase=LeasePhase.ACTIVE,
                                 ttl_seconds=existing_legacy.ttl_seconds,
-                                last_refreshed_at=existing_legacy.last_refreshed_at,
+                                last_refreshed_at=final_legacy_stamp,
                                 payload=dict(existing_legacy.payload),
                                 _registry=self,
                                 _legacy_managed=existing_legacy._legacy_managed,
                                 _isolated=existing_legacy._isolated,
                             )
                             self._theater_legacy_leases[target_key] = migrated_legacy
-                        migrated_stamp = (
-                            legacy_stamp
-                            if legacy_stamp is not None
-                            else (
-                                existing_legacy.last_refreshed_at
-                                if existing_legacy is not None
-                                else current
-                            )
-                        )
-                        prev_legacy_stamp = self._theater_last_activity.get(target_key)
-                        self._theater_last_activity[target_key] = (
-                            migrated_stamp
-                            if prev_legacy_stamp is None
-                            else max(prev_legacy_stamp, migrated_stamp)
-                        )
+                        self._theater_last_activity[target_key] = final_legacy_stamp
                         if legacy_scope is not None and target_key not in self._theater_legacy_sessions:
                             self._theater_legacy_sessions[target_key] = legacy_scope
                 if legacy_terminated or had_legacy_stamp:
