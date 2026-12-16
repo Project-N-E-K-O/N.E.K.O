@@ -210,6 +210,76 @@ for (const reason of ['clear', 'switch', 'hide']) {
     });
 }
 
+test('role snapshot: BFCache restore waits for the current switch even when the UID is ready', async t => {
+    const f = fixture(t);
+    const page = await f.surface('page', { role: { uid: 'same' } });
+    await page.resolveConfig();
+    const before = page.requests().length;
+    page.w.dispatchEvent(new page.w.PageTransitionEvent('pagehide', { persisted: true }));
+    page.w.appState.isSwitchingCatgirl = true;
+    const owner = await f.surface('owner', { owner: true, role: { uid: 'same' } });
+    owner.w.nekoMusicRecommendations.offer(rec(), 'while-away');
+    await settle();
+    page.w.dispatchEvent(new page.w.PageTransitionEvent('pageshow', { persisted: true }));
+    page.w.dispatchEvent(new page.w.CustomEvent('chat-avatar-display-updated', {
+        detail: { reason: 'identity', character_uid: 'same' }
+    }));
+    await settle();
+    assert.equal(page.messages.size, 0);
+    assert.equal(page.requests().length, before);
+    page.w.appState.isSwitchingCatgirl = false;
+    page.w.dispatchEvent(new page.w.Event('neko-character-switch-settled'));
+    page.w.dispatchEvent(new page.w.Event('neko-character-switch-settled'));
+    page.w.dispatchEvent(new page.w.Event('chat-avatar-display-updated'));
+    await settle();
+    assert.equal(page.requests().length, before + 1);
+    assert.deepEqual([...page.messages.keys()], [...owner.messages.keys()]);
+});
+
+test('role snapshot: BFCache switch can settle before the UID arrives', async t => {
+    const f = fixture(t), role = { uid: 'same' };
+    const page = await f.surface('page', { role });
+    await page.resolveConfig();
+    const before = page.requests().length;
+    page.w.dispatchEvent(new page.w.PageTransitionEvent('pagehide', { persisted: true }));
+    role.uid = null;
+    page.w.appState.isSwitchingCatgirl = true;
+    page.w.dispatchEvent(new page.w.PageTransitionEvent('pageshow', { persisted: true }));
+    page.w.appState.isSwitchingCatgirl = false;
+    page.w.dispatchEvent(new page.w.Event('neko-character-switch-settled'));
+    assert.equal(page.requests().length, before);
+    role.uid = 'same';
+    page.w.dispatchEvent(new page.w.Event('chat-avatar-display-updated'));
+    page.w.dispatchEvent(new page.w.Event('neko-character-switch-settled'));
+    assert.equal(page.requests().length, before + 1);
+});
+
+for (const change of ['uid', 'name', 'pin', 'clear', 'hide']) {
+    test('role snapshot: BFCache pending request cannot survive ' + change, async t => {
+        const f = fixture(t), role = { uid: 'same' };
+        const page = await f.surface('page', { role });
+        await page.resolveConfig();
+        const before = page.requests().length;
+        page.w.dispatchEvent(new page.w.PageTransitionEvent('pagehide', { persisted: true }));
+        page.w.appState.isSwitchingCatgirl = true;
+        page.w.dispatchEvent(new page.w.PageTransitionEvent('pageshow', { persisted: true }));
+        if (change === 'uid') role.uid = 'other';
+        if (change === 'name') page.w.lanlan_config.lanlan_name = 'Other';
+        if (change === 'pin') page.w.nekoWindowRole = { pinnedName: 'Other' };
+        if (change === 'clear') page.w.dispatchEvent(new page.w.Event('react-chat-window:messages-cleared'));
+        if (change === 'hide') page.w.dispatchEvent(new page.w.PageTransitionEvent('pagehide', { persisted: true }));
+        page.w.appState.isSwitchingCatgirl = false;
+        page.w.dispatchEvent(new page.w.Event('neko-character-switch-settled'));
+        await settle();
+        role.uid = 'same';
+        page.w.lanlan_config.lanlan_name = 'Second';
+        if (change === 'pin') page.w.nekoWindowRole.pinnedName = 'Second';
+        page.w.dispatchEvent(new page.w.Event('chat-avatar-display-updated'));
+        await settle();
+        assert.equal(page.requests().length, before);
+    });
+}
+
 test('fresh readiness requests retain nonce and foreign-character guards', async t => {
     const f = fixture(t), reopened = await f.surface('reopened');
     await reopened.resolveConfig();
