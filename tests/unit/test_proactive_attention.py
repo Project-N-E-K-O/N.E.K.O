@@ -215,21 +215,26 @@ async def test_stream_skips_busy_or_stale_opening_without_user_preemption(pool, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["busy", "disabled", "success", "fallback", "cancelled", "error", "stale"])
+@pytest.mark.parametrize("case", ["busy", "disabled", "success", "fallback", "cancelled", "error", "stale", "work"])
 async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, case):
     if case == "disabled":
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = _manager()
 
-    def preempted(sid):
-        # The stale case loses its turn only after partition admission, before the actual request.
-        return case == "stale" and any(
-            session.kind == "messenger" for session in opening.owner.kernel.list_sessions()
-        )
+    def in_partition():
+        return any(session.kind == "messenger" for session in opening.owner.kernel.list_sessions())
 
-    mgr.state = SimpleNamespace(is_proactive_preempted=preempted)
+    def current():
+        # Work changes only after partition admission, before the actual request.
+        if case == "work" and in_partition():
+            work.revision = 1
+        return opening.current()
+
+    mgr.state = SimpleNamespace(is_proactive_preempted=lambda sid: case == "stale" and in_partition())
+    if case == "work":
+        work = runtime.get_runtime(mgr).attach("work", SimpleNamespace(revision=0))
     opening = Opportunity.capture(mgr)
-    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current) if opening else None
+    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, current) if opening else None
 
     async def request(*args, **kwargs):
         assert pool.snapshot()["proactive"]["active"] == (0 if case == "disabled" else 1)
@@ -276,13 +281,17 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         elif case == "stale":
             assert (await phase).result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
             release.assert_awaited_once_with(mgr, "s")
+        elif case == "work":
+            assert (await phase).result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert not opening.current() and not mgr.state.is_proactive_preempted("s")
+            release.assert_not_awaited()
         else:
             assert (await phase).result.body == {"done": True}
-        assert messenger.await_count == int(case not in {"busy", "stale"})
+        assert messenger.await_count == int(case not in {"busy", "stale", "work"})
         assert finish.await_count == int(case == "success")
         assert fallback.await_count == int(case in {"fallback", "disabled"})
         counts = pool.snapshot()["proactive"]
-        assert counts["attempts"] == int(case not in {"busy", "disabled", "stale"})
+        assert counts["attempts"] == int(case not in {"busy", "disabled", "stale", "work"})
         assert counts["usage_reports"] == 0
         assert pool.diagnostics()["active"] == 0
     finally:
