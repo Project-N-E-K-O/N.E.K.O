@@ -274,17 +274,33 @@ def _collect_route_container_watches(
                 continue
             if getattr(item, "endpoint", None) is not None:
                 continue
-            nested_app = getattr(item, "app", None)
+            underlying = getattr(item, "original_route", item)
+            if isinstance(underlying, Mount):
+                mount_routes = getattr(underlying, "routes", None)
+                if mount_routes is not None:
+                    if getattr(underlying, "routes", None) is mount_routes:
+                        base_app = getattr(underlying, "_base_app", None)
+                        mount_router = (
+                            getattr(base_app, "router", None)
+                            or base_app
+                            or getattr(underlying, "router", None)
+                        )
+                        if not _visit(underlying, mount_routes, mount_router):
+                            return False
+                    elif mount_routes:
+                        return False
+                continue
+            nested_app = getattr(underlying, "app", None)
             if nested_app is not None and hasattr(nested_app, "routes"):
                 nested_routes = getattr(nested_app, "routes", None)
-                nested_router = getattr(nested_app, "router", None)
+                nested_router = getattr(nested_app, "router", None) or nested_app
                 if not _visit(nested_app, nested_routes, nested_router):
                     return False
-            elif not isinstance(item, Mount) and hasattr(item, "routes"):
+            elif hasattr(underlying, "routes"):
                 if not _visit(
-                    item,
-                    getattr(item, "routes", None),
-                    getattr(item, "router", None),
+                    underlying,
+                    getattr(underlying, "routes", None),
+                    getattr(underlying, "router", None) or underlying,
                 ):
                     return False
         return True

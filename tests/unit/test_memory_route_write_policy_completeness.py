@@ -13,6 +13,9 @@ from types import SimpleNamespace
 from fastapi import APIRouter, FastAPI
 from pydantic import BaseModel
 import pytest
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.routing import Mount
 
 from app import memory_server
 from app.memory_server import (
@@ -494,13 +497,12 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
 
     # Consecutive calls hit the compiled-rule cache with zero route-tree walk.
     rules_first = gate.compiled_path_write_rules()
-    walk_calls = 0
+    walk_calls = [0]
     real_iter_items = lifecycle_gate_module._iter_route_match_items
 
     def _counting_iter_items(routes_arg, prefix=""):
-        nonlocal walk_calls
         if not prefix:
-            walk_calls += 1
+            walk_calls[0] += 1
         return real_iter_items(routes_arg, prefix=prefix)
 
     monkeypatch.setattr(
@@ -514,7 +516,7 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
     assert gate.match_path_write("/items/alice", "POST") == "alice"
     assert gate.match_path_write("/items/ alice ", "POST") == "alice"
     assert gate.match_path_write("/items/alice", "GET") is None
-    assert walk_calls == 0
+    assert walk_calls[0] == 0
 
     assert gate.derived_scoped_write_ops() == frozenset({"dynamic_op"})
     assert gate.derived_scoped_write_ops(prefix="/internal/memory") == frozenset({"dynamic_op"})
@@ -527,10 +529,10 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
 
     rules_after_add = gate.compiled_path_write_rules()
     assert rules_after_add is not rules_first
-    assert walk_calls == 1
+    assert walk_calls[0] == 1
     assert gate.match_path_write("/internal/memory/bob/nested/op2", "POST") == "bob"
     assert gate.derived_scoped_write_ops() == frozenset({"dynamic_op", "nested/op2"})
-    assert walk_calls == 1
+    assert walk_calls[0] == 1
 
     # Tree-router APIRouter via include_router is traversed, matched, and watched.
     included_router = APIRouter(prefix="/included")
@@ -542,9 +544,9 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
 
     probe_app.include_router(included_router)
     assert gate.match_path_write("/included/write/dave", "POST") == "dave"
-    walks_before_sub_hit = walk_calls
+    walks_before_sub_hit = walk_calls[0]
     assert gate.compiled_path_write_rules() is gate.compiled_path_write_rules()
-    assert walk_calls == walks_before_sub_hit
+    assert walk_calls[0] == walks_before_sub_hit
 
     # Adding a route to an already-included APIRouter invalidates automatically.
     @included_router.post("/write2/{lanlan_name}")
@@ -553,7 +555,7 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
         return {"name": lanlan_name}
 
     assert gate.match_path_write("/included/write2/erin", "POST") == "erin"
-    assert walk_calls == walks_before_sub_hit + 1
+    assert walk_calls[0] == walks_before_sub_hit + 1
 
     # Mounted sub-apps compile recursively AND enforce Starlette's Mount
     # dispatch boundary so unmatched sub-app paths never fall through to later
@@ -600,19 +602,71 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
     assert gate.match_path_write("/mounted2/alice", "POST") == "alice"
 
     # Cache hits remain zero-walk even with sub-app and opaque ASGI mounts.
-    walks_after_mounts = walk_calls
+    walks_after_mounts = walk_calls[0]
     assert gate.match_path_write("/mounted/act/carol", "POST") == "carol"
     assert gate.match_path_write("/mounted/other/alice", "POST") is None
-    assert walk_calls == walks_after_mounts
+    assert walk_calls[0] == walks_after_mounts
 
-    # Adding a route to an already-mounted sub-app invalidates automatically.
-    @sub_app.post("/act2/{character_name}")
+    # Adding a route to an already-mounted sub-app invalidates automatically
+    # even when reusing an already-decorated endpoint without bumping
+    # _POLICY_GENERATION.
+    policy_gen_before_alias = lifecycle_gate_module._POLICY_GENERATION
+    sub_app.router.add_api_route(
+        "/act2/{character_name}",
+        _mounted_action,
+        methods=["POST"],
+    )
+    assert lifecycle_gate_module._POLICY_GENERATION == policy_gen_before_alias
+    assert gate.match_path_write("/mounted/act2/frank", "POST") == "frank"
+    assert walk_calls[0] == walks_after_mounts + 1
+
+    # Middleware-wrapped Mount: mount.app is the middleware wrapper (no .routes),
+    # while mount.routes still exposes the underlying sub-app routes. Watching
+    # mount.routes catches aliases added without re-decorating while preserving
+    # the Mount dispatch barrier and zero-walk cache hits.
+    class _NoopMountMiddleware(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            return await call_next(request)
+
+    mw_sub_app = FastAPI()
+
+    @mw_sub_app.post("/act/{character_name}")
     @character_write_policy(CharacterWriteMode.PATH, param="character_name")
-    async def _mounted_action2(character_name: str):
+    async def _mw_mounted_action(character_name: str):
         return {"name": character_name}
 
-    assert gate.match_path_write("/mounted/act2/frank", "POST") == "frank"
-    assert walk_calls == walks_after_mounts + 1
+    mw_mount = Mount(
+        "/mw-mounted",
+        app=mw_sub_app,
+        middleware=[Middleware(_NoopMountMiddleware)],
+    )
+    assert not hasattr(mw_mount.app, "routes")
+    probe_app.routes.append(mw_mount)
+
+    @probe_app.post("/mw-mounted/other/{lanlan_name}")
+    @character_write_policy(CharacterWriteMode.PATH)
+    async def _shadowed_after_mw_mount(lanlan_name: str):
+        return {"name": lanlan_name}
+
+    assert gate.match_path_write("/mw-mounted/act/grace", "POST") == "grace"
+    assert gate.match_path_write("/mw-mounted/other/grace", "POST") is None
+    walks_after_mw_mount = walk_calls[0]
+    assert gate.match_path_write("/mw-mounted/act/grace", "POST") == "grace"
+    assert gate.match_path_write("/mw-mounted/other/grace", "POST") is None
+    assert walk_calls[0] == walks_after_mw_mount
+
+    policy_gen_before_mw_alias = lifecycle_gate_module._POLICY_GENERATION
+    mw_sub_app.router.add_api_route(
+        "/act2/{character_name}",
+        _mw_mounted_action,
+        methods=["POST"],
+    )
+    assert lifecycle_gate_module._POLICY_GENERATION == policy_gen_before_mw_alias
+    assert gate.match_path_write("/mw-mounted/act2/heidi", "POST") == "heidi"
+    assert walk_calls[0] == walks_after_mw_mount + 1
+    assert gate.match_path_write("/mw-mounted/act2/heidi", "POST") == "heidi"
+    assert gate.match_path_write("/mw-mounted/other/heidi", "POST") is None
+    assert walk_calls[0] == walks_after_mw_mount + 1
 
     # Re-decorating with character_write_policy invalidates automatically.
     character_write_policy(
