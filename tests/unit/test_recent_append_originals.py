@@ -4,6 +4,7 @@ import asyncio
 from copy import deepcopy
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -108,3 +109,49 @@ async def test_flush_before_rename_keeps_unchanged_disk_prefix(archive, monkeypa
     assert _read(path) == rows
     await manager.flush_pending_for_rename(name, deadline=asyncio.get_running_loop().time() + 10)
     assert _read(path) == rows + messages_to_dict([HumanMessage("pending")])
+
+
+@pytest.mark.parametrize("enabled, omit_middle", [(False, False), (True, False), (True, True)])
+async def test_review_keeps_unchanged_rows_and_tail(archive, tmp_path, monkeypatch, enabled, omit_middle):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    manager, name, path, _ = archive
+    rows = [
+        {"type": "human", "legacy": 1, "data": {"content": "原句一", "future": {"v": 1}}},
+        {"role": "assistant", "content": "原句二", "extra": [2, None]},
+        {"type": "human", "data": {"content": "旧句", "additional_kwargs": {}}},
+        {"role": "assistant", "content": "未参与校对", "extra": {"v": 3}},
+    ]
+    path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    source = (await manager.aget_recent_history(name))[:3]
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
+    await manager.update_history([HumanMessage("新增")], name, compress=False)
+    expected = rows if enabled else messages_to_dict(messages_from_dict(rows))
+    expected = expected + messages_to_dict([HumanMessage("新增")])
+    assert json.loads(path.read_text(encoding="utf-8")) == expected
+    corrected = [
+        {"source_index": 0, "role": "human", "content": "原句一"},
+        {"source_index": 1, "role": name, "content": "原句二"},
+        {"source_index": 2, "role": "human", "content": "新句"},
+    ]
+    if omit_middle:
+        del corrected[1]  # The first source now lands in the second slot.
+
+    class Review:
+        async def ainvoke(self, prompt, **kwargs):
+            return SimpleNamespace(content=json.dumps({"explanation": "校对", "corrected_dialogue": corrected}))
+
+        async def aclose(self):
+            pass
+
+    manager._get_review_llm = lambda *args, **kwargs: Review()
+    status, _ = await manager.review_history(name, snapshot=source)
+    assert status == "patched"
+    expected[2] = messages_to_dict([HumanMessage("新句")])[0]
+    if omit_middle:
+        del expected[1]
+    assert json.loads(path.read_text(encoding="utf-8")) == expected
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    reopened, _, _ = _make_manager(tmp_path)
+    messages = await reopened.aget_recent_history(name)
+    original = ["原句一"] if omit_middle else ["原句一", "原句二"]
+    assert [m.content for m in messages] == [*original, "新句", "未参与校对", "新增"]

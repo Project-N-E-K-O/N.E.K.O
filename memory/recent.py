@@ -4159,7 +4159,8 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            read_status, current = self._load_history_unlocked(file_path, lanlan_name)
+            raw_rows = [] if runtime_settings.enabled() else None
+            read_status, current = self._load_history_unlocked(file_path, lanlan_name, raw_rows=raw_rows)
             if read_status == RECENT_READ_UNREADABLE:
                 # Unreadable disk means cutoff cannot be located. Never report 'white': _mutate_review_white
                 # clears last_reviewed_cutoff_tail and review_fail_attempts, deliberately leaving
@@ -4346,6 +4347,8 @@ class CompressedRecentHistoryManager:
 
             # The review may rewrite or remove the very row a failed settlement
             # identified. Carry its marker through the same verified sources.
+            # Stamping replaces entries in current, so keep their pre-stamp views.
+            originals = list(current) if raw_rows is not None else ()
             pending, boundary_id, target = _prepare_boundary_rewrite_unlocked(file_path, current)
             if target is not None:
                 _stamp_summary_boundary(current, boundary_id, target)
@@ -4356,21 +4359,26 @@ class CompressedRecentHistoryManager:
             take_count = len(final_retained)
             review_slot_set = set(review_slots)
             replacement_slots = review_slots[-take_count:]
-            replacements = dict(zip(
-                replacement_slots,
-                final_retained,
-                strict=True,
-            ))
+            replacements = {
+                slot: (message, source)
+                for slot, message, source in zip(replacement_slots, final_retained, final_sources, strict=True)
+            }
             new_history = []
+            preserved = {}
             patched_end = -1
             for index, message in enumerate(current):
-                if index not in review_slot_set:
-                    new_history.append(message)
-                    continue
-                replacement = replacements.get(index)
-                if replacement is not None:
-                    new_history.append(replacement)
-                    patched_end = len(new_history) - 1
+                source_slot = index
+                if index in review_slot_set:
+                    if index not in replacements:
+                        continue
+                    message, source = replacements[index]
+                    source_slot = review_slots[source - first_source] if source is not None else None
+                    patched_end = len(new_history)
+                # Reuse only an unchanged source row. Its destination may have
+                # held a different message before the review splice.
+                if raw_rows is not None and source_slot is not None and message == originals[source_slot]:
+                    preserved[len(new_history)] = raw_rows[source_slot]
+                new_history.append(message)
 
             # Fence follows wasted-review checks, matching pre-refactor placement after both early returns;
             # wasted review during maintenance still does not become failed.
@@ -4379,9 +4387,10 @@ class CompressedRecentHistoryManager:
                 operation="save",
                 target=f"memory/{lanlan_name}/recent.json",
             )
-            recent_file.write_recent_payload_unlocked(
-                file_path, messages_to_dict(new_history),
-            )
+            payload = messages_to_dict(new_history)
+            for position, row in preserved.items():
+                payload[position] = row
+            recent_file.write_recent_payload_unlocked(file_path, payload)
             if boundary_id:
                 recent_file.set_recent_pending_unlocked(file_path, pending)
             self._cache_history_view(file_path, lanlan_name, new_history, pending)
