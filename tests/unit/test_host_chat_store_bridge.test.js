@@ -1106,3 +1106,88 @@ test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgam
   assert.equal(store.getSnapshot().extensions.choicePrompt, null);
   assert.equal(store.counts.ingestLegacyProps, 0);
 });
+
+test('scalar and ref drift sync covers setAvatarToolMenuOpen/setCompactToolFanOpen, 0-message catLocalTextOnly, same-text _rollbackKey, and external I.state.messages replacement', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  // 1) Mirror minimize-and-idle-dock.js setAvatarToolMenuOpen(true) / (false) & setCompactToolFanOpen(true):
+  //    mutates I.state.compactChatState directly, then calls setViewProps({ *OpenRequest }).
+  assert.equal(store.getSnapshot().surface.compactChatState, 'default');
+  const surfaceBeforeAvatarMenu = store.counts.patchSurface;
+  h.I.state.compactChatState = 'input';
+  h.host.setViewProps({
+    avatarToolMenuOpenRequest: { id: 'req-avatar-1', open: true, reason: 'tutorial' },
+  });
+  assert.equal(store.counts.patchSurface, surfaceBeforeAvatarMenu + 1, 'drifted compactChatState must trigger patchSurface');
+  assert.equal(store.getSnapshot().surface.compactChatState, 'input');
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.avatarToolMenuOpenRequest.open, true);
+
+  // Home-tutorial close restores compactChatState back to 'default' before calling setViewProps({ avatarToolMenuOpenRequest }).
+  h.I.state.compactChatState = 'default';
+  h.host.setViewProps({
+    avatarToolMenuOpenRequest: { id: 'req-avatar-2', open: false, reason: 'tutorial-close' },
+  });
+  assert.equal(store.counts.patchSurface, surfaceBeforeAvatarMenu + 2);
+  assert.equal(store.getSnapshot().surface.compactChatState, 'default');
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.avatarToolMenuOpenRequest.open, false);
+
+  // setCompactToolFanOpen(true) sets compactChatState = 'input' and calls setViewProps({ compactToolFanOpenRequest }).
+  h.I.state.compactChatState = 'input';
+  h.host.setViewProps({
+    compactToolFanOpenRequest: { id: 'req-fan-1', open: true, reason: 'tutorial-fan' },
+  });
+  assert.equal(store.counts.patchSurface, surfaceBeforeAvatarMenu + 3);
+  assert.equal(store.getSnapshot().surface.compactChatState, 'input');
+  assert.equal(store.getSnapshot().extensions.avatarToolRequests.compactToolFanOpenRequest.open, true);
+
+  // Direct setViewProps({ chatSurfaceMode: 'full' }) must patchSurface ONCE (no duplicate drift patch).
+  const surfaceBeforeDirect = store.counts.patchSurface;
+  h.host.setViewProps({ chatSurfaceMode: 'full' });
+  assert.equal(store.counts.patchSurface, surfaceBeforeDirect + 1, 'direct surface setViewProps must not double-patch surface');
+  assert.equal(store.getSnapshot().surface.chatSurfaceMode, 'full');
+
+  // 2) catLocalTextOnly enabled with 0 cat messages still syncs surface slice on non-surface incremental render.
+  h.setCatLocal(true, []);
+  const surfaceBeforeCat = store.counts.patchSurface;
+  h.host.setTranslateEnabled(true, { persist: false, syncBridge: false });
+  assert.equal(store.counts.patchSurface, surfaceBeforeCat + 1, '0-message catLocalTextOnly drift must sync surface');
+  assert.equal(store.getSnapshot().surface.catLocalTextOnly, true);
+  h.setCatLocal(false, []);
+  h.host.setTranslateEnabled(false, { persist: false, syncBridge: false });
+  assert.equal(store.getSnapshot().surface.catLocalTextOnly, false);
+
+  // 3) Same-text rollback where only _rollbackKey changes still triggers composer slice drift sync.
+  h.I.state.pendingRollbackDrafts['req-same-1'] = 'same draft text';
+  h.host.rollbackLastDraft('req-same-1');
+  const firstRollbackKey = store.getSnapshot().composer._rollbackKey;
+  assert.equal(store.getSnapshot().composer.rollbackDraft, 'same draft text');
+  const composerBeforeSecondKey = store.counts.patchComposer;
+  h.I.state._rollbackKey = `${firstRollbackKey}-second`;
+  h.host.appendMessage({
+    id: 'msg-after-key-change',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'check key drift' }],
+  });
+  assert.equal(store.counts.patchComposer, composerBeforeSecondKey + 1, 'same-text _rollbackKey change must sync composer');
+  assert.equal(store.getSnapshot().composer._rollbackKey, `${firstRollbackKey}-second`);
+
+  // 4) External direct reassignment of I.state.messages reconciles on hintless renderWindow().
+  const replaceBeforeExternal = store.counts.replaceMessages;
+  const externalMsg = h.I.normalizeMessage({
+    id: 'external-direct-1',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'injected directly' }],
+  }, 100);
+  h.I.state.messages = [externalMsg];
+  h.I.renderWindow();
+  assert.equal(store.counts.replaceMessages, replaceBeforeExternal + 1, 'hintless renderWindow must detect external I.state.messages ref swap');
+  assert.equal(store.getSnapshot().messages.length, 1);
+  assert.equal(store.getSnapshot().messages[0].id, 'external-direct-1');
+
+  // Hintless renderWindow when I.state.messages ref did NOT change still skips replaceMessages.
+  h.I.renderWindow();
+  assert.equal(store.counts.replaceMessages, replaceBeforeExternal + 1, 'unchanged I.state.messages ref must not trigger redundant replaceMessages');
+  assert.equal(store.counts.ingestLegacyProps, 0);
+});

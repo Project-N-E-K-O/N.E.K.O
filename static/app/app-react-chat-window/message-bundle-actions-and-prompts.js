@@ -350,11 +350,18 @@
                 nonMessageDirty: true,
                 extensionsDirty: false,
                 hadCatMessages: false,
+                lastHostMessagesRef: null,
+                chatSurfaceMode: undefined,
+                compactChatState: undefined,
+                catLocalTextOnly: false,
+                compactInputLocked: undefined,
                 userName: undefined,
                 assistantName: undefined,
                 compactUnfoldFrom: null,
                 compactMinimizeCancelSeq: 0,
-                rollbackDraft: ''
+                rollbackDraft: '',
+                rollbackKey: '',
+                avatarToolDeactivationKey: ''
             };
         }
         return I._chatStoreSyncState;
@@ -414,6 +421,7 @@
         syncState.nonMessageDirty = true;
         syncState.extensionsDirty = false;
         syncState.hadCatMessages = false;
+        syncState.lastHostMessagesRef = null;
         if (typeof oldStore.dispose === 'function') {
             try {
                 oldStore.dispose();
@@ -422,12 +430,18 @@
     }
 
     function recordSurfaceScalars(syncState, surface) {
+        syncState.chatSurfaceMode = surface.chatSurfaceMode;
+        syncState.compactChatState = surface.compactChatState;
+        syncState.catLocalTextOnly = surface.catLocalTextOnly;
+        syncState.compactInputLocked = surface.compactInputLocked;
         syncState.compactUnfoldFrom = surface.compactUnfoldFrom;
         syncState.compactMinimizeCancelSeq = surface.compactMinimizeCancelSeq;
     }
 
     function recordComposerScalars(syncState, composer) {
         syncState.rollbackDraft = composer.rollbackDraft || '';
+        syncState.rollbackKey = composer._rollbackKey || '';
+        syncState.avatarToolDeactivationKey = composer._avatarToolDeactivationKey || '';
     }
 
     function recordChromeScalars(syncState, chrome) {
@@ -454,35 +468,67 @@
         recordChromeScalars(syncState, chrome);
     }
 
-    function syncDriftedScalarsToStore(store, syncState) {
-        var currentUnfoldFrom = I.compactUnfoldFrom || null;
-        var currentCancelSeq = (typeof I.compactMinimizeCancelSeq === 'number'
-            && Number.isFinite(I.compactMinimizeCancelSeq)
-            && I.compactMinimizeCancelSeq >= 0)
-            ? Math.floor(I.compactMinimizeCancelSeq)
-            : 0;
-        if (currentUnfoldFrom !== syncState.compactUnfoldFrom
-                || currentCancelSeq !== syncState.compactMinimizeCancelSeq) {
-            var surface = I.buildSurfaceSlice();
-            store.patchSurface(surface);
-            recordSurfaceScalars(syncState, surface);
+    function syncDriftedScalarsToStore(store, syncState, skipSlices) {
+        var skipSurface = Array.isArray(skipSlices) && skipSlices.indexOf('surface') >= 0;
+        var skipComposer = Array.isArray(skipSlices) && skipSlices.indexOf('composer') >= 0;
+        var skipChrome = Array.isArray(skipSlices) && skipSlices.indexOf('chrome') >= 0;
+
+        if (!skipSurface) {
+            var currentSurfaceMode = typeof I.getCurrentChatSurfaceMode === 'function'
+                ? I.getCurrentChatSurfaceMode()
+                : (I.state && I.state.chatSurfaceMode);
+            var currentCompactState = typeof I.getCurrentCompactChatState === 'function'
+                ? I.getCurrentCompactChatState()
+                : (I.state && I.state.compactChatState);
+            var currentCatLocal = typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive();
+            var currentInputLocked = I.state && I.state.viewProps
+                ? I.state.viewProps.compactInputLocked
+                : undefined;
+            var currentUnfoldFrom = I.compactUnfoldFrom || null;
+            var currentCancelSeq = (typeof I.compactMinimizeCancelSeq === 'number'
+                && Number.isFinite(I.compactMinimizeCancelSeq)
+                && I.compactMinimizeCancelSeq >= 0)
+                ? Math.floor(I.compactMinimizeCancelSeq)
+                : 0;
+            if (currentSurfaceMode !== syncState.chatSurfaceMode
+                    || currentCompactState !== syncState.compactChatState
+                    || currentCatLocal !== syncState.catLocalTextOnly
+                    || currentInputLocked !== syncState.compactInputLocked
+                    || currentUnfoldFrom !== syncState.compactUnfoldFrom
+                    || currentCancelSeq !== syncState.compactMinimizeCancelSeq) {
+                var surface = I.buildSurfaceSlice();
+                store.patchSurface(surface);
+                recordSurfaceScalars(syncState, surface);
+            }
         }
-        var currentRollbackDraft = (I.state && I.state.rollbackDraft) ? I.state.rollbackDraft : '';
-        if (currentRollbackDraft !== syncState.rollbackDraft) {
-            var composer = I.buildComposerSlice();
-            store.patchComposer(composer);
-            recordComposerScalars(syncState, composer);
+
+        if (!skipComposer) {
+            var currentRollbackDraft = (I.state && I.state.rollbackDraft) ? I.state.rollbackDraft : '';
+            var currentRollbackKey = (I.state && I.state._rollbackKey) ? I.state._rollbackKey : '';
+            var currentDeactivationKey = (I.state && I.state._avatarToolDeactivationKey)
+                ? I.state._avatarToolDeactivationKey
+                : '';
+            if (currentRollbackDraft !== syncState.rollbackDraft
+                    || currentRollbackKey !== syncState.rollbackKey
+                    || currentDeactivationKey !== syncState.avatarToolDeactivationKey) {
+                var composer = I.buildComposerSlice();
+                store.patchComposer(composer);
+                recordComposerScalars(syncState, composer);
+            }
         }
-        var currentUserName = typeof I.getConfiguredUserNameForStore === 'function'
-            ? I.getConfiguredUserNameForStore()
-            : undefined;
-        var currentAssistantName = typeof I.getConfiguredAssistantNameForStore === 'function'
-            ? I.getConfiguredAssistantNameForStore()
-            : undefined;
-        if (currentUserName !== syncState.userName || currentAssistantName !== syncState.assistantName) {
-            var chrome = I.buildChromeSlice();
-            store.patchChrome(chrome);
-            recordChromeScalars(syncState, chrome);
+
+        if (!skipChrome) {
+            var currentUserName = typeof I.getConfiguredUserNameForStore === 'function'
+                ? I.getConfiguredUserNameForStore()
+                : undefined;
+            var currentAssistantName = typeof I.getConfiguredAssistantNameForStore === 'function'
+                ? I.getConfiguredAssistantNameForStore()
+                : undefined;
+            if (currentUserName !== syncState.userName || currentAssistantName !== syncState.assistantName) {
+                var chrome = I.buildChromeSlice();
+                store.patchChrome(chrome);
+                recordChromeScalars(syncState, chrome);
+            }
         }
     }
 
@@ -532,9 +578,13 @@
 
         if (!renderHint || typeof renderHint !== 'object') {
             syncAllNonMessageSlices(store, syncState);
-            if (syncState.messagesDirty || hasCatMessages || syncState.hadCatMessages) {
+            if (syncState.messagesDirty
+                    || syncState.lastHostMessagesRef !== hostMessages
+                    || hasCatMessages
+                    || syncState.hadCatMessages) {
                 store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
                 syncState.hadCatMessages = hasCatMessages;
+                syncState.lastHostMessagesRef = hostMessages;
                 syncState.messagesDirty = false;
             }
             return;
@@ -545,12 +595,17 @@
             syncAllNonMessageSlices(store, syncState);
             syncedAllNonMessage = true;
         } else {
-            syncDriftedScalarsToStore(store, syncState);
+            syncDriftedScalarsToStore(
+                store,
+                syncState,
+                renderHint.type === 'patchSlices' ? renderHint.slices : null
+            );
         }
 
         if (syncState.messagesDirty) {
             store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
             syncState.hadCatMessages = hasCatMessages;
+            syncState.lastHostMessagesRef = hostMessages;
             syncState.messagesDirty = false;
             if (!syncedAllNonMessage) {
                 if (renderHint.type === 'patchSlices') {
@@ -564,6 +619,11 @@
         }
 
         if (renderHint.type === 'noop') {
+            if (syncState.lastHostMessagesRef !== hostMessages || hasCatMessages || syncState.hadCatMessages) {
+                store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+                syncState.hadCatMessages = hasCatMessages;
+                syncState.lastHostMessagesRef = hostMessages;
+            }
             if (!syncedAllNonMessage && syncState.extensionsDirty) {
                 store.patchExtensions(I.buildExtensionsSlice());
                 syncState.extensionsDirty = false;
@@ -584,6 +644,7 @@
                 store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
                 syncState.hadCatMessages = hasCatMessages;
             }
+            syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && (renderHint.patchExtensions || syncState.extensionsDirty)) {
                 store.patchExtensions(I.buildExtensionsSlice());
                 syncState.extensionsDirty = false;
@@ -603,6 +664,7 @@
                 store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
                 syncState.hadCatMessages = hasCatMessages;
             }
+            syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && syncState.extensionsDirty) {
                 store.patchExtensions(I.buildExtensionsSlice());
                 syncState.extensionsDirty = false;
@@ -621,6 +683,7 @@
                 store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
                 syncState.hadCatMessages = hasCatMessages;
             }
+            syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && syncState.extensionsDirty) {
                 store.patchExtensions(I.buildExtensionsSlice());
                 syncState.extensionsDirty = false;
@@ -631,6 +694,7 @@
         if (renderHint.type === 'replaceMessages') {
             store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
             syncState.hadCatMessages = hasCatMessages;
+            syncState.lastHostMessagesRef = hostMessages;
             if (!syncedAllNonMessage && (renderHint.patchExtensions || syncState.extensionsDirty)) {
                 store.patchExtensions(I.buildExtensionsSlice());
                 syncState.extensionsDirty = false;
@@ -642,9 +706,10 @@
             if (!syncedAllNonMessage) {
                 applySlicePatches(store, renderHint.slices, syncState);
             }
-            if (hasCatMessages || syncState.hadCatMessages) {
+            if (syncState.lastHostMessagesRef !== hostMessages || hasCatMessages || syncState.hadCatMessages) {
                 store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
                 syncState.hadCatMessages = hasCatMessages;
+                syncState.lastHostMessagesRef = hostMessages;
             }
             return;
         }
@@ -654,6 +719,7 @@
         }
         store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
         syncState.hadCatMessages = hasCatMessages;
+        syncState.lastHostMessagesRef = hostMessages;
     }
 
     function mountOrSyncWithStore(root, api, renderHint) {
@@ -687,6 +753,7 @@
             syncAllNonMessageSlices(store, syncState);
             store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
             syncState.hadCatMessages = hasCatMessages;
+            syncState.lastHostMessagesRef = hostMessages;
             syncState.messagesDirty = false;
             api.mountWithStore(root, store);
         } catch (error) {
