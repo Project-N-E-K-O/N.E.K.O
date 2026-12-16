@@ -950,13 +950,30 @@ test('controlled write entry points reject mismatched explicit turnId before mut
     assert.equal(h.messages.length, 1);
     assert.equal(h.messages[0].status, 'streaming');
 
-    // Mismatched turnId on ingestTextChunk (direct or nested in options) must be rejected without touching state
+    // Mismatched turnId on ingestTextChunk (direct, nested, or conflicting mixed fields) must be rejected without touching state
     assert.equal(pipeline.ingestTextChunk('Stale A', { version: vB, turnId: 'turn-A' }), false);
+    assert.equal(pipeline.ingestTextChunk('Stale A snake', { version: vB, turn_id: 'turn-A' }), false);
     assert.equal(pipeline.ingestTextChunk('Stale A opt', { version: vB, options: { turn_id: 'turn-A' } }), false);
+    assert.equal(
+        pipeline.ingestTextChunk('Conflicting top+nested', { version: vB, turnId: 'turn-B', options: { turn_id: 'turn-A' } }),
+        false,
+        'matching top-level turnId with mismatched options.turn_id must be rejected',
+    );
+    assert.equal(
+        pipeline.ingestTextChunk('Conflicting nested fields', { version: vB, options: { turnId: 'turn-B', turn_id: 'turn-A' } }),
+        false,
+        'conflicting options.turnId and options.turn_id must be rejected',
+    );
+    assert.equal(
+        pipeline.ingestTextChunk('Conflicting top fields', { version: vB, turnId: 'turn-B', turn_id: 'turn-A' }),
+        false,
+        'conflicting top-level turnId and turn_id must be rejected',
+    );
     assert.equal(h.window._geminiTurnFullText, 'Turn B text.');
 
-    // Mismatched turnId on ingestSpokenStreamText must be rejected without touching spoken state
+    // Mismatched turnId on ingestSpokenStreamText (positional or conflicting opts) must be rejected without touching spoken state
     assert.equal(pipeline.ingestSpokenStreamText('Stale spoken A', 'turn-A', { version: vB }), false);
+    assert.equal(pipeline.ingestSpokenStreamText('Conflicting spoken', 'turn-B', { version: vB, turn_id: 'turn-A' }), false);
     assert.equal(h.window._geminiTurnSpokenSplit, false);
 
     // Mismatched turnId on sealTurnEnd must NOT mark B as sent or seal B

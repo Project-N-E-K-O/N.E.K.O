@@ -2061,25 +2061,46 @@
         return nextTurnId;
     }
 
+    function _resolveAndValidateExplicitTurnId(candidates) {
+        var explicitTurnId = '';
+        for (var i = 0; i < candidates.length; i++) {
+            var raw = candidates[i];
+            if (raw === undefined || raw === null) continue;
+            var normalized = String(raw).trim();
+            if (!normalized) continue;
+            if (explicitTurnId && normalized !== explicitTurnId) {
+                return { valid: false, turnId: '' };
+            }
+            explicitTurnId = normalized;
+        }
+        if (explicitTurnId && _state.turnId !== explicitTurnId) {
+            return { valid: false, turnId: '' };
+        }
+        return { valid: true, turnId: explicitTurnId };
+    }
+
     function ingestTextChunk(text, opts) {
         opts = opts || {};
         if (opts.version !== undefined && opts.version !== _state.version) {
             return false;
         }
-        var rawTurnId = opts.turnId !== undefined
-            ? opts.turnId
-            : (opts.options && (opts.options.turnId !== undefined ? opts.options.turnId : opts.options.turn_id));
-        var explicitTurnId = (rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId).trim())
-            ? String(rawTurnId).trim()
-            : '';
-        if (explicitTurnId && _state.turnId !== explicitTurnId) {
+        var nestedOptions = opts.options || {};
+        var turnCheck = _resolveAndValidateExplicitTurnId([
+            opts.turnId,
+            opts.turn_id,
+            nestedOptions.turnId,
+            nestedOptions.turn_id
+        ]);
+        if (!turnCheck.valid) {
             return false;
         }
+        var explicitTurnId = turnCheck.turnId;
         var sender = opts.sender !== undefined ? opts.sender : 'gemini';
         var isNewMessage = opts.isNewMessage !== undefined ? opts.isNewMessage : false;
-        var mergedOptions = Object.assign({}, opts.options || {});
-        if (explicitTurnId && mergedOptions.turnId === undefined && mergedOptions.turn_id === undefined) {
+        var mergedOptions = Object.assign({}, nestedOptions);
+        if (explicitTurnId) {
             mergedOptions.turnId = explicitTurnId;
+            mergedOptions.turn_id = explicitTurnId;
         }
         return appendMessage(text, sender, isNewMessage, mergedOptions);
     }
@@ -2089,12 +2110,15 @@
         if (opts.version !== undefined && opts.version !== _state.version) {
             return false;
         }
-        var explicitTurnId = (turnId !== undefined && turnId !== null && String(turnId).trim())
-            ? String(turnId).trim()
-            : '';
-        if (explicitTurnId && _state.turnId !== explicitTurnId) {
+        var turnCheck = _resolveAndValidateExplicitTurnId([
+            turnId,
+            opts.turnId,
+            opts.turn_id
+        ]);
+        if (!turnCheck.valid) {
             return false;
         }
+        var explicitTurnId = turnCheck.turnId;
         var isNewMessage = opts.isNewMessage === true;
         appendMessage(text, 'gemini', isNewMessage, {
             ui_enabled: false,
