@@ -676,7 +676,7 @@ def _opening_tag_attrs(
         unconditional = raw_tag
         while True:
             unconditional, replaced = re.subn(
-                r"\{%\s*if\b(?:(?!\{%\s*if\b).)*?\{%\s*endif\s*%\}",
+                r"\{%[-+]?\s*if\b(?:(?!\{%[-+]?\s*if\b).)*?\{%[-+]?\s*endif\s*[-+]?%\}",
                 "",
                 unconditional,
                 flags=re.DOTALL,
@@ -719,12 +719,18 @@ def test_opening_tag_attrs_ignores_comments_scripts_and_conditional_attrs() -> N
     sample = (
         '<!-- <html data-nk-scrollbar="native"> -->\n'
         '{# <html data-nk-scrollbar="native"> #}\n'
-        '<html lang="en"{% if a > b %} data-nk-scrollbar="native"{% endif %}>\n'
+        '{#- <html data-nk-scrollbar="native"> -#}\n'
+        '<html lang="en"{% if a > b %} data-nk-scrollbar="native"{% endif %}'
+        '{%- if ws_trim %} data-nk-scrollbar="native"{%- endif %}'
+        '{%+ if ws_keep %} data-nk-scrollbar="native"{%+ endif %}>\n'
         '<script>const x = \'<div id="target" data-nk-scrollbar="native"></div>\';</script>\n'
-        '<div id="target" data-nk-scrollbar="native"{% if flag %} data-extra="1"{% endif %} hidden></div>\n'
+        '<div id="cond-only"{%- if flag %} data-nk-scrollbar="native" hidden{%- endif %}></div>\n'
+        '<div id="target" data-nk-scrollbar="native"{%- if flag %} data-extra="1"{%- endif %} hidden></div>\n'
     )
     html_tags = _opening_tag_attrs(sample, "html")
     assert html_tags == [{"lang": "en"}]
+    cond_only = _opening_tag_attrs(sample, "div", element_id="cond-only")
+    assert cond_only == [{"id": "cond-only"}]
     targets = _opening_tag_attrs(sample, "div", element_id="target")
     assert targets == [{"id": "target", "data-nk-scrollbar": "native", "hidden": None}]
 

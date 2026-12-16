@@ -1520,8 +1520,9 @@ async def test_periodic_no_vad_does_not_restart_strict_wait() -> None:
 @pytest.mark.parametrize("no_vad_activity", [True, False, None])
 async def test_no_vad_audio_refreshes_strict_deadline_and_keeps_retry_asleep(
     no_vad_activity: bool | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    continuation_timeout = 0.5
+    continuation_timeout = 10.0
     max_endpoint_wait = 60.0
     adapter = _VoiceTurnAdapter(
         vad=_UnavailableVad(),
@@ -1535,6 +1536,26 @@ async def test_no_vad_audio_refreshes_strict_deadline_and_keeps_retry_asleep(
     )
     await adapter.start()
     retry: asyncio.Task[None] | None = None
+    real_sleep = asyncio.sleep
+    sleep_calls = 0
+    first_sleep_entered = asyncio.Event()
+    release_first_sleep = asyncio.Event()
+    second_sleep_entered = asyncio.Event()
+
+    async def controlled_sleep(delay: float, result=None):
+        nonlocal sleep_calls
+        if asyncio.current_task() is not retry:
+            return await real_sleep(delay, result=result)
+        sleep_calls += 1
+        if sleep_calls == 1:
+            first_sleep_entered.set()
+            await release_first_sleep.wait()
+            return result
+        if sleep_calls == 2:
+            second_sleep_entered.set()
+        return await real_sleep(delay, result=result)
+
+    monkeypatch.setattr(asyncio, "sleep", controlled_sleep)
     try:
         identity = (39, 40, 41)
         adapter._identity = identity
@@ -1561,15 +1582,16 @@ async def test_no_vad_audio_refreshes_strict_deadline_and_keeps_retry_asleep(
         assert first_audio_at is not None
         adapter._coordinator.state = CoordinatorState.WAIT_CONTINUATION
         retry = asyncio.create_task(adapter._strict_incomplete_wait(identity))
-        # Let `_strict_incomplete_wait` record `wait_started_at` and enter its
-        # first sleep before advancing the clock and feeding follow-up audio.
-        await asyncio.sleep(0)
+        # Synchronize on the retry task actually entering its first sleep so
+        # `wait_started_at` is recorded and scheduler jitter cannot fire the
+        # first timeout before follow-up audio arrives.
+        await asyncio.wait_for(first_sleep_entered.wait(), 1.0)
         wait_anchor = loop.time()
-        # Advance past at least one Windows 15.6ms clock tick while staying well
-        # inside `continuation_timeout` so the follow-up audio lands before the
-        # first wakeup and strictly advances `loop.time()`.
+        # Advance past at least one Windows 15.6ms clock tick so the follow-up
+        # audio has a strictly newer timestamp than both `first_audio_at` and
+        # `wait_started_at`.
         while loop.time() <= max(first_audio_at, wait_anchor):
-            await asyncio.sleep(0.02)
+            await real_sleep(0.02)
         await adapter._process_without_vad(
             _AudioItem(
                 identity=identity,
@@ -1586,15 +1608,26 @@ async def test_no_vad_audio_refreshes_strict_deadline_and_keeps_retry_asleep(
         else:
             assert adapter._no_vad_deadline_cap is not None
             assert refreshed_deadline <= adapter._no_vad_deadline_cap
-        # Sleep past the first `continuation_timeout` wakeup so the test actually
-        # exercises the `continue` loop in `_strict_incomplete_wait`, while
-        # scheduling this wakeup strictly ahead of the second retry wakeup.
-        remaining = (wait_anchor + continuation_timeout + 0.05) - loop.time()
-        if remaining > 0:
-            await asyncio.sleep(remaining)
+        # Release the first sleep and wait explicitly for `_strict_incomplete_wait`
+        # to loop back into its second sleep rather than inferring state from
+        # elapsed wall-clock time.
+        release_first_sleep.set()
+        second_sleep_waiter = asyncio.create_task(second_sleep_entered.wait())
+        try:
+            await asyncio.wait(
+                {retry, second_sleep_waiter},
+                timeout=1.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            second_sleep_waiter.cancel()
+            await asyncio.gather(second_sleep_waiter, return_exceptions=True)
+        assert second_sleep_entered.is_set()
+        assert sleep_calls == 2
         assert not retry.done()
         assert adapter._coordinator.evaluate_calls == 0
     finally:
+        release_first_sleep.set()
         if retry is not None:
             retry.cancel()
             await asyncio.gather(retry, return_exceptions=True)
