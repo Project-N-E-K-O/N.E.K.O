@@ -738,7 +738,7 @@ def _project_plugin_id_sync(project_id: str) -> str | None:
 
 def _remove_project_entry_sync(project_id: str) -> str | None:
     failure: ServerDomainError | None = None
-    plugin_id = None
+    plugin_id: str | None = None
     with state.acquire_plugins_write_lock():
         try:
             record = store.remove_record(project_id)
@@ -748,7 +748,7 @@ def _remove_project_entry_sync(project_id: str) -> str | None:
         else:
             plugin_id = _loaded_plugin_id(record.project_id)
             if plugin_id is not None:
-                state.plugins.pop(plugin_id, None)
+                state.runtime_registry.pop_plugin_meta_locked(plugin_id)
     if failure is not None:
         raise failure
     state.invalidate_snapshot_cache("plugins")
