@@ -1121,11 +1121,16 @@
             return state.rendererSession;
         }
 
+        function getLastSnapshot() {
+            return clonePlainObject(state.lastSnapshot);
+        }
+
         return {
             LEASE_PRIORITIES: LEASE_PRIORITIES,
             VALID_MINIMIZED_IMPLEMENTATIONS: VALID_MINIMIZED_IMPLEMENTATIONS,
             HARD_VISIBILITY_SUPPRESSIONS: HARD_VISIBILITY_SUPPRESSIONS,
             getState: getState,
+            getLastSnapshot: getLastSnapshot,
             getSurfaceMode: getSurfaceMode,
             isMinimized: isMinimized,
             getCompactChatState: getCompactChatState,

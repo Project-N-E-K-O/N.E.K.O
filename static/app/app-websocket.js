@@ -507,6 +507,34 @@
         return S.gameRouteQueryGeneration;
     }
 
+    function readAppliedGameRouteQueryGeneration() {
+        var gen = Number(S.gameRouteAppliedQueryGeneration);
+        return Number.isFinite(gen) ? (gen >>> 0) : 0;
+    }
+
+    function markAppliedGameRouteQueryGeneration(gen) {
+        var next = Number(gen);
+        if (!Number.isFinite(next)) return readAppliedGameRouteQueryGeneration();
+        next = next >>> 0;
+        if (next > readAppliedGameRouteQueryGeneration()) {
+            S.gameRouteAppliedQueryGeneration = next;
+        }
+        return readAppliedGameRouteQueryGeneration();
+    }
+
+    function readCurrentGameRouteLanlanName() {
+        var name = '';
+        try {
+            if (window.appState && typeof window.appState.lanlan_name === 'string') {
+                name = window.appState.lanlan_name.trim();
+            }
+            if (!name && window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string') {
+                name = window.lanlan_config.lanlan_name.trim();
+            }
+        } catch (_) {}
+        return name;
+    }
+
     function pruneRecentlyEndedGameRouteIdentities() {
         var cutoff = Date.now() - GAME_ROUTE_ENDED_IDENTITY_TTL_MS;
         var identities = Array.isArray(S.gameRouteRecentlyEndedIdentities)
@@ -7693,15 +7721,7 @@
 
     // controller and is not copied to read-only pages.
     function syncGameWindowStateOnWsConnect() {
-        var lan = '';
-        try {
-            if (window.appState && typeof window.appState.lanlan_name === 'string') {
-                lan = window.appState.lanlan_name;
-            }
-            if (!lan && window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string') {
-                lan = window.lanlan_config.lanlan_name;
-            }
-        } catch (_) {}
+        var lan = readCurrentGameRouteLanlanName();
         if (!lan) return; // greeting 流水线还没解析角色 → 跳过本次，下次 onopen 再来
         _gameRouteReconciliationGeneration = (
             _gameRouteReconciliationGeneration + 1
@@ -7709,18 +7729,34 @@
         var reconciliationGeneration = _gameRouteReconciliationGeneration;
         var sharedQueryGeneration = advanceSharedGameRouteQueryGeneration();
         var routeRevisionAtRequest = gameRouteStateRevision();
+        function notifyExternalQueryFailed() {
+            try {
+                if (
+                    window.nekoGameRouteSync
+                    && typeof window.nekoGameRouteSync.onExternalQueryFailed === 'function'
+                ) {
+                    window.nekoGameRouteSync.onExternalQueryFailed(sharedQueryGeneration);
+                }
+            } catch (_) {}
+        }
         fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
             .then(function (resp) { return resp && resp.ok ? resp.json() : null; })
             .then(function (data) {
-                if (!data) return;
+                if (!data || typeof data !== 'object') {
+                    notifyExternalQueryFailed();
+                    return;
+                }
+                var currentLan = readCurrentGameRouteLanlanName();
                 if (
                     reconciliationGeneration !== _gameRouteReconciliationGeneration
                     || readSharedGameRouteQueryGeneration() !== sharedQueryGeneration
                     || gameRouteStateRevision() !== routeRevisionAtRequest
+                    || (currentLan && currentLan !== lan)
                 ) {
                     console.log('[GameWindow] 忽略晚到的重连路由快照');
                     return;
                 }
+                markAppliedGameRouteQueryGeneration(sharedQueryGeneration);
                 var action = data.active ? 'opened' : 'closed';
                 try {
                     window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
@@ -7743,7 +7779,9 @@
                 // is an idempotent rewrite there.
                 repairGameRouteAppStateFromSnapshot(data, lan);
             })
-            .catch(function () {});
+            .catch(function () {
+                notifyExternalQueryFailed();
+            });
     }
 
     // Called by app-terminal-control.js when this terminal gains control after

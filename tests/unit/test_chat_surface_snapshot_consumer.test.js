@@ -1983,6 +1983,9 @@ function mountRealWsGameRouteReconcileHelpers(w) {
     extractBracedFunctionFromSource(wsSource, 'function advanceGameRouteStateRevision() {'),
     extractBracedFunctionFromSource(wsSource, 'function readSharedGameRouteQueryGeneration() {'),
     extractBracedFunctionFromSource(wsSource, 'function advanceSharedGameRouteQueryGeneration() {'),
+    extractBracedFunctionFromSource(wsSource, 'function readAppliedGameRouteQueryGeneration() {'),
+    extractBracedFunctionFromSource(wsSource, 'function markAppliedGameRouteQueryGeneration(gen) {'),
+    extractBracedFunctionFromSource(wsSource, 'function readCurrentGameRouteLanlanName() {'),
     extractBracedFunctionFromSource(wsSource, 'function pruneRecentlyEndedGameRouteIdentities() {'),
     extractBracedFunctionFromSource(wsSource, 'function rememberEndedGameRouteIdentity(gameType, sessionId, routeInstanceId) {'),
     extractBracedFunctionFromSource(wsSource, 'function repairGameRouteAppStateFromSnapshot(data, lan) {'),
@@ -2150,7 +2153,7 @@ test('Shared gameRouteQueryGeneration orders concurrent WS reconnect and GameRou
   assert.equal(scheduleProactiveCount, 2, 'newer WS reconnect must complete proactive chat restoration');
 });
 
-test('GameRouteSync discards queued DOMContentLoaded bootstrap replay when a newer WS reconnect query starts before DOMContentLoaded', async (t) => {
+test('GameRouteSync keeps queued DOMContentLoaded bootstrap replay when a newer WS reconnect query fails, and drops it only when a newer result actually applies', async (t) => {
   const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
     url: 'http://127.0.0.1:48911/',
     runScripts: 'outside-only',
@@ -2167,12 +2170,15 @@ test('GameRouteSync discards queued DOMContentLoaded bootstrap replay when a new
   w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0, gameRouteActive: false };
 
   let repairCalls = 0;
-  w.nekoRepairGameRouteAppStateFromSnapshot = () => { repairCalls += 1; };
+  w.nekoRepairGameRouteAppStateFromSnapshot = (data) => {
+    repairCalls += 1;
+    w.appState.gameRouteActive = !!(data && data.active);
+  };
   const localEvents = [];
   w.addEventListener('neko-game-window-state-change', (ev) => localEvents.push(ev.detail));
 
-  let resolveBootstrap = null;
-  w.fetch = () => new Promise((resolve) => { resolveBootstrap = resolve; });
+  const pendingFetches = [];
+  w.fetch = () => new Promise((resolve) => pendingFetches.push(resolve));
   w.nekoDesktopHost = {
     chatSurface: {
       capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
@@ -2180,8 +2186,15 @@ test('GameRouteSync discards queued DOMContentLoaded bootstrap replay when a new
     },
   };
 
+  mountRealWsGameRouteReconcileHelpers(w);
+  w.nekoRepairGameRouteAppStateFromSnapshot = (data) => {
+    repairCalls += 1;
+    w.appState.gameRouteActive = !!(data && data.active);
+  };
+
   w.eval(read('static/app/game-route-sync.js'));
-  resolveBootstrap({
+  // 1) Startup succeeds during loading -> host updated, local dispatch + repair queued for DOMContentLoaded.
+  pendingFetches[0]({
     ok: true,
     json: async () => ({ active: true, lanlan_name: 'xiao8', game_type: 'soccer', session_id: 's-q', sdk_route_instance_id: 'r-q' }),
   });
@@ -2189,13 +2202,315 @@ test('GameRouteSync discards queued DOMContentLoaded bootstrap replay when a new
   assert.equal(localEvents.length, 0, 'loading-phase local dispatch should wait for DOMContentLoaded');
   assert.equal(repairCalls, 0);
 
-  // Newer WS reconnect query starts BEFORE DOMContentLoaded (bumps shared gameRouteQueryGeneration).
-  w.appState.gameRouteQueryGeneration = (Number(w.appState.gameRouteQueryGeneration) || 0) + 1;
+  // 2) Newer WS reconnect query starts BEFORE DOMContentLoaded and FAILS with HTTP 503.
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(pendingFetches.length, 2);
+  pendingFetches[1]({ ok: false, status: 503 });
+  await flush();
+
+  // 3) DOMContentLoaded fires -> queued valid startup replay MUST STILL flush so Pet UI matches desktop host.
   fakeReadyState = 'interactive';
   w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
   await flush();
 
-  assert.equal(localEvents.length, 0, 'queued bootstrap event superseded by newer shared query must not flush on DOMContentLoaded');
-  assert.equal(repairCalls, 0, 'superseded queued bootstrap must not run appState repair on DOMContentLoaded');
+  assert.equal(localEvents.length, 1, 'failed newer WS query must NOT discard valid queued DOMContentLoaded bootstrap replay');
+  assert.equal(localEvents[0].action, 'opened');
+  assert.equal(repairCalls, 1, 'appState repair must run when queued bootstrap flushes after failed newer query');
+  assert.equal(w.appState.gameRouteActive, true);
+
+  // 4) Conversely, when a newer WS query ACTUALLY APPLIES before DOMContentLoaded, queued bootstrap IS dropped.
+  fakeReadyState = 'loading';
+  const nextPromise = w.nekoGameRouteSync.reconcileNow('re-check');
+  pendingFetches[2]({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'xiao8', game_type: 'soccer', session_id: 's-q2', sdk_route_instance_id: 'r-q2' }),
+  });
+  await nextPromise;
+  await flush();
+  // Simulate a newer query having applied (advancing gameRouteAppliedQueryGeneration).
+  w.appState.gameRouteQueryGeneration = (Number(w.appState.gameRouteQueryGeneration) || 0) + 1;
+  w.appState.gameRouteAppliedQueryGeneration = w.appState.gameRouteQueryGeneration;
+  fakeReadyState = 'interactive';
+  w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
+  await flush();
+
+  assert.equal(localEvents.length, 1, 'queued bootstrap superseded by an applied newer query must NOT flush');
+  assert.equal(repairCalls, 1);
   assert.equal(w.nekoGameRouteSync.getActiveRouteDetail(), null);
+});
+
+test('GameRouteSync recovers parked valid startup result when a newer WS reconnect query fails (both timings), and WS reconnect drops late previous-character replies', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = {
+    lanlan_name: 'charA',
+    gameRouteStateRevision: 0,
+    gameRouteActive: false,
+    proactiveChatEnabled: true,
+  };
+  let stopProactiveCount = 0;
+  w.stopProactiveChatSchedule = () => { stopProactiveCount += 1; };
+
+  const pendingFetches = [];
+  w.fetch = () => new Promise((resolve, reject) => pendingFetches.push({ resolve, reject }));
+
+  const dispatched = [];
+  const localEvents = [];
+  w.addEventListener('neko-game-window-state-change', (ev) => localEvents.push(ev.detail));
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  mountRealWsGameRouteReconcileHelpers(w);
+  w.eval(read('static/app/game-route-sync.js'));
+  assert.equal(pendingFetches.length, 1, 'startup fetch seq=1');
+
+  // 1) Startup (seq=1) starts, WS reconnect (seq=2) starts, startup succeeds FIRST (parked), then WS reconnect FAILS (HTTP 503).
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(pendingFetches.length, 2, 'WS reconnect fetch seq=2');
+
+  pendingFetches[0].resolve({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'soccer', session_id: 's-recover-1', sdk_route_instance_id: 'r-recover-1' }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 0, 'startup result stays parked while newer WS reconnect is still in flight');
+
+  pendingFetches[1].resolve({ ok: false, status: 503 });
+  await flush();
+  assert.equal(dispatched.length, 1, 'HTTP 503 on newer WS reconnect must recover valid parked startup result');
+  assert.equal(dispatched[0].active, true);
+  assert.equal(dispatched[0].roundKey, 'r-recover-1');
+  assert.equal(localEvents.length, 1);
+  assert.equal(localEvents[0].action, 'opened');
+  assert.equal(w.appState.gameRouteActive, true);
+  assert.equal(stopProactiveCount, 1);
+
+  // 2) Reverse timing: startup (seq=3) starts, WS reconnect (seq=4) starts, WS reconnect REJECTS FIRST, then startup (seq=3) succeeds SECOND.
+  const secondPromise = w.nekoGameRouteSync.reconcileNow('recheck');
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(pendingFetches.length, 4);
+
+  pendingFetches[3].reject(new Error('network down'));
+  await flush();
+  assert.equal(dispatched.length, 1, 'network failure alone must NEVER synthesize active:false');
+
+  pendingFetches[2].resolve({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'drawing-guess', session_id: 's-recover-2', sdk_route_instance_id: 'r-recover-2' }),
+  });
+  await secondPromise;
+  await flush();
+  assert.equal(dispatched.length, 2, 'valid startup response arriving after newer WS reconnect already failed must apply');
+  assert.equal(dispatched[1].active, true);
+  assert.equal(dispatched[1].roundKey, 'r-recover-2');
+
+  // 3) Previous-character guard in WS reconnect (CodeRabbit #4945424560):
+  // WS reconnect starts for charA, character switches to charB during reconnect delay, late charA HTTP 200 arrives -> DROPPED.
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(pendingFetches.length, 5);
+  w.appState.lanlan_name = 'charB';
+  pendingFetches[4].resolve({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'soccer', session_id: 's-old-charA', sdk_route_instance_id: 'r-old-charA' }),
+  });
+  await flush();
+  assert.equal(dispatched.length, 2, 'late WS reconnect reply for previous character charA must NOT upload to desktop host');
+  assert.equal(localEvents.length, 2, 'late WS reconnect reply for previous character charA must NOT dispatch opened');
+});
+
+test('surfaceProtocol never reports cached:true with snapshot:null and isolates stale unsubscribe handles across destroy/connect cycles', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://127.0.0.1:48911/chat',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  let getSnapshotCount = 0;
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      getLatestSnapshot: () => null,
+      dispatchCommand: async (cmd) => {
+        if (cmd.kind === 'get-snapshot') {
+          getSnapshotCount += 1;
+          return {
+            accepted: true,
+            snapshot: {
+              protocolVersion: 1,
+              seq: 4,
+              hostKind: 'standalone',
+              minimizedImplementation: 'external-ball-opacity-carrier',
+              presentation: 'expanded',
+              compactChatState: 'default',
+            },
+          };
+        }
+        return { accepted: true };
+      },
+    },
+  };
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  // Case A: Mock machine reports lastSnapshotSeq >= 0 without getLastSnapshot() -> MUST NOT return cached:true with snapshot:null.
+  const protoWithoutSnap = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+    window: w,
+    shellStateMachine: { getState: () => ({ lastSnapshotSeq: 1 }) },
+  });
+  const replyA = await protoWithoutSnap.requestInitialSnapshotIfMissing();
+  assert.equal(getSnapshotCount, 1, 'when no actual snapshot is cached, requestInitialSnapshotIfMissing must fall back to get-snapshot');
+  assert.ok(replyA.snapshot && replyA.snapshot.seq === 4);
+
+  // Case B: Real bootstrap-02 state machine already applied seq:1 -> getLastSnapshot() hydrates cache without extra get-snapshot.
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  const realMachine = w.__appReactChatWindowParts.createChatShellStateMachine({ eventTarget: w });
+  realMachine.applyAuthoritativeSnapshot({
+    protocolVersion: 1,
+    seq: 1,
+    hostKind: 'standalone',
+    minimizedImplementation: 'external-ball-opacity-carrier',
+    presentation: 'expanded',
+    compactChatState: 'default',
+  });
+  const protoWithRealMachine = w.__appReactChatWindowParts.createChatSurfaceProtocol({
+    window: w,
+    shellStateMachine: realMachine,
+  });
+  const countBeforeB = getSnapshotCount;
+  const replyB = await protoWithRealMachine.requestInitialSnapshotIfMissing();
+  assert.equal(getSnapshotCount, countBeforeB, 'real machine getLastSnapshot() satisfies B3 without redundant get-snapshot');
+  assert.equal(replyB.cached, true);
+  assert.ok(replyB.snapshot && replyB.snapshot.seq === 1, 'cached:true must always return a non-null snapshot');
+
+  // Case C: Stale unsubscribe handle from before destroy() must NOT remove a new subscription with the same callback after connect().
+  const seenSeqs = [];
+  const sharedListener = (snap) => seenSeqs.push(snap.seq);
+  const unsubOld = protoWithRealMachine.subscribe(sharedListener);
+  protoWithRealMachine.destroy();
+  await protoWithRealMachine.connect();
+  const unsubNew = protoWithRealMachine.subscribe(sharedListener);
+
+  // Calling stale unsubOld MUST NOT remove unsubNew!
+  unsubOld();
+  protoWithRealMachine.ingestSnapshot({
+    protocolVersion: 1,
+    seq: 2,
+    hostKind: 'standalone',
+    minimizedImplementation: 'external-ball-opacity-carrier',
+    presentation: 'expanded',
+    compactChatState: 'input',
+  });
+  assert.deepEqual(seenSeqs, [2], 'stale unsubscribe from pre-destroy must not remove re-registered listener');
+
+  // Calling current unsubNew properly unsubscribes.
+  unsubNew();
+  protoWithRealMachine.ingestSnapshot({
+    protocolVersion: 1,
+    seq: 3,
+    hostKind: 'standalone',
+    minimizedImplementation: 'external-ball-opacity-carrier',
+    presentation: 'expanded',
+    compactChatState: 'default',
+  });
+  assert.deepEqual(seenSeqs, [2], 'active unsubscribe handle must still remove its own subscription');
+});
+
+test('app-theater-runtime keeps theater lease on beforeunload, releases on pagehide, and reacquires on BFCache pageshow restore', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const leaseCalls = [];
+  w.appState = { lanlan_name: 'Neko' };
+  w.nekoTheaterTransport = {
+    MESSAGE_SCHEMA: 'theater-v2',
+    createId: (prefix) => `${prefix}bf`,
+    createMessage: (sender, body) => Object.assign({ sender, schema: 'theater-v2' }, body),
+    requestJson: async (url) => {
+      if (String(url).includes('/api/theater-numeric/session/s-bf')) {
+        return {
+          ok: true,
+          story_title: 'BFCache Story',
+          participants: { player_name: 'Player', catgirl_name: 'Neko' },
+          scene: { terminal: false },
+          suggested_inputs: ['hi'],
+          session: {
+            story_package_id: 'story-bf',
+            session_id: 's-bf',
+            revision: 1,
+            lifecycle_revision: 0,
+            status: 'active',
+            opening_performance: null,
+            performance_history: [],
+          },
+        };
+      }
+      return { ok: true };
+    },
+  };
+  w.reactChatWindowHost = {
+    getState: () => ({ composerExternallyLocked: false, composerHiddenRequested: false, goodbyeComposerHidden: false }),
+    getChatSurfaceMode: () => 'compact',
+    setChatSurfaceMode() {},
+    setViewProps() {},
+    setComposerHidden() {},
+    setGoodbyeComposerHidden() {},
+    setOnTheaterSubmit() {},
+    setOnTheaterSuggestedInputSelect() {},
+    setOnTheaterEnd() {},
+    openWindow() {},
+    acquireLease: (lease) => {
+      leaseCalls.push(['acquire', lease]);
+      return { accepted: true };
+    },
+    releaseLease: (owner, opts) => {
+      leaseCalls.push(['release', owner, opts]);
+    },
+  };
+  w.sessionStorage.setItem('neko.theater.numeric.v2.capsule-pointer.v1', JSON.stringify({
+    story_id: 'story-bf',
+    session_id: 's-bf',
+    chat_surface_mode: 'compact',
+  }));
+
+  w.eval(read('static/app/app-theater-runtime.js'));
+  await flush();
+  const initialAcquires = leaseCalls.filter(([k]) => k === 'acquire').length;
+  assert.ok(initialAcquires >= 1, 'active theater must acquire lease on boot');
+
+  // beforeunload (potentially canceled) must NOT release the theater lease.
+  w.dispatchEvent(new w.Event('beforeunload'));
+  assert.equal(leaseCalls.filter(([k]) => k === 'release').length, 0, 'beforeunload must not release theater lease');
+
+  // BFCache pagehide (persisted: true) releases lease while away from page.
+  const hideEv = new w.Event('pagehide');
+  Object.defineProperty(hideEv, 'persisted', { value: true });
+  w.dispatchEvent(hideEv);
+  assert.equal(leaseCalls.filter(([k]) => k === 'release').length, 1, 'pagehide must release theater lease');
+
+  // BFCache pageshow (persisted: true) restores active theater and reacquires lease.
+  const showEv = new w.Event('pageshow');
+  Object.defineProperty(showEv, 'persisted', { value: true });
+  w.dispatchEvent(showEv);
+  assert.equal(
+    leaseCalls.filter(([k]) => k === 'acquire').length,
+    initialAcquires + 1,
+    'pageshow(persisted) must reacquire theater lease while theater remains active'
+  );
 });

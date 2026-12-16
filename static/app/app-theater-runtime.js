@@ -2361,12 +2361,9 @@
         } catch (_) { state.channel = null; }
     }
     window.addEventListener('message', handleCrossWindowMessage);
-    function cleanupRuntimeOnUnload() {
+    window.addEventListener('pagehide', function (event) {
         withdrawSpeechAllowlistOnUnload();
         releaseTheaterLease();
-    }
-    window.addEventListener('pagehide', function (event) {
-        cleanupRuntimeOnUnload();
         if (event && event.persisted) return;
         while (theaterBusUnsubscribers.length) {
             var unsub = theaterBusUnsubscribers.pop();
@@ -2381,7 +2378,12 @@
             state.channel = null;
         }
     });
-    window.addEventListener('beforeunload', cleanupRuntimeOnUnload);
+    window.addEventListener('pageshow', function (event) {
+        if (event && event.persisted && state.active) {
+            render();
+        }
+    });
+    window.addEventListener('beforeunload', withdrawSpeechAllowlistOnUnload);
     if (window.document && typeof window.document.addEventListener === 'function') {
         window.document.addEventListener('visibilitychange', republishSpeechAllowlistOnVisibilityChange);
     }

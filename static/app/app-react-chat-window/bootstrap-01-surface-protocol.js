@@ -310,8 +310,10 @@
         function notifySnapshotListeners(snapshot) {
             var copy = listeners.slice();
             for (var i = 0; i < copy.length; i += 1) {
+                var entry = copy[i];
+                if (!entry || !entry.active || typeof entry.listener !== 'function') continue;
                 try {
-                    copy[i](snapshot);
+                    entry.listener(snapshot);
                 } catch (error) {
                     if (typeof console !== 'undefined' && typeof console.error === 'function') {
                         console.error('[ChatSurfaceProtocol] snapshot listener failed:', error);
@@ -538,9 +540,23 @@
             if (latestSnapshot) {
                 return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
             }
+            if (destroyed) {
+                return Promise.resolve({ accepted: false, reason: 'destroyed', snapshot: null });
+            }
             var machine = getMachine();
-            if (machine && typeof machine.getState === 'function' && machine.getState().lastSnapshotSeq >= 0) {
-                return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
+            if (machine && typeof machine.getLastSnapshot === 'function') {
+                var machineSnap = null;
+                try {
+                    machineSnap = machine.getLastSnapshot();
+                } catch (_) {
+                    machineSnap = null;
+                }
+                if (isValidIncomingSnapshot(machineSnap)) {
+                    var mSeq = Number(machineSnap.seq);
+                    var mEpoch = extractSnapshotEpochKey(machineSnap);
+                    recordSnapshotCache(Object.freeze(cloneSnapshot(machineSnap)), mEpoch, mSeq, false);
+                    return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
+                }
             }
             if (!isSnapshotDriven()) {
                 return Promise.resolve({ accepted: false, reason: 'snapshot-protocol-unsupported', snapshot: null });
@@ -751,9 +767,12 @@
         function subscribe(listener) {
             if (destroyed || typeof listener !== 'function') return function () {};
             ensureMachineSubscription();
-            listeners.push(listener);
+            var entry = { listener: listener, active: true };
+            listeners.push(entry);
             return function unsubscribe() {
-                var idx = listeners.indexOf(listener);
+                if (!entry.active) return;
+                entry.active = false;
+                var idx = listeners.indexOf(entry);
                 if (idx >= 0) listeners.splice(idx, 1);
             };
         }
@@ -771,6 +790,9 @@
             }
             domListenerAttached = false;
             connected = false;
+            for (var i = 0; i < listeners.length; i += 1) {
+                if (listeners[i]) listeners[i].active = false;
+            }
             listeners.length = 0;
         }
 
