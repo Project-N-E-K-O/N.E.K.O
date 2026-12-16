@@ -1134,7 +1134,6 @@
             if (!catgirlConfig || (applyRename && targetCharacterUid !== options.rename.character_uid)) {
                 throw new Error(`未找到角色 ${newCatgirl} 的配置`);
             }
-            if (applyRename) applyRename();
 
             const modelType = catgirlConfig.model_type || (catgirlConfig.vrm ? 'vrm' : 'live2d');
 
@@ -2498,6 +2497,8 @@
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
+            // A rollback before this point must keep the old pin and reopen URL.
+            if (applyRename) applyRename();
             // IPC can publish the receipt high-water before this handler starts.
             // Reflect the actual committed revision without lowering a newer receipt.
             if (window.lanlan_config && switchRevision > (window.lanlan_config.switch_revision || 0)) {
@@ -2807,6 +2808,8 @@
                     window.lanlan_config.switch_revision = switchRevision;
                 }
             }
+            // The new role is retained even if the avatar still needs recovery.
+            if (applyRename) applyRename();
             try {
                 document.title = `${newCatgirl} Terminal - Project N.E.K.O.`;
             } catch (_e) { /* ignore */ }

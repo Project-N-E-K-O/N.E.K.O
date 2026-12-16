@@ -452,8 +452,16 @@ test('window role reopens a named chat without borrowing the new default', async
 });
 
 
-for (const [pathname, revision, replaced] of [['/', 12], ['/CatA', 0], ['/chat', 0], ['/chat_full', 0], ['/chat', 0, true]]) {
-    const action = replaced ? 'rejects a replacement with the same target name' : 'follows a confirmed rename once and reopens the same role';
+for (const [pathname, revision, scenario] of [
+    ['/', 12], ['/CatA', 0], ['/chat', 0], ['/chat_full', 0],
+    ['/chat', 0, 'replacement'], ['/chat_full', 12, 'rollback'], ['/', 12, 'rollforward'],
+]) {
+    const replaced = scenario === 'replacement';
+    const action = ({
+        replacement: 'rejects a replacement with the same target name',
+        rollback: 'retains the original pin and URL through UI rollback and allows a rename retry',
+        rollforward: 'keeps the renamed pin when only the avatar needs recovery',
+    })[scenario] || 'follows a confirmed rename once and reopens the same role';
     test('window role ' + action + ' on ' + pathname, async () => {
         const uid = 'a'.repeat(32);
         const BroadcastChannel = createFakeBroadcastBus();
@@ -474,7 +482,10 @@ for (const [pathname, revision, replaced] of [['/', 12], ['/CatA', 0], ['/chat',
         h.win.live2dManager = {
             clearEmotion() {}, setModelVisible() {}, initPIXI: async () => {}, loadUserPreferences: async () => [],
             getCurrentModel() { return this.currentModel; }, removeModel: async () => {},
-            loadModel: async function () { return this.currentModel = { name: 'CatB' }; },
+            loadModel: async function () {
+                if (scenario === 'rollforward') throw new Error('avatar not available');
+                return this.currentModel = { name: 'CatB' };
+            },
             pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
         };
         const parts = h.win.__appInterpageParts = {
@@ -496,6 +507,21 @@ for (const [pathname, revision, replaced] of [['/', 12], ['/CatA', 0], ['/chat',
         assert.equal(h.win.lanlan_config.switch_revision, revision ? 1 : 0);
         assert.equal(h.appState._switchAttemptCounter, 0);
         assert.deepEqual(urls, []);
+        if (scenario === 'rollback') {
+            const chat = h.win.reactChatWindowHost;
+            const clear = chat.clearMessages;
+            const originalSearch = h.win.location.search;
+            chat.clearMessages = () => { throw new Error('local UI reset failed'); };
+            card._broadcastCommittedRename({ success: true, renamed_role });
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(h.appState._switchAttemptCounter, 1);
+            assert.equal(h.win.lanlan_config.lanlan_name, 'CatA');
+            assert.equal(role.pinnedName, 'CatA');
+            assert.equal(h.win.location.search, originalSearch);
+            assert.deepEqual(urls, []);
+            assert.deepEqual(h.agentResets, []);
+            chat.clearMessages = clear;
+        }
         card._broadcastCommittedRename({ success: true, renamed_role });
         card._broadcastCommittedRename({ success: true, renamed_role });
         if (revision) card._broadcastCatgirlSwitched('CatB', 'CatA', revision);
@@ -509,8 +535,12 @@ for (const [pathname, revision, replaced] of [['/', 12], ['/CatA', 0], ['/chat',
         }
         assert.equal(role.pinnedName, 'CatB');
         assert.equal(h.win.lanlan_config.lanlan_name, 'CatB');
-        assert.deepEqual(h.agentResets, ['CatB']);
-        assert.equal(h.appState._switchAttemptCounter, 1);
+        if (scenario === 'rollforward') {
+            assert.equal(h.win.appCharacter.needsModelRecovery('CatB'), true);
+        } else {
+            assert.deepEqual(h.agentResets, ['CatB']);
+        }
+        assert.equal(h.appState._switchAttemptCounter, scenario === 'rollback' ? 2 : 1);
         assert.equal(urls.length, 1);
         const reopened = new URL(urls[0], 'https://example.invalid');
         assert.equal(reopened.pathname, pathname === '/CatA' ? '/' : pathname);
