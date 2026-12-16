@@ -17,6 +17,7 @@ limits, and transport helpers) are resolved at runtime through
 from __future__ import annotations
 
 import asyncio
+import copy
 import importlib
 import itertools
 import sys
@@ -25,6 +26,7 @@ import time as _stdlib_time
 import uuid
 import weakref
 from collections import deque
+from collections.abc import Mapping
 from typing import Any, Callable, Deque, Dict, List, Optional, Set
 
 from plugin.core.child_settings import (
@@ -149,11 +151,78 @@ def _facade_max_plugin_conversation_subscriptions() -> int:
     )
 
 
+def _isolate_bus_value(value: Any, _seen: Optional[Dict[int, Any]] = None) -> Any:
+    """Return a deeply-isolated copy of mutable container values for bus delivery.
+
+    Immutable scalars pass through untouched; ``dict``/``list``/``tuple``/``set``
+    and generic ``Mapping`` values are cloned recursively with cycle protection
+    so subscribers on other threads cannot mutate each other's payloads or
+    internal store records. Unknown objects fall back to ``copy.deepcopy`` when
+    possible and pass through safely if uncopyable (e.g. test sentinels/locks).
+    """
+    if value is None or isinstance(value, (str, int, float, bool, bytes)):
+        return value
+    if isinstance(value, dict):
+        if _seen is None:
+            _seen = {}
+        obj_id = id(value)
+        if obj_id in _seen:
+            return _seen[obj_id]
+        cloned_dict: Dict[Any, Any] = {}
+        _seen[obj_id] = cloned_dict
+        for k, v in value.items():
+            cloned_dict[k] = _isolate_bus_value(v, _seen)
+        return cloned_dict
+    if isinstance(value, list):
+        if _seen is None:
+            _seen = {}
+        obj_id = id(value)
+        if obj_id in _seen:
+            return _seen[obj_id]
+        cloned_list: List[Any] = []
+        _seen[obj_id] = cloned_list
+        cloned_list.extend(_isolate_bus_value(item, _seen) for item in value)
+        return cloned_list
+    if isinstance(value, tuple):
+        seen = _seen if _seen is not None else {}
+        return tuple(_isolate_bus_value(item, seen) for item in value)
+    if isinstance(value, set):
+        seen = _seen if _seen is not None else {}
+        return {_isolate_bus_value(item, seen) for item in value}
+    if isinstance(value, frozenset):
+        seen = _seen if _seen is not None else {}
+        return frozenset(_isolate_bus_value(item, seen) for item in value)
+    if isinstance(value, Mapping):
+        if _seen is None:
+            _seen = {}
+        obj_id = id(value)
+        if obj_id in _seen:
+            return _seen[obj_id]
+        cloned_map: Dict[Any, Any] = {}
+        _seen[obj_id] = cloned_map
+        for k, v in value.items():
+            cloned_map[k] = _isolate_bus_value(v, _seen)
+        return cloned_map
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return value
+
+
+def isolate_bus_payload(payload: Any) -> Dict[str, Any]:
+    """Return an isolated plain ``dict`` copy of a bus change payload."""
+    if not payload or not isinstance(payload, Mapping):
+        return {}
+    cloned = _isolate_bus_value(payload)
+    return cloned if isinstance(cloned, dict) else dict(payload)
+
+
 class BusChangeHub:
     """In-process pub/sub hub for bus mutation notifications.
 
-    Callbacks are always invoked outside ``self._lock`` with an isolated copy of
-    the payload dict.
+    Callbacks are always invoked outside ``self._lock`` with an isolated deep
+    copy of the payload dict so cross-thread subscribers cannot corrupt shared
+    state or each other's view.
     """
 
     def __init__(self) -> None:
@@ -196,9 +265,18 @@ class BusChangeHub:
             subs = list((self._subs.get(b) or {}).values())
         if not subs:
             return
+        op_str = str(op)
         for cb in subs:
             try:
-                cb(str(op), dict(payload or {}))
+                cb_payload = isolate_bus_payload(payload)
+            except Exception:
+                _facade_logger().bind(component="server").debug(
+                    f"BusChangeHub payload isolation failed for bus={b}; falling back to shallow copy",
+                    exc_info=True,
+                )
+                cb_payload = dict(payload) if isinstance(payload, Mapping) else {}
+            try:
+                cb(op_str, cb_payload)
             except Exception:
                 _facade_logger().bind(component="server").debug(
                     f"BusChangeHub callback failed for bus={b}", exc_info=True
