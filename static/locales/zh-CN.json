@@ -3793,6 +3793,7 @@
         "useRecommended": "使用推荐路径"
     },
     "character": {
+        "openInNewWindow": "在新窗口打开",
         "moliliMasterTitle":  "我的身份",
         "moliliMasterDetected": "Molili 中的你：{{fields}}",
         "moliliMasterCurrentLoading":  "「我的档案」加载中...",

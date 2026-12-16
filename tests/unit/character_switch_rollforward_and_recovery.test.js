@@ -316,6 +316,149 @@ function createSwitchHarness(opts = {}) {
     };
 }
 
+function bindLocalWindow(h, search, enabled = true) {
+    h.doc.documentElement = {dataset: enabled ? {nekoRoleRuntime: '1'} : {}};
+    const index = fs.readFileSync(path.join(ROOT, 'static/js/index.js'), 'utf8');
+    const end = index.indexOf('function pageNeedsModelSnapshotSettlement()');
+    assert.ok(end > 0);
+    h.win.location.search = search;
+    h.ctx.URLSearchParams = URLSearchParams;
+    vm.runInContext(index.slice(0, end), h.ctx);
+    return h.win.nekoWindowRole;
+}
+
+test('window role opens a pinned card without switching the default in either layout', () => {
+    const opened = [], switched = [];
+    const window = { open: url => opened.push(url), document: {documentElement: {dataset: {}}} };
+    const ctx = vm.createContext({
+        window, URLSearchParams, document: { createElement: createFakeElement },
+        workshopSwitchCatgirl: name => switched.push(name),
+    });
+    const start = CARD_LIST_SOURCE.indexOf('function appendPinnedCharacterWindowButton(');
+    vm.runInContext(CARD_LIST_SOURCE.slice(start, CARD_LIST_SOURCE.indexOf('let _catgirlPanelOpen', start)), ctx);
+    const initial = createFakeElement();
+    ctx.renderCharaCardsGrid(initial, [{name: 'A'}], 'A', []);
+    assert.equal(initial.querySelectorAll('.open-window-btn').length, 0);
+    window.document.documentElement.dataset.nekoRoleRuntime = '1';
+    const name = '猫 + A&B#%2B';
+    for (const render of [ctx.renderCharaCardsGrid, ctx.renderCharaCardsList]) {
+        const root = createFakeElement();
+        render(root, [{ name: 'A' }, { name: 'Alias', originalName: name }], 'A', []);
+        const buttons = root.querySelectorAll('.open-window-btn');
+        assert.equal(buttons.length, 2);
+        for (const button of buttons) button.onclick({ stopPropagation() {} });
+        assert.deepEqual(opened.splice(0), ['A', name].map(role =>
+            '/?' + new URLSearchParams({ lanlan_name: role, pin_role: '1' })));
+        assert.deepEqual(switched, []);
+        const switches = root.querySelectorAll('.switch-btn');
+        assert.equal(switches[0].disabled, true);
+        switches[1].onclick({ stopPropagation() {} });
+        assert.deepEqual(switched.splice(0), [name]);
+    }
+});
+
+test('window role follows the default unless a named window explicitly pins it', () => {
+    for (const [pathname, search, expected] of [
+        ['/', '?lanlan_name=A', ''],
+        ['/A', '', ''],
+        ['/chat', '?pin_role=1', ''],
+        ['/chat_full', '?lanlan_name=&pin_role=1', ''],
+        ['/chat', '?lanlan_name=A&pin_role=0', ''],
+        ['/A', '?pin_role=1', 'A'],
+        ['/A', '?lanlan_name=B&pin_role=1', 'B'],
+        ['/chat_full', '?lanlan_name=%E7%8C%AB&pin_role=1', '猫'],
+    ]) {
+        const h = createSwitchHarness({pathname});
+        const role = bindLocalWindow(h, search);
+        assert.equal(role.pinnedName, expected);
+        assert.equal(role.accepts('C'), !expected);
+        assert.equal(role.accepts(expected || 'A'), true);
+    }
+});
+
+for (const [label, pathname, search, name, pinned] of [
+    ['encoded separators', '/chat', '?pin_role=1&lanlan_name=猫+%2B+A%26B%23%252B', '猫 + A&B#%2B', true],
+    ['unpinned preview', '/chat_full', '?lanlan_name=猫%2B+猫', '猫+ 猫', false],
+    ['blank query', '/chat', '?pin_role=1&lanlan_name=+%E3%80%80', '', false],
+    ['padded query', '/chat_full', '?pin_role=1&lanlan_name=+猫+咪+', '猫 咪', true],
+    ['padded path', '/%20猫+咪%20', '?pin_role=1', '猫+咪', true],
+]) {
+    test(`window role keeps display and binding consistent for ${label}`, () => {
+        const h = createSwitchHarness({pathname});
+        const role = bindLocalWindow(h, search);
+        assert.equal(role.pinnedName, pinned ? name : '');
+        assert.equal(role.accepts('C'), !pinned);
+        assert.equal(h.ctx.explicitPageCharacterName(), name);
+    });
+}
+
+test('window role keeps root page titles distinct across default and language changes', async () => {
+    const i18n = fs.readFileSync(path.join(ROOT, 'static/i18n-i18next.js'), 'utf8');
+    const update = i18n.slice(i18n.indexOf('function updatePageTexts()'), i18n.indexOf('function updateLive2DDynamicTexts()'));
+    const titles = [];
+    for (const name of ['A', 'B', '']) {
+        const h = createSwitchHarness({initialName: name || 'C', pathname: '/'});
+        const title = createFakeElement('title');
+        title.setAttribute('data-i18n', 'app.title');
+        title.hasAttribute = key => title.getAttribute(key) !== null;
+        h.doc.querySelectorAll = selector => selector === '[data-i18n]' && title.hasAttribute('data-i18n') ? [title] : [];
+        h.doc.querySelector = selector => selector === 'title[data-i18n="app.title"]' ? title : null;
+        bindLocalWindow(h, name ? '?pin_role=1&lanlan_name=' + name : '');
+        if (name) assert.equal(await h.win.handleCatgirlSwitch('C', name, {switchRevision: 18}), false);
+        h.ctx.i18next = {isInitialized: true, hasResourceBundle: () => true, t: () => 'Proyecto N.E.K.O.'};
+        h.ctx.resolveProviderName = () => {};
+        vm.runInContext(update + '\nupdatePageTexts();', h.ctx);
+        titles.push(h.doc.title);
+    }
+    assert.deepEqual(titles, ['A Terminal - Project N.E.K.O.', 'B Terminal - Project N.E.K.O.', 'Proyecto N.E.K.O.']);
+});
+
+test('window role keeps two independent chats intact when the default changes', async () => {
+    const chats = ['A', 'B'].map((name, i) => {
+        const initialMessages = [{id: name, role: 'assistant', text: 'local ' + name}];
+        const h = createSwitchHarness({initialName: name, initialMessages, pathname: i ? '/chat_full' : '/chat'});
+        const role = bindLocalWindow(h, '?pin_role=1&lanlan_name=' + name);
+        return {h, name, role, initialMessages};
+    });
+    for (const next of ['C', 'D']) {
+        await Promise.all(chats.map(async ({h, name, role, initialMessages}) => {
+            const before = {...h.win.lanlan_config};
+            const changed = await h.win.handleCatgirlSwitch(next, name, {switchRevision: 18});
+            assert.equal(changed, false);
+            assert.equal(role.pinnedName, name);
+            assert.deepEqual(h.win.lanlan_config, before);
+            assert.equal(h.appState._switchAttemptCounter, 0);
+            assert.ok(!h.appState._pendingCatgirlSwitch);
+            assert.deepEqual(h.getReactMessages(), initialMessages);
+            assert.equal(h.agentResets.length, 0);
+            assert.equal(h.scheduledTimers.length, 0);
+        }));
+    }
+});
+
+
+test('window role reopens a named chat without borrowing the new default', async () => {
+    const query = '?pin_role=1&lanlan_name=B';
+    const opened = createSwitchHarness({initialName: 'B', pathname: '/chat_full'});
+    const first = bindLocalWindow(opened, query);
+    assert.equal(await opened.win.handleCatgirlSwitch('C', 'B', {switchRevision: 19}), false);
+    const reopened = createSwitchHarness({initialName: 'B', pathname: '/chat_full'});
+    const again = bindLocalWindow(reopened, query);
+    assert.notEqual(first, again);
+    assert.equal(again.pinnedName, 'B');
+    assert.equal(again.accepts('B'), true);
+    assert.equal(await reopened.win.handleCatgirlSwitch('C', 'B', {switchRevision: 20}), false);
+    assert.equal(reopened.appState._switchAttemptCounter, 0);
+});
+
+test('window role ignores explicit pinning when the host is disabled', () => {
+    const h = createSwitchHarness({pathname: '/chat_full'});
+    const role = bindLocalWindow(h, '?lanlan_name=A&pin_role=1', false);
+    assert.equal(role.pinnedName, '');
+    assert.equal(role.accepts('B'), true);
+    assert.equal(h.ctx.explicitPageCharacterName(), 'A');
+});
+
 for (const rendererSpec of [
     {
         label: 'live2d',

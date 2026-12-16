@@ -224,10 +224,12 @@ from main_routers.workshop_router import (
 )  # noqa
 from main_routers.local_access import is_direct_loopback_request  # noqa
 
+from main_logic.role_runtime.settings import enabled as role_runtime_enabled  # noqa
+
 # Resolve templates through _get_app_root.
 template_dir = _get_app_root()
-
 templates = Jinja2Templates(directory=template_dir)
+templates.env.globals["role_runtime_enabled"] = role_runtime_enabled
 templates.env.globals["theme_packages_available"] = is_direct_loopback_request
 
 
@@ -1539,8 +1541,6 @@ async def on_shutdown():
         shutdown_cancellation: asyncio.CancelledError | None = workshop_shutdown_cancellation
         cancellation_budget = _ShutdownCancellationBudget()
         # Revoke all active roles before the bounded shutdown step can be skipped.
-        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
-
         if role_runtime_enabled():
             from main_logic.role_runtime.runtime import begin_shutdown, close_all
 

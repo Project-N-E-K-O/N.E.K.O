@@ -575,6 +575,8 @@
      * @returns {Promise<boolean>} Whether this target was applied (not merely queued).
      */
     async function handleCatgirlSwitch(newCatgirl, oldCatgirl, options = {}) {
+        // Filter another window's target before recording its revision or replacing the chat.
+        if (window.nekoWindowRole && !window.nekoWindowRole.accepts(newCatgirl)) return false;
         const forceReload = !!options.forceReload;
         const recoveryRetry = !!options.recoveryRetry;
         const retryId = typeof options.retryId === 'string' ? options.retryId.trim() : '';

@@ -16,3 +16,9 @@
 `NEKO_DELIBERATION=1` 与 `NEKO_DELIBERATION_PROPOSALS=1` 依次受父开关约束。独立判断通过 `settings.configure_reasoner_factory` 按需提供工厂。此层不设置模型、不创建外部连接。默认只做进程内角色隔离和退出清理。
 
 合成验证见 [角色运行时测试](../../tests/unit/test_character_role_runtime.py)，覆盖开关、角色编号、两角色独立输入、重开、装配失败回退、逆序释放与管理器退役。
+
+## 浏览器中的独立角色
+
+开启后从角色卡片或列表选择“在新窗口打开”，该页将固定选择这个角色，原来的默认角色保持不变。也可把 `?lanlan_name=A&pin_role=1` 附到 `/`、`/chat` 或 `/chat_full`。重开同一地址继续固定 A。去掉 `pin_role=1` 后重新打开，窗口会跟随默认角色切换。
+
+只传角色名时沿用原预览方式。运行时关闭后不显示新按钮，固定参数不起作用。

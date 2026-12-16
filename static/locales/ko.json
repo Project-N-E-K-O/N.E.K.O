@@ -3793,6 +3793,7 @@
         "useRecommended": "추천 경로 사용하기"
     },
     "character": {
+        "openInNewWindow": "새 창에서 열기",
         "moliliMasterTitle":  "당신의 정보",
         "moliliMasterDetected": "Molili에서의 당신: {{fields}}",
         "moliliMasterCurrentLoading":  "프로필 불러오는 중...",

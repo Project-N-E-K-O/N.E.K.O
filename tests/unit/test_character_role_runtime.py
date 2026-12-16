@@ -184,3 +184,20 @@ def test_manager_shutdown_retires_only_its_attached_role():
     assert first.closed and runtime.get_runtime(role) is None
     assert second.current()
     asyncio.run(runtime.close_all([role, second.manager]))
+
+
+@pytest.mark.parametrize("page", ["index", "chat", "character_card_manager"])
+def test_window_binding_requires_server_opt_in(monkeypatch, page):
+    from pathlib import Path
+
+    from jinja2 import Environment, FileSystemLoader
+
+    env = Environment(loader=FileSystemLoader(Path(__file__).resolve().parents[2]))
+    env.globals.update(vrm_defaults={}, react_chat_asset_version="synthetic")
+    template = env.get_template(f"templates/{page}.html")
+    marker = 'data-neko-role-runtime="1"'
+    assert marker not in template.render()
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    assert marker not in template.render(role_runtime_enabled=settings.enabled)
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "yes")
+    assert template.render(role_runtime_enabled=settings.enabled).count(marker) == 1
