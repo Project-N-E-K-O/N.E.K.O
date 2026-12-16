@@ -331,23 +331,13 @@ class ToolCallingMixin:
 
             initial_tool = self.tool_registry.get(call.name)
             invoke_plugin = capture(self, turn_session, call)
-        # Outside a captured plugin, keep the legacy action accounting.
-        # Marked before any await, so the turn end of this reply carries it
-        # and a turn started meanwhile does not. For self_settings / toolkit
-        # held by another source the mark is this call's own provisional
-        # entry (``_turn_provisional_acts``, read with the turn's flag by
-        # ``_close_turn_tool_state``): if the built-in one runs after all
-        # (the other source left while we waited), only this entry is taken
-        # back, and the built-in one marks the turn itself on a definitive
-        # acting outcome; other calls' marks are untouched.
+        # A captured plugin only acts on admission. Other tools still count
+        # at turn close, but keep their own removable mark while the holder
+        # may change. A rejected call must not undo another tool's action.
         self_marking_names = (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
         provisional_entry = None
-        if invoke_plugin is not None:
-            # Even a provisional entry counts at turn close. Keep only the
-            # turn identity until the partition admits this particular call.
-            plugin_turn = getattr(self, "_turn_provisional_acts", None)
-        elif not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
-            if call.name in self_marking_names:
+        if invoke_plugin is None and not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
+            if use_runtime or call.name in self_marking_names:
                 provisional_entry = object()
                 provisional = getattr(self, "_turn_provisional_acts", None)
                 if not isinstance(provisional, set):
@@ -356,6 +346,15 @@ class ToolCallingMixin:
                 provisional.add(provisional_entry)
             else:
                 self._turn_acted_through_tools = True
+        if use_runtime:
+            action_turn = getattr(self, "_turn_provisional_acts", None)
+
+            def turn_open():
+                current = str(getattr(self, "current_speech_id", "") or "")
+                return action_turn is getattr(self, "_turn_provisional_acts", None) and (
+                    current == fallback_turn_id or fallback_turn_id in self._toolkit_turn_lineage(current)
+                )
+
         # The built-in toolkit's calls go in their turn's record on arrival,
         # before any await: a realtime turn can close while the call still
         # runs, and the post-turn check must still see that she called it.
@@ -378,7 +377,10 @@ class ToolCallingMixin:
                 self._turn_toolkit_outcomes = outcomes
             outcomes.append(toolkit_entry)
         light_bubble = getattr(self, "_push_focus_thinking", None)
-        if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
+        # A realtime response can finish while a websocket write is pending.
+        # Admit the plugin first and let only a still-running call light the UI.
+        realtime_plugin = invoke_plugin is not None and not include_offline_only
+        if not realtime_plugin and light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
             # She called a tool before saying anything this turn: the chat
             # shows the "…" bubble until her first words arrive
             # (send_lanlan_response clears it) or the turn ends.
@@ -480,17 +482,42 @@ class ToolCallingMixin:
 
                 invoking_session.screen_capture_still_valid = screen_capture_still_valid
         if invoke_plugin is not None:
-            def mark_plugin_action():
-                same_turn = fallback_turn_id in self._toolkit_turn_lineage(
-                    str(getattr(self, "current_speech_id", "") or "")
-                )
-                if same_turn and plugin_turn is getattr(self, "_turn_provisional_acts", None):
-                    self._turn_acted_through_tools = True
+            if not turn_open():
+                from main_logic.role_runtime.plugin_call import unavailable
 
-            result = await invoke_plugin(on_attempt=mark_plugin_action)
+                return unavailable(call)
+            bubble_task = None
+            pending = True
+
+            async def show_waiting():
+                if pending and turn_open() and not getattr(self, "_turn_has_spoken", False):
+                    self._tool_wait_bubble = True
+                    await light_bubble(True)
+
+            def mark_plugin_action():
+                nonlocal bubble_task
+                self._turn_acted_through_tools = True
+                if realtime_plugin and light_bubble is not None:
+                    bubble = show_waiting()
+                    try:
+                        bubble_task = self._fire_task(bubble)
+                    except Exception:
+                        bubble.close()
+                        logger.debug("Skipped tool-wait bubble", exc_info=True)
+
+            try:
+                result = await invoke_plugin(on_attempt=mark_plugin_action)
+            finally:
+                pending = False
+                if isinstance(bubble_task, asyncio.Future):
+                    bubble_task.cancel()
             if screen_toolkit_call:
                 result.not_screen_evidence = True
             return result
+        if use_runtime and provisional_entry is not None and call.name not in self_marking_names:
+            provisional.discard(provisional_entry)
+            if turn_open():
+                self._turn_acted_through_tools = True
         if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.

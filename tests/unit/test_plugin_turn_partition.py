@@ -150,6 +150,123 @@ async def test_local_plugin_checks_the_invoking_session_before_fork(chat, monkey
         fork.assert_called_once()
 
 
+@pytest.mark.parametrize("close_at", ["waiting", "executing"])
+async def test_turn_closing_tracks_actual_plugin_dispatch(chat, close_at):
+    from main_logic.core.turn import TurnMixin
+
+    chat._drop_tool_wait_bubble = Mock()
+    chat.current_speech_id = "first"
+    chat._turn_provisional_acts = set()
+    chat._turn_acted_through_tools = False
+    reached = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def bubble(visible):
+        if visible and close_at == "waiting":
+            reached.set()
+            await resume.wait()
+
+    async def local(_):
+        if close_at == "executing":
+            reached.set()
+            await resume.wait()
+        return {"score": 7}
+
+    handler = AsyncMock(side_effect=local)
+    _register_local(chat, handler)
+    chat._push_focus_thinking = bubble
+    pending = asyncio.create_task(ask(chat))
+    try:
+        await asyncio.wait_for(reached.wait(), 1)
+        acted = TurnMixin._close_turn_tool_state(chat)
+    finally:
+        resume.set()
+        result = await pending
+
+    assert handler.await_count == int(acted)
+    assert not TurnMixin._close_turn_tool_state(chat)
+    if close_at == "executing" or acted:
+        handler.assert_awaited_once_with({})
+        assert not result.is_error and result.output == {"score": 7}
+    else:
+        assert result.is_error and result.output == {"error": "plugin_unavailable", "retry": False}
+
+
+@pytest.mark.parametrize("end", ["close", "finish", "busy"])
+@pytest.mark.parametrize("deferred", [False, True])
+async def test_realtime_plugin_dispatch_precedes_and_invalidates_delayed_bubbles(chat, end, deferred):
+    from contextlib import ExitStack
+
+    from main_logic.core.turn import TurnMixin
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+    from main_logic.role_runtime.plugin_call import _PLUGIN_CALL
+
+    chat.session = Mock(spec=OmniRealtimeClient)
+    chat.current_speech_id = "first"
+    chat._turn_provisional_acts = set()
+    chat._drop_tool_wait_bubble = TurnMixin._drop_tool_wait_bubble.__get__(chat)
+    chat._push_focus_thinking = AsyncMock()
+    tasks = []
+    closed = []
+
+    def fire(coro):
+        tasks.append(asyncio.create_task(coro))
+        return tasks[-1]
+
+    async def local(_):
+        if end == "close":
+            # Response ends before the scheduled bubble runs. The admitted plugin continues.
+            closed.append(TurnMixin._close_turn_tool_state(chat))
+            await asyncio.sleep(0)
+        return {"score": 7}
+
+    # Some hosts queue work without returning a cancellable handle.
+    chat._fire_task = tasks.append if deferred else fire
+    handler = AsyncMock(side_effect=local)
+    _register_local(chat, handler)
+    with ExitStack() as stack:
+        if end == "busy":
+            for _ in range(_PLUGIN_CALL.concurrency):
+                stack.enter_context(_PLUGIN_CALL.work(get_runtime(chat)))
+        result = await ask(chat)
+    outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(value is None or isinstance(value, asyncio.CancelledError) for value in outcomes)
+    if end != "close":
+        closed.append(TurnMixin._close_turn_tool_state(chat))
+    assert closed == [end != "busy"]
+    assert not TurnMixin._close_turn_tool_state(chat)
+    if end == "busy":
+        handler.assert_not_awaited()
+        assert result.is_error and result.output == {"error": "plugin_unavailable", "retry": False}
+    else:
+        handler.assert_awaited_once_with({})
+        assert not result.is_error and result.output == {"score": 7}
+    chat._push_focus_thinking.assert_not_awaited()
+    assert not getattr(chat, "_tool_wait_bubble", False)
+
+
+async def test_realtime_plugin_still_dispatches_if_the_bubble_cannot_be_scheduled(chat):
+    import inspect
+
+    from main_logic.core.turn import TurnMixin
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    chat.session = Mock(spec=OmniRealtimeClient)
+    chat.current_speech_id = "first"
+    chat._drop_tool_wait_bubble = Mock()
+    chat._fire_task = Mock(side_effect=RuntimeError("cannot schedule waiting bubble"))
+    chat._push_focus_thinking = AsyncMock()
+    handler = AsyncMock(return_value={"score": 7})
+    _register_local(chat, handler)
+    result = await ask(chat)
+    assert not result.is_error and result.output == {"score": 7}
+    handler.assert_awaited_once_with({})
+    assert TurnMixin._close_turn_tool_state(chat)
+    chat._push_focus_thinking.assert_not_awaited()
+    chat._fire_task.assert_called_once()
+    assert inspect.getcoroutinestate(chat._fire_task.call_args.args[0]) == inspect.CORO_CLOSED
+
+
 async def test_two_roles_can_run_the_same_local_tool_without_sharing_receipts(chat, monkeypatch):
     other = ToolCallingMixin()
     other.lanlan_name = "Other"
