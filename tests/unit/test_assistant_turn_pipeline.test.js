@@ -1,0 +1,701 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const APP_CHAT_PATH = path.join(ROOT, 'static', 'app', 'app-chat.js');
+const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
+const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
+
+const APP_CHAT_SOURCE = fs.readFileSync(APP_CHAT_PATH, 'utf8');
+const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
+const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
+
+const ALL_16_STREAMING_GLOBALS = [
+    '_realisticGeminiQueue',
+    '_realisticGeminiVersion',
+    '_realisticProcessingOwner',
+    '_isProcessingRealisticQueue',
+    '_realisticGeminiBuffer',
+    '_geminiTurnFullText',
+    '_geminiTurnEndSealed',
+    'currentGeminiMessage',
+    'currentTurnGeminiBubbles',
+    'currentTurnGeminiAttachments',
+    '_pendingMusicCommand',
+    '_turnIsStructured',
+    '_structuredGeminiStreaming',
+    '_geminiTurnSpokenText',
+    '_geminiTurnSpokenSplit',
+    '_nekoAssistantTurnId',
+];
+
+function createPipelineHarness(options = {}) {
+    const messages = [];
+    const subtitleUpdates = [];
+    const structuredMarks = [];
+    const captionEvents = [];
+    const idleEvents = [];
+    const addedListeners = {};
+    const warnings = [];
+    const timers = new Map();
+    let nextTimerId = 1;
+    let fakeNow = options.startNow || 100000;
+
+    const host = {
+        getState() {
+            return { messages: messages.map((m) => Object.assign({}, m)) };
+        },
+        appendMessage(msg) {
+            messages.push(Object.assign({}, msg));
+            return msg;
+        },
+        updateMessage(id, patch) {
+            const idx = messages.findIndex((m) => m.id === id);
+            if (idx < 0) return null;
+            messages[idx] = Object.assign({}, messages[idx], patch);
+            return messages[idx];
+        },
+        removeMessage(id) {
+            const idx = messages.findIndex((m) => m.id === id);
+            if (idx >= 0) messages.splice(idx, 1);
+        },
+        setViewProps() {},
+        openWindow() {},
+    };
+
+    const windowObj = Object.assign({
+        location: { pathname: options.pathname || '/' },
+        __NEKO_MULTI_WINDOW__: Boolean(options.multiWindow),
+        mergeMessagesEnabled: options.mergeMessages === true,
+        appState: { mergeMessagesEnabled: options.mergeMessages === true },
+        reactChatWindowHost: options.hostReady === false ? null : host,
+        updateSubtitleStreamingText(text) {
+            subtitleUpdates.push(text);
+        },
+        markSubtitleStructured() {
+            structuredMarks.push(true);
+        },
+        beginSubtitleTurn() {},
+        addEventListener(name, fn) {
+            addedListeners[name] = addedListeners[name] || [];
+            addedListeners[name].push(fn);
+        },
+        removeEventListener(name, fn) {
+            if (!addedListeners[name]) return;
+            addedListeners[name] = addedListeners[name].filter((f) => f !== fn);
+        },
+        dispatchEvent(evt) {
+            if (!evt) return true;
+            if (evt.type === 'neko-compact-caption-update') {
+                captionEvents.push(evt.detail);
+            } else if (evt.type === 'neko-realistic-queue-idle') {
+                idleEvents.push(true);
+            }
+            return true;
+        },
+        t(key, fallback) {
+            return typeof fallback === 'string' ? fallback : key;
+        },
+    }, options.preloadedWindow || {});
+    windowObj.window = windowObj;
+
+    const FakeDate = class extends Date {
+        static now() {
+            return fakeNow;
+        }
+    };
+
+    const context = {
+        window: windowObj,
+        document: {
+            readyState: 'complete',
+            body: { classList: { add() {} } },
+            getElementById() { return null; },
+            addEventListener() {},
+        },
+        localStorage: { getItem() { return null; } },
+        CustomEvent: class CustomEvent {
+            constructor(type, init) {
+                this.type = type;
+                this.detail = init && init.detail;
+            }
+        },
+        Event: class Event {
+            constructor(type) { this.type = type; }
+        },
+        console: {
+            log() {},
+            warn(...args) { warnings.push(args); },
+            error() {},
+        },
+        setTimeout(fn, delay) {
+            const id = nextTimerId++;
+            timers.set(id, { fn, delay: Number(delay) || 0, dueAt: fakeNow + (Number(delay) || 0) });
+            return id;
+        },
+        clearTimeout(id) {
+            timers.delete(id);
+        },
+        setInterval() { return 1; },
+        clearInterval() {},
+        fetch: options.fetch || (async () => ({ ok: true, json: async () => ({}) })),
+        Date: FakeDate,
+    };
+
+    vm.createContext(context);
+    if (options.loadTextUtils !== false) {
+        vm.runInContext(TEXT_UTILS_SOURCE, context, { filename: 'app-chat-text-utils.js' });
+    }
+    if (options.loadAppChat !== false) {
+        vm.runInContext(APP_CHAT_SOURCE, context, { filename: 'app-chat.js' });
+    }
+    if (options.loadAdapter !== false) {
+        vm.runInContext(ADAPTER_SOURCE, context, { filename: 'app-chat-adapter.js' });
+    }
+
+    async function advanceTime(ms) {
+        fakeNow += ms;
+        const ready = [];
+        for (const [id, entry] of timers.entries()) {
+            if (entry.dueAt <= fakeNow) {
+                ready.push([id, entry]);
+            }
+        }
+        for (const [id, entry] of ready) {
+            timers.delete(id);
+            entry.fn();
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+    }
+
+    function flushMicrotasks() {
+        return new Promise((resolve) => setImmediate(resolve));
+    }
+
+    return {
+        window: windowObj,
+        context,
+        host,
+        messages,
+        subtitleUpdates,
+        structuredMarks,
+        captionEvents,
+        idleEvents,
+        addedListeners,
+        warnings,
+        timers,
+        advanceTime,
+        flushMicrotasks,
+        loadAdapter() {
+            if (!windowObj.appChatTextUtils) {
+                vm.runInContext(TEXT_UTILS_SOURCE, context, { filename: 'app-chat-text-utils.js' });
+            }
+            vm.runInContext(ADAPTER_SOURCE, context, { filename: 'app-chat-adapter.js' });
+        },
+    };
+}
+
+test('all 16 external streaming globals install bidirectional Object.defineProperty shims and preserve pre-load seeds', () => {
+    const preQueue = [{ text: 'seeded', turnId: 'pre-turn' }];
+    const h = createPipelineHarness({
+        preloadedWindow: {
+            _realisticGeminiQueue: preQueue,
+            _realisticGeminiVersion: 5,
+            _nekoAssistantTurnId: 'pre-turn',
+            _turnIsStructured: true,
+        },
+    });
+    const pipeline = h.window.AssistantTurnPipeline;
+    assert.ok(pipeline, 'window.AssistantTurnPipeline must be exposed');
+
+    // Verify every one of the 16 globals is an accessor shim
+    for (const name of ALL_16_STREAMING_GLOBALS) {
+        const desc = Object.getOwnPropertyDescriptor(h.window, name);
+        assert.ok(desc, `missing descriptor for window.${name}`);
+        assert.equal(typeof desc.get, 'function', `window.${name} must have a getter`);
+        assert.equal(typeof desc.set, 'function', `window.${name} must have a setter`);
+        assert.equal(desc.configurable, true, `window.${name} must remain configurable`);
+    }
+
+    // Pre-load values were seeded, not clobbered
+    assert.equal(h.window._realisticGeminiQueue, preQueue, 'pre-loaded queue array reference preserved');
+    assert.equal(h.window._realisticGeminiVersion, 5);
+    assert.equal(h.window._nekoAssistantTurnId, 'pre-turn');
+    assert.equal(h.window._turnIsStructured, true);
+    assert.equal(pipeline.getSnapshot().version, 5);
+    assert.equal(pipeline.getSnapshot().turnId, 'pre-turn');
+    assert.equal(pipeline.getSnapshot().isStructured, true);
+    assert.equal(pipeline.getSnapshot().queueLength, 1);
+
+    // Bidirectional writes through window.* reflect in getSnapshot()
+    const fakeBubble = { dataset: { reactChatMessageId: 'msg-b1' } };
+    const fakeAttachment = { id: 'att-1' };
+    h.window._realisticGeminiQueue = [{ text: 'q1', turnId: 't-bidi' }];
+    h.window._realisticGeminiVersion = 9;
+    h.window._realisticProcessingOwner = 'owner-9';
+    h.window._isProcessingRealisticQueue = true;
+    h.window._realisticGeminiBuffer = 'buf-tail';
+    h.window._geminiTurnFullText = 'full-text';
+    h.window._geminiTurnEndSealed = true;
+    h.window.currentGeminiMessage = fakeBubble;
+    h.window.currentTurnGeminiBubbles = [fakeBubble];
+    h.window.currentTurnGeminiAttachments = [fakeAttachment];
+    h.window._pendingMusicCommand = '[play_music:part';
+    h.window._turnIsStructured = true;
+    h.window._structuredGeminiStreaming = true;
+    h.window._geminiTurnSpokenText = 'spoken-summary';
+    h.window._geminiTurnSpokenSplit = true;
+    h.window._nekoAssistantTurnId = 't-bidi';
+
+    const snap = pipeline.getSnapshot();
+    assert.equal(snap.queueLength, 1);
+    assert.equal(snap.version, 9);
+    assert.equal(h.window._realisticProcessingOwner, 'owner-9');
+    assert.equal(snap.isProcessingQueue, true);
+    assert.equal(snap.buffer, 'buf-tail');
+    assert.equal(snap.fullText, 'full-text');
+    assert.equal(snap.endSealed, true);
+    assert.equal(snap.activeBubbleId, 'msg-b1');
+    assert.deepEqual(Array.from(snap.turnBubbleIds), ['msg-b1']);
+    assert.equal(snap.turnAttachments.length, 1);
+    assert.equal(snap.pendingMusicCommand, '[play_music:part');
+    assert.equal(snap.isStructured, true);
+    assert.equal(snap.structuredStreaming, true);
+    assert.equal(snap.spokenText, 'spoken-summary');
+    assert.equal(snap.spokenSplit, true);
+    assert.equal(snap.turnId, 't-bidi');
+    assert.equal(pipeline.getSpokenText(), 'spoken-summary');
+
+    // Pipeline reset atomically clears all 16 globals and increments version
+    pipeline.reset('manual');
+    assert.equal(h.window._realisticGeminiVersion, 10);
+    assert.equal(h.window._realisticGeminiQueue.length, 0);
+    assert.equal(h.window._realisticProcessingOwner, null);
+    assert.equal(h.window._isProcessingRealisticQueue, false);
+    assert.equal(h.window._realisticGeminiBuffer, '');
+    assert.equal(h.window._geminiTurnFullText, '');
+    assert.equal(h.window._geminiTurnEndSealed, false);
+    assert.equal(h.window.currentGeminiMessage, null);
+    assert.equal(h.window.currentTurnGeminiBubbles.length, 0);
+    assert.equal(h.window.currentTurnGeminiAttachments.length, 0);
+    assert.equal(h.window._pendingMusicCommand, '');
+    assert.equal(h.window._turnIsStructured, false);
+    assert.equal(h.window._structuredGeminiStreaming, false);
+    assert.equal(h.window._geminiTurnSpokenText, '');
+    assert.equal(h.window._geminiTurnSpokenSplit, false);
+    assert.equal(h.window._nekoAssistantTurnId, null);
+    assert.equal(pipeline.isInFlight(), false);
+    assert.equal(pipeline.getSnapshot().phase, 'idle');
+});
+
+test('array global shims return live internal array references so in-place .push() is never swallowed', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-live-array' });
+
+    // Strict reference identity (not a .slice() copy)
+    assert.strictEqual(h.window._realisticGeminiQueue, h.window._realisticGeminiQueue);
+    assert.strictEqual(h.window.currentTurnGeminiBubbles, h.window.currentTurnGeminiBubbles);
+    assert.strictEqual(h.window.currentTurnGeminiAttachments, h.window.currentTurnGeminiAttachments);
+
+    // Simulate app-websocket.js:1984 in-place push + processRealisticQueue
+    h.window._realisticGeminiQueue.push({
+        text: 'Buffered final sentence.',
+        turnId: 'turn-live-array',
+    });
+    assert.equal(pipeline.getSnapshot().queueLength, 1);
+
+    await h.window.processRealisticQueue(h.window._realisticGeminiVersion);
+    assert.equal(h.messages.length, 1, 'in-place .push() sentence must be delivered, not swallowed');
+    assert.equal(h.messages[0].blocks[0].text, 'Buffered final sentence.');
+    assert.equal(h.messages[0].turnId, 'turn-live-array');
+
+    // Simulate app-proactive.js:2269 in-place attachment push
+    const imgBubble = { id: 'proactive-img-1' };
+    h.window.currentTurnGeminiAttachments.push(imgBubble);
+    assert.equal(pipeline.getSnapshot().turnAttachments.length, 1);
+    assert.equal(h.window.currentTurnGeminiAttachments[0], imgBubble);
+
+    // Simulate app-character.js snapshot & rollback
+    const saved = {
+        currentGeminiMessage: h.window.currentGeminiMessage,
+        _geminiTurnFullText: 'saved full text',
+        _geminiTurnEndSealed: true,
+        currentTurnGeminiBubbles: h.window.currentTurnGeminiBubbles.slice(),
+        currentTurnGeminiAttachments: h.window.currentTurnGeminiAttachments.slice(),
+    };
+    pipeline.reset('character-switch');
+    assert.equal(h.window.currentTurnGeminiBubbles.length, 0);
+    assert.equal(h.window.currentTurnGeminiAttachments.length, 0);
+
+    // Rollback after failed switch
+    h.window.currentGeminiMessage = saved.currentGeminiMessage;
+    h.window._geminiTurnFullText = saved._geminiTurnFullText;
+    h.window._geminiTurnEndSealed = saved._geminiTurnEndSealed;
+    h.window.currentTurnGeminiBubbles = saved.currentTurnGeminiBubbles;
+    h.window.currentTurnGeminiAttachments = saved.currentTurnGeminiAttachments;
+
+    const restored = pipeline.getSnapshot();
+    assert.equal(restored.fullText, 'saved full text');
+    assert.equal(restored.endSealed, true);
+    assert.equal(restored.turnBubbleIds.length, 1);
+    assert.equal(restored.turnAttachments.length, 1);
+});
+
+test('structured streaming syncs window._turnIsStructured and window._structuredGeminiStreaming bidirectionally', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-struct' });
+
+    assert.equal(h.window._turnIsStructured, false);
+    assert.equal(h.window._structuredGeminiStreaming, false);
+
+    // Markdown code block triggers structured detection
+    pipeline.ingestTextChunk('Here is code:\n```js\nconst x = 1;\n```\n', { isNewMessage: false });
+
+    // External VRM motion bridge reads window._turnIsStructured directly
+    assert.equal(h.window._turnIsStructured, true);
+    assert.equal(h.window._structuredGeminiStreaming, true);
+    assert.equal(pipeline.getSnapshot().isStructured, true);
+    assert.equal(pipeline.getSnapshot().structuredStreaming, true);
+    assert.ok(h.structuredMarks.length >= 1);
+
+    // sealTurnEnd drops structured buffer and clears _structuredGeminiStreaming
+    pipeline.sealTurnEnd('turn-struct');
+    assert.equal(h.window._structuredGeminiStreaming, false);
+    assert.equal(h.window._geminiTurnEndSealed, true);
+    assert.equal(h.window._realisticGeminiBuffer, '');
+    assert.equal(pipeline.getSnapshot().phase, 'sealed');
+    assert.equal(pipeline.isInFlight(), false);
+});
+
+test('character-switch reset x3 mid-stream cancels whenDrained immediately, blocks ghost bubbles, and drops stale chunks', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    const events = [];
+    const unsubscribe = pipeline.subscribe((snap, evt) => {
+        events.push({ type: evt.type, phase: snap.phase, version: snap.version, inFlight: snap.inFlight });
+    });
+
+    // Turn 1: enqueue 3 sentences (sentence 1 emits immediately, remaining wait on 2000ms timer)
+    pipeline.beginTurn({ turnId: 'char-a-turn-1', requestId: 'req-1', source: 'ws' });
+    const v1 = pipeline.getSnapshot().version;
+    pipeline.ingestTextChunk('First sentence. Second sentence. Third sentence. [play_mu', {
+        isNewMessage: false,
+    });
+    await h.flushMicrotasks();
+
+    assert.equal(h.messages.length, 1, 'first sentence emits immediately');
+    assert.equal(pipeline.isInFlight(), true);
+    assert.equal(h.window._pendingMusicCommand, '[play_mu');
+
+    // Wait for drain while queue is actively processing
+    const drain1Promise = pipeline.whenDrained('char-a-turn-1');
+
+    // Rapid character switch #1 mid-stream
+    pipeline.reset('character-switch');
+    const drain1Result = await drain1Promise;
+    assert.equal(drain1Result.drained, false);
+    assert.equal(drain1Result.cancelled, true);
+    assert.equal(pipeline.isInFlight(), false);
+    assert.equal(h.window._pendingMusicCommand, '');
+    assert.equal(h.window._realisticProcessingOwner, null);
+
+    // Stale chunk carrying old version is dropped
+    const staleAccepted = pipeline.ingestTextChunk('Ghost from char A.', {
+        isNewMessage: false,
+        version: v1,
+    });
+    assert.equal(staleAccepted, false);
+
+    // Rapid character switch #2 & #3
+    pipeline.beginTurn({ turnId: 'char-b-turn-1' });
+    pipeline.ingestTextChunk('Char B one. Char B two. Char B three.', { isNewMessage: false });
+    await h.flushMicrotasks();
+    const drain2Promise = pipeline.whenDrained();
+    pipeline.reset('character-switch');
+    const drain2Result = await drain2Promise;
+    assert.equal(drain2Result.drained, false);
+    assert.equal(drain2Result.cancelled, true);
+
+    pipeline.beginTurn({ turnId: 'char-c-turn-1' });
+    pipeline.ingestTextChunk('Char C one. Char C two. ', { isNewMessage: false });
+    await h.flushMicrotasks();
+    const drain3Promise = pipeline.whenDrained();
+    pipeline.reset('character-switch');
+    const drain3Result = await drain3Promise;
+    assert.equal(drain3Result.drained, false);
+    assert.equal(drain3Result.cancelled, true);
+
+    const countAfterResets = h.messages.length;
+
+    // Advance timers by 10 seconds — no ghost bubbles from any old processRealisticQueue loop
+    await h.advanceTime(10000);
+    assert.equal(h.messages.length, countAfterResets, 'old queue timers must not emit ghost bubbles after reset');
+    assert.equal(pipeline.isInFlight(), false);
+    assert.equal(pipeline.getSnapshot().phase, 'idle');
+
+    unsubscribe();
+    const eventCountBefore = events.length;
+    pipeline.reset('manual');
+    assert.equal(events.length, eventCountBefore, 'unsubscribe stops further notifications');
+});
+
+test('cross-chunk [play_music:...] command is stripped without leaking partial brackets and clears on reset', async () => {
+    const h = createPipelineHarness({ mergeMessages: true });
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'music-turn' });
+
+    pipeline.ingestTextChunk('Playing a song! [play_', { isNewMessage: false });
+    assert.equal(h.window._pendingMusicCommand, '[play_');
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].blocks[0].text, 'Playing a song!');
+
+    pipeline.ingestTextChunk('music:{"name":"Starlight"', { isNewMessage: false });
+    assert.equal(h.window._pendingMusicCommand, '[play_music:{"name":"Starlight"');
+
+    pipeline.ingestTextChunk('}] Enjoy listening!', { isNewMessage: false });
+    assert.equal(h.window._pendingMusicCommand, '');
+    assert.equal(h.messages[0].blocks[0].text, 'Playing a song!  Enjoy listening!');
+
+    // Mid-command reset must clear _pendingMusicCommand so next turn is clean
+    pipeline.ingestTextChunk(' Next [play_music:unclosed', { isNewMessage: false });
+    assert.ok(h.window._pendingMusicCommand.startsWith('[play_music:'));
+    pipeline.reset('character-switch');
+    assert.equal(h.window._pendingMusicCommand, '');
+
+    pipeline.beginTurn({ turnId: 'after-music-reset' });
+    pipeline.ingestTextChunk('Clean text only.', { isNewMessage: false });
+    assert.equal(h.messages[h.messages.length - 1].blocks[0].text, 'Clean text only.');
+});
+
+test('whenDrained resolves on normal drain, flushNow, and cancels on external version bump', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Already drained resolves immediately
+    const alreadyDrained = await pipeline.whenDrained();
+    assert.equal(alreadyDrained.drained, true);
+    assert.equal(alreadyDrained.cancelled, false);
+
+    // Normal drain after timer advance (trailing space closes sentence 2 in realistic splitter)
+    pipeline.beginTurn({ turnId: 'turn-drain' });
+    pipeline.ingestTextChunk('Sentence one. Sentence two. ', { isNewMessage: false });
+    await h.flushMicrotasks();
+    assert.equal(h.messages.length, 1);
+
+    let settled = null;
+    const drainPromise = pipeline.whenDrained('turn-drain').then((res) => { settled = res; return res; });
+    await h.flushMicrotasks();
+    assert.equal(settled, null, 'must remain pending while second sentence is still queued');
+
+    await h.advanceTime(2500);
+    const drainResult = await drainPromise;
+    assert.equal(drainResult.drained, true);
+    assert.equal(drainResult.cancelled, false);
+    assert.equal(h.messages.length, 2);
+
+    // flushNow drains synchronously and wakes waiter with drained: true
+    pipeline.beginTurn({ turnId: 'turn-flush' });
+    pipeline.ingestTextChunk('Flush A. Flush B. ', { isNewMessage: false });
+    await h.flushMicrotasks();
+    const flushWaiter = pipeline.whenDrained('turn-flush');
+    pipeline.flushNow();
+    const flushResult = await flushWaiter;
+    assert.equal(flushResult.drained, true);
+    assert.equal(flushResult.cancelled, false);
+    assert.equal(h.messages.length, 4);
+
+    // External legacy version bump wakes waiter with cancelled: true
+    pipeline.beginTurn({ turnId: 'turn-legacy-cancel' });
+    pipeline.ingestTextChunk('Cancel A. Cancel B. ', { isNewMessage: false });
+    await h.flushMicrotasks();
+    const legacyWaiter = pipeline.whenDrained('turn-legacy-cancel');
+    h.window._realisticGeminiVersion = h.window._realisticGeminiVersion + 1;
+    const legacyResult = await legacyWaiter;
+    assert.equal(legacyResult.drained, false);
+    assert.equal(legacyResult.cancelled, true);
+
+    // Requesting whenDrained for a mismatched turnId resolves cancelled immediately
+    pipeline.beginTurn({ turnId: 'turn-current' });
+    const mismatchResult = await pipeline.whenDrained('turn-old');
+    assert.equal(mismatchResult.drained, false);
+    assert.equal(mismatchResult.cancelled, true);
+});
+
+test('standalone eval of app-chat.js without app-chat-adapter.js preserves all 18 live symbols and safely degrades', async () => {
+    const fetchedUrls = [];
+    const unlocked = [];
+    const playedTracks = [];
+
+    const h = createPipelineHarness({
+        loadAdapter: false,
+        loadTextUtils: false,
+        preloadedWindow: {
+            // Deliberately omit appState to prove zero load-time dependency on appState/adapter
+            appState: undefined,
+            unlockAchievement: async (id) => { unlocked.push(id); },
+            sendMusicMessage: async () => true,
+            sendMusicMessageDetailed: async (track, autoplay, opts) => {
+                playedTracks.push({ track, autoplay, opts });
+                return { ok: true, reason: '', canTryNextCandidate: false };
+            },
+        },
+        fetch: async (url) => {
+            fetchedUrls.push(url);
+            return {
+                ok: true,
+                json: async () => ({ '主人': { '昵称': '星辉, 副称', '档案名': '测试主人' } }),
+            };
+        },
+    });
+
+    assert.equal(h.window.AssistantTurnPipeline, undefined);
+    assert.equal(typeof h.window.getCurrentTimeString, 'function');
+    assert.match(h.window.getCurrentTimeString(), /^\d{2}:\d{2}:\d{2}$/);
+    assert.equal(h.window._musicSearchEpoch, 0);
+
+    // ensureUserDisplayName keeps /api/characters?language=zh-CN contract
+    const name = await h.window.appChat.ensureUserDisplayName();
+    assert.equal(name, '星辉');
+    assert.deepEqual(fetchedUrls, ['/api/characters?language=zh-CN']);
+
+    // Achievement tracking works standalone
+    assert.equal(h.window.appChat.isFirstUserInput(), true);
+    assert.equal(h.window.appChat.isFirstAIResponse(), true);
+    h.window.appChat.markFirstUserInput();
+    assert.equal(h.window.appChat.isFirstUserInput(), false);
+    h.window.appChat.markAssistantVisibleResponse();
+    await h.flushMicrotasks();
+    assert.equal(h.window.appChat.isFirstAIResponse(), false);
+    assert.deepEqual(unlocked, ['ACH_FIRST_DIALOGUE']);
+
+    // Music dispatch works standalone (both immediate path and queued cancellation)
+    const musicRes = await h.window.dispatchMusicPlayDetailed({ url: 'https://example.com/a.mp3', name: 'A' });
+    assert.equal(musicRes.ok, true);
+    assert.equal(playedTracks.length, 1);
+    assert.equal(await h.window.dispatchMusicPlay({ url: 'https://example.com/b.mp3', name: 'B' }), true);
+    assert.equal(playedTracks.length, 2);
+
+    const savedSend = h.window.sendMusicMessage;
+    h.window.sendMusicMessage = null;
+    const queuedPromise = h.window.dispatchMusicPlayDetailed({ url: 'https://example.com/c.mp3', name: 'C' });
+    assert.equal(h.window.cancelQueuedMusicDispatch(), true);
+    const cancelledMusic = await queuedPromise;
+    assert.equal(cancelledMusic.ok, false);
+    assert.equal(cancelledMusic.reason, 'superseded');
+    h.window.sendMusicMessage = savedSend;
+
+    // Delegated chat methods degrade safely without throwing when adapter is absent
+    const earlyAppendRef = h.window.appChat.appendMessage;
+    const earlyCreateRef = h.window.appChat.createGeminiBubble;
+    const earlyQueueRef = h.window.appChat.processRealisticQueue;
+    const earlyUserRef = h.window.appChat.appendReactUserMessage;
+    const earlyStatusRef = h.window.appChat.setReactMessageStatus;
+
+    assert.equal(earlyAppendRef('hello without adapter', 'gemini', true), false);
+    assert.equal(earlyCreateRef('bubble without adapter'), null);
+    assert.equal(await earlyQueueRef(), undefined);
+    assert.equal(earlyUserRef({ text: 'hi' }), null);
+    assert.equal(earlyStatusRef({ dataset: { reactChatMessageId: 'x' } }, 'assistant', 'sent'), undefined);
+
+    // Late-binding: loading app-chat-adapter.js later activates even previously captured references
+    h.window.mergeMessagesEnabled = true;
+    h.loadAdapter();
+    assert.ok(h.window.AssistantTurnPipeline);
+    assert.equal(earlyAppendRef('hello after late adapter load', 'gemini', true), true);
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].blocks[0].text, 'hello after late adapter load');
+});
+
+test('avatar update events are registered once (no duplicate listeners from app-chat.js) and direct/yui-guide calls never fabricate turnId', () => {
+    const h = createPipelineHarness({ mergeMessages: true });
+
+    // Only app-chat-adapter.js registers avatar refresh listeners (1 each, not 2)
+    assert.equal((h.addedListeners['chat-avatar-preview-updated'] || []).length, 1);
+    assert.equal((h.addedListeners['chat-avatar-preview-cleared'] || []).length, 1);
+    assert.equal((h.addedListeners['neko:tutorial-chat-identity-changed'] || []).length, 1);
+    assert.equal((h.addedListeners['chat-avatar-display-updated'] || []).length, 1);
+
+    // Direct yui-guide- message without turnId never gets a fabricated turnId
+    h.host.appendMessage({
+        id: 'yui-guide-step-1',
+        role: 'assistant',
+        author: 'Yui',
+        blocks: [{ type: 'text', text: 'Welcome!' }],
+        status: 'streaming',
+    });
+    assert.equal(h.messages[0].turnId, undefined);
+
+    // Calling appendMessage without setting turnId also leaves turnId undefined
+    assert.equal(h.window._nekoAssistantTurnId, null);
+    h.window.appendMessage('No turn id message', 'gemini', true);
+    assert.equal(h.messages[1].turnId, undefined);
+});
+
+test('legacy global write counter tracks external writes only and dev warnings stay gated off by default', () => {
+    const h = createPipelineHarness({ mergeMessages: true });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Internal pipeline operations must NOT increment legacy write counts
+    pipeline.beginTurn({ turnId: 'turn-clean' });
+    pipeline.ingestTextChunk('Internal text.', { isNewMessage: false });
+    pipeline.sealTurnEnd('turn-clean');
+    assert.deepEqual(Object.keys(pipeline.getLegacyGlobalWriteCounts()), []);
+    assert.equal(h.warnings.length, 0);
+
+    // External legacy write increments count without noisy console.warn by default
+    h.window._geminiTurnFullText = 'external override';
+    assert.equal(pipeline.getLegacyGlobalWriteCounts()._geminiTurnFullText, 1);
+    assert.equal(h.warnings.length, 0);
+
+    // Enabling dev warn emits structured console.warn on external legacy write
+    h.window.__NEKO_PIPELINE_DEV_WARN__ = true;
+    h.window._turnIsStructured = true;
+    assert.equal(pipeline.getLegacyGlobalWriteCounts()._turnIsStructured, 1);
+    assert.equal(h.warnings.length, 1);
+    assert.match(String(h.warnings[0][0]), /legacy global write/);
+});
+
+test('sealTurnEnd flushes buffered realistic tail into draining phase and ingestSpokenStreamText syncs spoken globals', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    pipeline.beginTurn({ turnId: 'turn-seal-tail', requestId: 'req-seal' });
+    // Sentence 1 emits immediately; trailing sentence without trailing space remains buffered
+    pipeline.ingestTextChunk('Opening line. Buffered tail.', { isNewMessage: false });
+    await h.flushMicrotasks();
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.window._realisticGeminiBuffer, ' Buffered tail.');
+
+    pipeline.sealTurnEnd('turn-seal-tail');
+    assert.equal(h.window._geminiTurnEndSealed, true);
+    assert.equal(h.window._realisticGeminiBuffer, '');
+    assert.equal(pipeline.getSnapshot().phase, 'draining');
+    assert.equal(pipeline.isInFlight(), true);
+
+    const drainAfterSeal = pipeline.whenDrained('turn-seal-tail');
+    await h.advanceTime(2500);
+    const sealDrainResult = await drainAfterSeal;
+    assert.equal(sealDrainResult.drained, true);
+    assert.equal(sealDrainResult.cancelled, false);
+    assert.equal(h.messages.length, 2);
+    assert.equal(h.messages[1].blocks[0].text, 'Buffered tail.');
+    assert.equal(pipeline.getSnapshot().phase, 'sealed');
+    assert.equal(pipeline.isInFlight(), false);
+
+    // Spoken stream text updates _geminiTurnSpokenText / _geminiTurnSpokenSplit / subtitles / captions
+    pipeline.beginTurn({ turnId: 'turn-spoken-api' });
+    pipeline.ingestSpokenStreamText('Spoken part one', 'turn-spoken-api', { isNewMessage: true });
+    pipeline.ingestSpokenStreamText('and part two', 'turn-spoken-api', { ttsCutover: true });
+    assert.equal(h.window._geminiTurnSpokenSplit, true);
+    assert.equal(h.window._geminiTurnSpokenText, 'Spoken part one and part two');
+    assert.equal(pipeline.getSpokenText(), 'Spoken part one and part two');
+    assert.equal(h.subtitleUpdates[h.subtitleUpdates.length - 1], 'Spoken part one and part two');
+    assert.equal(h.captionEvents[h.captionEvents.length - 1].text, 'Spoken part one and part two');
+});
