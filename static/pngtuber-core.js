@@ -190,6 +190,7 @@
             this._idleTickMode = false;
             this._idleTickFps = null;
             this._layeredAnimationTick = null;
+            this._layeredAnimationTickFps = null;
             this._layeredBreathingTick = null;
             this._layeredBreathingTickFps = null;
             this._lastLayeredRenderTime = 0;
@@ -546,6 +547,7 @@
             }
             this._layeredAnimationDriveMode = null;
             this._layeredAnimationTick = null;
+            this._layeredAnimationTickFps = null;
             this._lastLayeredRenderTime = 0;
             this._nextLayeredRenderTime = 0;
             this._syncIdleTickStateFromLoops();
@@ -2650,7 +2652,9 @@
         // rAF 请求把 Blink 主帧调度顶到显示器刷新率——live2d round-2 同款策略）。
         _layeredAnimationNeedsFullRate(timestamp) {
             if (this.hasReviewedActions()) {
-                if (this.isSpeaking || this._trackedPlayback?.openness > 0.001 || this._dragState || this._touchZoomState
+                if (this.isSpeaking || this._trackedPlayback?.openness > 0.001 || this.isDragging
+                    || this._dragState || this._touchZoomState
+                    || this._edgeSnapAnimationFrame || this._edgeSnapResolve
                     || this._reviewedTransition) return true;
                 const playback = this._trackedPlayback;
                 return !!playback && this.trackedLoopSelection(playback.data, timestamp - this.layeredAnimationStart).mix > 0;
@@ -2658,7 +2662,8 @@
             try {
                 // 页面级豁免（demo/模型管理器等）：与 VRM/MMD governor 的豁免对齐
                 if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return true;
-                if (this._dragState || this._touchZoomState) return true;
+                if (this.isDragging || this._dragState || this._touchZoomState
+                    || this._edgeSnapAnimationFrame || this._edgeSnapResolve) return true;
                 if (this.isSpeaking || this.lipSyncFrame || this.talkingHopFrame || this.speakingBounceFrame) return true;
                 if ((this.state || 'idle') !== 'idle') return true;
                 if (typeof this.layeredPointerNeedsFrame === 'function' && this.layeredPointerNeedsFrame(timestamp)) return true;
@@ -2739,18 +2744,14 @@
         }
 
         _syncIdleTickStateFromLoops() {
-            if (this.layeredAnimationFrame) {
-                if (this._layeredAnimationDriveMode === 'timer' && this._idleTickFps > 0) {
-                    this._idleTickMode = true;
-                } else {
-                    this._idleTickMode = false;
-                    this._idleTickFps = null;
-                }
-                return;
-            }
-            if (this.layeredBreathingFrame && this._layeredBreathingDriveMode === 'timer' && this._layeredBreathingTickFps > 0) {
-                // 仅有 20fps 呼吸循环（无 motionLayers）时，一旦进入说话/口型同步/弹跳/边缘回弹/拖拽等活跃交互，
-                // 绝不把 _idleTickFps 报成 20，否则 60Hz 普通屏上的辅助动画会被 frame-pacing 压成 20fps 幻灯片。
+            const loopTimerFps = (this.layeredAnimationFrame && this._layeredAnimationDriveMode === 'timer' && this._layeredAnimationTickFps > 0)
+                ? this._layeredAnimationTickFps
+                : (!this.layeredAnimationFrame && this.layeredBreathingFrame && this._layeredBreathingDriveMode === 'timer' && this._layeredBreathingTickFps > 0)
+                    ? this._layeredBreathingTickFps
+                    : null;
+            if (loopTimerFps != null) {
+                // 无论是 30fps 空闲分层循环还是 20fps 呼吸循环，一旦进入说话/口型同步/弹跳/边缘回弹/拖拽等活跃交互，
+                // 绝不把 _idleTickFps 压在空闲地板上，否则 60Hz 普通屏上的辅助动画会被 frame-pacing 降帧卡顿。
                 // 高刷 Pet 屏上改报 activeTimerTickFps（配置帧率），60Hz 普通屏上置 false 放行原生 rAF。
                 if (this._hasActiveInteractionForPacing()) {
                     const activeTimerFps = this._resolveActiveTimerTickFps();
@@ -2764,7 +2765,7 @@
                     return;
                 }
                 this._idleTickMode = true;
-                this._idleTickFps = this._layeredBreathingTickFps;
+                this._idleTickFps = loopTimerFps;
                 return;
             }
             this._idleTickMode = false;
@@ -2783,24 +2784,29 @@
             const requested = Number(fps);
             const tickFps = Number.isFinite(requested) && requested > 0 ? requested : this._resolveIdleFps();
             this._layeredAnimationDriveMode = 'timer';
-            this._idleTickMode = true;
-            this._idleTickFps = tickFps;
+            this._layeredAnimationTickFps = tickFps;
             this._lastLayeredRenderTime = 0;
             this._nextLayeredRenderTime = 0;
             const intervalMs = Math.max(4, Math.round(1000 / Math.max(1, tickFps)));
             this.layeredAnimationFrame = setTimeout(() => tick(performance.now()), intervalMs);
+            this._syncIdleTickStateFromLoops();
         }
 
         _enterIdleTickMode(fps) {
             const requested = Number(fps);
             const tickFps = Number.isFinite(requested) && requested > 0 ? requested : this._resolveIdleFps();
-            if (this._idleTickMode && this._layeredAnimationDriveMode === 'timer' && this.layeredAnimationFrame) {
-                if (this._idleTickFps === tickFps) return;
+            if (this._layeredAnimationDriveMode === 'timer' && this.layeredAnimationFrame) {
+                if (this._layeredAnimationTickFps === tickFps) {
+                    this._syncIdleTickStateFromLoops();
+                    return;
+                }
                 clearTimeout(this.layeredAnimationFrame);
                 this.layeredAnimationFrame = null;
                 if (this._layeredAnimationTick) {
                     this._scheduleLayeredAnimationTimer(this._layeredAnimationTick, tickFps);
                 } else {
+                    this._layeredAnimationDriveMode = null;
+                    this._layeredAnimationTickFps = null;
                     this._syncIdleTickStateFromLoops();
                 }
                 return;
@@ -2822,6 +2828,7 @@
                 clearTimeout(this.layeredAnimationFrame);
                 this.layeredAnimationFrame = null;
                 this._layeredAnimationDriveMode = null;
+                this._layeredAnimationTickFps = null;
             }
             this._lastLayeredRenderTime = 0;
             this._nextLayeredRenderTime = 0;
@@ -2829,6 +2836,7 @@
                 this.isLayeredActive() && this._layeredAnimationTick &&
                 !this.layeredAnimationFrame && this.hasMotionLayersForCurrentState()) {
                 this._layeredAnimationDriveMode = 'raf';
+                this._layeredAnimationTickFps = null;
                 this._idleTickMode = false;
                 this._idleTickFps = null;
                 this.layeredAnimationFrame = requestAnimationFrame(this._layeredAnimationTick);
@@ -2945,6 +2953,7 @@
                         this._scheduleLayeredAnimationTimer(tick, activeTimerFps);
                     } else {
                         this._layeredAnimationDriveMode = 'raf';
+                        this._layeredAnimationTickFps = null;
                         this._idleTickMode = false;
                         this._idleTickFps = null;
                         this.layeredAnimationFrame = requestAnimationFrame(tick);
@@ -2959,6 +2968,7 @@
                 this._scheduleLayeredAnimationTimer(tick, activeTimerFps);
             } else {
                 this._layeredAnimationDriveMode = 'raf';
+                this._layeredAnimationTickFps = null;
                 this._idleTickMode = false;
                 this._idleTickFps = null;
                 this.layeredAnimationFrame = requestAnimationFrame(tick);

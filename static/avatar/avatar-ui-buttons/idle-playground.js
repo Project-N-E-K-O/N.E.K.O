@@ -2314,9 +2314,9 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
                     : null;
                 body.vx *= body.grounded
                     ? (customGroundDamping === null
-                        ? _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_DAMPING
+                        ? Math.pow(_NEKO_IDLE_CAT1_PLAYGROUND_GROUND_DAMPING, Math.max(0, dt * 60))
                         : customGroundDamping)
-                    : _NEKO_IDLE_CAT1_PLAYGROUND_HORIZONTAL_DAMPING;
+                    : Math.pow(_NEKO_IDLE_CAT1_PLAYGROUND_HORIZONTAL_DAMPING, Math.max(0, dt * 60));
 
                 if (body.x <= body.wallLeft) {
                     if (body.vx < 0) {

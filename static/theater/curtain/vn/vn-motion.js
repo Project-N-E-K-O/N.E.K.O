@@ -146,6 +146,11 @@
       token.cancelFrame = null;
       try { cancel(); } catch (e) { /* ignore */ }
     }
+    if (typeof token.onCancel === 'function') {
+      var onCancel = token.onCancel;
+      token.onCancel = null;
+      try { onCancel(); } catch (e2) { /* ignore */ }
+    }
   }
 
   // ---------------------------------------------------------------- Tween pool
@@ -173,13 +178,14 @@
     }
 
     return new Promise(function (resolve) {
-      var token = { cancelled: false, cancelFrame: null };
+      var token = { cancelled: false, cancelFrame: null, onCancel: null };
+      token.onCancel = function () { resolve(false); };
       activeTweens.push(token);
       var t0 = now();
 
       function frame() {
         token.cancelFrame = null;
-        if (token.cancelled) { resolve(false); return; }
+        if (token.cancelled) { token.onCancel = null; resolve(false); return; }
         var p = clamp01((now() - t0) / ms);
         try { onUpdate(ease(p)); } catch (e) { /* keep going after a single-frame failure */ }
         if (p >= 1) {
@@ -188,6 +194,7 @@
           if (onDone) { try { onDone(); } catch (e3) { /* ignore */ } }
           // a resize arrived mid-animation: re-lay out now that the last animation has finished
           if (relayoutPending && activeTweens.length === 0) { relayoutPending = false; rescheduleForResize(); }
+          token.onCancel = null;
           resolve(true);
           return;
         }
@@ -1058,7 +1065,7 @@
     if (old === param) return Promise.resolve(true);
     switchTarget[slot] = param || null;
     if (switchTweens[slot]) cancelFrameToken(switchTweens[slot]);
-    var token = { cancelled: false, cancelFrame: null };
+    var token = { cancelled: false, cancelFrame: null, onCancel: null };
     switchTweens[slot] = token;
     var owned = slotParams[slot] || (slotParams[slot] = Object.create(null));
     if (param) owned[param] = true;
@@ -1071,16 +1078,19 @@
     installPose();
     // Not in the shared tween pool: stage actions (shot/enter) call stopTweens(), and switches must not be cut off halfway
     return new Promise(function (resolve) {
+      token.onCancel = function () { resolve(false); };
       var t0 = now();
       function step() {
         token.cancelFrame = null;
-        if (token.cancelled) { resolve(false); return; }
+        if (token.cancelled) { token.onCancel = null; resolve(false); return; }
         var p = dur > 0 ? clamp01((now() - t0) / dur) : 1;
         var e = easeInOutSine(p);
         olds.forEach(function (k) { switchVals[k] = lerp(fromOlds[k], 0, e); });
         if (param) switchVals[param] = lerp(fromNew, 1, e);
         if (p >= 1) {
           olds.forEach(function (k) { if (!switchVals[k]) delete switchVals[k]; });
+          if (switchTweens[slot] === token) delete switchTweens[slot];
+          token.onCancel = null;
           resolve(true);
           return;
         }
@@ -1091,7 +1101,10 @@
   }
 
   function clearSwitches() {
-    for (var k in switchTweens) if (switchTweens[k]) cancelFrameToken(switchTweens[k]);
+    for (var k in switchTweens) {
+      if (switchTweens[k]) cancelFrameToken(switchTweens[k]);
+      delete switchTweens[k];
+    }
     for (var a in switchVals) delete switchVals[a];
     for (var b in switchTarget) delete switchTarget[b];
     for (var c in slotParams) delete slotParams[c];
@@ -1323,7 +1336,7 @@
     stageBase.anchor = null;
     stageBase.dx = 0;
     viewRot = 0;
-    if (shakeToken) { shakeToken.cancelled = true; shakeToken = null; }
+    if (shakeToken) { cancelFrameToken(shakeToken); shakeToken = null; }
 
     // shot state
     calib = null;
@@ -1792,20 +1805,31 @@
     return api.ready().then(function (ok) {
       if (!ok || !requireStaging('handheld') || !calib) return false;
       if (shakeToken) cancelFrameToken(shakeToken);
-      var token = { cancelled: false, cancelFrame: null }; shakeToken = token;
+      var token = { cancelled: false, cancelFrame: null, onCancel: null }; shakeToken = token;
       var s = getStage();
       var t0 = now();
       return new Promise(function (resolve) {
+        token.onCancel = function () { resolve(false); };
         function step() {
           token.cancelFrame = null;
-          if (token.cancelled || !s) { resolve(false); return; }
+          if (token.cancelled || !s) {
+            if (shakeToken === token) shakeToken = null;
+            token.onCancel = null;
+            resolve(false);
+            return;
+          }
           var H = window.innerHeight || 720, W = window.innerWidth || 1280;
           var t = now() - t0, p = clamp01(t / ms);
           var fade = Math.sin(Math.PI * p);           // smooth at both ends, no abrupt stop
           var ox = (Math.sin(t / 97) + Math.sin(t / 53) * 0.5) * amp * H * fade;
           var oy = (Math.cos(t / 83) + Math.sin(t / 41) * 0.5) * amp * H * fade;
           try { s.position.set(FACE_X * W + view.dx + ox, view.eye * H + oy); } catch (e) { /* ignore */ }
-          if (p >= 1) { resolve(true); return; }
+          if (p >= 1) {
+            if (shakeToken === token) shakeToken = null;
+            token.onCancel = null;
+            resolve(true);
+            return;
+          }
           token.cancelFrame = schedulePacedFrame(step);
         }
         token.cancelFrame = schedulePacedFrame(step);

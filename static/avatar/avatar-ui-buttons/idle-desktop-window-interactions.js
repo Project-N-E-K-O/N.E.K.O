@@ -27,23 +27,6 @@
     let manualMoveStartedFromPresentation = false;
     let lastRunnerFailure = null;
 
-    function schedulePacedFrame(callback) {
-        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
-        if (pacing && typeof pacing.requestPacedFrame === 'function') {
-            return pacing.requestPacedFrame(callback);
-        }
-        return window.requestAnimationFrame(callback);
-    }
-
-    function cancelPacedFrame(handle) {
-        if (!handle) return;
-        if (typeof handle === 'function') {
-            try { handle(); } catch (_) {}
-            return;
-        }
-        window.cancelAnimationFrame(handle);
-    }
-
     function canStart(button) {
         if (!button
             || _normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier')) !== _NEKO_IDLE_TIER_CAT1) {
@@ -340,6 +323,23 @@
     let currentAction = null;
     let pendingDragResume = null;
     let removalObserver = null;
+
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return window.requestAnimationFrame(callback);
+    }
+
+    function cancelPacedFrame(handle) {
+        if (!handle) return;
+        if (typeof handle === 'function') {
+            try { handle(); } catch (_) {}
+            return;
+        }
+        window.cancelAnimationFrame(handle);
+    }
 
     function normalizeRect(value) {
         if (!value || typeof value !== 'object') return null;
