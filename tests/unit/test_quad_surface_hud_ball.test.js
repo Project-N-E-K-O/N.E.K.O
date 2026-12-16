@@ -1779,40 +1779,49 @@ test('same-window preview waits for the viewport to catch up before measuring an
     assert.equal(frame.style['--message-available-inline-size'], '384px', 'measured with the new viewport');
 });
 
-test('same-window preview still opens after a few frames when no resize arrives, and closing while waiting does not open it', () => {
+test('same-window preview still opens at the 150ms fallback when no resize arrives, and closing while waiting cancels it', () => {
     const frames = [];
-    let now = 0;
-    const runFrames = () => { while (frames.length) { now += 16; frames.shift()(now); } };
     const { api, calls } = createSameWindowPreviewApi();
     const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
     h.parts.syncMinimizedChatMessage();
     h.parts.syncAgentTaskBadge([
         { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
     ]);
     h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
     const frame = h.overlay.querySelector('.neko-minimized-message-frame');
-    runFrames();
+    assert.equal(frames.length, 0, 'no rAF polling loop is scheduled');
+    assert.equal(frame.hasAttribute('data-preview-open'), false);
+    const firstFallback = h.timers.find((t) => !t.cleared && t.ms === 150);
+    assert.ok(firstFallback, 'expected single 150ms safety fallback timer');
+    firstFallback.fn();
     assert.deepEqual(calls, ['preview-room', 'preview-open']);
     assert.equal(frame.hasAttribute('data-preview-open'), true);
 
-    // 再开一次但在等视口时关掉：不再打开，视图缩回。
+    // 再开一次但在等视口时关掉：取消 150ms 兜底，不再打开，视图缩回。
     h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
     api.bounds = { x: 900, y: 600, width: 88, height: 88 };
     calls.length = 0;
     frame.toggleAttribute('data-preview-open', false);
     h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
     assert.deepEqual(calls, ['preview-room']);
+    const secondFallback = h.timers.filter((t) => !t.cleared && t.ms === 150).at(-1);
+    assert.ok(secondFallback);
     h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
-    runFrames();
+    assert.equal(secondFallback.cleared, true, 'fallback timer cleared on close');
+    secondFallback.fn();
     assert.equal(frame.hasAttribute('data-preview-open'), false);
     assert.ok(calls.includes('preview-closed'));
     assert.ok(!calls.includes('preview-open'));
 });
 
-test('same-window preview opens at once when reserving room does not change the view size', () => {
+test('same-window preview opens at once when reserving room does not change the view size and viewport already matches', () => {
     const { api, calls } = createSameWindowPreviewApi();
     api.bounds = { x: 700, y: 260, width: 400, height: 430 };
     const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: () => { throw new Error('no wait expected'); } });
+    h.win.visualViewport.width = 400;
+    h.win.visualViewport.height = 430;
     h.parts.syncMinimizedChatMessage();
     h.parts.syncAgentTaskBadge([
         { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
@@ -1821,6 +1830,7 @@ test('same-window preview opens at once when reserving room does not change the 
     const frame = h.overlay.querySelector('.neko-minimized-message-frame');
     assert.deepEqual(calls, ['preview-room', 'preview-open']);
     assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(h.timers.some((t) => !t.cleared && t.ms === 150), false, 'no fallback timer needed on fast-path');
 });
 
 function openSameWindowPreviewHarness() {
