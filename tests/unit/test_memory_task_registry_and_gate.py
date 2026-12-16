@@ -378,6 +378,7 @@ async def test_cancel_and_drain_post_turn_calls_forget_recent_lines_before_cance
 
     count = await post_turn.cancel_character_post_turn_tasks(name)
     assert count == 1
+    assert task.done() and task.cancelled()
     assert order == [f"forget:{name}", f"cancelled:{name}"]
 
     # Even with zero running tasks, forget_recent_lines must still fire.
@@ -654,3 +655,40 @@ async def test_lifecycle_phase_transitions():
 
     await registry.release_admission_claim(name, "c2")
     assert gate.phase_of(name) is CharacterLifecyclePhase.LIVE
+
+
+@pytest.mark.asyncio
+async def test_ais_periodic_write_admitted_follows_review_runtime_rebind(monkeypatch):
+    """Patching review.runtime must redirect roster checks and fail closed when unset."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    fake_cm = SimpleNamespace(
+        aload_characters=AsyncMock(return_value={"猫娘": {"StubNeko": {}}}),
+    )
+    stub_runtime = SimpleNamespace(_config_manager=fake_cm)
+    monkeypatch.setattr(review, "runtime", stub_runtime)
+
+    assert await review.ais_character_periodic_write_admitted("StubNeko") is True
+    assert await review.ais_character_periodic_write_admitted("OtherNeko") is False
+    assert fake_cm.aload_characters.await_count == 2
+
+    # Partial review.runtime stub without _spawn_background_task still spawns cleanly.
+    ran = asyncio.Event()
+
+    async def _tiny():
+        ran.set()
+
+    task = review.task_registry.spawn_for_character(
+        CharacterTaskKind.INTROSPECTION, "StubNeko", _tiny(),
+    )
+    await task
+    assert ran.is_set()
+
+    # A stub runtime with missing or None _config_manager must fail closed.
+    monkeypatch.setattr(review, "runtime", SimpleNamespace())
+    assert await review.ais_character_periodic_write_admitted("StubNeko") is False
+
+    monkeypatch.setattr(review, "runtime", SimpleNamespace(_config_manager=None))
+    assert await review.ais_character_periodic_write_admitted("StubNeko") is False
+

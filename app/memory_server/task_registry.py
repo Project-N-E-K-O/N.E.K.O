@@ -253,6 +253,23 @@ class CharacterTaskRegistry:
                 "_draining_backups",
             ),
         }
+        def _resolve_fallback_runtime() -> Any:
+            if isinstance(runtime_module, str):
+                return importlib.import_module(runtime_module)
+            return runtime_module
+
+        def _resolve_review_runtime() -> Any:
+            bound_runtime = getattr(review_module, "runtime", None)
+            if bound_runtime is not None:
+                return bound_runtime
+            return _resolve_fallback_runtime()
+
+        def _resolve_runtime_for_attr(attr_name: str) -> Any:
+            bound_runtime = getattr(review_module, "runtime", None)
+            if bound_runtime is not None and hasattr(bound_runtime, attr_name):
+                return bound_runtime
+            return _resolve_fallback_runtime()
+
         return cls(
             single_slot_bindings=single_bindings,
             multi_slot_bindings=multi_bindings,
@@ -281,19 +298,22 @@ class CharacterTaskRegistry:
                 review_module, "_RELEASED_DERIVED_TASK_CLAIM_TOKEN_LIMIT",
             ),
             spawner_binding=SlotBinding(
-                runtime_module, "_spawn_background_task", import_if_missing=True,
+                lambda: _resolve_runtime_for_attr("_spawn_background_task"),
+                "_spawn_background_task",
             ),
             admitted_context_binding=SlotBinding(
-                runtime_module, "_admitted_character_context", import_if_missing=True,
+                lambda: _resolve_runtime_for_attr("_admitted_character_context"),
+                "_admitted_character_context",
             ),
             background_tasks_binding=SlotBinding(
-                runtime_module, "_BACKGROUND_TASKS", import_if_missing=True,
+                lambda: _resolve_runtime_for_attr("_BACKGROUND_TASKS"),
+                "_BACKGROUND_TASKS",
             ),
             generation_capturer_binding=SlotBinding(
                 review_module, "_capture_character_admission_generation",
             ),
             config_manager_binding=SlotBinding(
-                runtime_module, "_config_manager", import_if_missing=True,
+                _resolve_review_runtime, "_config_manager",
             ),
             periodic_write_admitted_binding=SlotBinding(
                 review_module, "is_character_periodic_write_admitted",
@@ -579,6 +599,7 @@ class CharacterTaskRegistry:
         try:
             names.add(validate_lanlan_name(lanlan_name))
         except HTTPException:
+            # Raw roster keys may not pass strict route validation; still check the raw spelling.
             pass
         retired = self.retired_names()
         return not any(
@@ -590,12 +611,10 @@ class CharacterTaskRegistry:
         """Check admission, verify presence in the character roster, and recheck."""
         if not self._check_periodic_write_admitted(lanlan_name):
             return False
-        config_manager = (
-            self._config_manager_binding.get(None)
-            if self._config_manager_binding is not None
-            else None
-        )
-        if config_manager is not None:
+        if self._config_manager_binding is not None:
+            config_manager = self._config_manager_binding.get(None)
+            if config_manager is None:
+                return False
             try:
                 characters = await config_manager.aload_characters()
             except Exception as exc:
@@ -699,6 +718,7 @@ class CharacterTaskRegistry:
             try:
                 await task
             except asyncio.CancelledError:
+                # Expected while draining tasks that were just cancelled above.
                 pass
             except Exception as exc:
                 if post_turn_only:
@@ -726,7 +746,8 @@ class CharacterTaskRegistry:
                 flags.pop(lanlan_name, None)
 
         if CharacterTaskKind.COMPRESS_BACKUP in selected_set:
-            self.compress_backup_generations().pop(lanlan_name, None)
+            if self.slot_map(CharacterTaskKind.COMPRESS_BACKUP).get(lanlan_name) is None:
+                self.compress_backup_generations().pop(lanlan_name, None)
 
         return len(candidates)
 
