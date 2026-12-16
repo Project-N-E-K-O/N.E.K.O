@@ -321,7 +321,19 @@
                         continue;
                     }
                     adapterSupersededTokenByKind.delete(adapter.kind);
+                    const invokeUnmountHook = (hookName) => {
+                        const hook = unmountOptions && typeof unmountOptions[hookName] === 'function'
+                            ? unmountOptions[hookName]
+                            : null;
+                        if (!hook) return;
+                        try {
+                            hook(adapter.kind, reason);
+                        } catch (hookErr) {
+                            console.warn(`[AvatarRuntimeHost] ${hookName}("${adapter.kind}", "${reason}") failed:`, hookErr);
+                        }
+                    };
                     let res;
+                    invokeUnmountHook('onBeforeAdapterUnmount');
                     try {
                         res = adapter.unmount(reason, {
                             nextKind: normalizedTarget,
@@ -331,6 +343,8 @@
                     } catch (err) {
                         console.warn(`[AvatarRuntimeHost] unmount("${adapter.kind}", "${reason}") failed:`, err);
                         throw err;
+                    } finally {
+                        invokeUnmountHook('onAfterAdapterUnmount');
                     }
                     const finalizeItem = () => {
                         const staleNow = checkStale(unmountOptions);

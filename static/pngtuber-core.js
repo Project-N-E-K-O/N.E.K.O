@@ -7781,7 +7781,9 @@
                 : 'switch';
             await window.AvatarRuntimeHost.unmountOthers('pngtuber', unmountReason, {
                 isStale: isStaleCall,
-                forceAllOthers: options.forceAllOthers !== false
+                forceAllOthers: options.forceAllOthers !== false,
+                onBeforeAdapterUnmount: options.onBeforeAdapterUnmount,
+                onAfterAdapterUnmount: options.onAfterAdapterUnmount
             });
             return;
         }
@@ -7863,12 +7865,6 @@
         const host = window.AvatarRuntimeHost || null;
         const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
         const hostLatestRequestedKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
-        const hostHasVrmAdapter = Boolean(
-            host
-            && typeof host.unmountOthers === 'function'
-            && typeof host.hasAdapter === 'function'
-            && host.hasAdapter('vrm')
-        );
         const expectedHostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
         const cfgModelType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
         const cfgLive3dSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
@@ -7931,11 +7927,9 @@
             && !vrmToPreserveDuringLoad._goodbyeClicked
             && !vrmToPreserveDuringLoad._isInReturnState
         );
-        const rawPreUnmountVrmToken = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad._activeLoadToken : undefined;
         let expectedVrmToken = vrmToPreserveDuringLoad
-            ? (hostHasVrmAdapter ? ((rawPreUnmountVrmToken || 0) + 1) : (rawPreUnmountVrmToken ?? null))
+            ? (vrmToPreserveDuringLoad._activeLoadToken ?? null)
             : null;
-        let preHideFinished = false;
         let preservedVrmRetired = false;
         let didShowPngtuber = false;
         const myPendingRelay = vrmToPreserveDuringLoad ? {
@@ -7964,8 +7958,35 @@
                 return false;
             }
             const currentVrmToken = vrmToPreserveDuringLoad._activeLoadToken ?? null;
-            const targetVrmToken = preHideFinished ? expectedVrmToken : (rawPreUnmountVrmToken ?? null);
-            return currentVrmToken === targetVrmToken;
+            return currentVrmToken === expectedVrmToken;
+        };
+        const makeVrmPreserveUnmountHooks = () => {
+            let trackedUntouchedBefore = false;
+            let trackedTokenBefore = null;
+            return {
+                onBeforeAdapterUnmount(kind, reason) {
+                    if (kind !== 'vrm' || reason !== 'switch-pending-commit') return;
+                    trackedUntouchedBefore = isPreservedVrmStillUntouched();
+                    trackedTokenBefore = vrmToPreserveDuringLoad ? vrmToPreserveDuringLoad._activeLoadToken : null;
+                },
+                onAfterAdapterUnmount(kind, reason) {
+                    if (kind !== 'vrm' || reason !== 'switch-pending-commit') return;
+                    const expectedAfter = (trackedTokenBefore || 0) + 1;
+                    if (trackedUntouchedBefore
+                        && vrmToPreserveDuringLoad
+                        && window.vrmManager === vrmToPreserveDuringLoad
+                        && !vrmToPreserveDuringLoad._isDisposed
+                        && vrmToPreserveDuringLoad.currentModel === preservedVrmModel
+                        && vrmToPreserveDuringLoad._activeLoadToken === expectedAfter) {
+                        expectedVrmToken = expectedAfter;
+                        if (myPendingRelay) {
+                            myPendingRelay.expectedVrmToken = expectedAfter;
+                        }
+                    }
+                    trackedUntouchedBefore = false;
+                    trackedTokenBefore = null;
+                }
+            };
         };
         const restorePreservedVrmOnFailure = () => {
             if (!canRestorePreservedVrmUi || !isCurrentLoad() || !isPreservedVrmStillUntouched()) return;
@@ -7997,27 +8018,17 @@
         const unmountConcurrentOthers = async () => {
             if (options.skipHostUnmount !== true) {
                 const preserveDuringConcurrent = Boolean(vrmToPreserveDuringLoad && isPreservedVrmStillUntouched());
-                const vrmAdapterMounted = Boolean(
-                    preserveDuringConcurrent
-                    && hostHasVrmAdapter
-                    && host
-                    && typeof host.getAdapter === 'function'
-                    && host.getAdapter('vrm')?.isMounted?.()
-                );
+                const vrmUnmountHooks = preserveDuringConcurrent ? makeVrmPreserveUnmountHooks() : null;
                 await hideOtherAvatarRuntimesForPNGTuber({
                     loadToken,
                     isCurrent: isCurrentLoad,
                     startedDuringCatgirlSwitch,
                     capturedSwitchAttemptId,
                     pendingCommit: preserveDuringConcurrent,
-                    forceAllOthers: false
+                    forceAllOthers: false,
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
                 });
-                if (vrmAdapterMounted && isCurrentLoad()) {
-                    expectedVrmToken = (expectedVrmToken || 0) + 1;
-                    if (myPendingRelay) {
-                        myPendingRelay.expectedVrmToken = expectedVrmToken;
-                    }
-                }
                 return;
             }
             const activeHost = window.AvatarRuntimeHost;
@@ -8037,14 +8048,16 @@
         }));
         try {
             if (options.skipHostUnmount !== true) {
+                const vrmUnmountHooks = vrmToPreserveDuringLoad ? makeVrmPreserveUnmountHooks() : null;
                 await hideOtherAvatarRuntimesForPNGTuber({
                     loadToken,
                     isCurrent: isCurrentLoad,
                     startedDuringCatgirlSwitch,
                     capturedSwitchAttemptId,
-                    pendingCommit: Boolean(vrmToPreserveDuringLoad)
+                    pendingCommit: Boolean(vrmToPreserveDuringLoad),
+                    onBeforeAdapterUnmount: vrmUnmountHooks?.onBeforeAdapterUnmount,
+                    onAfterAdapterUnmount: vrmUnmountHooks?.onAfterAdapterUnmount
                 });
-                preHideFinished = true;
                 if (!isCurrentLoad()) {
                     if (resultTarget) {
                         resultTarget.stale = true;
