@@ -326,7 +326,7 @@ async def test_local_read_observes_completion_while_a_callback_is_suspended(fini
             return False
         checked.set()
         try:
-            await never.wait()
+            return await never.wait()
         finally:
             closed.set()
 
@@ -337,6 +337,7 @@ async def test_local_read_observes_completion_while_a_callback_is_suspended(fini
                 await checked.wait()
                 return "ready"
             await never.wait()
+            return None
         finally:
             drained.set()
 
@@ -544,3 +545,60 @@ def test_checkpoints_reject_the_wrong_table_layout(tmp_path, declaration):
     with pytest.raises(CheckpointError):
         session_store.save(path, "lan", 0, {"round": 1})
     assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_progress_observer_failure_does_not_hide_a_resumed_handle(tmp_path, monkeypatch):
+    import asyncio
+
+    path = tmp_path / "progress.sqlite"
+    original = SessionKernel("lan")
+    await original._attach(path, lambda: None)
+    grants = ROOT | {"progress"}
+    root = original.create("life", permissions=grants)
+    original.record_progress(root, {"page": 2})
+    await original.save(path)
+
+    reports = []
+    monkeypatch.setattr(asyncio.get_running_loop(), "call_exception_handler", reports.append)
+
+    def unavailable():
+        raise ValueError("private callback details")
+
+    restored = SessionKernel("lan")
+    await restored._attach(path, unavailable)
+    active = restored.resume(restored.recovery_handle(root.session_id), permissions=grants)
+    assert restored.progress(active) == {"page": 2}
+    assert restored.query(active).status == "active"
+    restored.record_progress(active, {"page": 3})
+    assert restored.progress(active) == {"page": 3}
+    assert len(reports) == 2 and "private callback details" not in str(reports)
+    assert await restored.save(path) == 2
+
+
+@pytest.mark.parametrize("collision", ["UNIQUE", "UNIQUE ON CONFLICT REPLACE"])
+def test_checkpoint_conflicts_never_replace_another_role(tmp_path, collision):
+    import sqlite3
+    from contextlib import closing
+
+    from main_logic.role_runtime import session_store
+
+    path = tmp_path / "two.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(
+            "CREATE TABLE role_sessions (role TEXT PRIMARY KEY, generation INTEGER NOT NULL "
+            + collision + ", payload BLOB NOT NULL, digest BLOB NOT NULL)"
+        )
+        db.commit()
+    assert session_store.save(path, "lan", 0, {"page": 5}) == 1
+    with pytest.raises(CheckpointError):
+        session_store.save(path, "lin", 0, {"page": 6})
+    assert session_store.load(path, "lan") == (1, {"page": 5})
+    assert session_store.load(path, "lin") == (0, None)
+
+    assert session_store.save(path, "lan", 1, {"page": 7}) == 2
+    assert session_store.save(path, "lin", 0, {"page": 8}) == 1
+    with pytest.raises(CheckpointError):
+        session_store.save(path, "lin", 1, {"page": 9})
+    assert session_store.load(path, "lan") == (2, {"page": 7})
+    assert session_store.load(path, "lin") == (1, {"page": 8})

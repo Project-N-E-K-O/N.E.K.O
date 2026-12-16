@@ -15,12 +15,15 @@ class _PartitionHost(Protocol):
     """The session state a partition needs from its owner."""
 
     @property
-    def kernel(self) -> SessionKernel: ...
+    def kernel(self) -> SessionKernel:
+        raise NotImplementedError
 
     @property
-    def root(self) -> SessionHandle: ...
+    def root(self) -> SessionHandle:
+        raise NotImplementedError
 
-    def current(self) -> bool: ...
+    def current(self) -> bool:
+        raise NotImplementedError
 
 
 @dataclass(frozen=True, slots=True)

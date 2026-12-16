@@ -22,13 +22,14 @@ def _current(db: sqlite3.Connection, role: str) -> tuple[int, bytes | None]:
     # Check sizes in SQLite before materialising a damaged BLOB in Python.
     db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 16 * 1024 * 1024)
     row = db.execute(
-        "SELECT generation, payload, digest FROM role_sessions WHERE role=?", (role,)
+        "SELECT role, generation, payload, digest FROM role_sessions WHERE role=?", (role,)
     ).fetchone()
     if row is None:
         return 0, None
-    generation, payload, digest = row
+    stored_role, generation, payload, digest = row
     if (
-        type(generation) is not int
+        stored_role != role  # A table's collation may equate distinct role IDs.
+        or type(generation) is not int
         or generation < 1
         or type(payload) is not bytes
         or _digest(role, generation, payload) != digest
@@ -81,6 +82,8 @@ def _checkpoint(path: Path, *, write: bool):
         # Extended result codes carry SQLite's primary code in the low byte.
         # Preserve lock, I/O and other operational failures for the caller.
         code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if code == sqlite3.SQLITE_CONSTRAINT:
+            raise CheckpointError("incompatible checkpoint constraints") from exc
         if code == sqlite3.SQLITE_TOOBIG:
             raise CheckpointError("checkpoint exceeds SQLite size limit") from exc
         if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
@@ -116,10 +119,17 @@ def save(path: Path, role: str, expected: int, state: dict) -> int:
         if generation != expected:
             raise CheckpointError("session checkpoint changed, reload before writing")
         generation += 1
-        db.execute(
-            "INSERT OR REPLACE INTO role_sessions VALUES (?, ?, ?, ?)",
-            (role, generation, data, _digest(role, generation, data)),
-        )
+        values = (generation, data, _digest(role, generation, data))
+        # Override even a table-level conflict policy. A secondary UNIQUE
+        # constraint must never evict another role's checkpoint.
+        if generation == 1:
+            db.execute("INSERT OR ABORT INTO role_sessions VALUES (?, ?, ?, ?)", (role, *values))
+        else:
+            db.execute(
+                "UPDATE OR ABORT role_sessions SET generation=?, payload=?, digest=? "
+                "WHERE role COLLATE BINARY=? AND generation=?",
+                (*values, role, expected),
+            )
         if _current(db, role) != (generation, data):
             raise CheckpointError("session checkpoint verification failed")
     return generation

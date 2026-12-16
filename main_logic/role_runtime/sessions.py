@@ -793,7 +793,19 @@ class SessionKernel:
             self._allocated += loaded._allocated
             self._generation = loaded._generation
             self._path = path
-            self._on_change = notify
+            loop = asyncio.get_running_loop()
+
+            def report_change() -> None:
+                # The transition is committed. A failed observer must not hide
+                # its result, particularly a new handle returned by resume().
+                try:
+                    notify()
+                except (Exception, asyncio.CancelledError) as exc:
+                    loop.call_exception_handler({
+                        "message": f"Session progress callback failed ({type(exc).__name__})"
+                    })
+
+            self._on_change = report_change
 
     def _snapshot(self) -> dict:
         self._tick()
