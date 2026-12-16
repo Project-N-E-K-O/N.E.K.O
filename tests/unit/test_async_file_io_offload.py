@@ -544,6 +544,73 @@ async def test_pngtuber_overlapping_publish_race_returns_400_without_overwriting
 
 
 @pytest.mark.asyncio
+async def test_pngtuber_stale_staging_sweep_and_cancel_during_file_close(tmp_path, monkeypatch):
+    """Stale abandoned staging dirs are swept while active/fresh/other dirs survive; close cancel still cleans staging."""
+    import os
+    import time
+    from main_routers import pngtuber_router
+
+    stale_dir = tmp_path / ".0123456789abcdef.uploading"
+    stale_dir.mkdir()
+    (stale_dir / "leftover.bin").write_bytes(b"stale")
+    old_ts = time.time() - (pngtuber_router._STALE_UPLOAD_STAGING_AGE_SECONDS + 120)
+    os.utime(stale_dir, (old_ts, old_ts))
+
+    fresh_dir = tmp_path / ".fedcba9876543210.uploading"
+    fresh_dir.mkdir()
+    (fresh_dir / "recent.bin").write_bytes(b"fresh")
+
+    active_dir = tmp_path / ".abcdef0123456789.uploading"
+    active_dir.mkdir()
+    os.utime(active_dir, (old_ts, old_ts))
+
+    other_dot_dir = tmp_path / ".custom_keep"
+    other_dot_dir.mkdir()
+    os.utime(other_dot_dir, (old_ts, old_ts))
+
+    with pngtuber_router._PNGTUBER_PUBLISH_LOCK:
+        pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS.add(active_dir.resolve())
+    try:
+        pngtuber_router._cleanup_stale_upload_staging_dirs(tmp_path)
+    finally:
+        with pngtuber_router._PNGTUBER_PUBLISH_LOCK:
+            pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS.discard(active_dir.resolve())
+
+    assert not stale_dir.exists()
+    assert fresh_dir.exists()
+    assert active_dir.exists()
+    assert other_dot_dir.exists()
+
+    # Even if file.close() raises CancelledError in finally, staging dir must already be cleaned up,
+    # and upload_pngtuber_model itself must trigger stale-staging reclamation on entry.
+    clean_root = tmp_path / "close_cancel"
+    clean_root.mkdir()
+    abandoned = clean_root / ".1122334455667788.uploading"
+    abandoned.mkdir()
+    (abandoned / "orphan.bin").write_bytes(b"orphan")
+    os.utime(abandoned, (old_ts, old_ts))
+    cm = SimpleNamespace(
+        pngtuber_dir=clean_root,
+        ensure_pngtuber_directory=lambda: True,
+    )
+    monkeypatch.setattr(pngtuber_router, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(pngtuber_router, "MAX_FILE_SIZE", 4)
+
+    class _CancelOnCloseUpload(_ChunkedUploadFile):
+        async def close(self) -> None:
+            raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await pngtuber_router.upload_pngtuber_model(
+            [_CancelOnCloseUpload("too_big.pngRemix", [b"123", b"456"])]
+        )
+
+    assert not abandoned.exists()
+    assert list(clean_root.glob(".*.uploading")) == []
+    assert not any(p.parent == clean_root.resolve() for p in pngtuber_router._ACTIVE_UPLOAD_STAGING_DIRS)
+
+
+@pytest.mark.asyncio
 async def test_jukebox_export_import_pack_offload_zip_and_open(tmp_path, monkeypatch):
     from main_routers import jukebox_router
 

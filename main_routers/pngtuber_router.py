@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import threading
+import time
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -32,17 +33,69 @@ MAX_FILE_SIZE = 50 * 1024 * 1024
 MAX_PACKAGE_SIZE = 250 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 _PNGTUBER_PUBLISH_LOCK = threading.Lock()
+_ACTIVE_UPLOAD_STAGING_DIRS: set[Path] = set()
+_UPLOAD_STAGING_DIR_RE = re.compile(r"^\.[0-9a-f]{16}\.uploading$")
+_STALE_UPLOAD_STAGING_AGE_SECONDS = 3600.0
+
+
+def _cleanup_stale_upload_staging_dirs(
+    base_dir: Path,
+    *,
+    max_age_seconds: float = _STALE_UPLOAD_STAGING_AGE_SECONDS,
+) -> None:
+    """Best-effort sweep of abandoned PNGTuber staging directories from crashed uploads."""
+    cutoff = time.time() - max_age_seconds
+    try:
+        resolved_root = base_dir.resolve()
+        entries = list(base_dir.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        try:
+            if not _UPLOAD_STAGING_DIR_RE.fullmatch(entry.name) or entry.is_symlink():
+                continue
+            resolved = entry.resolve()
+            if not entry.is_dir() or resolved.parent != resolved_root:
+                continue
+            with _PNGTUBER_PUBLISH_LOCK:
+                if resolved in _ACTIVE_UPLOAD_STAGING_DIRS:
+                    continue
+            if entry.stat().st_mtime <= cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def _discard_upload_staging_dir(staging_dir: Path) -> None:
+    """Remove a request's staging directory if present and release its active reservation."""
+    resolved = staging_dir.resolve()
+    try:
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+    finally:
+        with _PNGTUBER_PUBLISH_LOCK:
+            _ACTIVE_UPLOAD_STAGING_DIRS.discard(resolved)
 
 
 def _create_upload_staging_dir(base_dir: Path) -> Path:
     """Create an exclusive, short per-request staging directory for a PNGTuber upload."""
+    _cleanup_stale_upload_staging_dirs(base_dir)
     for _ in range(32):
         candidate = base_dir / f".{secrets.token_hex(8)}.uploading"
+        resolved = candidate.resolve()
+        with _PNGTUBER_PUBLISH_LOCK:
+            _ACTIVE_UPLOAD_STAGING_DIRS.add(resolved)
         try:
             candidate.mkdir(parents=True, exist_ok=False)
             return candidate
         except FileExistsError:
+            with _PNGTUBER_PUBLISH_LOCK:
+                _ACTIVE_UPLOAD_STAGING_DIRS.discard(resolved)
             continue
+        except BaseException:
+            with _PNGTUBER_PUBLISH_LOCK:
+                _ACTIVE_UPLOAD_STAGING_DIRS.discard(resolved)
+            raise
     raise FileExistsError(f"Could not allocate unique staging directory in {base_dir}")
 
 
@@ -367,14 +420,16 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
         logger.error("上传PNGTuber模型失败: %s", exc, exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
     finally:
-        for file in files:
-            try:
-                await file.close()
-            except Exception:
-                pass
         staging_dir = temp_dir if temp_dir is not None else (temp_dir_holder[0] if temp_dir_holder else None)
-        if staging_dir is not None and staging_dir.exists():
-            await to_thread_through_cancellation(shutil.rmtree, staging_dir, ignore_errors=True)
+        try:
+            if staging_dir is not None:
+                await to_thread_through_cancellation(_discard_upload_staging_dir, staging_dir)
+        finally:
+            for file in files:
+                try:
+                    await file.close()
+                except Exception:
+                    pass
 
 
 @router.get("/models")
