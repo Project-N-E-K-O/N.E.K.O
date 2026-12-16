@@ -621,7 +621,9 @@ function _isNekoIdleCat1PlaygroundCatPresentationStable(button, options = {}) {
         : _isNekoIdleCat1VisualActionActive(button)
             ? _getNekoIdleCat1VisualActionAssetUrl(button)
             : _isNekoIdleCat1StretchActionActive(button) ? _getNekoIdleCat1StretchAssetUrl()
-                : _isNekoIdleCat1PlayActionActive(button) ? button.__nekoIdleCat1PlayActionState.assetUrl : '';
+                : _isNekoIdleCat1PlayActionActive(button)
+                    ? (button.__nekoIdleCat1PlayActionState?.assetUrl || _NEKO_IDLE_CAT1_PLAY_ASSET_URL)
+                    : '';
     return !!actionSrc && _isNekoIdleAnimationRestartUrlForSource(art.__nekoIdleTransitionTo, actionSrc);
 }
 
