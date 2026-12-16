@@ -1259,6 +1259,14 @@ window.triggerScreenshot = function () {
         console.log('[Electron Shortcut] triggerScreenshot: blocked - goodbye mode active');
         return;
     }
+    if ((window.nekoReadonlyLock && typeof window.nekoReadonlyLock.isLocked === 'function' && window.nekoReadonlyLock.isLocked())
+        || (window.nekoTerminalControl && (
+            (typeof window.nekoTerminalControl.isReadonly === 'function' && window.nekoTerminalControl.isReadonly())
+            || (typeof window.nekoTerminalControl.isHandoverPending === 'function' && window.nekoTerminalControl.isHandoverPending())
+        ))) {
+        console.log('[Electron Shortcut] triggerScreenshot: blocked - readonly terminal');
+        return;
+    }
 
     const screenshotButton = document.getElementById('screenshotButton');
     if (screenshotButton) {

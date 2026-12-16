@@ -5149,6 +5149,13 @@
             if (typeof window.isNekoGoodbyeModeActive === 'function' && window.isNekoGoodbyeModeActive()) {
                 return false;
             }
+            if ((window.nekoReadonlyLock && typeof window.nekoReadonlyLock.isLocked === 'function' && window.nekoReadonlyLock.isLocked())
+                || (window.nekoTerminalControl && (
+                    (typeof window.nekoTerminalControl.isReadonly === 'function' && window.nekoTerminalControl.isReadonly())
+                    || (typeof window.nekoTerminalControl.isHandoverPending === 'function' && window.nekoTerminalControl.isHandoverPending())
+                ))) {
+                return false;
+            }
             // Keep parity with syncVoiceChatComposerHidden: desktop hides composer during voice
             // sessions, while mobile intentionally keeps the composer/camera button active.
             var isMobile = typeof U !== 'undefined' && U && typeof U.isMobile === 'function' && U.isMobile();

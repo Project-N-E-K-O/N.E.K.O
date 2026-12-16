@@ -589,6 +589,23 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   assert.equal(rawCaptureCalls, 0);
 
   goodbyeActive = false;
+  let readonlyLocked = true;
+  let terminalReadonly = false;
+  let terminalHandover = false;
+  winObj.nekoReadonlyLock = { isLocked: () => readonlyLocked };
+  winObj.nekoTerminalControl = {
+    isReadonly: () => terminalReadonly,
+    isHandoverPending: () => terminalHandover,
+  };
+  assert.equal(await winObj.appButtons.captureScreenshotToPendingList(), false, 'captureScreenshotToPendingList must block when readonly lock is active');
+  readonlyLocked = false;
+  terminalReadonly = true;
+  assert.equal(await winObj.appButtons.captureScreenshotToPendingList(), false, 'captureScreenshotToPendingList must block when terminal is readonly');
+  terminalReadonly = false;
+  terminalHandover = true;
+  assert.equal(await winObj.appButtons.captureScreenshotToPendingList(), false, 'captureScreenshotToPendingList must block while terminal handover is pending');
+  assert.equal(rawCaptureCalls, 0);
+  terminalHandover = false;
   S.isRecording = true;
   assert.equal(await winObj.appButtons.captureScreenshotToPendingList(), false, 'captureScreenshotToPendingList must block while recording');
   assert.equal(rawCaptureCalls, 0);
@@ -1082,6 +1099,9 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
   let screenshotCaptureCalls = 0;
   let tutorialBlocked = false;
   let goodbyeActive = false;
+  let readonlyLocked = false;
+  let terminalReadonly = false;
+  let terminalHandover = false;
 
   const statusEl = { id: 'status', style: { display: 'none' } };
   let legacyScreenshotButton = null;
@@ -1114,6 +1134,11 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
     },
     isNekoShortcutBlockedByTutorial: () => tutorialBlocked,
     isNekoGoodbyeModeActive: () => goodbyeActive,
+    nekoReadonlyLock: { isLocked: () => readonlyLocked },
+    nekoTerminalControl: {
+      isReadonly: () => terminalReadonly,
+      isHandoverPending: () => terminalHandover,
+    },
     addEventListener(type, fn) {
       if (!windowListeners.has(type)) windowListeners.set(type, []);
       windowListeners.get(type).push(fn);
@@ -1214,6 +1239,19 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
   assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked during goodbye mode');
 
   goodbyeActive = false;
+  readonlyLocked = true;
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked while readonly lock is active');
+  readonlyLocked = false;
+  terminalReadonly = true;
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked while terminal is readonly');
+  terminalReadonly = false;
+  terminalHandover = true;
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked while terminal handover is pending');
+  terminalHandover = false;
+
   win.triggerScreenshot();
   assert.equal(screenshotCaptureCalls, 1, 'triggerScreenshot must invoke appButtons.captureScreenshotToPendingList without #screenshotButton');
 
