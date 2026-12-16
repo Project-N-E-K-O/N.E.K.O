@@ -888,3 +888,102 @@ test('window.* two-way shims unify NekoSettingsStore, app-state.js, and app-sett
     assert.equal(postBodies[postBodies.length - 1].focusModeEnabled, true);
     assert.equal(postBodies[postBodies.length - 1].mergeMessagesEnabled, true);
 });
+
+test('subtitleEnabled, userLanguage, and textGuardMaxLength stay consistent across store.set, direct appState mutations, and buildSyncPayload without polluting userLanguage in S', async () => {
+    const appStateSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-state.js'), 'utf8');
+    const listeners = new Map();
+    const sandbox = {
+        console: { log() {}, warn() {}, error() {} },
+        navigator: { userAgent: 'node', language: 'en-US' },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        AbortController,
+        setTimeout,
+        clearTimeout,
+        fetch: () => Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) }),
+    };
+    sandbox.window = {
+        saveNEKOSettings: () => {},
+        addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+        removeEventListener: () => {},
+        dispatchEvent: (ev) => { (listeners.get(ev.type) || []).forEach((fn) => fn(ev)); return true; },
+    };
+    vm.createContext(sandbox);
+    // Exact index.html order: app-settings-store -> app-state.
+    vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+    vm.runInContext(appStateSource, sandbox, { filename: 'app-state.js' });
+
+    const win = sandbox.window;
+    const S = win.appState;
+    const store = win.NekoSettingsStore;
+    store.markHydrated(true);
+
+    // Fresh boot must NOT define userLanguage on S (preserves `'userLanguage' in S` semantics).
+    assert.equal('userLanguage' in S, false);
+
+    // Step 1: write via NekoSettingsStore.set().
+    await store.set('subtitleEnabled', false);
+    await store.set('userLanguage', 'en');
+    await store.set('textGuardMaxLength', 300);
+    assert.equal(store.get('subtitleEnabled'), false);
+    assert.equal(store.get('userLanguage'), 'en');
+    assert.equal(store.get('textGuardMaxLength'), 300);
+
+    // Step 2: simulate app-settings.js refreshFromServer / applySharedRuntimeSettings mutating S directly.
+    S.subtitleEnabled = true;
+    S.userLanguage = 'ja';
+    S.textGuardMaxLength = 600;
+
+    // Step 3: get(), window shim, and buildSyncPayload().values must all agree (zero split-brain).
+    assert.equal(store.get('subtitleEnabled'), true);
+    assert.equal(store.get('userLanguage'), 'ja');
+    assert.equal(store.get('textGuardMaxLength'), 600);
+    assert.equal(win.textGuardMaxLength, 600);
+    const payload = plain(store.buildSyncPayload());
+    assert.equal(payload.values.subtitleEnabled, true);
+    assert.equal(payload.values.userLanguage, 'ja');
+    assert.equal(payload.values.textGuardMaxLength, 600);
+
+    // Explicit clear of userLanguage (null) is preserved in buildSyncPayload.
+    S.userLanguage = null;
+    assert.equal(plain(store.buildSyncPayload()).values.userLanguage, null);
+});
+
+test('reverse load order (app-state.js before app-settings-store.js) still binds appState and window shims to one canonical slot', async () => {
+    const appStateSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-state.js'), 'utf8');
+    const sandbox = {
+        console: { log() {}, warn() {}, error() {} },
+        navigator: { userAgent: 'node', language: 'en-US' },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        AbortController,
+        setTimeout,
+        clearTimeout,
+        fetch: () => Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) }),
+    };
+    sandbox.window = {
+        saveNEKOSettings: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => true,
+    };
+    vm.createContext(sandbox);
+    // Reverse order: app-state -> app-settings-store.
+    vm.runInContext(appStateSource, sandbox, { filename: 'app-state.js' });
+    vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+
+    const win = sandbox.window;
+    const S = win.appState;
+    const store = win.NekoSettingsStore;
+    assert.equal('userLanguage' in S, false);
+
+    S.mergeMessagesEnabled = true;
+    assert.equal(win.mergeMessagesEnabled, true);
+    assert.equal(store.get('mergeMessagesEnabled'), true);
+
+    S.textGuardMaxLength = 450;
+    assert.equal(win.textGuardMaxLength, 450);
+    assert.equal(store.get('textGuardMaxLength'), 450);
+
+    await store.set('proactiveChatEnabled', false);
+    assert.equal(S.proactiveChatEnabled, false);
+    assert.equal(win.proactiveChatEnabled, false);
+});

@@ -642,6 +642,7 @@
         'independentAsrEnabled',
         'voiceInputResourceOptimizationEnabled',
         'independentAsrProviderPreference',
+        'textGuardMaxLength',
     ];
 
     const settingsStore = window.NekoSettingsStore;

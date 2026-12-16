@@ -146,10 +146,20 @@
         });
     }
 
+    const STATE_ONLY_STORE_KEYS = Object.freeze([
+        'noiseReductionEnabled',
+        'independentAsrEnabled',
+        'voiceInputResourceOptimizationEnabled',
+        'independentAsrProviderPreference',
+        'textGuardMaxLength'
+    ]);
+
     function bindAppState(stateObj, keys) {
         if (!stateObj || typeof stateObj !== 'object' || !Array.isArray(keys)) return false;
-        boundAppState = stateObj;
-        boundAppStateKeys.clear();
+        if (boundAppState !== stateObj) {
+            boundAppState = stateObj;
+            boundAppStateKeys.clear();
+        }
         keys.forEach((key) => {
             if (typeof key !== 'string' || !key) return;
             const desc = Object.getOwnPropertyDescriptor(stateObj, key);
@@ -168,7 +178,21 @@
         return true;
     }
 
+    function autoBindExistingAppState() {
+        const S = window.appState;
+        if (!S || typeof S !== 'object') return;
+        const candidateKeys = Array.from(WINDOW_STATE_SYNC_KEYS).concat(STATE_ONLY_STORE_KEYS);
+        const existingKeys = candidateKeys.filter((key) => hasOwn(S, key));
+        if (window.appConst && existingKeys.indexOf('textGuardMaxLength') === -1) {
+            existingKeys.push('textGuardMaxLength');
+        }
+        if (existingKeys.length > 0) {
+            bindAppState(S, existingKeys);
+        }
+    }
+
     installWindowShims();
+    autoBindExistingAppState();
 
     // 水合闸门 + 显式脏键集：未水合窗口只广播 explicitDirtyKeys，绝不用启动默认值整包覆盖服务端或他窗。
     let hydrated = false;
@@ -1181,10 +1205,13 @@
             ]);
         const values = {};
         const dirtyList = Array.from(explicitDirtyKeys);
+        const S = window.appState;
         candidateKeys.forEach((key) => {
             if (typeof key !== 'string' || !key) return;
             if (!hydrated && !explicitDirtyKeys.has(key)) return;
-            if (hasOwn(canonicalState, key)) {
+            if (S && !(S === boundAppState && boundAppStateKeys.has(key)) && hasOwn(S, key)) {
+                values[key] = S[key];
+            } else if (hasOwn(canonicalState, key)) {
                 values[key] = canonicalState[key];
             } else if (provider === pageProvider && pageProvider.has(key) && !(DEFS[key] && DEFS[key].readOnly)) {
                 const current = get(key);
