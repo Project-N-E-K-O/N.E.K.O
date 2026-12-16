@@ -20,10 +20,15 @@ const WEB_PR_2B_FILES = Object.freeze([
   'static/app/app-proactive.js',
 ]);
 
-// Templates/chat.html still retains the deferred WEB-PR-4 standalone inline script
-// until #4908 merges; guard everything before this marker now and tighten to the
-// full file after #4908 lands.
+// Templates/chat.html retains the deferred WEB-PR-4 standalone inline script
+// until #4908 merges; when the marker is present, guard everything before it,
+// and once #4908 removes the marker, automatically tighten to the full file.
 const CHAT_HTML_WEB_PR_4_MARKER = '// 独立窗口：窗口级 resize / 折叠';
+
+function getChatHtmlGuardScope(chatHtml) {
+  const markerIdx = chatHtml.indexOf(CHAT_HTML_WEB_PR_4_MARKER);
+  return markerIdx >= 0 ? chatHtml.slice(0, markerIdx) : chatHtml;
+}
 
 // Strict zero across all production JS under static/, templates/index.html, and
 // templates/chat.html (before WEB-PR-4 marker).
@@ -197,6 +202,13 @@ test('guard self-test: forbidden legacy DOM regexes catch violations and allow m
 
   assert.ok(GET_SIDEBAR_BY_ID_RE.test("const s = document.getElementById('sidebar');"));
   assert.ok(GET_SIDEBAR_BY_ID_RE.test('document.getElementById( "sidebar" )'));
+
+  // Auto-tightening helper: slices pre-marker while WEB-PR-4 inline script exists,
+  // and scans the entire file once #4908 removes the marker.
+  const preMarkerHtml = `<div>ok</div>\n${CHAT_HTML_WEB_PR_4_MARKER}\nvar box = document.getElementById('chat-container');`;
+  assert.equal(FORBIDDEN_LEGACY_GET_BY_ID_RE.test(getChatHtmlGuardScope(preMarkerHtml)), false);
+  const postWebPr4Html = `<div>ok</div>\nvar box = document.getElementById('chat-container');`;
+  assert.equal(FORBIDDEN_LEGACY_GET_BY_ID_RE.test(getChatHtmlGuardScope(postWebPr4Html)), true);
 });
 
 test('static anti-regression guard: zero legacy chat-container getElementById across static/ and templates/index.html (+ chat.html pre-WEB-PR-4)', () => {
@@ -223,14 +235,12 @@ test('static anti-regression guard: zero legacy chat-container getElementById ac
   if (indexLegacy) violations.push(`templates/index.html: ${indexLegacy[0]}`);
   if (GET_SIDEBAR_BY_ID_RE.test(indexHtml)) sidebarHits.push('templates/index.html');
 
-  // templates/chat.html (pre-WEB-PR-4 marker; tighten to full file once #4908 merges)
+  // templates/chat.html (auto-tightens from pre-WEB-PR-4 marker to full file once #4908 merges)
   const chatHtml = readRepoFile('templates/chat.html');
-  const markerIdx = chatHtml.indexOf(CHAT_HTML_WEB_PR_4_MARKER);
-  assert.ok(markerIdx > 0, 'templates/chat.html WEB-PR-4 marker must exist until #4908 merges');
-  const chatBeforeMarker = chatHtml.slice(0, markerIdx);
-  const chatLegacy = chatBeforeMarker.match(FORBIDDEN_LEGACY_GET_BY_ID_RE);
-  if (chatLegacy) violations.push(`templates/chat.html (pre-marker): ${chatLegacy[0]}`);
-  if (GET_SIDEBAR_BY_ID_RE.test(chatBeforeMarker)) sidebarHits.push('templates/chat.html (pre-marker)');
+  const chatScope = getChatHtmlGuardScope(chatHtml);
+  const chatLegacy = chatScope.match(FORBIDDEN_LEGACY_GET_BY_ID_RE);
+  if (chatLegacy) violations.push(`templates/chat.html: ${chatLegacy[0]}`);
+  if (GET_SIDEBAR_BY_ID_RE.test(chatScope)) sidebarHits.push('templates/chat.html');
 
   assert.deepEqual(
     violations,

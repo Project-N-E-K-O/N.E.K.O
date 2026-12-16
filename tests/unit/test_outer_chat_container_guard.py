@@ -22,9 +22,15 @@ WEB_PR_2B_FILES = (
 )
 
 # templates/chat.html retains its deferred WEB-PR-4 standalone inline script
-# until #4908 merges; guard everything before this marker now and tighten to the
-# full template once #4908 lands.
+# until #4908 merges; when the marker is present, guard everything before it,
+# and once #4908 removes the marker, automatically tighten to the full template.
 CHAT_HTML_WEB_PR_4_MARKER = "// 独立窗口：窗口级 resize / 折叠"
+
+
+def _get_chat_html_guard_scope(chat_html: str) -> str:
+    """Return the guarded slice of chat.html, auto-tightening after WEB-PR-4."""
+    marker_idx = chat_html.find(CHAT_HTML_WEB_PR_4_MARKER)
+    return chat_html[:marker_idx] if marker_idx >= 0 else chat_html
 
 FORBIDDEN_LEGACY_GET_BY_ID_RE = re.compile(
     r"""getElementById\(\s*['"`](chat-container|chatContainer|chat-content-wrapper|chat-header|toggle-chat-btn)['"`]\s*\)"""
@@ -127,6 +133,20 @@ def test_guard_matcher_allows_react_chat_and_non_legacy_ids(sample: str) -> None
 
 @pytest.mark.unit
 @pytest.mark.frontend_contract
+def test_chat_html_guard_scope_auto_tightens_when_marker_removed() -> None:
+    """Verify chat.html guard scans pre-marker before #4908 and full file after."""
+    pre_marker = (
+        f"<div>ok</div>\n{CHAT_HTML_WEB_PR_4_MARKER}\n"
+        "var box = document.getElementById('chat-container');"
+    )
+    assert FORBIDDEN_LEGACY_GET_BY_ID_RE.search(_get_chat_html_guard_scope(pre_marker)) is None
+
+    post_web_pr_4 = "<div>ok</div>\nvar box = document.getElementById('chat-container');"
+    assert FORBIDDEN_LEGACY_GET_BY_ID_RE.search(_get_chat_html_guard_scope(post_web_pr_4)) is not None
+
+
+@pytest.mark.unit
+@pytest.mark.frontend_contract
 def test_static_and_index_templates_have_zero_legacy_chat_container_get_by_id() -> None:
     """Enforce zero legacy chat-container DOM lookups across static/ and templates."""
     scripts = _iter_static_production_scripts()
@@ -152,14 +172,12 @@ def test_static_and_index_templates_have_zero_legacy_chat_container_get_by_id() 
         sidebar_hits.append("templates/index.html")
 
     chat_html = (REPO_ROOT / "templates" / "chat.html").read_text(encoding="utf-8")
-    marker_idx = chat_html.find(CHAT_HTML_WEB_PR_4_MARKER)
-    assert marker_idx > 0, "templates/chat.html WEB-PR-4 marker missing"
-    chat_pre_marker = chat_html[:marker_idx]
-    chat_match = FORBIDDEN_LEGACY_GET_BY_ID_RE.search(chat_pre_marker)
+    chat_scope = _get_chat_html_guard_scope(chat_html)
+    chat_match = FORBIDDEN_LEGACY_GET_BY_ID_RE.search(chat_scope)
     if chat_match:
-        violations.append(f"templates/chat.html (pre-marker): {chat_match.group(0)}")
-    if GET_SIDEBAR_BY_ID_RE.search(chat_pre_marker):
-        sidebar_hits.append("templates/chat.html (pre-marker)")
+        violations.append(f"templates/chat.html: {chat_match.group(0)}")
+    if GET_SIDEBAR_BY_ID_RE.search(chat_scope):
+        sidebar_hits.append("templates/chat.html")
 
     assert violations == [], "Found forbidden legacy chat DOM lookups:\n" + "\n".join(violations)
 
