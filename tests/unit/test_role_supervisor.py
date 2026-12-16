@@ -170,6 +170,28 @@ async def test_fork_one_shared_judgment_and_read_current_only(create, first):
     assert say(owner, "/neko advice") is None
 
 
+async def test_follow_up_does_not_inherit_another_sessions_selected_review(create):
+    owner, host, reason = create()
+    owner.manager.session = object()
+    issue = game()
+    question = "这一局来得及吗？"
+    follow_up = "刚才的建议呢？"
+    supervisor.register(owner, "round", lambda turn: issue if turn.text == question else None)
+    item = supervisor.offer(owner, issue, source="specialist")
+    await collect(host)
+    assert json.loads(say(owner, question)())["advice"]["suggestion"] == "Wait"
+    assert json.loads(say(owner, follow_up)())["advice"]["suggestion"] == "Wait"
+
+    owner.manager.session = object()
+    assert say(owner, follow_up) is None
+    await asyncio.sleep(0)
+    assert host.read(item)["suggestion"] == "Wait"
+    assert json.loads(say(owner, question)())["advice"]["suggestion"] == "Wait"
+    assert json.loads(say(owner, follow_up)())["advice"]["suggestion"] == "Wait"
+    await collect(host)
+    reason.assert_awaited_once()
+
+
 async def test_slow_review_never_blocks_expression_or_survives_correction(create):
     event = asyncio.Event()
     entered = asyncio.Event()
@@ -415,24 +437,24 @@ class _BrokenReceipt(dict):
     pytest.param("session", {"usage_metadata": _BrokenReceipt(input_tokens=6)}, None, id="broken"),
 ])
 async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, metadata, expected):
-    from main_logic.role_runtime import review_input
     from main_logic.role_runtime.deliberation import MessageReasoner
     from main_logic.role_runtime.reasoning_schema import INSTRUCTION
     from utils.llm_client import _normalize_messages
     from utils.token_tracker import hooks
 
-    # Only a local settings view and an in-memory session object participate.
-    env = {"NEKO_ROLE_RUNTIME": "1", "NEKO_DELIBERATION_SESSION_MODEL": "synthetic"}
-    if mode != "off":
-        env["NEKO_DELIBERATION"] = "1"
-    if mode == "offline":
-        env["NEKO_OFFLINE_REVIEW"] = "1"
-    if mode == "legacy":
-        env["NEKO_DELIBERATION_MODEL"] = "synthetic"
-    if mode == "no_model":
-        del env["NEKO_DELIBERATION_SESSION_MODEL"]
-    monkeypatch.setattr(settings, "os", SimpleNamespace(getenv=env.get))
-    monkeypatch.setattr(review_input, "os", SimpleNamespace(environ=env))
+    # Both configuration and the role runtime read these process switches.
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.delenv("NEKO_DELIBERATION_PROPOSALS", raising=False)
+    for key, value in {
+        "NEKO_DELIBERATION": None if mode == "off" else "1",
+        "NEKO_OFFLINE_REVIEW": "1" if mode == "offline" else None,
+        "NEKO_DELIBERATION_MODEL": "synthetic" if mode == "legacy" else None,
+        "NEKO_DELIBERATION_SESSION_MODEL": None if mode == "no_model" else "synthetic",
+    }.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
     monkeypatch.setattr(settings, "_reasoner_factory", None)
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget(deliberations=12))
     monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)

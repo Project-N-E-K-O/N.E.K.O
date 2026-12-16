@@ -29,6 +29,11 @@ class Turn:
     def current(self) -> bool:
         return self._scope.current(self.owner, self.revision, self._reload_generation)
 
+    def immediately_precedes(self, turn: Turn) -> bool:
+        """Check adjacency without making the older turn's readers current."""
+        return (self.owner is turn.owner and self.revision + 1 == turn.revision
+                and self._scope.current(self.owner, turn.revision, self._reload_generation))
+
 
 Reader = Callable[[], str | None]
 Prepare = Callable[[Turn], Reader | None]
@@ -56,13 +61,15 @@ class _Prepared:
     readers: list[tuple[str, _Source, Reader]]
 
     def _lines(self, background: bool, available: int):
+        from main_logic.omni_offline_client._turn_context import AdviceProjection
+
         for name, entry, read in self.readers:
             if entry.background != background or self.sources.get(name) is not entry:
                 continue
             if not self.turn.current():
                 return
             try:
-                line = read()
+                line = read.project(available) if isinstance(read, AdviceProjection) else read()
                 if iscoroutine(line):
                     line.close()
                 elif isinstance(line, str) and line.strip() and len(line.encode("utf-8")) <= available:

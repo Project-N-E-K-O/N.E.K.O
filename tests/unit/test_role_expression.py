@@ -233,6 +233,63 @@ async def test_shared_request_view_rechecks_advice_and_leaves_history_intact(mon
     assert "ask" in _saved(client)
 
 
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_ready_review_keeps_current_facts_in_remaining_request_room(monkeypatch, provider):
+    import json
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from main_logic.omni_offline_client import _genai_support
+    from main_logic.role_runtime import game_issue, resources, settings
+    from tests.unit.test_role_supervisor import collect, reply, say
+    from tests.unit.test_turn_context_request_view import _client, _context, _handler, _text_step, _view
+
+    def answer(question, facts):
+        data = json.loads(reply(question, facts))
+        data["suggestion"] = "这一局的预计用时比出门前剩下的时间长，可以等回来再玩，这样不用担心中途离开。"
+        data["conditions"] = "如果你仍按原计划出门，并且对局中途无法暂停。"
+        return json.dumps(data, ensure_ascii=False)
+
+    monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(game_issue, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_LIMIT", "12")
+    reason = AsyncMock(side_effect=answer)
+    monkeypatch.setattr(settings, "configured_reasoner", lambda: reason)
+    owner = _owner(monkeypatch)
+    owner.manager.user_language = "zh-CN"
+    try:
+        host = owner.component("reviews")
+        reads = Mock(wraps=host.read)
+        monkeypatch.setattr(host, "read", reads)
+        question = "我还有5分钟就得走，一局要12分钟，还来得及吗？"
+        recall = "原召回"
+        overhead = len((_reference("", "zh") + "\n" + recall).encode())
+        base = _context(resident="k" * (6144 - overhead - 437), ephemeral=recall)
+        kwargs = {"turn_context": base}
+        expression.attach(kwargs, say(owner, question))
+        context = kwargs["turn_context"]
+        assert context.advice_room() == 437
+        before = context.request_ephemeral().content
+        assert '"appointment_in_s":"300"' in before and '"estimated_overrun_s":"420"' in before
+        assert before.endswith("\n" + recall) and reads.call_count == 1
+        await collect(host)
+        full = replace(context, resident=None).request_ephemeral().content
+        assert '"advice"' in full and len(full.encode()) - overhead > 437
+        assert reads.call_count == 2
+        client = _client(provider, handler=_handler())
+        client.script = [_text_step(provider, "ok")]
+        await client.stream_text(question, **kwargs)
+        assert reads.call_count == 3
+        assert before in [text for _, text, _ in _view(client.requests[0], provider)]
+        assert context.ephemeral is base.ephemeral and context.resident is base.resident
+        reason.assert_awaited_once()
+    finally:
+        await owner.aclose()
+
+
 async def test_independent_transcript_reads_only_ready_advice_for_this_turn(monkeypatch):
     from main_logic import core
     from tests.unit.test_core_game_route_memory_contract import _make_transcript_manager

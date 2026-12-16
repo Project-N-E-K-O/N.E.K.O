@@ -11,7 +11,7 @@ import pytest
 
 from main_logic import core, turn_context
 from main_logic.omni_offline_client import _genai_support
-from main_logic.role_runtime import resources, review_input, runtime, settings
+from main_logic.role_runtime import resources, runtime, settings
 from tests.unit.test_core_game_route_memory_contract import (
     _make_callback_media_manager,
     _make_offline_session_for_callback_media,
@@ -127,6 +127,56 @@ async def test_stage_facts_outlive_the_previous_review(funded_stage, monkeypatch
     host._expire(previous)
     assert host.last is None and host.read(previous) is None
     assert "还需15分钟" in (read() or "") and "advice" not in json.loads(read())
+    reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("voice,same", [
+    ("刚才的建议呢？", True), ("这件作品的阶段目标来得及吗？", True),
+    (None, False), ("换个话题", False), ("别帮我分析", False),
+])
+async def test_selected_stage_with_intervening_input(funded_stage, voice, same):
+    from main_logic.role_runtime import expression
+    from tests.unit.test_role_supervisor import say
+
+    owner, host, reason = funded_stage
+    owner.manager.session = object()
+    owner.component("life").work.budget.remaining_s = 600
+
+    def assert_only_desk(reader):
+        if isinstance(owner.component("work"), SimpleNamespace):
+            # The clock-only fixture has no desk projection.
+            assert reader is None
+        else:
+            state = json.loads(reader())
+            assert state["mode"] == "work" and "advice" not in state and "role_observation" not in state
+        assert host.last is None and host.last_question("stage_time") is None
+
+    item = host.observe("stage_time", source="brainstem")
+    await collect(host)
+    initial = json.loads(say(owner, "这件作品的阶段目标来得及吗？")())
+    assert "差5分钟" in initial["role_observation"]["answer"]
+    assert host.last is item
+    readers = []
+    if voice is None:
+        runtime.interrupt(owner.manager)
+    else:
+        expression.observe_voice(owner.manager, voice, on_role_advice=readers.append)
+    # Text arrives before the transcript's call_soon preparation.
+    read = say(owner, "还差多少时间？")
+    if same:
+        assert read and json.loads(read()) == initial
+        assert "advice" not in json.loads(read())
+    else:
+        assert_only_desk(read)
+    await asyncio.sleep(0)
+    assert all(old() is None for old in readers)
+    strategy = say(owner, "那具体怎么安排？")
+    await collect(host)
+    if same:
+        assert host.last is item
+        assert json.loads(strategy())["advice"]["suggestion"] == "Wait"
+    else:
+        assert_only_desk(strategy)
     reason.assert_awaited_once()
 
 
@@ -353,12 +403,12 @@ async def test_proposal_empty_response_retry(monkeypatch, provider, case):
     "exhausted", "spaced", "newline", "after_marker",
 ])
 async def test_typed_work_proposal(monkeypatch, provider, case):
-    env = {
-        "NEKO_ROLE_RUNTIME": "1", "NEKO_DELIBERATION": "1", "NEKO_DELIBERATION_SESSION_MODEL": "local",
-        "NEKO_DELIBERATION_PROPOSALS": "0" if case == "off" else "1",
-    }
-    monkeypatch.setattr(settings, "os", SimpleNamespace(getenv=env.get))
-    monkeypatch.setattr(review_input, "os", SimpleNamespace(environ=env))
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_SESSION_MODEL", "local")
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "0" if case == "off" else "1")
+    monkeypatch.delenv("NEKO_DELIBERATION_MODEL", raising=False)
+    monkeypatch.delenv("NEKO_OFFLINE_REVIEW", raising=False)
     monkeypatch.setattr(settings, "_reasoner_factory", None)
     monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())

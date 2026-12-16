@@ -36,7 +36,7 @@ def _same_fact(original: str, projected: object) -> bool:
         return False
 
 
-def render(issue, advice, project=None, *, allow_drift=None):
+def render(issue, advice, project=None, *, allow_drift=None, available=1536):
     facts = {key: value for key, _, value in issue.facts}
     if advice:
         advice = {k: advice[k] for k in ("suggestion", "conditions", "uncertainty", "ask_user")}
@@ -53,13 +53,16 @@ def render(issue, advice, project=None, *, allow_drift=None):
         ):
             advice = None
     payload = {"role_observation": facts, "authority": "advice only; no actions, no promises"}
+    limit = min(1536, available)
     if advice:
         payload["advice"] = advice
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if len(text) > 480 or len(text.encode()) > 1536:
-        payload.pop("advice", None)
         text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    return text if len(text) <= 480 else None
+        if len(text) <= 480 and len(text.encode()) <= limit:
+            return text
+        # Keep the exact facts from this read. A countdown can change on re-read.
+        del payload["advice"]
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= 480 and len(text.encode()) <= limit else None
 
 
 def configured_reasoner(owner):

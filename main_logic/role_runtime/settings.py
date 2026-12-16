@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import os
 
-
-def enabled() -> bool:
-    return os.getenv("NEKO_ROLE_RUNTIME", "").strip().lower() in {"1", "true", "on", "yes"}
+from config.session_settings import role_runtime_enabled as enabled
 
 
 def deliberation_enabled() -> bool:
