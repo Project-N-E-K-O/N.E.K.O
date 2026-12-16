@@ -467,49 +467,64 @@ def test_message_plane_rpc_method_patch_on_facade_is_observed(
 
 
 def test_clear_inherited_plugin_references_is_lock_free_after_fork() -> None:
-    """Even when inherited locks are permanently held, fork scrub completes cleanly."""
+    """Any attempt to acquire an inherited lock during fork scrub must fail immediately."""
+    class _ForbiddenLock:
+        def acquire(self, *args: object, **kwargs: object) -> bool:
+            raise AssertionError("clear_inherited_plugin_references must not acquire inherited locks")
+
+        def release(self) -> None:
+            raise AssertionError("clear_inherited_plugin_references must not release inherited locks")
+
+        def __enter__(self) -> "_ForbiddenLock":
+            raise AssertionError("clear_inherited_plugin_references must not enter inherited locks")
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    class _ForbiddenRWLock(_ForbiddenLock):
+        def acquire_read(self, *args: object, **kwargs: object) -> bool:
+            raise AssertionError("clear_inherited_plugin_references must not acquire inherited RWLock")
+
+        def acquire_write(self, *args: object, **kwargs: object) -> bool:
+            raise AssertionError("clear_inherited_plugin_references must not acquire inherited RWLock")
+
+        def read_lock(self, *args: object, **kwargs: object):
+            raise AssertionError("clear_inherited_plugin_references must not acquire inherited RWLock")
+
+        def write_lock(self, *args: object, **kwargs: object):
+            raise AssertionError("clear_inherited_plugin_references must not acquire inherited RWLock")
+
     gs = GlobalState()
     gs.plugin_hosts["p1"] = object()
     gs.register_downlink_sender("p1", object())
     gs.plugin_control_ingress = object()
+    gs._plugin_comm_queue = object()  # type: ignore[assignment]
 
-    acquired = threading.Event()
-    release = threading.Event()
-    orig_comm_lock = gs._plugin_comm_lock
-    orig_downlink_lock = gs._plugin_downlink_senders_lock
+    forbidden_comm_lock = _ForbiddenLock()
+    forbidden_downlink_lock = _ForbiddenLock()
+    forbidden_hosts_rwlock = _ForbiddenRWLock()
+    gs._plugin_comm_lock = forbidden_comm_lock  # type: ignore[assignment]
+    gs._plugin_downlink_senders_lock = forbidden_downlink_lock  # type: ignore[assignment]
+    gs._plugin_hosts_rwlock = forbidden_hosts_rwlock  # type: ignore[assignment]
 
-    def _hold_inherited_locks() -> None:
-        assert gs._plugin_hosts_rwlock.acquire_write(timeout=2.0)
-        orig_comm_lock.acquire()
-        orig_downlink_lock.acquire()
-        acquired.set()
-        release.wait(timeout=5.0)
-        orig_downlink_lock.release()
-        orig_comm_lock.release()
-        gs._plugin_hosts_rwlock.release_write()
+    gs.clear_inherited_plugin_references()
 
-    holder = threading.Thread(target=_hold_inherited_locks, daemon=True)
-    holder.start()
-    assert acquired.wait(timeout=2.0)
-    try:
-        gs.clear_inherited_plugin_references()
-        assert gs.plugin_hosts == {}
-        assert gs._plugin_downlink_senders == {}
-        assert gs.plugin_control_ingress is None
-        assert gs._plugin_comm_queue is None
-        assert gs._plugin_comm_lock.acquire(blocking=False)
-        gs._plugin_comm_lock.release()
-        assert gs._plugin_downlink_senders_lock.acquire(blocking=False)
-        gs._plugin_downlink_senders_lock.release()
-    finally:
-        release.set()
-        holder.join(timeout=2.0)
+    assert gs.plugin_hosts == {}
+    assert gs._plugin_downlink_senders == {}
+    assert gs.plugin_control_ingress is None
+    assert gs._plugin_comm_queue is None
+    assert gs._plugin_comm_lock is not forbidden_comm_lock
+    assert gs._plugin_downlink_senders_lock is not forbidden_downlink_lock
+    assert gs._plugin_comm_lock.acquire(blocking=False)
+    gs._plugin_comm_lock.release()
+    assert gs._plugin_downlink_senders_lock.acquire(blocking=False)
+    gs._plugin_downlink_senders_lock.release()
 
     # Also support unbound calls against minimal duck-typed stubs (e.g. test_control_ingress.py).
     stub = SimpleNamespace(
         plugin_control_ingress=object(),
         _plugin_comm_queue=object(),
-        _plugin_comm_lock=object(),
+        _plugin_comm_lock=_ForbiddenLock(),
         plugin_hosts={"p1": object()},
         _plugin_downlink_senders={"p1": object()},
     )
@@ -518,6 +533,65 @@ def test_clear_inherited_plugin_references_is_lock_free_after_fork() -> None:
     assert stub._plugin_comm_queue is None
     assert stub.plugin_hosts == {}
     assert stub._plugin_downlink_senders == {}
+
+
+def test_detached_subservices_keep_working_after_facade_is_reclaimed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If a caller retains ``gs.bus_store`` or ``gs.runtime_registry`` after ``gs`` dies,
+    weakref hooks must fall back to the live sub-service instead of returning fake empty data
+    or silently skipping flushes/invalidations.
+    """
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        gs = GlobalState()
+        gs_ref = weakref.ref(gs)
+        store = gs.bus_store
+        registry = gs.runtime_registry
+        del gs
+        assert gs_ref() is None
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+    # 1. RPC refresh hook falls back to store._message_plane_rpc_get_recent_messages (not fake []).
+    rpc_calls: list[int] = []
+
+    def _store_rpc(*, limit: int, timeout: float):
+        del timeout
+        rpc_calls.append(limit)
+        return [{"message_id": "m-live", "content": "from-store"}]
+
+    monkeypatch.setattr(store, "_message_plane_rpc_get_recent_messages", _store_rpc)
+    assert store.refresh_messages_cache_from_message_plane(
+        limit=10, timeout=1.0, ttl_seconds=0.0, force=True
+    ) == 1
+    assert rpc_calls == [10]
+    assert [m["message_id"] for m in store.list_message_records()] == ["m-live"]
+
+    # 2. Flush hook falls back to store.flush_pending_message_plane_deletes().
+    flushed: list[str] = []
+    monkeypatch.setattr(store, "flush_pending_message_plane_deletes", lambda: flushed.append("ok"))
+    assert store._flush_pending_deletes_hook is not None
+    store._flush_pending_deletes_hook()
+    assert flushed == ["ok"]
+
+    # 3. RuntimeRegistry invalidation hook falls back to registry.invalidate_snapshot_cache().
+    registry.event_handlers["p1.old"] = SimpleNamespace(meta=SimpleNamespace(id="old"))  # type: ignore[assignment]
+    assert "p1.old" in registry.get_event_handlers_snapshot_cached(timeout=1.0)
+    assert registry._snapshot_cache["handlers"]["timestamp"] > 0.0
+    handler = SimpleNamespace(meta=SimpleNamespace(id="new_entry", event_type="plugin_entry"))
+    registry.register_event_handler("p1", handler)  # type: ignore[arg-type]
+    assert registry._snapshot_cache["handlers"]["timestamp"] == 0.0
+
+    # 4. If both facade and store are reclaimed, invoking the bare RPC hook raises instead of returning [].
+    rpc_hook = store._rpc_get_recent_messages_hook
+    assert rpc_hook is not None
+    monkeypatch.undo()
+    del store
+    with pytest.raises(RuntimeError, match="no longer alive"):
+        rpc_hook(limit=5, timeout=1.0)
 
 
 def test_global_state_has_no_reference_cycle_with_subservices() -> None:

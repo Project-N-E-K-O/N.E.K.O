@@ -96,30 +96,45 @@ class GlobalState:
 
     def __init__(self) -> None:
         gs_ref = weakref.ref(self)
+        reg_ref: list[weakref.ref[PluginRuntimeRegistry]] = []
+        bus_ref: list[weakref.ref[BusMemoryStore]] = []
 
         def _on_invalidate_snapshot_cache(cache_type: Optional[str] = None) -> None:
             gs = gs_ref()
             if gs is not None:
                 gs.invalidate_snapshot_cache(cache_type)
+                return
+            reg = reg_ref[0]() if reg_ref else None
+            if reg is not None:
+                reg.invalidate_snapshot_cache(cache_type)
 
         def _on_rpc_get_recent_messages(*, limit: int, timeout: float) -> List[Dict[str, Any]]:
             gs = gs_ref()
             if gs is not None:
                 return gs._message_plane_rpc_get_recent_messages(limit=limit, timeout=timeout)
-            return []
+            store = bus_ref[0]() if bus_ref else None
+            if store is not None:
+                return store._message_plane_rpc_get_recent_messages(limit=limit, timeout=timeout)
+            raise RuntimeError("BusMemoryStore is no longer alive")
 
         def _on_flush_pending_deletes() -> None:
             gs = gs_ref()
             if gs is not None:
                 gs.flush_pending_message_plane_deletes()
+                return
+            store = bus_ref[0]() if bus_ref else None
+            if store is not None:
+                store.flush_pending_message_plane_deletes()
 
         self.runtime_registry = PluginRuntimeRegistry(
             on_invalidate_snapshot_cache=_on_invalidate_snapshot_cache,
         )
+        reg_ref.append(weakref.ref(self.runtime_registry))
         self.bus_store = BusMemoryStore(
             rpc_get_recent_messages=_on_rpc_get_recent_messages,
             flush_pending_deletes=_on_flush_pending_deletes,
         )
+        bus_ref.append(weakref.ref(self.bus_store))
         self.user_context = UserContextCache()
 
     # ── Runtime registry read/write property proxies ────────────────────────
