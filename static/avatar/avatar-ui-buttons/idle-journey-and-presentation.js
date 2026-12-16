@@ -1408,7 +1408,11 @@ function _syncNekoIdleCat1PlaygroundJourney(button) {
                 return;
             }
             if (context.playbackStarted && !state.frame) {
-                state.frame = window.requestAnimationFrame(next => _stepNekoIdleCat1Walk(button, next, context));
+                const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                const stepWalk = (next) => _stepNekoIdleCat1Walk(button, next, context);
+                state.frame = (pacing && typeof pacing.requestPacedFrame === 'function')
+                    ? pacing.requestPacedFrame(stepWalk)
+                    : window.requestAnimationFrame(stepWalk);
             }
             return;
         }
@@ -1728,7 +1732,11 @@ function _stepNekoIdleCat1Walk(button, timestamp) {
     if (playgroundWalk && (playgroundWalk.playgroundState.pointerBodyId === 'cat' ||
         playgroundWalk.playgroundState.pointerBodyId === playgroundWalk.yarnBody.id)) {
         state.lastStepAt = timestamp;
-        state.frame = window.requestAnimationFrame(next => _stepNekoIdleCat1Walk(button, next, playgroundWalk));
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        const stepWalk = (next) => _stepNekoIdleCat1Walk(button, next, playgroundWalk);
+        state.frame = (pacing && typeof pacing.requestPacedFrame === 'function')
+            ? pacing.requestPacedFrame(stepWalk)
+            : window.requestAnimationFrame(stepWalk);
         return;
     }
 
@@ -1767,7 +1775,13 @@ function _stepNekoIdleCat1Walk(button, timestamp) {
         target,
         _getNekoIdleCat1JourneyDoorContinuation(button, state)
     )) {
-        if (state.frame) window.cancelAnimationFrame(state.frame);
+        if (state.frame) {
+            if (typeof state.frame === 'function') {
+                try { state.frame(); } catch (_) {}
+            } else {
+                window.cancelAnimationFrame(state.frame);
+            }
+        }
         state.frame = 0;
         return;
     }
@@ -1811,9 +1825,13 @@ function _stepNekoIdleCat1Walk(button, timestamp) {
     // state event. Do not re-arm the cancelled frame after returning from it.
     if (!playgroundWalk && _pauseNekoIdleCat1JourneyForGravity(button)) return;
 
-    state.frame = window.requestAnimationFrame((nextTimestamp) => {
+    const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+    const stepNextWalk = (nextTimestamp) => {
         _stepNekoIdleCat1Walk(button, nextTimestamp, playgroundWalk);
-    });
+    };
+    state.frame = (pacing && typeof pacing.requestPacedFrame === 'function')
+        ? pacing.requestPacedFrame(stepNextWalk)
+        : window.requestAnimationFrame(stepNextWalk);
 }
 
 function _startNekoIdleCat1Walk(button, target) {
@@ -1849,11 +1867,15 @@ function _startNekoIdleCat1Walk(button, target) {
                 if (!_continueNekoIdleCat1PlaygroundJourney(button, state, playgroundWalk)) return;
                 if (playgroundWalk.playgroundState.pointerBodyId === 'cat' ||
                     playgroundWalk.playgroundState.pointerBodyId === playgroundWalk.yarnBody.id) {
-                    state.frame = window.requestAnimationFrame(() => {
+                    const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                    const waitPlayback = () => {
                         if (!_continueNekoIdleCat1PlaygroundJourney(button, state, playgroundWalk)) return;
                         state.frame = 0;
                         startPlayback();
-                    });
+                    };
+                    state.frame = (pacing && typeof pacing.requestPacedFrame === 'function')
+                        ? pacing.requestPacedFrame(waitPlayback)
+                        : window.requestAnimationFrame(waitPlayback);
                     return;
                 }
                 _syncNekoIdleCat1PlaygroundCatGeometry(button);
@@ -1866,7 +1888,11 @@ function _startNekoIdleCat1Walk(button, target) {
                     (1 - (playgroundWalk.catBody.visibleInsetRatios?.bottom || 0));
                 _beginNekoIdleCat1WalkActivity(state, { left: playgroundWalk.lastLeft, top: playgroundWalk.lastTop });
                 _startNekoIdleCat1PlaygroundPhysics(button);
-                state.frame = window.requestAnimationFrame(next => _stepNekoIdleCat1Walk(button, next, playgroundWalk));
+                const startPacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                const stepWalk = (next) => _stepNekoIdleCat1Walk(button, next, playgroundWalk);
+                state.frame = (startPacing && typeof startPacing.requestPacedFrame === 'function')
+                    ? startPacing.requestPacedFrame(stepWalk)
+                    : window.requestAnimationFrame(stepWalk);
             }
         });
         return;
@@ -2075,7 +2101,13 @@ function _finishNekoIdleCat1PairMove(button) {
             return;
         }
         if (!_syncNekoIdleCat1PlaygroundSmallMove(button)) return;
-        if (state.pairMoveFrame) window.cancelAnimationFrame(state.pairMoveFrame);
+        if (state.pairMoveFrame) {
+            if (typeof state.pairMoveFrame === 'function') {
+                try { state.pairMoveFrame(); } catch (_) {}
+            } else {
+                window.cancelAnimationFrame(state.pairMoveFrame);
+            }
+        }
         state.pairMoveToken += 1;
     } else if (state.pairMovePlan !== completedPlan || _pauseNekoIdleCat1JourneyForGravity(button)) return;
     _dispatchNekoIdleCat1MotionInputRegionState(state, false, 'cat1-pair-move-finish', completedPlan);
@@ -2126,10 +2158,14 @@ function _stepNekoIdleCat1PairMove(button, startedAt, timestamp) {
     }
     const plan = state.pairMovePlan;
     if (plan.playgroundState && plan.pauseStartedAt !== null) {
-        state.pairMoveFrame = window.requestAnimationFrame((nextTimestamp) => {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        const stepPaused = (nextTimestamp) => {
             if (!_continueNekoIdleCat1PlaygroundSmallMove(button, state, plan)) return;
             _stepNekoIdleCat1PairMove(button, startedAt, nextTimestamp);
-        });
+        };
+        state.pairMoveFrame = (pacing && typeof pacing.requestPacedFrame === 'function')
+            ? pacing.requestPacedFrame(stepPaused)
+            : window.requestAnimationFrame(stepPaused);
         return;
     }
     const chatAvailable = plan.playgroundState ? true : plan.chatMode === 'desktop'
@@ -2158,10 +2194,14 @@ function _stepNekoIdleCat1PairMove(button, startedAt, timestamp) {
         }
         if (!_syncNekoIdleCat1PlaygroundSmallMove(button)) return;
     } else if (state.pairMovePlan !== plan || _pauseNekoIdleCat1JourneyForGravity(button)) return;
-    state.pairMoveFrame = window.requestAnimationFrame((nextTimestamp) => {
+    const nextPacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+    const stepNext = (nextTimestamp) => {
         if (plan.playgroundState && !_continueNekoIdleCat1PlaygroundSmallMove(button, state, plan)) return;
         _stepNekoIdleCat1PairMove(button, startedAt, nextTimestamp);
-    });
+    };
+    state.pairMoveFrame = (nextPacing && typeof nextPacing.requestPacedFrame === 'function')
+        ? nextPacing.requestPacedFrame(stepNext)
+        : window.requestAnimationFrame(stepNext);
 }
 
 function _startNekoIdleCat1PairMove(button) {
@@ -2215,11 +2255,15 @@ function _startNekoIdleCat1PairMove(button) {
                 if (!_continueNekoIdleCat1PlaygroundSmallMove(button, state, plan)) return;
                 if (plan.playgroundState.pointerBodyId === 'cat' ||
                     (plan.playgroundYarnBody && plan.playgroundState.pointerBodyId === plan.playgroundYarnBody.id)) {
-                    state.pairMoveFrame = window.requestAnimationFrame(() => {
+                    const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                    const waitPlayback = () => {
                         if (!_continueNekoIdleCat1PlaygroundSmallMove(button, state, plan)) return;
                         state.pairMoveFrame = 0;
                         startPlayback();
-                    });
+                    };
+                    state.pairMoveFrame = (pacing && typeof pacing.requestPacedFrame === 'function')
+                        ? pacing.requestPacedFrame(waitPlayback)
+                        : window.requestAnimationFrame(waitPlayback);
                     return;
                 }
                 _syncNekoIdleCat1PlaygroundCatGeometry(button);
@@ -2262,10 +2306,14 @@ function _startNekoIdleCat1PairMove(button) {
                 }
                 _startNekoIdleCat1PlaygroundPhysics(button);
                 if (!_continueNekoIdleCat1PlaygroundSmallMove(button, state, plan)) return;
-                state.pairMoveFrame = window.requestAnimationFrame((timestamp) => {
+                const startPacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+                const stepPairMove = (timestamp) => {
                     if (!_continueNekoIdleCat1PlaygroundSmallMove(button, state, plan)) return;
                     _stepNekoIdleCat1PairMove(button, startedAt, timestamp);
-                });
+                };
+                state.pairMoveFrame = (startPacing && typeof startPacing.requestPacedFrame === 'function')
+                    ? startPacing.requestPacedFrame(stepPairMove)
+                    : window.requestAnimationFrame(stepPairMove);
             }
         });
         return true;
@@ -2285,9 +2333,13 @@ function _startNekoIdleCat1PairMove(button) {
     const startedAt = (typeof performance !== 'undefined' && typeof performance.now === 'function')
         ? performance.now()
         : Date.now();
-    state.pairMoveFrame = window.requestAnimationFrame((timestamp) => {
+    const pairMovePacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+    const stepSoloPairMove = (timestamp) => {
         _stepNekoIdleCat1PairMove(button, startedAt, timestamp);
-    });
+    };
+    state.pairMoveFrame = (pairMovePacing && typeof pairMovePacing.requestPacedFrame === 'function')
+        ? pairMovePacing.requestPacedFrame(stepSoloPairMove)
+        : window.requestAnimationFrame(stepSoloPairMove);
     _notifyNekoCatMindRunnerStarted(catMindRunOptions, run);
     return true;
 }
@@ -2496,12 +2548,17 @@ function _scheduleNekoIdleCat1JourneySync(button) {
         if (state.syncFrame) return;
         const playground = button.__nekoIdleCat1PlaygroundDropState;
         const token = playground.token;
-        const frame = window.requestAnimationFrame(() => {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        let frame = 0;
+        const runSync = () => {
             if (state.syncFrame !== frame) return;
             state.syncFrame = 0;
             if (button.__nekoIdleCat1PlaygroundDropState !== playground || playground.token !== token) return;
             _syncNekoIdleCat1PlaygroundJourney(button);
-        });
+        };
+        frame = (pacing && typeof pacing.requestPacedFrame === 'function')
+            ? pacing.requestPacedFrame(runSync)
+            : window.requestAnimationFrame(runSync);
         state.syncFrame = frame;
         return;
     }
@@ -2516,10 +2573,14 @@ function _scheduleNekoIdleCat1JourneySync(button) {
     const state = _getNekoIdleCat1Journey(button);
     if (!state || state.syncFrame) return;
     if (_isNekoIdleCompactSurfaceDragging() || _nekoIdleCompactSurfaceSettleTimer) return;
-    state.syncFrame = window.requestAnimationFrame(() => {
+    const syncPacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+    const runJourneySync = () => {
         state.syncFrame = 0;
         _syncNekoIdleCat1Journey(button);
-    });
+    };
+    state.syncFrame = (syncPacing && typeof syncPacing.requestPacedFrame === 'function')
+        ? syncPacing.requestPacedFrame(runJourneySync)
+        : window.requestAnimationFrame(runJourneySync);
 }
 
 function _pauseNekoIdleCat1Journey(button) {

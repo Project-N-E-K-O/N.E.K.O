@@ -1595,7 +1595,11 @@ function _setNekoIdleCat1Classes(button, state) {
 
 function _cancelNekoIdleCat1Frame(state) {
     if (state && state.frame) {
-        window.cancelAnimationFrame(state.frame);
+        if (typeof state.frame === 'function') {
+            try { state.frame(); } catch (_) {}
+        } else {
+            window.cancelAnimationFrame(state.frame);
+        }
         state.frame = 0;
     }
     if (state && state.inputRegionMotionSuppressed) {
@@ -1605,7 +1609,11 @@ function _cancelNekoIdleCat1Frame(state) {
 
 function _cancelNekoIdleCat1SyncFrame(state) {
     if (state && state.syncFrame) {
-        window.cancelAnimationFrame(state.syncFrame);
+        if (typeof state.syncFrame === 'function') {
+            try { state.syncFrame(); } catch (_) {}
+        } else {
+            window.cancelAnimationFrame(state.syncFrame);
+        }
         state.syncFrame = 0;
     }
 }
@@ -1732,7 +1740,11 @@ function _cancelNekoIdleCat1PairMove(state, options = {}) {
         state.pairMoveTimer = 0;
     }
     if (state.pairMoveFrame) {
-        window.cancelAnimationFrame(state.pairMoveFrame);
+        if (typeof state.pairMoveFrame === 'function') {
+            try { state.pairMoveFrame(); } catch (_) {}
+        } else {
+            window.cancelAnimationFrame(state.pairMoveFrame);
+        }
         state.pairMoveFrame = 0;
     }
     state.pairMoveToken = (state.pairMoveToken || 0) + 1;

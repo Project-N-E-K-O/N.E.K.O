@@ -362,6 +362,13 @@ function _dispatchNekoCatMindYarnDragCompleted(observation) {
 }
 
 function _afterNekoCatMindYarnJourneyFrame(callback) {
+    const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+    if (pacing && typeof pacing.requestPacedFrame === 'function') {
+        pacing.requestPacedFrame(() => {
+            pacing.requestPacedFrame(callback);
+        });
+        return;
+    }
     if (typeof window.requestAnimationFrame === 'function') {
         // The journey listener is registered before this adapter and queues its
         // own RAF from the same minimized-state event. A second RAF ensures its
