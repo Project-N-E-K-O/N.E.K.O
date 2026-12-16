@@ -2297,10 +2297,7 @@
             if (audioTracks.length === 0) {
                 console.error(window.t('console.noAudioTrackAvailable'));
                 window.showStatusToast(window.t ? window.t('app.micAccessDenied') : '无法访问麦克风', 4000);
-                if (_mic) {
-                    _mic.classList.remove('recording');
-                    _mic.classList.remove('active');
-                }
+                patchSessionControls({ mic: { recording: false, active: false } }, 'mic-no-audio-track');
                 // Never published, so nothing else can reach it to release it.
                 try {
                     ownStream.getTracks().forEach(track => track.stop());

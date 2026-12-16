@@ -1027,3 +1027,104 @@ test('early <head> patches reconcile into late-mounted #sidebar DOM when appButt
     stopClickListeners[0]({});
     assert.deepEqual(stopArgs, [false, true, true]);
 });
+
+test('app-audio-capture startMicCapture zero-audio-track branch clears store state without ReferenceError', async () => {
+    const audioCaptureSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'static', 'app', 'app-audio-capture.js'),
+        'utf8'
+    );
+    // Guard against any dangling removed local DOM button variables in app-audio-capture.js.
+    for (const staleVar of ['_mic', '_mute', '_screen', '_stop', '_reset']) {
+        assert.equal(
+            new RegExp(`\\b${staleVar}\\b`).test(audioCaptureSrc),
+            false,
+            `app-audio-capture.js must not reference removed variable ${staleVar}`
+        );
+    }
+
+    const store = createSessionControlStore({ document: null });
+    store.setMicState({ active: true, recording: false, disabled: true }, 'pre-start-capture');
+    const patchReasons = [];
+    store.subscribe((_next, _prev, _changed, meta) => patchReasons.push(meta.reason));
+
+    let stoppedCount = 0;
+    let audioTrackQueryCount = 0;
+    const dummyTrack = { readyState: 'live', stop() { stoppedCount += 1; } };
+    const emptyAudioStream = {
+        getAudioTracks: () => {
+            audioTrackQueryCount += 1;
+            // First check inside openMicrophoneStreamWithFallback sees a live track;
+            // track disappears before startMicCapture inspects audioTracks.length === 0.
+            return audioTrackQueryCount === 1 ? [dummyTrack] : [];
+        },
+        getTracks: () => [dummyTrack]
+    };
+
+    const S = {
+        audioPlayerContext: { state: 'running', resume: async () => {} },
+        isRecording: false,
+        voiceInputRouteBlocked: false,
+        selectedMicrophoneId: ''
+    };
+    const toasts = [];
+    const win = {
+        appState: S,
+        appUtils: { isMobile: () => false },
+        nekoSessionControl: store,
+        t: (k) => k,
+        showStatusToast: (msg) => toasts.push(msg),
+        syncVoiceChatComposerHidden() {},
+        syncFloatingMicButtonState() {},
+        ensureAudioPlayerContext: async () => S.audioPlayerContext,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() {}
+    };
+    const emptyDoc = {
+        documentElement: { setAttribute() {}, removeAttribute() {} },
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {},
+        createElement: () => ({ style: {}, classList: { add() {}, remove() {}, contains: () => false } })
+    };
+    win.document = emptyDoc;
+    const ctx = {
+        window: win,
+        document: emptyDoc,
+        navigator: {
+            mediaDevices: {
+                getUserMedia: async () => emptyAudioStream
+            }
+        },
+        console: { log() {}, warn() {}, error() {}, debug() {} },
+        CustomEvent: class CustomEvent {
+            constructor(type, init = {}) {
+                this.type = type;
+                this.detail = init.detail;
+            }
+        },
+        Promise,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        clearInterval() {},
+        Map, Set, Array, Object, Error, Date, Math, Number, String, JSON
+    };
+    ctx.globalThis = ctx;
+    vm.createContext(ctx);
+    vm.runInContext(audioCaptureSrc, ctx, { filename: 'static/app/app-audio-capture.js' });
+
+    await assert.rejects(
+        () => win.startMicCapture(),
+        (err) => {
+            assert.ok(!(err instanceof ReferenceError), `Unexpected ReferenceError: ${err && err.message}`);
+            assert.equal(err && err.message, '没有可用的音频轨道');
+            return true;
+        }
+    );
+    assert.ok(stoppedCount >= 1, 'ownStream tracks must be stopped before throwing');
+    assert.ok(patchReasons.includes('mic-no-audio-track'), 'zero-audio-track branch must patch store');
+    assert.equal(store.isMicRecording(), false);
+    assert.equal(store.isMicActive(), false);
+});
