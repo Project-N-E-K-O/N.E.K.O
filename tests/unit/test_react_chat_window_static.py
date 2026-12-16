@@ -620,7 +620,7 @@ def test_close_from_minimized_preserves_compact_surface_mode():
 def test_open_from_minimized_restores_surface_mode_before_mounting():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    open_block = source.split("function applyOpenWithIntent(intent)", 1)[1].split(
+    open_block = source.split("function applyOpenWithIntent(", 1)[1].split(
         "function openWindow(options)",
         1,
     )[0]

@@ -487,6 +487,8 @@ test('Electron authoritative snapshot mode forbids local optimistic writes, enfo
   assert.equal(host.getChatSurfaceMode(), 'minimized');
   assert.deepEqual(host.getShellState().suppressions, ['hide-all']);
   assert.equal(host.getShellState().minimizedImplementation, 'external-ball-opacity-carrier');
+  assert.equal(page.overlay.hidden, true, 'visible:false snapshot must hide overlay in DOM');
+  assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
 
   // Late auto open after bootPhase === 'ready' emits zero extra commands.
   const countBeforeLateAuto = dispatchedCommands.length;
@@ -532,4 +534,450 @@ test('refetchGalgameOptionsAfterOpen runs strictly once per hidden -> open trans
   await host.openWindow({ source: 'user' });
   await page.clock.advance(50);
   assert.equal(page.galgameFetches, 2);
+});
+
+test('authoritative snapshot mode: eager pre-open listener, zero optimistic reveal on hide-all, restorable guard, lease/compact convergence, and rapid DOM reconciliation', async (t) => {
+  const dispatchedCommands = [];
+  let overlayHiddenAtDispatch = null;
+  let pageRef = null;
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => null,
+      dispatchCommand: async (command) => {
+        dispatchedCommands.push(command);
+        if (command.kind === 'request-open') {
+          overlayHiddenAtDispatch = pageRef ? pageRef.overlay.hidden : null;
+          return {
+            accepted: false,
+            reason: 'suppressed',
+            snapshot: {
+              protocolVersion: 1,
+              seq: 21,
+              reason: 'suppress-change',
+              visible: false,
+              renderActive: false,
+              surfaceMode: 'full',
+              basePresentation: 'minimized',
+              compactPresentation: 'minimized-self-ball',
+              effectiveSurfaceMode: 'minimized',
+              minimizedImplementation: 'same-window-page-ball',
+              suppressions: ['hide-all'],
+              ownerLease: null,
+              hostKind: 'pet',
+            },
+          };
+        }
+        return { accepted: true };
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  pageRef = page;
+  const host = page.w.reactChatWindowHost;
+  const machine = page.parts.shellStateMachine;
+
+  // 1) Eager listener attached on bootstrap catches snapshot pushed BEFORE any openWindow() call.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 20,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'full',
+      effectiveSurfaceMode: 'minimized',
+      suppressions: ['hide-all'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(host.getShellState().lastSnapshotSeq, 20);
+  assert.equal(host.getShellState().lastRestorableSurfaceMode, 'full');
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.openedCount, 0);
+  assert.equal(page.galgameFetches, 0);
+
+  // 2) All 3 local lastRestorableSurfaceMode write paths are blocked under authoritative snapshot mode.
+  page.parts.lastRestorableChatSurfaceMode = 'compact';
+  machine.applyInitialSurfaceMode('compact');
+  machine.applyViewPropsSurfaceMode('compact', { isSameWindowHost: true });
+  assert.equal(host.getShellState().lastRestorableSurfaceMode, 'full');
+  assert.equal(page.parts.lastRestorableChatSurfaceMode, 'full');
+
+  // 3) openWindow rejected by hide-all: NO optimistic overlay reveal (not even a 1-frame flash during dispatch), NO opened event, NO galgame fetch.
+  const openRes = await host.openWindow({ source: 'user' });
+  await flush();
+  assert.equal(overlayHiddenAtDispatch, true, 'overlay must stay hidden while request-open is in flight');
+  assert.equal(openRes.accepted, false);
+  assert.equal(openRes.opened, false);
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
+  assert.equal(page.openedCount, 0);
+  assert.equal(page.galgameFetches, 0);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+  assert.ok(!dispatchedCommands.some((cmd) => cmd.kind === 'get-snapshot'), 'pre-open eager snapshot satisfies B3 without redundant get-snapshot');
+
+  // 4) Subsequent authoritative visible:true snapshot reconciles DOM, compactChatState, leases, and emits opened once.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 22,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: {
+        owner: 'theater',
+        leaseId: 'theater:1',
+        priority: 80,
+        desiredPresentation: 'expanded',
+        desiredCompactState: 'input',
+      },
+      hostKind: 'pet',
+    },
+  }));
+  await flush();
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), true);
+  assert.equal(page.shell.classList.contains('is-minimized'), false);
+  assert.equal(page.props.chatSurfaceMode, 'compact');
+  assert.equal(page.props.compactChatState, 'input');
+  assert.equal(host.getShellState().compactChatState, 'input');
+  assert.equal(machine.hasLease('theater'), true);
+  assert.equal(page.openedCount, 1);
+  assert.equal(page.galgameFetches, 1);
+
+  // 5) Rapid consecutive snapshots (compact -> minimized -> compact -> hidden) while transitioning are never swallowed.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 23,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'minimized',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.shell.classList.contains('is-minimized'), true);
+  assert.equal(page.props.chatSurfaceMode, 'minimized');
+  assert.equal(machine.hasLease('theater'), false, 'stale lease cleared on new authoritative snapshot');
+
+  // Immediately flip back to compact on the next tick (even while 400ms expand takeover timer would otherwise hold isMinimizeTransitioning).
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 24,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.shell.classList.contains('is-minimized'), false);
+  assert.equal(page.props.chatSurfaceMode, 'compact');
+  assert.equal(page.openedCount, 1, 'already-visible mode transitions must not re-fire opened');
+
+  // Flip right back to minimized before compactExpandTimer (400ms) fires -> forceReconcile must not drop it!
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 25,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'minimized',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.shell.classList.contains('is-minimized'), true);
+  assert.equal(page.props.chatSurfaceMode, 'minimized');
+
+  // Finally hide-all again -> overlay hides cleanly.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 26,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'minimized',
+      suppressions: ['hide-all'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
+});
+
+test('closeWindow during booting or ready async open cancels stale continuation and protects subsequent launches', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
+  const host = page.w.reactChatWindowHost;
+
+  // Case 1: closeWindow while bootPromise is pending -> stale gate resolves as cancelled, no zombie popup.
+  const gate1 = deferred();
+  page.parts.ensureBundleLoaded = () => gate1.promise;
+  const p1 = host.openWindow({ source: 'user' });
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'booting');
+
+  host.closeWindow();
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'idle');
+  assert.equal(page.overlay.hidden, true);
+
+  gate1.resolve();
+  const r1 = await p1;
+  await flush();
+  assert.equal(r1.cancelled, true);
+  assert.equal(r1.reason, 'stale-generation');
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.openedCount, 0);
+
+  // Case 2: openWindow (#2) -> closeWindow -> immediate openWindow (#3); stale #2 rejects/resolves without corrupting #3!
+  const gate2 = deferred();
+  const gate3 = deferred();
+  let callIndex = 0;
+  page.parts.ensureBundleLoaded = () => {
+    callIndex += 1;
+    return callIndex === 1 ? gate2.promise : gate3.promise;
+  };
+  const p2 = host.openWindow({ source: 'auto', auto: true });
+  host.closeWindow();
+  const p3 = host.openWindow({ source: 'theater', desiredCompactState: 'input' });
+
+  // Stale #2 rejects BEFORE #3 resolves -> must NOT reset bootPhase or clear #3's pendingIntent/bootPromise!
+  gate2.reject(new Error('stale bundle error'));
+  const r2 = await p2;
+  assert.equal(r2.cancelled, true);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'booting');
+  assert.equal(host.getLaunchCoordinatorState().pendingIntent.source, 'theater');
+
+  gate3.resolve();
+  const r3 = await p3;
+  await flush();
+  assert.equal(r3.opened, true);
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(page.props.compactChatState, 'input');
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+  assert.equal(page.openedCount, 1);
+
+  // Case 3: ready-state openWindow followed by same-tick closeWindow -> cancels cleanly, zero zombie reopen.
+  const gate4 = deferred();
+  page.parts.ensureBundleLoaded = () => gate4.promise;
+  const p4 = host.openWindow({ source: 'user' });
+  host.closeWindow();
+  assert.equal(page.overlay.hidden, true);
+
+  gate4.resolve();
+  const r4 = await p4;
+  await flush();
+  assert.equal(r4.cancelled, true);
+  assert.equal(r4.reason, 'stale-generation');
+  assert.equal(page.overlay.hidden, true);
+});
+
+test('Web full -> minimized keeps surfaceMode full during 420ms animation, handles reverse queue, and resets on mid-collapse cancel', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'full' });
+  const host = page.w.reactChatWindowHost;
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+  assert.equal(page.props.chatSurfaceMode, 'full');
+
+  // Start Web full -> minimized collapse (420ms transition).
+  host.setChatSurfaceMode('minimized');
+  await page.clock.advance(100);
+  assert.equal(page.parts.isMinimizeTransitioning, true);
+  assert.equal(host.getChatSurfaceMode(), 'full', 'surfaceMode must stay full during collapse animation to prevent white flash');
+  page.parts.renderWindow();
+  assert.equal(page.props.chatSurfaceMode, 'full', 're-renders during collapse animation must keep full surface mounted');
+
+  // Mid-collapse closeWindow cancels animation, keeps surfaceMode full, and resets shellMinimizedApplied so later collapse still works.
+  host.closeWindow();
+  assert.equal(page.parts.isMinimizeTransitioning, false);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+
+  // Reopen and collapse again -> must actually run collapse animation and commit 'minimized' at 420ms.
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+  host.setChatSurfaceMode('minimized');
+  await page.clock.advance(100);
+  assert.equal(page.parts.isMinimizeTransitioning, true);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+
+  // Queue reverse expansion back to 'full' mid-collapse -> finishes collapse then flushes expansion to 'full'.
+  host.setChatSurfaceMode('full');
+  assert.equal(page.parts.pendingChatSurfaceMode.mode, 'full');
+  await page.clock.advance(400);
+  // Allow expand animation (420ms) to finish as well.
+  await page.clock.advance(500);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+  assert.equal(page.shell.classList.contains('is-minimized'), false);
+
+  // Clean un-interrupted full -> minimized completes at 420ms.
+  host.setChatSurfaceMode('minimized');
+  await page.clock.advance(450);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+  assert.equal(host.getState().minimized, true);
+  assert.equal(page.shell.classList.contains('is-minimized'), true);
+});
+
+test('game roundKey user override blocks same-round re-collapse (with or without roundKey), resets on new round, idle-dock carries owner, and subscribe notifies FIFO', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
+  const host = page.w.reactChatWindowHost;
+  const machine = page.parts.shellStateMachine;
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+
+  // 1) Game round-1 acquires lease and minimizes; user manually expands -> same-round game collapses blocked (even without passing roundKey!).
+  machine.acquireLease({ owner: 'game', roundKey: 'round-1', desiredPresentation: 'minimized' });
+  assert.equal(host.setChatSurfaceMode('minimized', { owner: 'game', roundKey: 'round-1' }), 'minimized');
+  await page.clock.advance(450);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+
+  // User manually expands during round-1.
+  assert.equal(host.setChatSurfaceMode('compact'), 'compact');
+  await page.clock.advance(500);
+  assert.equal(host.getShellState().userOverriddenGameRoundKey, 'round-1');
+
+  // Same-round collapse WITH explicit roundKey is blocked.
+  assert.equal(host.setChatSurfaceMode('minimized', { owner: 'game', roundKey: 'round-1' }), 'compact');
+  // Same-round collapse WITHOUT explicit roundKey falls back to active game lease roundKey and is ALSO blocked!
+  assert.equal(host.setChatSurfaceMode('minimized', { owner: 'game' }), 'compact');
+
+  // New round-2 clears override and allows collapse again.
+  machine.acquireLease({ owner: 'game', roundKey: 'round-2', desiredPresentation: 'minimized' });
+  assert.equal(host.getShellState().userOverriddenGameRoundKey, null);
+  assert.equal(host.setChatSurfaceMode('minimized', { owner: 'game', roundKey: 'round-2' }), 'minimized');
+  await page.clock.advance(450);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+  machine.releaseLease('game');
+  host.setChatSurfaceMode('compact');
+  await page.clock.advance(500);
+
+  // 2) enterIdleDock passes { owner: 'idle-dock' } so higher-priority theater lease blocks it both immediately and after queued transition flush.
+  machine.acquireLease({ owner: 'theater', desiredPresentation: 'expanded' });
+  page.parts.enterIdleDock();
+  assert.equal(host.getChatSurfaceMode(), 'compact', 'theater lease (80) must block idle-dock (30)');
+  machine.releaseLease('theater');
+
+  // Also test queued-during-transition flush: enterIdleDock queued while expanding -> theater lease acquired before flush -> flush rejects idle-dock!
+  host.setChatSurfaceMode('minimized', { skipShellCollapseAnimation: true });
+  await page.clock.advance(50);
+  host.setChatSurfaceMode('compact'); // enters 400ms expand takeover transition
+  assert.equal(page.parts.isMinimizeTransitioning, true);
+  page.parts.enterIdleDock();
+  assert.equal(page.parts.pendingChatSurfaceMode.transitionOptions.owner, 'idle-dock');
+  machine.acquireLease({ owner: 'theater', desiredPresentation: 'expanded' });
+  await page.clock.advance(500);
+  assert.equal(host.getChatSurfaceMode(), 'compact', 'queued idle-dock flush must be rejected once theater lease is active');
+  machine.releaseLease('theater');
+
+  // 3) Re-entrant subscriber transition delivers strictly FIFO to downstream subscribers.
+  const downstreamEvents = [];
+  let reentered = false;
+  const unsubA = machine.subscribe((change) => {
+    if (!reentered && change.mode === 'full') {
+      reentered = true;
+      machine.commitLocalSurfaceMode('compact', { source: 'reentrant-second' });
+    }
+  });
+  const unsubB = machine.subscribe((change) => {
+    downstreamEvents.push(`${change.previousMode}->${change.mode}`);
+  });
+
+  machine.commitLocalSurfaceMode('full', { source: 'reentrant-first' });
+  unsubA();
+  unsubB();
+  assert.deepEqual(downstreamEvents, ['compact->full', 'full->compact']);
+});
+
+test('model-manager defer preserves theater desiredCompactState and deferred model reveal syncs visible + bootPhase', async (t) => {
+  // 1) Model-manager hidden defers theater+input intent and merges lower-priority auto without losing desiredCompactState.
+  const page1 = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
+  page1.w.document.body.classList.add('neko-main-ui-hidden-by-model-manager');
+
+  const d1 = await page1.w.reactChatWindowHost.openWindow({ source: 'theater', desiredCompactState: 'input' });
+  const d2 = await page1.w.reactChatWindowHost.openWindow({ auto: true, source: 'auto' });
+  assert.equal(d1.deferred, 'model-manager-hidden');
+  assert.equal(d2.deferred, 'model-manager-hidden');
+  assert.equal(page1.w.reactChatWindowHost.getLaunchCoordinatorState().pendingDeferredIntent.source, 'theater');
+  assert.equal(page1.w.reactChatWindowHost.getLaunchCoordinatorState().pendingDeferredIntent.desiredCompactState, 'input');
+  assert.equal(page1.overlay.hidden, true);
+
+  page1.w.document.body.classList.remove('neko-main-ui-hidden-by-model-manager');
+  page1.w.dispatchEvent(new page1.w.CustomEvent('neko:main-ui-hidden-by-model-manager-changed', {
+    detail: { hidden: false },
+  }));
+  await flush();
+  await page1.clock.advance(50);
+  assert.equal(page1.overlay.hidden, false);
+  assert.equal(page1.props.compactChatState, 'input');
+  assert.equal(page1.w.reactChatWindowHost.getLaunchCoordinatorState().lastResolvedIntent.source, 'theater');
+
+  // 2) Deferred model reveal updates visible + bootPhase so late auto is ignored.
+  const page2 = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
+  page2.parts.shouldDelayCompactSurfaceOpenForModel = () => true;
+  const deferRes = await page2.w.reactChatWindowHost.openWindow({ source: 'auto', auto: true });
+  assert.equal(deferRes.deferred, 'model-pending');
+  assert.equal(page2.overlay.hidden, true);
+  assert.equal(page2.w.reactChatWindowHost.getShellState().visible, false);
+
+  page2.parts.shouldDelayCompactSurfaceOpenForModel = () => false;
+  page2.parts.revealPendingCompactSurfaceOpen();
+  assert.equal(page2.overlay.hidden, false);
+  assert.equal(page2.w.reactChatWindowHost.getShellState().visible, true);
+  assert.equal(page2.w.reactChatWindowHost.getLaunchCoordinatorState().bootPhase, 'ready');
+
+  const lateAuto = await page2.w.reactChatWindowHost.openWindow({ auto: true });
+  assert.equal(lateAuto.ignored, true);
+  assert.equal(lateAuto.reason, 'already-ready-auto');
+});
+
+test('authoritative visible:true snapshot before React bundle loads defers DOM reveal until mounted and respects intervening hide-all', async (t) => {
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => null,
+      dispatchCommand: async () => ({ accepted: true }),
+    },
+  };
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const realNekoChatWindow = page.w.NekoChatWindow;
+  page.w.NekoChatWindow = null;
+  const bundleGate = deferred();
+  page.parts.ensureBundleLoaded = () => bundleGate.promise;
+
+  // Proactive authoritative visible:true arrives while bundle is still loading -> must NOT reveal unmounted shell.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 30,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.openedCount, 0);
+
+  // Bundle finishes loading -> reconciles latest authoritative state and reveals once.
+  page.w.NekoChatWindow = realNekoChatWindow;
+  bundleGate.resolve();
+  await flush();
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(page.openedCount, 1);
+  assert.equal(page.galgameFetches, 1);
+  assert.equal(page.props.chatSurfaceMode, 'compact');
 });

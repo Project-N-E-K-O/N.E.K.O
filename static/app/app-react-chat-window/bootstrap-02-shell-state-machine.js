@@ -1,18 +1,22 @@
 /**
  * app-react-chat-window/bootstrap-02-shell-state-machine.js
  * Single authoritative renderer shell state machine for surfaceMode
- * ('full' | 'compact' | 'minimized'), restorable mode, and priority leases.
+ * ('full' | 'compact' | 'minimized'), restorable mode, compactChatState,
+ * visibility, and priority leases.
  *
  * Contract:
- * - Merges legacy `I.minimized` and `I.state.chatSurfaceMode` into one state
- *   source so the two can never split or drift apart.
+ * - Merges legacy `I.minimized`, `I.state.chatSurfaceMode`, and
+ *   `I.state.compactChatState` into one authoritative source so they can never
+ *   split or drift apart.
  * - Exposes `Object.defineProperty(I, 'minimized', { get, set })` transition
  *   shim (reads `surfaceMode === 'minimized'`, routes writes through the state
  *   machine with a dev warning) while keeping `window.reactChatWindowHost.getState().minimized`
  *   intact as a read-only public contract.
  * - When Electron authoritative snapshots are enabled (`supportsSurfaceSnapshot`),
- *   forbids local optimistic writes to host-authoritative fields and converges
- *   strictly through `applyAuthoritativeSnapshot(snapshot)` (monotonic `seq`).
+ *   forbids local optimistic writes to host-authoritative fields (including
+ *   `surfaceMode`, `lastRestorableSurfaceMode`, `visible`, `suppressions`, and
+ *   `leases`) and converges strictly through `applyAuthoritativeSnapshot(snapshot)`
+ *   (monotonic `seq`, FIFO subscriber delivery).
  * - Pure Web / legacy Electron runs the isomorphic local reducer.
  *
  * Classic global script; loaded before bootstrap-03-launch-coordinator.js and
@@ -27,6 +31,7 @@
     var SURFACE_MODES = ['full', 'compact', 'minimized'];
     var RESTORABLE_SURFACE_MODES = ['full', 'compact'];
     var COMPACT_CHAT_STATES = ['default', 'options', 'input'];
+    var SNAPSHOT_EVENT_NAME = 'neko:chat-surface-state-snapshot';
 
     var LEASE_PRIORITIES = Object.freeze({
         'tutorial': 90,
@@ -66,6 +71,12 @@
         return COMPACT_CHAT_STATES.indexOf(mode) >= 0 ? mode : 'default';
     }
 
+    function normalizeRoundKey(value) {
+        if (value === null || value === undefined) return '';
+        var str = String(value).trim();
+        return str;
+    }
+
     function clonePlainObject(value) {
         if (!value || typeof value !== 'object') return null;
         return Object.assign({}, value);
@@ -83,10 +94,20 @@
         return out;
     }
 
+    function defaultGetDesktopChatSurface() {
+        try {
+            return window.nekoDesktopHost && window.nekoDesktopHost.chatSurface
+                ? window.nekoDesktopHost.chatSurface
+                : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
     function defaultSupportsAuthoritativeSurfaceSnapshot() {
         try {
-            var host = window.nekoDesktopHost;
-            if (host && host.chatSurface && typeof host.chatSurface.getLatestSnapshot === 'function') {
+            var chatSurface = defaultGetDesktopChatSurface();
+            if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
                 return true;
             }
             if (window.nekoChatWindow && window.nekoChatWindow.supportsSurfaceSnapshot === true) {
@@ -98,9 +119,9 @@
 
     function defaultDispatchDesktopCommand(command) {
         try {
-            var host = window.nekoDesktopHost;
-            if (host && host.chatSurface && typeof host.chatSurface.dispatchCommand === 'function') {
-                return Promise.resolve(host.chatSurface.dispatchCommand(command));
+            var chatSurface = defaultGetDesktopChatSurface();
+            if (chatSurface && typeof chatSurface.dispatchCommand === 'function') {
+                return Promise.resolve(chatSurface.dispatchCommand(command));
             }
         } catch (error) {
             return Promise.resolve({ accepted: false, error: error });
@@ -170,7 +191,10 @@
         var opts = config && typeof config === 'object' ? config : {};
         var nowFn = typeof opts.now === 'function' ? opts.now : function () { return Date.now(); };
         var listeners = [];
+        var notifyQueue = [];
+        var isNotifying = false;
         var shimWarnedOnce = false;
+        var snapshotBridgeInstalled = false;
 
         var state = {
             surfaceMode: normalizeSurfaceMode(opts.initialSurfaceMode || 'compact'),
@@ -237,19 +261,30 @@
             return !!(I.state && I.state.audioMessageActive);
         }
 
+        // FIFO drain queue ensures re-entrant transitions inside a subscriber
+        // never deliver newer snapshots to downstream subscribers before older ones.
         function notify(change) {
-            if (!listeners.length) return;
             var snapshot = getState();
             var payload = Object.assign({ state: snapshot }, change || {});
-            var copy = listeners.slice();
-            for (var i = 0; i < copy.length; i += 1) {
-                try {
-                    copy[i](payload);
-                } catch (error) {
-                    if (typeof console !== 'undefined' && typeof console.error === 'function') {
-                        console.error('[ChatShellStateMachine] subscriber failed:', error);
+            notifyQueue.push(payload);
+            if (isNotifying) return;
+            isNotifying = true;
+            try {
+                while (notifyQueue.length > 0) {
+                    var nextPayload = notifyQueue.shift();
+                    var copy = listeners.slice();
+                    for (var i = 0; i < copy.length; i += 1) {
+                        try {
+                            copy[i](nextPayload);
+                        } catch (error) {
+                            if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                                console.error('[ChatShellStateMachine] subscriber failed:', error);
+                            }
+                        }
                     }
                 }
+            } finally {
+                isNotifying = false;
             }
         }
 
@@ -297,11 +332,24 @@
             return getSurfaceMode() === 'minimized';
         }
 
+        function getCompactChatState() {
+            return normalizeCompactChatState(state.compactChatState);
+        }
+
+        function setCompactChatState(nextCompactState) {
+            state.compactChatState = normalizeCompactChatState(nextCompactState);
+            return state.compactChatState;
+        }
+
         function getLastRestorableSurfaceMode() {
             return coerceRestorable(state.lastRestorableSurfaceMode);
         }
 
         function setLastRestorableSurfaceMode(mode) {
+            // Hard invariant: never optimistically overwrite restorable mode under Electron snapshot authority.
+            if (isAuthoritativeSnapshotDriven()) {
+                return getLastRestorableSurfaceMode();
+            }
             var coerced = coerceMode(mode);
             if (coerced === 'full' || coerced === 'compact') {
                 state.lastRestorableSurfaceMode = coerced;
@@ -317,7 +365,7 @@
                 lastRestorableSurfaceMode: getLastRestorableSurfaceMode(),
                 basePresentation: state.basePresentation,
                 compactPresentation: state.compactPresentation,
-                compactChatState: state.compactChatState,
+                compactChatState: getCompactChatState(),
                 visible: state.visible,
                 renderActive: state.renderActive,
                 suppressions: state.suppressions.slice(),
@@ -345,8 +393,9 @@
             }
 
             var previousMode = getSurfaceMode();
+            var previousVisible = state.visible;
             state.lastSnapshotSeq = seq;
-            state.lastSnapshot = Object.assign({}, snapshot);
+            state.lastSnapshot = clonePlainObject(snapshot);
             state.authoritativeSnapshotActive = true;
 
             var nextMode = deriveEffectiveSurfaceModeFromSnapshot(snapshot, coerceMode);
@@ -374,6 +423,25 @@
             state.renderActive = snapshot.renderActive === true;
             state.suppressions = Array.isArray(snapshot.suppressions) ? snapshot.suppressions.slice() : [];
             state.ownerLease = clonePlainObject(snapshot.ownerLease);
+            state.leases = Object.create(null);
+            if (
+                state.ownerLease
+                && typeof state.ownerLease.owner === 'string'
+                && Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, state.ownerLease.owner)
+            ) {
+                state.leases[state.ownerLease.owner] = Object.assign(
+                    { priority: LEASE_PRIORITIES[state.ownerLease.owner] },
+                    state.ownerLease
+                );
+            }
+            if (
+                state.ownerLease
+                && typeof state.ownerLease.desiredCompactState === 'string'
+                && COMPACT_CHAT_STATES.indexOf(state.ownerLease.desiredCompactState) >= 0
+            ) {
+                state.compactChatState = state.ownerLease.desiredCompactState;
+            }
+
             state.activeGameRoute = clonePlainObject(snapshot.activeGameRoute);
             state.initialMinimized = snapshot.initialMinimized === true;
             state.hostDragActive = snapshot.hostDragActive === true;
@@ -392,16 +460,47 @@
                 kind: 'authoritative-snapshot',
                 previousMode: previousMode,
                 mode: nextMode,
+                previousVisible: previousVisible,
+                visible: state.visible,
                 seq: seq,
-                snapshot: state.lastSnapshot
+                snapshot: clonePlainObject(state.lastSnapshot)
             });
             return {
                 applied: true,
                 previousMode: previousMode,
                 mode: nextMode,
+                previousVisible: previousVisible,
+                visible: state.visible,
                 seq: seq,
                 state: getState()
             };
+        }
+
+        function attachAuthoritativeSnapshotBridge(targetWindow) {
+            if (snapshotBridgeInstalled) return false;
+            var eventTarget = targetWindow || opts.eventTarget || window;
+            if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return false;
+            snapshotBridgeInstalled = true;
+            eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event) {
+                var detail = event && event.detail;
+                if (detail && typeof detail === 'object') {
+                    applyAuthoritativeSnapshot(detail);
+                }
+            });
+            if (isAuthoritativeSnapshotDriven()) {
+                var chatSurface = typeof opts.getDesktopChatSurface === 'function'
+                    ? opts.getDesktopChatSurface()
+                    : defaultGetDesktopChatSurface();
+                if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
+                    try {
+                        var cached = chatSurface.getLatestSnapshot();
+                        if (cached && typeof cached === 'object') {
+                            applyAuthoritativeSnapshot(cached);
+                        }
+                    } catch (_) {}
+                }
+            }
+            return true;
         }
 
         function canOwnerCollapse(owner, options) {
@@ -409,21 +508,33 @@
             if (collapseOpts.fromCompactMinimizeButton === true || collapseOpts.force === true) {
                 return true;
             }
-            if (state.leases['audio-message'] || isAudioMessageActiveNow()) {
+            if (
+                state.leases['audio-message']
+                || (state.ownerLease && state.ownerLease.owner === 'audio-message')
+                || isAudioMessageActiveNow()
+            ) {
                 return false;
             }
             var hasOwner = typeof owner === 'string' && Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, owner);
             if (!hasOwner) {
                 return true;
             }
+            if (owner === 'game') {
+                var requestedRoundKey = normalizeRoundKey(collapseOpts.roundKey);
+                var activeGameRoundKey = state.leases.game ? normalizeRoundKey(state.leases.game.roundKey) : '';
+                var effectiveRoundKey = requestedRoundKey || activeGameRoundKey;
+                if (effectiveRoundKey && effectiveRoundKey === state.userOverriddenGameRoundKey) {
+                    return false;
+                }
+            }
+            var requesterPriority = LEASE_PRIORITIES[owner];
             if (
-                owner === 'game'
-                && collapseOpts.roundKey
-                && collapseOpts.roundKey === state.userOverriddenGameRoundKey
+                state.ownerLease
+                && state.ownerLease.desiredPresentation === 'expanded'
+                && Number(state.ownerLease.priority) > requesterPriority
             ) {
                 return false;
             }
-            var requesterPriority = LEASE_PRIORITIES[owner];
             var owners = Object.keys(state.leases);
             for (var i = 0; i < owners.length; i += 1) {
                 var lease = state.leases[owners[i]];
@@ -433,6 +544,25 @@
                 }
             }
             return true;
+        }
+
+        function recordUserGameOverrideIfApplicable(nextMode, options) {
+            if (nextMode === 'minimized') return;
+            var meta = options && typeof options === 'object' ? options : {};
+            if (meta.userAction === false) return;
+            var source = String(meta.source || '');
+            if (
+                source === 'initial-surface-mode'
+                || source === 'close-window'
+                || source === 'state-chatSurfaceMode-setter'
+                || source === 'view-props'
+            ) {
+                return;
+            }
+            if (state.leases.game && state.leases.game.roundKey) {
+                state.userOverriddenGameRoundKey = normalizeRoundKey(state.leases.game.roundKey);
+                recomputeDerivedLeases();
+            }
         }
 
         function commitLocalSurfaceMode(nextMode, options) {
@@ -456,6 +586,14 @@
                     state.lastRestorableSurfaceMode = previousMode;
                 }
             }
+            if (normalized === 'minimized' && commitOpts.owner === 'game') {
+                var gameRoundKey = normalizeRoundKey(commitOpts.roundKey);
+                if (gameRoundKey && state.userOverriddenGameRoundKey !== gameRoundKey) {
+                    state.userOverriddenGameRoundKey = null;
+                }
+            } else {
+                recordUserGameOverrideIfApplicable(normalized, commitOpts);
+            }
             state.surfaceMode = normalized;
             state.basePresentation = normalized === 'minimized' ? 'minimized' : 'expanded';
             state.compactPresentation = normalized === 'minimized' ? 'minimized-self-ball' : 'expanded';
@@ -477,16 +615,16 @@
         }
 
         function applyInitialSurfaceMode(initialMode) {
-            var coercedRestorable = coerceRestorable(initialMode);
-            state.lastRestorableSurfaceMode = coercedRestorable;
             if (isAuthoritativeSnapshotDriven()) {
                 return {
                     applied: false,
                     delegatedToHost: true,
                     mode: getSurfaceMode(),
-                    lastRestorableSurfaceMode: coercedRestorable
+                    lastRestorableSurfaceMode: getLastRestorableSurfaceMode()
                 };
             }
+            var coercedRestorable = coerceRestorable(initialMode);
+            state.lastRestorableSurfaceMode = coercedRestorable;
             // If same-window auto-open already folded the surface before a late storage barrier
             // settled, preserve the folded state instead of forcing it back to bar mode.
             if (getSurfaceMode() === 'minimized') {
@@ -508,9 +646,7 @@
             var normalized = coerceMode(nextMode);
             var previousMode = getSurfaceMode();
             if (isAuthoritativeSnapshotDriven()) {
-                if (normalized !== 'minimized') {
-                    state.lastRestorableSurfaceMode = normalized;
-                }
+                // Hard invariant: do not overwrite restorable or active surfaceMode locally under snapshot authority.
                 return {
                     delegatedToHost: true,
                     surfaceModeChanged: false,
@@ -597,14 +733,7 @@
             if (target !== 'minimized') {
                 state.lastRestorableSurfaceMode = target;
                 state.basePresentation = 'expanded';
-                if (
-                    reqOpts.userAction !== false
-                    && state.leases.game
-                    && state.leases.game.roundKey
-                ) {
-                    state.userOverriddenGameRoundKey = state.leases.game.roundKey;
-                    recomputeDerivedLeases();
-                }
+                recordUserGameOverrideIfApplicable(target, reqOpts);
             } else if (previousMode !== 'minimized') {
                 state.lastRestorableSurfaceMode = previousMode;
                 if (!reqOpts.owner) {
@@ -643,6 +772,7 @@
             var leaseId = typeof input.leaseId === 'string' && input.leaseId
                 ? input.leaseId
                 : (owner + ':' + nowFn());
+            var normalizedRoundKey = normalizeRoundKey(input.roundKey);
 
             if (isAuthoritativeSnapshotDriven()) {
                 var command = {
@@ -655,7 +785,7 @@
                     desiredPresentation: desiredPresentation
                 };
                 if (input.desiredCompactState) command.desiredCompactState = input.desiredCompactState;
-                if (input.roundKey) command.roundKey = String(input.roundKey);
+                if (normalizedRoundKey) command.roundKey = normalizedRoundKey;
                 var commandPromise = dispatchAuthoritativeCommand(command);
                 return {
                     accepted: false,
@@ -666,7 +796,11 @@
                 };
             }
 
-            if (owner === 'game' && input.roundKey && state.leases.game && state.leases.game.roundKey !== String(input.roundKey)) {
+            if (
+                owner === 'game'
+                && normalizedRoundKey
+                && state.userOverriddenGameRoundKey !== normalizedRoundKey
+            ) {
                 state.userOverriddenGameRoundKey = null;
             }
 
@@ -676,7 +810,7 @@
                 priority: LEASE_PRIORITIES[owner],
                 desiredPresentation: desiredPresentation,
                 desiredCompactState: input.desiredCompactState ? normalizeCompactChatState(input.desiredCompactState) : undefined,
-                roundKey: input.roundKey ? String(input.roundKey) : undefined,
+                roundKey: normalizedRoundKey || undefined,
                 acquiredAt: nowFn()
             };
             state.leases[owner] = record;
@@ -702,6 +836,7 @@
             if (!Object.prototype.hasOwnProperty.call(LEASE_PRIORITIES, normalizedOwner)) {
                 return { accepted: false, reason: 'unknown-owner', ownerLease: clonePlainObject(state.ownerLease) };
             }
+            var normalizedRoundKey = normalizeRoundKey(relOpts.roundKey);
 
             if (isAuthoritativeSnapshotDriven()) {
                 var command = {
@@ -712,7 +847,7 @@
                     owner: normalizedOwner
                 };
                 if (relOpts.leaseId) command.leaseId = String(relOpts.leaseId);
-                if (relOpts.roundKey) command.roundKey = String(relOpts.roundKey);
+                if (normalizedRoundKey) command.roundKey = normalizedRoundKey;
                 var commandPromise = dispatchAuthoritativeCommand(command);
                 return {
                     accepted: false,
@@ -728,7 +863,7 @@
                 if (relOpts.leaseId && existing.leaseId !== String(relOpts.leaseId)) {
                     return { accepted: false, reason: 'lease-id-mismatch', ownerLease: clonePlainObject(state.ownerLease) };
                 }
-                if (relOpts.roundKey && existing.roundKey && existing.roundKey !== String(relOpts.roundKey)) {
+                if (normalizedRoundKey && existing.roundKey && existing.roundKey !== normalizedRoundKey) {
                     return { accepted: false, reason: 'round-key-mismatch', ownerLease: clonePlainObject(state.ownerLease) };
                 }
                 delete state.leases[normalizedOwner];
@@ -761,7 +896,8 @@
         }
 
         function hasLease(owner) {
-            return !!state.leases[owner];
+            if (state.leases[owner]) return true;
+            return !!(state.ownerLease && state.ownerLease.owner === owner);
         }
 
         function deriveDesiredPresentation() {
@@ -829,7 +965,11 @@
             installMinimizedShim(targetI);
 
             var initialRestorable = targetI.lastRestorableChatSurfaceMode;
-            if (initialRestorable === 'full' || initialRestorable === 'compact') {
+            if (
+                (initialRestorable === 'full' || initialRestorable === 'compact')
+                && !isAuthoritativeSnapshotDriven()
+                && state.lastSnapshotSeq < 0
+            ) {
                 state.lastRestorableSurfaceMode = initialRestorable;
             }
             Object.defineProperty(targetI, 'lastRestorableChatSurfaceMode', {
@@ -864,6 +1004,21 @@
                         });
                     }
                 });
+
+                var initialCompact = targetI.state.compactChatState;
+                if (COMPACT_CHAT_STATES.indexOf(initialCompact) >= 0 && state.lastSnapshotSeq < 0) {
+                    state.compactChatState = initialCompact;
+                }
+                Object.defineProperty(targetI.state, 'compactChatState', {
+                    configurable: true,
+                    enumerable: true,
+                    get: function () {
+                        return getCompactChatState();
+                    },
+                    set: function (value) {
+                        setCompactChatState(value);
+                    }
+                });
             }
             return true;
         }
@@ -894,9 +1049,12 @@
             getState: getState,
             getSurfaceMode: getSurfaceMode,
             isMinimized: isMinimized,
+            getCompactChatState: getCompactChatState,
+            setCompactChatState: setCompactChatState,
             getLastRestorableSurfaceMode: getLastRestorableSurfaceMode,
             setLastRestorableSurfaceMode: setLastRestorableSurfaceMode,
             isAuthoritativeSnapshotDriven: isAuthoritativeSnapshotDriven,
+            attachAuthoritativeSnapshotBridge: attachAuthoritativeSnapshotBridge,
             applyAuthoritativeSnapshot: applyAuthoritativeSnapshot,
             applyInitialSurfaceMode: applyInitialSurfaceMode,
             applyViewPropsSurfaceMode: applyViewPropsSurfaceMode,
@@ -922,6 +1080,9 @@
     I.createChatShellStateMachine = createChatShellStateMachine;
     I.shellStateMachine = createChatShellStateMachine();
     I.shellStateMachine.installMinimizedShim(I);
+    // B3 eager startup hook: attach snapshot listener and hydrate any cached snapshot
+    // immediately on load so pre-openWindow pushes are never missed.
+    I.shellStateMachine.attachAuthoritativeSnapshotBridge(window);
     I.isSurfaceMinimized = function isSurfaceMinimized() {
         return I.shellStateMachine.isMinimized();
     };

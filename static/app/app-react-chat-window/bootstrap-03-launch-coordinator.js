@@ -10,6 +10,9 @@
  *   `openWindow` calls monotonically upgrade and coalesce into one merged intent
  *   (lower priority `auto` can never downgrade an explicit caller or drop
  *   `desiredCompactState`).
+ * - Monotonic `launchGeneration` invalidates any in-flight `booting` or `ready`
+ *   async continuation if `closeWindow()` runs before it completes, preventing
+ *   zombie reopen races and protecting subsequent launches.
  * - When an explicit open beats `auto` on a reloaded folded same-window chat,
  *   expands straight into the bar while preserving theater `input` state and
  *   cancelling `initialMinimized` without detouring through ball mode (#4889).
@@ -18,9 +21,10 @@
  * - `refetchGalgameOptionsAfterOpen()` runs strictly once per `hidden -> open`
  *   transition, never on repeated open calls while already visible.
  * - When Electron authoritative snapshots are enabled (`supportsSurfaceSnapshot`),
- *   closes the first-frame snapshot gap via listener + `getLatestSnapshot()` +
- *   `get-snapshot` command fallback and dispatches `request-open` without local
- *   optimistic writes.
+ *   closes the first-frame snapshot gap via eager listener + `getLatestSnapshot()`
+ *   + `get-snapshot` fallback, dispatches `request-open`, and NEVER optimistically
+ *   reveals `overlay.hidden` or fires `opened` / `refetchGalgameOptionsAfterOpen()`
+ *   before an authoritative `visible: true` snapshot converges.
  *
  * Classic global script; loaded after bootstrap-02-shell-state-machine.js and
  * before bootstrap-state-and-geometry.js (listed in parts-manifest.json).
@@ -42,7 +46,6 @@
     });
 
     var COMPACT_CHAT_STATES = ['default', 'options', 'input'];
-    var SNAPSHOT_EVENT_NAME = 'neko:chat-surface-state-snapshot';
 
     function isDomEventLike(value) {
         if (!value || typeof value !== 'object') return false;
@@ -121,9 +124,9 @@
         var bootPhase = 'idle'; // 'idle' | 'booting' | 'ready'
         var bootPromise = null;
         var pendingIntent = null;
+        var launchGeneration = 0;
         var initialMinimizedHandled = false;
-        var snapshotListenerInstalled = false;
-        var pendingOpenAfterModelManagerHidden = false;
+        var pendingDeferredIntent = null;
         var lastResolvedIntent = null;
         var openTransitionsCount = 0;
 
@@ -348,11 +351,11 @@
             }
         }
 
-        function applyMinimizedShellState(minimized) {
+        function applyMinimizedShellState(minimized, transitionOptions) {
             if (typeof opts.applyMinimizedShellState === 'function') {
-                opts.applyMinimizedShellState(minimized);
+                opts.applyMinimizedShellState(minimized, transitionOptions);
             } else if (typeof I.applyMinimizedShellState === 'function') {
-                I.applyMinimizedShellState(minimized);
+                I.applyMinimizedShellState(minimized, transitionOptions);
             }
         }
 
@@ -364,28 +367,17 @@
             }
         }
 
-        function installSnapshotListenerIfNeeded() {
-            if (snapshotListenerInstalled) return;
-            snapshotListenerInstalled = true;
-            var eventTarget = opts.eventTarget || window;
-            if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return;
-            eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event) {
-                var snapshot = event && event.detail;
-                var machine = getMachine();
-                if (snapshot && machine && typeof machine.applyAuthoritativeSnapshot === 'function') {
-                    machine.applyAuthoritativeSnapshot(snapshot);
-                }
-            });
-        }
-
         // First-frame authoritative snapshot closure (B3):
-        // 1) attach listener -> 2) synchronous getLatestSnapshot() -> 3) fallback get-snapshot invoke.
+        // 1) eager listener attached on machine bootstrap -> 2) synchronous getLatestSnapshot() ->
+        // 3) fallback get-snapshot invoke when no snapshot has been received yet.
         function ensureAuthoritativeSnapshotSynced() {
             var machine = getMachine();
             if (!machine || typeof machine.isAuthoritativeSnapshotDriven !== 'function' || !machine.isAuthoritativeSnapshotDriven()) {
                 return null;
             }
-            installSnapshotListenerIfNeeded();
+            if (typeof machine.attachAuthoritativeSnapshotBridge === 'function') {
+                machine.attachAuthoritativeSnapshotBridge(opts.eventTarget || window);
+            }
             var chatSurface = getDesktopChatSurface();
             if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
                 var cached = null;
@@ -396,6 +388,9 @@
                     machine.applyAuthoritativeSnapshot(cached);
                     return Promise.resolve(cached);
                 }
+            }
+            if (machine.getState().lastSnapshotSeq >= 0) {
+                return Promise.resolve(null);
             }
             if (typeof machine.dispatchAuthoritativeCommand === 'function') {
                 return machine.dispatchAuthoritativeCommand({
@@ -475,7 +470,10 @@
             refetchGalgameOptionsAfterOpen();
         }
 
-        function applyOpenWithIntent(intent) {
+        function applyOpenWithIntent(intent, expectedGeneration) {
+            if (expectedGeneration !== undefined && expectedGeneration !== launchGeneration) {
+                return { opened: false, cancelled: true, reason: 'stale-generation', intent: intent };
+            }
             var machine = getMachine();
             var overlay = getOverlay();
             if (!overlay) {
@@ -483,8 +481,8 @@
             }
 
             if (!isElectronChatWindow() && isMainUIHiddenByModelManager()) {
-                pendingOpenAfterModelManagerHidden = true;
-                return { opened: false, deferred: 'model-manager-hidden', intent: intent };
+                pendingDeferredIntent = mergeLaunchIntents(pendingDeferredIntent, intent);
+                return { opened: false, deferred: 'model-manager-hidden', intent: pendingDeferredIntent };
             }
 
             var wasHidden = !!overlay.hidden;
@@ -508,13 +506,10 @@
                 if (intent.desiredCompactState) {
                     openCmd.desiredCompactState = intent.desiredCompactState;
                 }
-                var cmdPromise = machine.dispatchAuthoritativeCommand(openCmd);
+                // Hard invariant (v3 §3.2): never optimistically reveal overlay.hidden or emit
+                // opened/refetchGalgameOptionsAfterOpen before authoritative snapshot reports visible:true.
                 lastResolvedIntent = intent;
-                overlay.hidden = false;
-                if (document.body && document.body.classList) {
-                    document.body.classList.add('react-chat-window-open');
-                }
-                emitOpenedTransitionOnce(wasHidden);
+                var cmdPromise = machine.dispatchAuthoritativeCommand(openCmd);
                 return {
                     opened: true,
                     delegatedToHost: true,
@@ -631,10 +626,10 @@
             var intent = normalizeLaunchIntent(options);
 
             if (!isElectronChatWindow() && isMainUIHiddenByModelManager()) {
-                pendingOpenAfterModelManagerHidden = true;
-                return Promise.resolve({ opened: false, deferred: 'model-manager-hidden', intent: intent });
+                pendingDeferredIntent = mergeLaunchIntents(pendingDeferredIntent, intent);
+                return Promise.resolve({ opened: false, deferred: 'model-manager-hidden', intent: pendingDeferredIntent });
             }
-            pendingOpenAfterModelManagerHidden = false;
+            pendingDeferredIntent = null;
 
             var overlay = getOverlay();
             if (!overlay) {
@@ -665,12 +660,33 @@
                         intent: intent
                     });
                 }
+                var readyGen = launchGeneration;
                 prewarmUserDisplayName();
                 return ensureBundleLoaded()
                     .then(function () {
-                        return applyOpenWithIntent(intent);
+                        if (readyGen !== launchGeneration) {
+                            return { opened: false, cancelled: true, reason: 'stale-generation', intent: intent };
+                        }
+                        var result = applyOpenWithIntent(intent, readyGen);
+                        if (result && result.delegatedToHost && result.promise) {
+                            return result.promise.then(function (response) {
+                                var accepted = !(response && response.accepted === false);
+                                var snapshotVisible = response && response.snapshot
+                                    ? response.snapshot.visible === true
+                                    : true;
+                                return Object.assign({}, result, {
+                                    opened: accepted && snapshotVisible,
+                                    accepted: accepted,
+                                    response: response
+                                });
+                            });
+                        }
+                        return result;
                     })
                     .catch(function (error) {
+                        if (readyGen !== launchGeneration) {
+                            return { opened: false, cancelled: true, reason: 'stale-generation', intent: intent };
+                        }
                         if (typeof console !== 'undefined' && typeof console.error === 'function') {
                             console.error('[ReactChatWindow] open failed:', error);
                         }
@@ -681,6 +697,7 @@
 
             bootPhase = 'booting';
             pendingIntent = intent;
+            var bootGen = launchGeneration;
             prewarmUserDisplayName();
 
             var snapshotSyncPromise = ensureAuthoritativeSnapshotSynced();
@@ -690,18 +707,37 @@
 
             bootPromise = readyGate
                 .then(function () {
+                    if (bootGen !== launchGeneration) {
+                        return { opened: false, cancelled: true, reason: 'stale-generation' };
+                    }
                     var resolvedIntent = pendingIntent || intent;
                     pendingIntent = null;
                     bootPromise = null;
-                    var result = applyOpenWithIntent(resolvedIntent);
+                    var result = applyOpenWithIntent(resolvedIntent, bootGen);
                     if (result && result.opened) {
                         bootPhase = 'ready';
+                        if (result.delegatedToHost && result.promise) {
+                            return result.promise.then(function (response) {
+                                var accepted = !(response && response.accepted === false);
+                                var snapshotVisible = response && response.snapshot
+                                    ? response.snapshot.visible === true
+                                    : true;
+                                return Object.assign({}, result, {
+                                    opened: accepted && snapshotVisible,
+                                    accepted: accepted,
+                                    response: response
+                                });
+                            });
+                        }
                     } else {
                         bootPhase = 'idle';
                     }
                     return result;
                 })
                 .catch(function (error) {
+                    if (bootGen !== launchGeneration) {
+                        return { opened: false, cancelled: true, reason: 'stale-generation' };
+                    }
                     pendingIntent = null;
                     bootPromise = null;
                     bootPhase = 'idle';
@@ -716,28 +752,52 @@
         }
 
         function notifyClosed() {
-            pendingOpenAfterModelManagerHidden = false;
+            launchGeneration += 1;
+            pendingDeferredIntent = null;
+            pendingIntent = null;
+            bootPromise = null;
+            if (bootPhase === 'booting') {
+                bootPhase = 'idle';
+            }
             var machine = getMachine();
             if (machine && typeof machine.setVisible === 'function') {
                 machine.setVisible(false);
             }
         }
 
+        function notifyDeferredModelReveal() {
+            if (bootPhase === 'idle') {
+                bootPhase = 'ready';
+            }
+            openTransitionsCount += 1;
+        }
+
+        function notifyAuthoritativeVisibleOpened(wasHidden) {
+            emitOpenedTransitionOnce(wasHidden);
+        }
+
         function handleModelManagerHiddenChange(hidden) {
             if (isElectronChatWindow()) return false;
-            if (hidden || !pendingOpenAfterModelManagerHidden) return false;
-            pendingOpenAfterModelManagerHidden = false;
-            openWindow({ source: 'user' });
+            if (hidden || !pendingDeferredIntent) return false;
+            var resumed = pendingDeferredIntent;
+            pendingDeferredIntent = null;
+            openWindow({
+                source: resumed.source,
+                requireExpanded: resumed.requireExpanded,
+                desiredCompactState: resumed.desiredCompactState
+            });
             return true;
         }
 
         function getState() {
             return {
                 bootPhase: bootPhase,
+                launchGeneration: launchGeneration,
                 initialMinimizedHandled: initialMinimizedHandled,
                 pendingIntent: pendingIntent ? Object.assign({}, pendingIntent) : null,
                 lastResolvedIntent: lastResolvedIntent ? Object.assign({}, lastResolvedIntent) : null,
-                pendingOpenAfterModelManagerHidden: pendingOpenAfterModelManagerHidden,
+                pendingDeferredIntent: pendingDeferredIntent ? Object.assign({}, pendingDeferredIntent) : null,
+                pendingOpenAfterModelManagerHidden: !!pendingDeferredIntent,
                 openTransitionsCount: openTransitionsCount
             };
         }
@@ -748,6 +808,8 @@
             mergeLaunchIntents: mergeLaunchIntents,
             openWindow: openWindow,
             notifyClosed: notifyClosed,
+            notifyDeferredModelReveal: notifyDeferredModelReveal,
+            notifyAuthoritativeVisibleOpened: notifyAuthoritativeVisibleOpened,
             handleModelManagerHiddenChange: handleModelManagerHiddenChange,
             getState: getState
         };
