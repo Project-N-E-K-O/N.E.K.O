@@ -2930,3 +2930,110 @@ test('GameRouteSync character-switch fallback is suppressed only by a newer shar
   await flush();
   assert.equal(fetchCalls.length, 6, 'newer query already started for charC must suppress duplicate character-switch fetch');
 });
+
+test('bootstrap-01-surface-protocol aborts outer ingest, subscribe, requestInitialSnapshotIfMissing, and connect when first-sync listener calls destroy()', async (t) => {
+  function setupPreLoadScenario(onFirstNotify) {
+    const dom = new JSDOM('<!doctype html><body class="electron-chat-window neko-electron-runtime"></body>', {
+      url: 'http://127.0.0.1:48911/chat',
+      runScripts: 'outside-only',
+    });
+    t.after(() => dom.window.close());
+    const w = dom.window;
+    const dispatched = [];
+    w.nekoDesktopHost = {
+      chatSurface: {
+        capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+        getLatestSnapshot: () => null,
+        dispatchCommand: async (cmd) => {
+          dispatched.push(cmd.kind);
+          return { accepted: true };
+        },
+      },
+    };
+    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+    const parts = w.__appReactChatWindowParts;
+    const proto = parts.createChatSurfaceProtocol({ window: w });
+    proto.subscribe((snap) => onFirstNotify(proto, snap));
+
+    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    const machine = parts.shellStateMachine;
+    const snap1 = makeSnapshot({
+      hostSession: '1',
+      seq: 1,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    });
+    assert.equal(machine.applyAuthoritativeSnapshot(snap1).applied, true);
+    return { w, proto, machine, dispatched };
+  }
+
+  // 1) ingestSnapshot(seq: 2): listener destroys during seq: 1 first sync -> seq: 2 must NOT be applied.
+  {
+    const { proto, machine } = setupPreLoadScenario((p) => p.destroy());
+    const res = proto.ingestSnapshot(makeSnapshot({
+      hostSession: '1',
+      seq: 2,
+      surfaceMode: 'full',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    }));
+    assert.equal(res.applied, false);
+    assert.equal(res.reason, 'destroyed');
+    assert.equal(machine.getLastSnapshot().seq, 1, 'seq: 2 must NOT be applied to machine after listener called destroy()');
+    assert.equal(proto.getStatus().lastSeenSeq, 1);
+  }
+
+  // 2) subscribe(newListener): existing listener destroys during first sync -> newListener must NOT be registered.
+  {
+    const { proto, machine } = setupPreLoadScenario((p) => p.destroy());
+    const lateCalls = [];
+    proto.subscribe((snap) => lateCalls.push(snap.seq));
+    // Reconnect and push seq: 2 -> lateCalls must NOT fire because its subscribe() aborted on destroy().
+    await proto.connect();
+    machine.applyAuthoritativeSnapshot(makeSnapshot({
+      hostSession: '1',
+      seq: 2,
+      surfaceMode: 'full',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    }));
+    assert.deepEqual(lateCalls, [], 'listener passed to subscribe() must NOT register when first-sync listener called destroy()');
+  }
+
+  // 3) requestInitialSnapshotIfMissing(): listener destroys during first sync -> must NOT return cached:true.
+  {
+    const { proto, dispatched } = setupPreLoadScenario((p) => p.destroy());
+    const res = await proto.requestInitialSnapshotIfMissing();
+    assert.equal(res.accepted, false);
+    assert.equal(res.reason, 'destroyed');
+    assert.equal(res.cached, undefined);
+    assert.equal(dispatched.length, 0);
+  }
+
+  // 4) connect(): listener destroys during first sync -> must NOT dispatch client-capabilities or set connected=true.
+  {
+    const { proto, dispatched } = setupPreLoadScenario((p) => p.destroy());
+    await proto.connect();
+    assert.equal(dispatched.length, 0, 'connect() must not dispatch commands after first-sync listener called destroy()');
+    assert.equal(proto.getStatus().connected, false, 'connect() must not mark connected=true after destroy()');
+  }
+
+  // 5) ingestSnapshot(seq: 2) when listener calls destroy() + connect() (generation changes, destroyed=false) -> old ingest still aborts.
+  {
+    const { proto, machine } = setupPreLoadScenario((p) => {
+      p.destroy();
+      p.connect();
+    });
+    const res = proto.ingestSnapshot(makeSnapshot({
+      hostSession: '1',
+      seq: 2,
+      surfaceMode: 'full',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    }));
+    assert.equal(res.applied, false);
+    assert.equal(res.reason, 'destroyed');
+    assert.equal(machine.getLastSnapshot().seq, 1, 'old generation ingest must abort even if listener immediately reconnected');
+  }
+});

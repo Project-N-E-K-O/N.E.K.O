@@ -344,8 +344,12 @@
             }
         }
 
+        function isStaleOrDestroyed(genAtEntry) {
+            return destroyed || genAtEntry !== connectionGeneration;
+        }
+
         function handleMachineEvent(change) {
-            if (syncingFromIngest || isElectronPetHost()) return;
+            if (destroyed || syncingFromIngest || isElectronPetHost()) return;
             if (!change || change.kind !== 'authoritative-snapshot') return;
             var snap = change.snapshot;
             if (!isValidIncomingSnapshot(snap)) return;
@@ -374,11 +378,13 @@
 
         function syncFromMachineIfNewer(shouldNotify) {
             if (destroyed || isElectronPetHost()) return null;
+            var genAtEntry = connectionGeneration;
             var machine = getMachine();
             if (!machine) return null;
             // Always let the state machine judge any pre-bootstrap buffered snapshot
             // BEFORE aligning local cache to what the machine actually retained.
             flushPendingBufferedSnapshot(machine);
+            if (isStaleOrDestroyed(genAtEntry)) return null;
             if (typeof machine.getLastSnapshot !== 'function') return null;
             var machineSnap = null;
             try {
@@ -386,23 +392,32 @@
             } catch (_) {
                 machineSnap = null;
             }
-            if (!isValidIncomingSnapshot(machineSnap)) return null;
+            if (isStaleOrDestroyed(genAtEntry) || !isValidIncomingSnapshot(machineSnap)) return null;
             var mSeq = Number(machineSnap.seq);
             var mEpoch = extractSnapshotEpochKey(machineSnap);
             if (latestSnapshot && mSeq === lastSeenSeq && mEpoch === lastSeenEpochKey) {
                 return latestSnapshot;
             }
             recordSnapshotCache(Object.freeze(cloneSnapshot(machineSnap)), mEpoch, mSeq, !!shouldNotify);
+            if (isStaleOrDestroyed(genAtEntry)) return null;
             return latestSnapshot;
         }
 
         function ensureMachineSubscription() {
             if (destroyed || isElectronPetHost() || machineUnsubscribe) return false;
+            var genAtEntry = connectionGeneration;
             var machine = getMachine();
             if (!machine || typeof machine.subscribe !== 'function') return false;
-            machineUnsubscribe = machine.subscribe(handleMachineEvent);
+            var unsub = machine.subscribe(handleMachineEvent);
+            if (isStaleOrDestroyed(genAtEntry)) {
+                if (typeof unsub === 'function') {
+                    try { unsub(); } catch (_) {}
+                }
+                return false;
+            }
+            machineUnsubscribe = unsub;
             syncFromMachineIfNewer(true);
-            return true;
+            return !isStaleOrDestroyed(genAtEntry);
         }
 
         function ingestSnapshot(snapshot) {
@@ -415,7 +430,11 @@
             if (!isValidIncomingSnapshot(snapshot)) {
                 return { applied: false, reason: 'invalid-snapshot' };
             }
+            var genAtEntry = connectionGeneration;
             ensureMachineSubscription();
+            if (isStaleOrDestroyed(genAtEntry)) {
+                return { applied: false, reason: 'destroyed' };
+            }
             var snapSeq = Number(snapshot.seq);
             var incomingEpoch = extractSnapshotEpochKey(snapshot);
             var frozen = Object.freeze(cloneSnapshot(snapshot));
@@ -425,12 +444,18 @@
             if (machine && typeof machine.applyAuthoritativeSnapshot === 'function') {
                 if (pendingBufferedSnapshot) {
                     syncFromMachineIfNewer(true);
+                    if (isStaleOrDestroyed(genAtEntry)) {
+                        return { applied: false, reason: 'destroyed' };
+                    }
                 }
                 syncingFromIngest = true;
                 try {
                     machineResult = machine.applyAuthoritativeSnapshot(frozen);
                 } finally {
                     syncingFromIngest = false;
+                }
+                if (isStaleOrDestroyed(genAtEntry)) {
+                    return { applied: false, reason: 'destroyed' };
                 }
                 if (!machineResult || machineResult.applied !== true) {
                     // If ChatShellStateMachine already absorbed this exact snapshot from
@@ -506,6 +531,7 @@
 
         function hydrateLatestSnapshotSync() {
             if (destroyed) return null;
+            var genAtEntry = connectionGeneration;
             var surface = getDesktopChatSurface();
             if (!surface || typeof surface.getLatestSnapshot !== 'function') {
                 return null;
@@ -516,8 +542,10 @@
             } catch (_) {
                 cached = null;
             }
+            if (isStaleOrDestroyed(genAtEntry)) return null;
             if (cached && typeof cached === 'object') {
                 ingestSnapshot(cached);
+                if (isStaleOrDestroyed(genAtEntry)) return null;
                 return latestSnapshot;
             }
             return null;
@@ -582,11 +610,19 @@
             if (destroyed) {
                 return Promise.resolve({ accepted: false, reason: 'destroyed', snapshot: null });
             }
+            var genAtEntry = connectionGeneration;
             ensureMachineSubscription();
+            if (isStaleOrDestroyed(genAtEntry)) {
+                return Promise.resolve({ accepted: false, reason: 'destroyed', snapshot: null });
+            }
             if (latestSnapshot) {
                 return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
             }
-            if (syncFromMachineIfNewer(true)) {
+            var synced = syncFromMachineIfNewer(true);
+            if (isStaleOrDestroyed(genAtEntry)) {
+                return Promise.resolve({ accepted: false, reason: 'destroyed', snapshot: null });
+            }
+            if (synced) {
                 return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
             }
             if (!isSnapshotDriven()) {
@@ -639,6 +675,7 @@
          */
         function connect() {
             destroyed = false;
+            var genAtEntry = connectionGeneration;
             if (isElectronPetHost()) {
                 // Electron Pet (`index.html`) hosts the avatar and authoritative
                 // `game-route-sync.js` uploader, NOT the chat surface consumer.
@@ -648,17 +685,32 @@
             }
             attachListener();
             ensureMachineSubscription();
+            if (isStaleOrDestroyed(genAtEntry)) {
+                return Promise.resolve([]);
+            }
             var machine = getMachine();
             syncFromMachineIfNewer(true);
+            if (isStaleOrDestroyed(genAtEntry)) {
+                return Promise.resolve([]);
+            }
             if (isSnapshotDriven()) {
                 hydrateLatestSnapshotSync();
+                if (isStaleOrDestroyed(genAtEntry)) {
+                    return Promise.resolve([]);
+                }
             }
             var tasks = [];
             if (isSupported()) {
                 if (!latestSnapshot && !(machine && typeof machine.getState === 'function' && machine.getState().lastSnapshotSeq >= 0)) {
                     tasks.push(requestInitialSnapshotIfMissing());
+                    if (isStaleOrDestroyed(genAtEntry)) {
+                        return Promise.resolve([]);
+                    }
                 }
                 tasks.push(reportClientCapabilities());
+                if (isStaleOrDestroyed(genAtEntry)) {
+                    return Promise.resolve([]);
+                }
             }
             connected = true;
             return tasks.length > 0 ? Promise.all(tasks) : Promise.resolve([]);
@@ -788,7 +840,9 @@
 
         function subscribe(listener) {
             if (destroyed || typeof listener !== 'function') return function () {};
+            var genAtEntry = connectionGeneration;
             ensureMachineSubscription();
+            if (isStaleOrDestroyed(genAtEntry)) return function () {};
             var entry = { listener: listener, active: true };
             listeners.push(entry);
             return function unsubscribe() {
