@@ -2835,7 +2835,15 @@ async def test_a_final_discard_interrupts_tts_before_telling_the_frontend(monkey
     mgr.websocket.send_json = send_json
     await _drive_final_discard(session, mgr, reply_turn, "req-A")
     await _drain()
-    assert ("__interrupt__", None) in seen["requests"]
+    assert any(
+        isinstance(item, tuple)
+        and len(item) == 2
+        and item[0] == "__interrupt__"
+        and isinstance(item[1], int)
+        and not isinstance(item[1], bool)
+        and item[1] >= 1
+        for item in seen["requests"]
+    )
     assert ("__audio__", old_sid, b"old-audio") not in seen["responses"]
 
 

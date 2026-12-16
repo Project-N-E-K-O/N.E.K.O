@@ -14,6 +14,7 @@ from functools import wraps
 
 from main_logic.session_state import (
     SessionStateMachine,
+    _GenerationSignal,
     begin_manager_session_start,
     bump_manager_user_session_abandon_epoch,
     end_manager_session_start,
@@ -248,6 +249,8 @@ class SessionOwnershipMixin:
 
     def _init_session_lifecycle_state(self):
         if "_session_retirements" in self.__dict__:
+            if "_connection_slot_signal" not in self.__dict__:
+                self._connection_slot_signal = _GenerationSignal()
             return
         self._session_generation = 0
         self._start_operation = None
@@ -255,6 +258,25 @@ class SessionOwnershipMixin:
         self._connection_records = []
         self._session_cleanup_tasks = set()
         self._idle_memory_barriers = set()
+        self._connection_slot_signal = _GenerationSignal()
+
+    def _get_connection_slot_signal(self) -> _GenerationSignal:
+        signal = self.__dict__.get("_connection_slot_signal")
+        if signal is None:
+            signal = _GenerationSignal()
+            self.__dict__["_connection_slot_signal"] = signal
+        return signal
+
+    def _notify_connection_slot_changed(self) -> None:
+        signal = self.__dict__.get("_connection_slot_signal")
+        if signal is not None:
+            signal.notify()
+
+    def _notify_lifecycle_changed(self) -> None:
+        self._ensure_stage2_state().lifecycle.lifecycle_changed.notify()
+
+    def _notify_turn_idle(self) -> None:
+        self._ensure_stage2_state().notify_turn_idle_sync()
 
     def _current_start_request(self):
         operation = _start_context.get()
@@ -378,6 +400,14 @@ class SessionOwnershipMixin:
         self._start_operation = operation
         operation.pending_inputs = tuple(self.pending_input_data)
         begin_manager_session_start(self, input_mode, count=1)
+        self._notify_lifecycle_changed()
+        self._notify_connection_slot_changed()
+        notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+        if callable(notify_tts_cap):
+            notify_tts_cap()
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            notify_tts_state()
         return operation, _start_context.set(operation)
 
     async def _discard_start_reservation_inputs(self, operation):
@@ -401,6 +431,14 @@ class SessionOwnershipMixin:
         operation.previous_session = None
         if self._start_operation is operation:
             end_manager_session_start(self, reset_count=True)
+        self._notify_lifecycle_changed()
+        self._notify_connection_slot_changed()
+        notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+        if callable(notify_tts_cap):
+            notify_tts_cap()
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            notify_tts_state()
         _start_context.reset(token)
 
     def _own_cleanup_task(self, coro):
@@ -539,6 +577,7 @@ class SessionOwnershipMixin:
                     # keep this record occupying its slot rather than claiming
                     # a safe handoff we cannot prove.
                     record.closed = close_error is None
+                    self._notify_connection_slot_changed()
                 if close_error is not None:
                     raise close_error
             record.close_task = self._own_cleanup_task(close())
@@ -558,8 +597,10 @@ class SessionOwnershipMixin:
             existing_record = self._connection_record(session)
             if existing_record is not None and existing_record.retired:
                 raise RuntimeError('Cannot reconnect a manager-retired session')
+            slot_signal = self._get_connection_slot_signal()
             retried = set()
             while True:
+                slot_gen = slot_signal.generation
                 live = [record for record in self._connection_records
                         if not record.closed and record is not existing_record]
                 for stale in live:
@@ -576,7 +617,7 @@ class SessionOwnershipMixin:
                 if len(live) < (1 if serial else MAX_LIVE_LLM_CONNECTIONS):
                     break
                 self._check_start_operation()
-                await asyncio.sleep(0.02)
+                await slot_signal.wait_change(slot_gen)
             self._check_start_operation()
             record = self._register_connection(session)
             record.connect_task = asyncio.create_task(session.connect(*args, **kwargs))
@@ -610,11 +651,14 @@ class SessionOwnershipMixin:
             callback = getattr(session, name, None)
             if not callable(callback) or getattr(callback, "_session_owner", None) is session:
                 continue
+            notify_idle = name in (
+                "on_audio_done", "on_response_done", "on_response_discarded", "on_proactive_done"
+            )
             @wraps(callback)
-            async def guarded(*args, _callback=callback, **kwargs):
+            async def guarded(*args, _callback=callback, _notify_idle=notify_idle, **kwargs):
                 record = self._connection_record(session)
                 if session is not self.session or (record is not None and record.retired):
-                    return
+                    return None
                 task = asyncio.current_task()
                 registered_here = record is not None and task not in record.callbacks
                 if registered_here:
@@ -629,6 +673,8 @@ class SessionOwnershipMixin:
                     _start_context.reset(token)
                     if registered_here:
                         record.callbacks.discard(task)
+                    if _notify_idle:
+                        self._notify_turn_idle()
             guarded._session_owner = session
             setattr(session, name, guarded)
         # Sync callbacks keep a sync guard and their return value:
@@ -642,12 +688,17 @@ class SessionOwnershipMixin:
             callback = getattr(session, name, None)
             if not callable(callback) or getattr(callback, '_session_owner', None) is session:
                 continue
+            notify_idle = name == "on_idle"
             @wraps(callback)
-            def guarded_sync(*args, _callback=callback, **kwargs):
+            def guarded_sync(*args, _callback=callback, _notify_idle=notify_idle, **kwargs):
                 record = self._connection_record(session)
                 if session is not self.session or (record is not None and record.retired):
                     return None
-                return _callback(*args, **kwargs)
+                try:
+                    return _callback(*args, **kwargs)
+                finally:
+                    if _notify_idle:
+                        self._notify_turn_idle()
             guarded_sync._session_owner = session
             setattr(session, name, guarded_sync)
 
@@ -717,6 +768,14 @@ class SessionOwnershipMixin:
             not by_server or session is not None or operation.task is caller
         ):
             operation.valid = False
+            self._notify_lifecycle_changed()
+            self._notify_connection_slot_changed()
+            notify_tts_cap = getattr(self, "_notify_tts_capacity_changed", None)
+            if callable(notify_tts_cap):
+                notify_tts_cap()
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
         retired_operation = (
             operation if reset_starting_count and operation is not None and not operation.valid else None
         )
@@ -809,6 +868,8 @@ class SessionOwnershipMixin:
                 self.session = None
                 record.state_detached = True
                 set_manager_session_active(self, False)
+                self._notify_lifecycle_changed()
+                self._notify_turn_idle()
                 if self.message_handler_task is record.listener:
                     self.message_handler_task = None
         if record.session is not None:
