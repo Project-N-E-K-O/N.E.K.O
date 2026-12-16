@@ -157,12 +157,13 @@ class WorkDesk:
             return
         interval = self._alert_interval
         self._change()
-        phase = self.timer.take_reminder()
-        if phase is not None and not self.quiet:
+        alert = self.timer.claim_alert()
+        if alert is not None and not self.quiet:
+            phase, current = alert
             reminder = work_note.reminder(self, interval) if phase == "focus" else None
-            self._notify = asyncio.create_task(self._alert(phase, self.revision, reminder))
+            self._notify = asyncio.create_task(self._alert(phase, current, reminder))
 
-    async def _alert(self, phase, revision, reminder):
+    async def _alert(self, phase, current, reminder):
         message = await asyncio.to_thread(_notice, self.owner.manager, phase)
         if reminder is not None:
             item, reserved = reminder
@@ -170,7 +171,7 @@ class WorkDesk:
             if item.reminder == reserved and self.timer.bookmark is item and item.current(self):
                 item.reminder = None
                 message += "\n" + extra
-        if not self._closed and self.owner.current() and revision == self.revision and not self.quiet:
+        if not self._closed and self.owner.current() and current() and not self.quiet:
             await self.owner.manager.send_status(message)
 
     def _cancel_pending(self):

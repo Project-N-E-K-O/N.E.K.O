@@ -181,3 +181,11 @@ class WorkSession:
         self.read()
         result, self._pending = self._pending, None
         return result
+
+    def claim_alert(self) -> tuple[Timer, Callable[[], bool]] | None:
+        """Keep the settled timer and its delivery window across translation."""
+        phase = self.take_reminder()
+        if phase is None:
+            return None
+        revision = self._slot.revision
+        return phase, lambda: self._slot.revision == revision and self._clock() < self._expires
