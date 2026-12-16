@@ -46,13 +46,14 @@ class Viewing:
         self.media = MediaSession(clock=clock)
         self._watch: str | None = None
         self._ended_at: float | None = None
+        self._replay_confirmed_at: float | None = None
         self._position: tuple[float, str, float] | None = None
         self._shown: _Shown | None = None
         self.unregister = None
 
     def _reset(self, identifier: str | None = None):
         self._watch = identifier
-        self._ended_at = self._position = self._shown = None
+        self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
         self.media.clear()
 
     def revoke(self):
@@ -86,11 +87,18 @@ class Viewing:
             self._reset(identifier)
             self._ended_at = observed
         elif kind in {"play", "pause", "seek", "progress", "rate"}:
-            if self._ended_at is not None and (
-                kind != "play" or observed <= self._ended_at or self._clock() - observed >= _POSITION_TTL
-            ):
+            if self._ended_at is not None and (kind != "play" or observed <= self._ended_at):
+                return
+            if self._replay_confirmed_at is not None and observed < self._replay_confirmed_at:
                 return
             if math.isfinite(position) and 0 <= position <= 86400:
+                self._replay_confirmed_at = None
+                if self._ended_at is not None:
+                    now = self._clock()
+                    if now - observed >= _POSITION_TTL:
+                        # A successful slow play confirms replay, but its position
+                        # and updates in flight before confirmation cannot answer.
+                        self._replay_confirmed_at = now
                 self._ended_at = None
                 self._position = (observed, kind, position)
 
@@ -137,7 +145,7 @@ class Viewing:
                 return _context(last_displayed_video_quip=shown.line, scope="personal_reaction_only")
 
             return read
-        if self._position is not None and _POSITION.fullmatch(text):
+        if self._position is not None and self._replay_confirmed_at is None and _POSITION.fullmatch(text):
             sample = self._position
 
             def position():

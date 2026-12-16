@@ -240,11 +240,17 @@ class MediaSession:
         if start_s > self._position or (end_s is not None and not _seconds(end_s)):
             return None
         current = self._history[-1] if self._history else None
+        same_key = current is not None and current.key == key
+        # A folded continuation still counts as seen, even if no longer a row.
+        seen = key in self._recent_keys or any(c.key == key for c in self._history)
         if end_s is not None and end_s <= self._position:
-            # Ignore history and duplicate end reports, but an edit to the
-            # current line still invalidates its evidence even if already over.
-            if (current and current.key == key and current.start_s == start_s
-                    and (text != self._visible or end_s != current.end_s)):
+            # A first end timestamp for unchanged words is metadata, not an edit
+            # or proof of disappearance. A missed new line breaks adjacency.
+            edited = same_key and current.start_s == start_s and (
+                text != self._visible or (current.end_s is not None and current.end_s != end_s)
+            )
+            missed = current is not None and not seen and current.start_s < start_s < end_s
+            if edited or missed:
                 self._reset()
             return None
         if (
@@ -254,7 +260,7 @@ class MediaSession:
             # A currently visible but unusable line still supersedes the last one.
             self._reset()
             return None
-        if current and current.key == key:
+        if same_key:
             if current.start_s != start_s or self._ended is not None:
                 # A still-visible correction can extend a cue that previously
                 # appeared complete. Old evidence can no longer support a line.
@@ -271,15 +277,13 @@ class MediaSession:
             self._history.pop()
             text = merged
         else:
-            if current and (key in self._recent_keys or any(c.key == key for c in self._history)):
-                # The setup itself was reopened while another line is visible.
+            if current and (
+                seen or start_s < current.start_s
+                or (current.end_s is not None and start_s < current.end_s)
+            ):
+                # A reopened or overlapping line cannot be silently skipped:
+                # the next line must not be paired across it.
                 self._reset()
-                return None
-            if current and (start_s < current.start_s or (
-                current.end_s is not None and start_s < current.end_s
-            )):
-                # Overlapping or out-of-order dialogue. Do not speak over it.
-                self._withdraw()
                 return None
             # Continue to reject reopened keys even after folding their text.
             self._recent_keys.append(key)

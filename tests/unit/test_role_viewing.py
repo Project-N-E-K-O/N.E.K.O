@@ -191,6 +191,42 @@ def test_replay_requires_fresh_play_of_the_same_unexited_watch(roles):
     assert ask(owner) is None
 
 
+@pytest.mark.asyncio
+async def test_slow_replay_accepts_only_subsequent_progress_for_the_same_watch(roles, monkeypatch):
+    from main_routers import shared_state
+    from main_routers import watch_together_router as scene
+
+    owner, _ = roles
+    view = owner.component("viewing")
+    now = 10.0
+    view._clock = lambda: now
+    monkeypatch.setattr(scene, "time", SimpleNamespace(monotonic=view._clock))
+    monkeypatch.setattr(shared_state, "get_session_manager", lambda: {"Fern": owner.manager})
+    state = {"watch_together_id": "one"}
+
+    def save(method, identifier, seconds, data):
+        nonlocal now
+        assert method == "record_watch" and identifier == "one"
+        if data["type"] == "play":
+            now += 7.5
+
+    monkeypatch.setattr(scene, "_library_call", save)
+    view.selected("one")
+    await scene._record_watch(state, "Fern", "one", 42, {"type": "ended"})
+    now += 1
+    await scene._record_watch(state, "Fern", "one", 0, {"type": "play"})
+    assert ask(owner) is None  # The play event's own position is already stale.
+    view.record("one", "progress", 42, now - 0.5)  # In flight before confirmation.
+    assert ask(owner) is None
+    now += 1
+    await scene._record_watch(state, "Fern", "one", 5, {"type": "progress"})
+    read = ask(owner)
+    assert read is not None
+    assert activity(read)["last_reported_video_position_s"] == 5
+    now += 7.5
+    assert read() is None
+
+
 def test_slow_record_does_not_renew_a_stale_report(roles):
     a, _ = roles
     view = a.component("viewing")

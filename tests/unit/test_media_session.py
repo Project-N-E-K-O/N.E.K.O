@@ -160,6 +160,62 @@ def test_shortened_to_current_position_retires_the_visible_line():
     assert result not in s.read(owner)
 
 
+@pytest.mark.parametrize("middle_start, reported_at", [(10.9, 10.9), (11.1, 12)])
+def test_skipping_a_new_middle_line_breaks_the_exchange(middle_start, reported_at):
+    p = Player()
+    s, owner = p.session, p.owner
+    first = s.cue(owner, "a", "问题", start_s=8, end_s=11)
+    p.at(reported_at)
+    assert not s.cue(owner, "b", "中间另有一句", start_s=middle_start, end_s=12)
+    p.at(12)
+    last = s.cue(owner, "c", "新话题", start_s=12, end_s=14)
+    assert last and s.read(owner) == (last,)
+    assert not s.prepare(owner, first, last, until_s=16)
+    p.at(14)
+    reply = s.cue(owner, "d", "新回答", start_s=14, end_s=15)
+    assert s.prepare(owner, last, reply, until_s=17)
+
+
+def test_late_end_of_unchanged_caption_preserves_claim_and_history():
+    p = Player()
+    s, owner = p.session, p.owner
+    setup, result = p.pair(end=False)
+    ticket = s.prepare(owner, setup, result, keyword="没", until_s=13)
+    p.at(9.75)
+    assert s.heard(owner, ticket, "没") and s.claim(owner, ticket)
+    p.at(10.5)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    assert s.read(owner) == (setup, result)
+    assert s.receipt(owner, ticket) and not s.receipt(owner, ticket)
+    p.replay()
+    assert not s.prepare(p.owner, *p.pair(end=False), until_s=13)
+
+
+def test_ended_history_does_not_break_a_later_exchange():
+    p = Player()
+    s, owner = p.session, p.owner
+    setup, result = p.pair(end=False)
+    ticket = s.prepare(owner, setup, result, keyword="没", until_s=13)
+    p.at(10.5)
+    assert s.heard(owner, ticket, "没")
+    assert not s.cue(owner, setup.key, setup.text, start_s=8, end_s=9)
+    assert not s.cue(owner, "older", "更早的字幕", start_s=7, end_s=8)
+    assert s.read(owner) == (setup, result) and s.ready(owner, ticket)
+    assert not s.cue(owner, result.key, "获奖了", start_s=9, end_s=10)
+    assert not s.claim(owner, ticket)
+
+
+def test_late_end_metadata_alone_does_not_reveal_a_line():
+    p = Player()
+    s, owner = p.session, p.owner
+    setup, result = p.pair(end=False)
+    ticket = s.prepare(owner, setup, result, until_s=13)
+    p.at(10.5)
+    assert not s.cue(owner, result.key, result.text, start_s=9, end_s=10)
+    assert s.pending(owner, ticket) and not s.ready(owner, ticket)
+    assert s.end(owner, result) and s.ready(owner, ticket)
+
+
 @pytest.mark.parametrize("first_end, allowed", [(11, False), (9, True), (None, True)])
 def test_known_overlap_is_not_an_exchange(first_end, allowed):
     p = Player()
