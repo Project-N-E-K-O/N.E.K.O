@@ -981,3 +981,116 @@ test('authoritative visible:true snapshot before React bundle loads defers DOM r
   assert.equal(page.galgameFetches, 1);
   assert.equal(page.props.chatSurfaceMode, 'compact');
 });
+
+test('separate Electron chat window starting with cached minimized snapshot initializes cleanly with openWindow/closeWindow bound', async (t) => {
+  const cachedSnapshot = {
+    protocolVersion: 1,
+    seq: 5,
+    reason: 'init',
+    visible: true,
+    renderActive: true,
+    surfaceMode: 'compact',
+    basePresentation: 'minimized',
+    compactPresentation: 'minimized-external-ball',
+    effectiveSurfaceMode: 'minimized',
+    minimizedImplementation: 'external-ball-opacity-carrier',
+    suppressions: [],
+    ownerLease: null,
+    hostKind: 'standalone',
+  };
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => cachedSnapshot,
+      dispatchCommand: async () => ({ accepted: true }),
+    },
+  };
+
+  // Must not throw before I.syncChatSurfaceModeUI / I.openWindow / I.closeWindow are assigned.
+  const page = await createHostPage(t, { sameWindow: false, desktopHost });
+  const host = page.w.reactChatWindowHost;
+  assert.equal(typeof host.openWindow, 'function');
+  assert.equal(typeof host.closeWindow, 'function');
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+  assert.equal(host.getState().minimized, true);
+  assert.equal(host.getShellState().lastSnapshotSeq, 5);
+  assert.equal(page.overlay.hidden, false);
+});
+
+test('authoritative closeWindow while request-open is in flight dispatches ordered request-close and converges hidden', async (t) => {
+  const dispatchedCommands = [];
+  const openGate = deferred();
+  const closeGate = deferred();
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 39,
+        visible: false,
+        renderActive: false,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: (command) => {
+        dispatchedCommands.push(command);
+        if (command.kind === 'request-open') return openGate.promise;
+        if (command.kind === 'request-close') return closeGate.promise;
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+
+  const openPromise = host.openWindow({ source: 'user' });
+  await flush();
+  const openCmd = dispatchedCommands.find((cmd) => cmd.kind === 'request-open');
+  assert.ok(openCmd, 'request-open must be dispatched');
+
+  // Close while request-open is still in flight -> must dispatch ordered request-close.
+  host.closeWindow();
+  const closeCmd = dispatchedCommands.find((cmd) => cmd.kind === 'request-close');
+  assert.ok(closeCmd, 'request-close must be dispatched to authoritative host');
+  assert.equal(closeCmd.reason, 'user');
+  assert.ok(closeCmd.clientSeq > openCmd.clientSeq, 'request-close clientSeq must be ordered after request-open');
+
+  // Host resolves request-open (seq=40, visible:true), followed by ordered request-close (seq=41, visible:false).
+  openGate.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 40,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  await openPromise;
+  closeGate.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 41,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['user-closed'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  await flush();
+
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(host.getShellState().visible, false);
+  assert.equal(host.getShellState().lastSnapshotSeq, 41);
+  assert.deepEqual(host.getShellState().suppressions, ['user-closed']);
+});

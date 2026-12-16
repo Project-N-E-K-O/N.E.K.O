@@ -145,19 +145,16 @@
     }
 
     function deriveEffectiveSurfaceModeFromSnapshot(snapshot, coerceMode) {
-        if (snapshot && SURFACE_MODES.indexOf(snapshot.effectiveSurfaceMode) >= 0) {
+        if (SURFACE_MODES.indexOf(snapshot.effectiveSurfaceMode) >= 0) {
             return coerceMode(snapshot.effectiveSurfaceMode);
         }
         if (
-            snapshot
-            && (
-                snapshot.compactPresentation === 'minimized-self-ball'
-                || snapshot.compactPresentation === 'minimized-external-ball'
-            )
+            snapshot.compactPresentation === 'minimized-self-ball'
+            || snapshot.compactPresentation === 'minimized-external-ball'
         ) {
             return 'minimized';
         }
-        return coerceMode(snapshot ? snapshot.surfaceMode : 'compact');
+        return coerceMode(snapshot.surfaceMode);
     }
 
     function deriveDesiredPresentationFromState(state) {

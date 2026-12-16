@@ -668,7 +668,7 @@
                             return { opened: false, cancelled: true, reason: 'stale-generation', intent: intent };
                         }
                         var result = applyOpenWithIntent(intent, readyGen);
-                        if (result && result.delegatedToHost && result.promise) {
+                        if (result.delegatedToHost && result.promise) {
                             return result.promise.then(function (response) {
                                 var accepted = !(response && response.accepted === false);
                                 var snapshotVisible = response && response.snapshot
@@ -714,7 +714,7 @@
                     pendingIntent = null;
                     bootPromise = null;
                     var result = applyOpenWithIntent(resolvedIntent, bootGen);
-                    if (result && result.opened) {
+                    if (result.opened) {
                         bootPhase = 'ready';
                         if (result.delegatedToHost && result.promise) {
                             return result.promise.then(function (response) {
@@ -751,7 +751,7 @@
             return bootPromise;
         }
 
-        function notifyClosed() {
+        function notifyClosed(reason) {
             launchGeneration += 1;
             pendingDeferredIntent = null;
             pendingIntent = null;
@@ -760,7 +760,22 @@
                 bootPhase = 'idle';
             }
             var machine = getMachine();
-            if (machine && typeof machine.setVisible === 'function') {
+            if (!machine) return;
+            if (
+                typeof machine.isAuthoritativeSnapshotDriven === 'function'
+                && machine.isAuthoritativeSnapshotDriven()
+                && typeof machine.dispatchAuthoritativeCommand === 'function'
+            ) {
+                machine.dispatchAuthoritativeCommand({
+                    protocolVersion: 1,
+                    clientSeq: machine.nextClientSeq(),
+                    rendererSession: machine.getRendererSession(),
+                    kind: 'request-close',
+                    reason: reason === 'programmatic' ? 'programmatic' : 'user'
+                });
+                return;
+            }
+            if (typeof machine.setVisible === 'function') {
                 machine.setVisible(false);
             }
         }

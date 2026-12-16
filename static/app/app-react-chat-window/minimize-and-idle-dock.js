@@ -2937,20 +2937,6 @@
         }
     }
 
-    if (I.shellStateMachine && typeof I.shellStateMachine.subscribe === 'function') {
-        I.shellStateMachine.subscribe(reconcileAuthoritativeSnapshotToDom);
-        var bootShellState = I.shellStateMachine.getState();
-        if (bootShellState && bootShellState.authoritativeSnapshotActive && bootShellState.lastSnapshotSeq >= 0) {
-            reconcileAuthoritativeSnapshotToDom({
-                kind: 'authoritative-snapshot',
-                previousVisible: false,
-                visible: bootShellState.visible,
-                mode: bootShellState.surfaceMode,
-                state: bootShellState
-            });
-        }
-    }
-
     I.syncChatSurfaceModeUI = function syncChatSurfaceModeUI() {
         var shell = I.getShell();
         var button = I.getMinimizeButton();
@@ -3044,8 +3030,12 @@
     I.closeWindow = function closeWindow() {
         var overlay = I.getOverlay();
         if (!overlay) return;
+        var closeOptions = arguments.length > 0 && arguments[0] && typeof arguments[0] === 'object'
+            ? arguments[0]
+            : null;
+        var closeReason = closeOptions && closeOptions.reason === 'programmatic' ? 'programmatic' : 'user';
         if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
-            I.launchCoordinator.notifyClosed();
+            I.launchCoordinator.notifyClosed(closeReason);
         }
         // Closing the overlay should also abort any in-flight GalGame fetch
         // (parity with setGalgameModeEnabled(false) / setMessages /
@@ -3116,5 +3106,22 @@
             I.launchCoordinator.handleModelManagerHiddenChange(hidden);
         }
     });
+
+    // Subscribe and replay any cached startup snapshot only after all part methods
+    // (I.syncChatSurfaceModeUI, I.openWindow, I.closeWindow, I.refetchGalgameOptionsAfterOpen)
+    // have been assigned so cached snapshots never throw during script initialization.
+    if (I.shellStateMachine && typeof I.shellStateMachine.subscribe === 'function') {
+        I.shellStateMachine.subscribe(reconcileAuthoritativeSnapshotToDom);
+        var bootShellState = I.shellStateMachine.getState();
+        if (bootShellState && bootShellState.authoritativeSnapshotActive && bootShellState.lastSnapshotSeq >= 0) {
+            reconcileAuthoritativeSnapshotToDom({
+                kind: 'authoritative-snapshot',
+                previousVisible: false,
+                visible: bootShellState.visible,
+                mode: bootShellState.surfaceMode,
+                state: bootShellState
+            });
+        }
+    }
 
 })();
