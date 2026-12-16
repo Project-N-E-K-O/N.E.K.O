@@ -1850,6 +1850,24 @@ def _shutdown_host_safely(host: Any, logger: Any, plugin_id: str) -> None:
         logger.debug("Error shutting down plugin {}: {}", plugin_id, e)
 
 
+def _detach_host_safely(
+    plugin_id: str,
+    host: Any,
+    logger: Any,
+    *,
+    target_state: PluginLifecycleState = PluginLifecycleState.FAILED,
+) -> None:
+    """Best-effort detach of an already-attached host after a startup error."""
+    try:
+        state.runtime_registry.detach_host(
+            plugin_id,
+            expected_host=host,
+            target_state=target_state,
+        )
+    except Exception as e:
+        logger.debug("Error detaching plugin host {}: {}", plugin_id, e)
+
+
 def _migrate_plugin_id(
     old_pid: str,
     new_pid: str,
@@ -2150,6 +2168,7 @@ def _load_adapter_plugin(
     
     # Create process hosts.
     host = None
+    attached_in_registry = False
     try:
         logger.debug("Adapter {}: creating process host...", pid)
         host = process_host_factory(pid, entry, toml_path)
@@ -2169,10 +2188,13 @@ def _load_adapter_plugin(
         
         # Register in plugin_hosts via unified runtime registry.
         state.runtime_registry.attach_host(pid, host)
+        attached_in_registry = True
         notify_plugin_status_available()
         
     except (OSError, RuntimeError) as e:
         logger.error("Failed to start adapter process for {}: {}", pid, e, exc_info=True)
+        if attached_in_registry and host is not None:
+            _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
         if host is not None:
             _shutdown_host_safely(host, logger, pid)
         _rollback_scanned_metadata()
@@ -2188,6 +2210,8 @@ def _load_adapter_plugin(
         return None
     except Exception:
         logger.exception("Unexpected error starting adapter process for {}", pid)
+        if attached_in_registry and host is not None:
+            _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
         if host is not None:
             _shutdown_host_safely(host, logger, pid)
         _rollback_scanned_metadata()
@@ -2576,6 +2600,7 @@ def load_plugins_from_roots(
 
         host = None
         if enabled_val and auto_start_val:
+            attached_in_registry = False
             try:
                 logger.debug("Plugin {}: creating process host...", pid)
                 host = process_host_factory(pid, entry, toml_path)
@@ -2621,6 +2646,7 @@ def load_plugins_from_roots(
                     host,
                     precheck=_allow_host_registration,
                 )
+                attached_in_registry = bool(attached)
                 skip_register = not attached
                 if attached:
                     with state.acquire_plugin_hosts_read_lock():
@@ -2636,6 +2662,8 @@ def load_plugins_from_roots(
                     continue
             except (OSError, RuntimeError) as e:
                 logger.error("Failed to start process for plugin {}: {}", pid, e, exc_info=True)
+                if attached_in_registry and host is not None:
+                    _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
                 if host is not None:
                     _shutdown_host_safely(host, logger, pid)
                 _register_failed_plugin(
@@ -2649,6 +2677,8 @@ def load_plugins_from_roots(
                 continue
             except Exception:
                 logger.exception("Unexpected error starting process for plugin {}", pid)
+                if attached_in_registry and host is not None:
+                    _detach_host_safely(pid, host, logger, target_state=PluginLifecycleState.FAILED)
                 if host is not None:
                     _shutdown_host_safely(host, logger, pid)
                 _register_failed_plugin(

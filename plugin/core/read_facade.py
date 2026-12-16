@@ -408,14 +408,23 @@ class PluginHostReadFacade:
     def is_plugin_running_and_not_freezing_nowait(self, plugin_id: str) -> Optional[bool]:
         """Return whether ``plugin_id`` has a live non-freezing host without blocking.
 
-        Returns ``None`` when the hosts snapshot is unavailable without blocking.
+        Returns ``None`` when a fresh hosts snapshot is unavailable without blocking.
         """
         if not isinstance(plugin_id, str) or not plugin_id.strip():
             return False
         state_obj = self._resolve_state()
-        hosts = state_obj.get_plugin_hosts_snapshot_nowait()
-        if hosts is None:
-            return None
+        state_dict = getattr(state_obj, "__dict__", {})
+        nowait_with_freshness = getattr(
+            state_obj, "get_plugin_hosts_snapshot_nowait_with_freshness", None
+        )
+        if callable(nowait_with_freshness) and "get_plugin_hosts_snapshot_nowait" not in state_dict:
+            hosts, is_fresh = nowait_with_freshness()
+            if not is_fresh or hosts is None:
+                return None
+        else:
+            hosts = state_obj.get_plugin_hosts_snapshot_nowait()
+            if hosts is None:
+                return None
         host = hosts.get(plugin_id)
         return _safe_host_is_alive(host) and not _safe_host_is_freezing(host)
 

@@ -404,6 +404,17 @@ def _emit_runs(op: str, rec: RunRecord) -> None:
         rev = active_state._bump_bus_rev("runs")
     except Exception:
         rev = None
+    metrics_payload = rec.metrics
+    if isinstance(metrics_payload, dict):
+        try:
+            metrics_payload = isolate_bus_payload(metrics_payload)
+        except Exception:
+            logger.debug(
+                "Failed to isolate run metrics for run {}; falling back to shallow copy",
+                rec.run_id,
+                exc_info=True,
+            )
+            metrics_payload = dict(metrics_payload)
     payload: Dict[str, Any] = {
         "source": "runs",
         "kind": "runs",
@@ -419,7 +430,7 @@ def _emit_runs(op: str, rec: RunRecord) -> None:
         "step": rec.step,
         "step_total": rec.step_total,
         "eta_seconds": rec.eta_seconds,
-        "metrics": isolate_bus_payload(rec.metrics) if isinstance(rec.metrics, dict) else rec.metrics,
+        "metrics": metrics_payload,
         "updated_at": rec.updated_at,
         "rev": rev,
     }
@@ -664,16 +675,24 @@ def _uses_patched_cached_hosts_snapshot(active_state: Any) -> bool:
     """Return True when tests monkeypatched ``state.get_plugin_hosts_snapshot_cached``."""
     return "get_plugin_hosts_snapshot_cached" in getattr(
         active_state, "__dict__", {}
-    ) or not callable(getattr(active_state, "get_plugin_hosts_snapshot_nowait", None))
+    ) or (
+        not callable(
+            getattr(active_state, "get_plugin_hosts_snapshot_nowait_with_freshness", None)
+        )
+        and not callable(getattr(active_state, "get_plugin_hosts_snapshot_nowait", None))
+    )
 
 
 def _lookup_host_for_cancel_nowait(plugin_id: str, active_state: Any) -> tuple[Any, bool]:
     """Resolve ``(host, resolved)`` without blocking the event loop on RWLocks.
 
-    When ``get_plugin_hosts_snapshot_nowait()`` returns ``None`` or a stale
-    cached snapshot that does not contain ``plugin_id``, returns ``(None, False)``
-    so ``_propagate_cancel_to_plugin`` schedules an off-loop refresh instead of
-    silently dropping ``CANCEL_RUN`` under transient write-lock contention.
+    Uses ``get_plugin_hosts_snapshot_nowait_with_freshness()`` when available so:
+    - A fresh snapshot (including a fresh empty ``{}``) resolves immediately as
+      ``(hosts_snapshot.get(plugin_id), True)`` without spawning an off-loop refresh.
+    - A stale, invalidated, or cold snapshot returns ``(None, False)`` so
+      ``_propagate_cancel_to_plugin`` schedules an off-loop refresh instead of
+      either dropping ``CANCEL_RUN`` on an invalidated empty cache or canceling
+      a superseded host from an invalidated cache.
     """
     if _uses_patched_cached_hosts_snapshot(active_state):
         hosts_snapshot = active_state.get_plugin_hosts_snapshot_cached(timeout=0.5)
@@ -681,8 +700,17 @@ def _lookup_host_for_cancel_nowait(plugin_id: str, active_state: Any) -> tuple[A
             hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None,
             True,
         )
+    state_dict = getattr(active_state, "__dict__", {})
+    nowait_with_freshness = getattr(
+        active_state, "get_plugin_hosts_snapshot_nowait_with_freshness", None
+    )
+    if callable(nowait_with_freshness) and "get_plugin_hosts_snapshot_nowait" not in state_dict:
+        hosts_snapshot, is_fresh = nowait_with_freshness()
+        if not is_fresh or not isinstance(hosts_snapshot, dict):
+            return None, False
+        return hosts_snapshot.get(plugin_id), True
     hosts_snapshot = active_state.get_plugin_hosts_snapshot_nowait()
-    host = hosts_snapshot.get(plugin_id) if hosts_snapshot is not None else None
+    host = hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None
     if host is None:
         return None, False
     return host, True

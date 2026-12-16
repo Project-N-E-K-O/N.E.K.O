@@ -810,3 +810,197 @@ def test_read_facade_has_no_top_level_state_or_lifecycle_enum_imports_and_import
         check=True,
     )
     assert completed.stdout.strip().splitlines()[-1] == "ok"
+
+
+def test_snapshot_nowait_with_freshness_distinguishes_fresh_empty_from_invalidated_and_cold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """nowait_with_freshness separates fresh empty snapshots from invalidated/expired/cold contention."""
+    fake_now = [0.05]  # Smaller than TTL so timestamp==0.0 must still be treated as invalidated.
+    monkeypatch.setattr(state_module, "time", SimpleNamespace(time=lambda: fake_now[0]))
+
+    gs = GlobalState()
+
+    # 1. Cold caches under write-lock contention -> (None, False).
+    t_hosts, rel_hosts = _hold_write_lock(gs._plugin_hosts_rwlock)
+    t_plugins, rel_plugins = _hold_write_lock(gs._plugins_rwlock)
+    try:
+        assert gs.get_plugin_hosts_snapshot_nowait_with_freshness() == (None, False)
+        assert gs.get_plugins_snapshot_nowait_with_freshness() == (None, False)
+    finally:
+        rel_hosts.set()
+        rel_plugins.set()
+        t_hosts.join(timeout=2.0)
+        t_plugins.join(timeout=2.0)
+
+    # 2. Uncontended empty tables warm fresh empty caches -> ({}, True).
+    assert gs.get_plugin_hosts_snapshot_nowait_with_freshness() == ({}, True)
+    assert gs.get_plugins_snapshot_nowait_with_freshness() == ({}, True)
+
+    # 3. Fresh in-TTL empty cache hit even while a writer holds the raw RWLock without invalidating yet.
+    t_hosts2, rel_hosts2 = _hold_write_lock(gs._plugin_hosts_rwlock)
+    try:
+        assert gs.get_plugin_hosts_snapshot_nowait_with_freshness() == ({}, True)
+    finally:
+        rel_hosts2.set()
+        t_hosts2.join(timeout=2.0)
+
+    # 4. Invalidate empty caches (timestamp=0.0) and hold write locks -> ({}, False), NOT ({}, True).
+    gs.invalidate_snapshot_cache(None)
+    t_hosts3, rel_hosts3 = _hold_write_lock(gs._plugin_hosts_rwlock)
+    t_plugins3, rel_plugins3 = _hold_write_lock(gs._plugins_rwlock)
+    try:
+        assert gs.get_plugin_hosts_snapshot_nowait_with_freshness() == ({}, False)
+        assert gs.get_plugins_snapshot_nowait_with_freshness() == ({}, False)
+    finally:
+        rel_hosts3.set()
+        rel_plugins3.set()
+        t_hosts3.join(timeout=2.0)
+        t_plugins3.join(timeout=2.0)
+
+    # 5. Populate, warm, then invalidate under write lock -> returns (stale_copy, False), then refreshes to True.
+    old_host = _FakeHost(alive=True)
+    new_host = _FakeHost(alive=True)
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo"] = old_host
+    assert gs.get_plugin_hosts_snapshot_nowait_with_freshness() == ({"demo": old_host}, True)
+
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo"] = new_host
+    # Write lock marked hosts cache invalidated while retaining old_host in cache["data"].
+    t_hosts4, rel_hosts4 = _hold_write_lock(gs._plugin_hosts_rwlock)
+    try:
+        snap, is_fresh = gs.get_plugin_hosts_snapshot_nowait_with_freshness()
+        assert is_fresh is False
+        assert snap == {"demo": old_host}
+    finally:
+        rel_hosts4.set()
+        t_hosts4.join(timeout=2.0)
+
+    assert gs.get_plugin_hosts_snapshot_nowait_with_freshness() == ({"demo": new_host}, True)
+
+
+@pytest.mark.asyncio
+async def test_propagate_cancel_distinguishes_fresh_empty_from_invalidated_empty_and_stale_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancel propagation skips thread hop on fresh empty cache, but defers off-loop on invalidated caches."""
+    from plugin.runs import manager as runs_manager
+
+    # Subcase 1: Fresh empty cache resolves immediately as (None, True) with zero deferred tasks.
+    gs_empty = GlobalState()
+    assert gs_empty.get_plugin_hosts_snapshot_nowait_with_freshness() == ({}, True)
+    monkeypatch.setattr(state_module, "state", gs_empty)
+    monkeypatch.setattr(runs_manager, "state", gs_empty)
+    runs_manager._pending_cancel_tasks.clear()
+
+    host, resolved = runs_manager._lookup_host_for_cancel_nowait("absent_plugin", gs_empty)
+    assert (host, resolved) == (None, True)
+    runs_manager._propagate_cancel_to_plugin("absent_plugin", "run-fresh-empty")
+    assert len(runs_manager._pending_cancel_tasks) == 0
+
+    # Subcase 2: Invalidated empty cache under write-lock contention resolves as (None, False)
+    # and cancels the newly attached host off-loop once the write lock releases.
+    gs_inv_empty = GlobalState()
+    assert gs_inv_empty.get_plugin_hosts_snapshot_nowait_with_freshness() == ({}, True)
+    new_host = _FakeHost(alive=True)
+    with gs_inv_empty.acquire_plugin_hosts_write_lock():
+        gs_inv_empty.plugin_hosts["fresh_p"] = new_host
+    monkeypatch.setattr(state_module, "state", gs_inv_empty)
+    monkeypatch.setattr(runs_manager, "state", gs_inv_empty)
+    thread_e, rel_e = _hold_write_lock(gs_inv_empty._plugin_hosts_rwlock)
+    try:
+        assert runs_manager._lookup_host_for_cancel_nowait("fresh_p", gs_inv_empty) == (None, False)
+        runs_manager._propagate_cancel_to_plugin("fresh_p", "run-inv-empty")
+        assert len(runs_manager._pending_cancel_tasks) == 1
+    finally:
+        rel_e.set()
+        await asyncio.to_thread(thread_e.join, 2.0)
+    pending = list(runs_manager._pending_cancel_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+    assert new_host.cancelled_runs == ["run-inv-empty"]
+
+    # Subcase 3: Invalidated cache holding a superseded old_host under write-lock contention
+    # must NOT cancel old_host; it must defer off-loop and cancel replacement_host.
+    gs_replaced = GlobalState()
+    old_host = _FakeHost(alive=True)
+    replacement_host = _FakeHost(alive=True)
+    with gs_replaced.acquire_plugin_hosts_write_lock():
+        gs_replaced.plugin_hosts["swap_p"] = old_host
+    assert gs_replaced.get_plugin_hosts_snapshot_nowait_with_freshness() == ({"swap_p": old_host}, True)
+    with gs_replaced.acquire_plugin_hosts_write_lock():
+        gs_replaced.plugin_hosts["swap_p"] = replacement_host
+    monkeypatch.setattr(state_module, "state", gs_replaced)
+    monkeypatch.setattr(runs_manager, "state", gs_replaced)
+    thread_r, rel_r = _hold_write_lock(gs_replaced._plugin_hosts_rwlock)
+    try:
+        assert runs_manager._lookup_host_for_cancel_nowait("swap_p", gs_replaced) == (None, False)
+        runs_manager._propagate_cancel_to_plugin("swap_p", "run-replaced-host")
+    finally:
+        rel_r.set()
+        await asyncio.to_thread(thread_r.join, 2.0)
+    pending_r = list(runs_manager._pending_cancel_tasks)
+    if pending_r:
+        await asyncio.gather(*pending_r)
+    assert old_host.cancelled_runs == []
+    assert replacement_host.cancelled_runs == ["run-replaced-host"]
+
+
+def test_is_plugin_running_and_not_freezing_nowait_returns_none_on_invalidated_empty_cache() -> None:
+    """Invalidated empty hosts cache under write-lock contention returns None so callers fall back off-loop."""
+    gs = GlobalState()
+    facade = PluginHostReadFacade(gs)
+    assert facade.is_plugin_running_and_not_freezing_nowait("demo") is False
+
+    live_host = _FakeHost(alive=True)
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo"] = live_host
+
+    thread, release = _hold_write_lock(gs._plugin_hosts_rwlock)
+    try:
+        assert facade.is_plugin_running_and_not_freezing_nowait("demo") is None
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    assert facade.is_plugin_running_and_not_freezing_nowait("demo") is True
+
+
+def test_runs_manager_emit_runs_falls_back_to_shallow_copy_when_isolate_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If isolate_bus_payload raises on rec.metrics, _emit_runs falls back to a shallow copy without dropping events."""
+    from plugin.runs import manager as runs_manager
+
+    gs = GlobalState()
+    monkeypatch.setattr(runs_manager, "state", gs)
+    published: list[Dict[str, Any]] = []
+    monkeypatch.setattr(runs_manager, "_publish_bus_record", lambda **kw: published.append(kw["record"]))
+    monkeypatch.setattr(
+        runs_manager,
+        "isolate_bus_payload",
+        lambda _payload: (_ for _ in ()).throw(TypeError("uncopyable metric")),
+    )
+
+    seen: list[Dict[str, Any]] = []
+    unsub = gs.bus_change_hub.subscribe("runs", lambda _op, payload: seen.append(payload))
+    try:
+        rec = runs_manager.RunRecord(
+            run_id="run-metrics-fallback",
+            plugin_id="demo",
+            entry_id="work",
+            status="running",
+            created_at=1.0,
+            updated_at=2.0,
+            metrics={"k": "v"},
+        )
+        runs_manager._emit_runs("change", rec)
+    finally:
+        unsub()
+
+    assert len(published) == 1
+    assert published[0]["metrics"] == {"k": "v"}
+    assert published[0]["metrics"] is not rec.metrics
+    assert len(seen) == 1
+    assert seen[0]["metrics"] == {"k": "v"}

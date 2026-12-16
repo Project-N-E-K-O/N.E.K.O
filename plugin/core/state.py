@@ -30,7 +30,7 @@ import uuid  # noqa: F401 - retained for facade patch compatibility
 import weakref
 from collections import deque  # noqa: F401 - retained for facade patch compatibility
 from contextlib import contextmanager  # noqa: F401 - retained for facade patch compatibility
-from typing import Any, Callable, Deque, Dict, List, Optional, Set
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 from plugin._types.events import EventHandler
 from plugin.core.child_settings import (
@@ -690,6 +690,16 @@ class GlobalState:
     ) -> None:
         self.runtime_registry._store_snapshot_cache(cache_type, snapshot, now, generation)
 
+    def _get_snapshot_nowait_with_freshness(
+        self,
+        cache_type: str,
+        rwlock: RWLock,
+        source: Dict[str, Any],
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        return self.runtime_registry._get_snapshot_nowait_with_freshness(
+            cache_type, rwlock, source
+        )
+
     def _get_snapshot_nowait(
         self,
         cache_type: str,
@@ -700,6 +710,11 @@ class GlobalState:
 
     def get_plugins_snapshot_nowait(self) -> Optional[Dict[str, Dict[str, Any]]]:
         return self.runtime_registry.get_plugins_snapshot_nowait()
+
+    def get_plugins_snapshot_nowait_with_freshness(
+        self,
+    ) -> Tuple[Optional[Dict[str, Dict[str, Any]]], bool]:
+        return self.runtime_registry.get_plugins_snapshot_nowait_with_freshness()
 
     def _get_snapshot_cached(
         self,
@@ -738,6 +753,11 @@ class GlobalState:
 
     def get_plugin_hosts_snapshot_nowait(self) -> Optional[Dict[str, Any]]:
         return self.runtime_registry.get_plugin_hosts_snapshot_nowait()
+
+    def get_plugin_hosts_snapshot_nowait_with_freshness(
+        self,
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        return self.runtime_registry.get_plugin_hosts_snapshot_nowait_with_freshness()
 
     def get_event_handlers_snapshot_cached(
         self,
