@@ -161,10 +161,12 @@ async def live(request: Request):
         language = session_language(manager, _extract_request_render_language_full(data))
         # Leave a second of margin so the line ends before the next reaction.
         speakable = max(2.0, min(10.0, seconds - 1.0))
+        window = live_lines.capture_window(manager, action, callbacks)
+        _, current = window
 
         async def produce():
             lines = await live_lines.compose(manager, mode=action, callbacks=callbacks, video=video,
-                                             language=language, position=position, seconds=speakable)
+                                             language=language, position=position, seconds=speakable, window=window)
             if lines is None:  # Skipped work has no delivery, unlike a completed empty response.
                 return None
             return await live_lines.speak(manager, lines, language)
@@ -182,7 +184,7 @@ async def live(request: Request):
     # A gap line exists only to answer its cues; if they all expired while the
     # model and TTS ran (danmaku replies are short-lived), it would be stale.
     stale = action == "interject" and callbacks and all(callback_is_expired(callback) for callback in callbacks)
-    if spoken is None or not state.get("game_route_active") or stale:
+    if spoken is None or not state.get("game_route_active") or stale or not current():
         live_lines.settle(callbacks, False)
         return {"lines": []}
     live_lines.settle(callbacks, True)

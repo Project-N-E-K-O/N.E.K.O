@@ -1,4 +1,5 @@
 """Check cue acknowledgement at the actual live endpoint."""
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,6 +12,54 @@ from main_routers import watch_together_router as router
 from . import test_watch_together_live as helpers
 
 scene = helpers.scene
+model = helpers.model
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change, delivered", [
+    ("none", True), ("input", False), ("retract", False), ("other_live_cue", True),
+    ("disabled", True), ("intermission", True), ("at_return", False),
+])
+async def test_live_rechecks_the_same_window_after_speech(scene, model, monkeypatch, change, delivered):
+    from main_logic.role_runtime import runtime
+
+    manager = scene.manager
+    manager.lanlan_name = "Lan"
+    manager.lanlan_basic_config = {"Lan": {"_reserved": {"character_uid": "a" * 32}}}
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    owner = runtime.get_runtime(manager)
+    if change == "disabled":
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    monkeypatch.setattr(live, "compose", compose)
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda: object())
+    monkeypatch.setattr(router, "count", Mock())
+    action = "intermission" if change == "intermission" else "interject"
+    model.reply["value"] = {"summary": "hi", "replies": []} if action == "intermission" else {"line": "hi"}
+    cue = helpers._cue("gift")
+    scene.inbox.accept(cue)
+    checked = cue
+    if change == "other_live_cue":
+        checked = helpers._cue("second")
+        scene.inbox.accept(checked)
+
+    async def synthesize(*_):
+        if change in {"input", "intermission"}:
+            runtime.interrupt(manager)
+        elif change == "at_return":
+            # Run between the producer completing and the waiter settling the cues.
+            asyncio.get_running_loop().call_soon(runtime.interrupt, manager)
+        elif change in {"retract", "other_live_cue", "disabled"}:
+            cue[live.DELIVERY_RETRACTED_KEY] = True
+        return scene.speak.return_value
+
+    scene.speak.side_effect = synthesize
+    result = await router.live(helpers._request(action=action, position=10, gap=5))
+    owner.revoke()
+    scene.speak.assert_awaited_once()
+    assert not scene.state[router._LIVE_BUSY_KEY]
+    assert result == {"lines": scene.speak.return_value if delivered else []}
+    assert helpers._ack(checked) is delivered
+    assert router.count.call_count == int(delivered)
 
 
 @pytest.mark.asyncio

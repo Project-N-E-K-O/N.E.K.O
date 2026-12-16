@@ -215,17 +215,9 @@ class _MissedWindow(Exception):
     """An optional live reaction has no current opportunity to speak."""
 
 
-async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
-                  position: float = 0.0, seconds: float = 6.0, cm=None) -> list[str] | None:
-    """Return prepared lines (possibly empty), or None if the request was skipped."""
-    from config.prompts.prompts_watch_together import (
-        WATCH_LIVE_EMPTY_TEXT, WATCH_LIVE_INTERJECT_PROMPT, WATCH_LIVE_INTERMISSION_PROMPT,
-        WATCH_LIVE_SYSTEM_PROMPT, watch_live_template,
-    )
-    from main_logic.core.callback_render import _build_callback_instruction
-    from utils.tokenize import truncate_to_tokens
+def capture_window(manager, mode: str, callbacks):
+    """Keep the same live opportunity through composition, synthesis and delivery."""
     from main_logic.role_runtime import settings
-    from .engine import _usage_context, image_json_completion, vision_model_choice
 
     # The player has already selected its role. Never create a host or attribute
     # a legacy call to a display name. The scene chooses the playback gap
@@ -247,6 +239,21 @@ async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
             not item.get(DELIVERY_RETRACTED_KEY) and not callback_is_expired(item) for item in callbacks
         ))
 
+    return owner, current
+
+
+async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
+                  position: float = 0.0, seconds: float = 6.0, cm=None, window=None) -> list[str] | None:
+    """Return prepared lines (possibly empty), or None if the request was skipped."""
+    from config.prompts.prompts_watch_together import (
+        WATCH_LIVE_EMPTY_TEXT, WATCH_LIVE_INTERJECT_PROMPT, WATCH_LIVE_INTERMISSION_PROMPT,
+        WATCH_LIVE_SYSTEM_PROMPT, watch_live_template,
+    )
+    from main_logic.core.callback_render import _build_callback_instruction
+    from utils.tokenize import truncate_to_tokens
+    from .engine import _usage_context, image_json_completion, vision_model_choice
+
+    owner, current = window if window is not None else capture_window(manager, mode, callbacks)
     if owner is not None:
         from main_logic.role_runtime import resources
 
