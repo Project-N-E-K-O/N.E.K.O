@@ -2933,6 +2933,39 @@ from plugin.sdk.plugin import (
     assert "    class Settings(PluginSettings):\n        pass\n" in plugin_source
 
 
+def test_advanced_scaffold_always_generates_async_lifecycle_timer_and_message_handlers(
+    tmp_path: Path,
+) -> None:
+    target_dir = tmp_path / "async_default_demo"
+    generate_plugin(
+        PluginSpec(
+            plugin_id="async_default_demo",
+            features=[
+                "lifecycle",
+                "entry_point",
+                "timer",
+                "message",
+            ],
+            create_github_actions=True,
+        ),
+        target_dir,
+        repo_root=tmp_path,
+    )
+
+    plugin_source = (target_dir / "__init__.py").read_text(encoding="utf-8")
+    assert "    async def on_startup(self, **_):" in plugin_source
+    assert "    async def on_shutdown(self, **_):" in plugin_source
+    assert "    async def heartbeat(self, **_):" in plugin_source
+    assert "    async def handle_message(self, text: str = \"\", **_):" in plugin_source
+    assert "\n    def on_startup(" not in plugin_source
+    assert "\n    def on_shutdown(" not in plugin_source
+    assert "\n    def heartbeat(" not in plugin_source
+    assert "\n    def handle_message(" not in plugin_source
+
+    issues = validate_plugin_dir(target_dir, strict=True)
+    assert not [msg for level, msg in issues if level == "error"], issues
+
+
 def test_init_documents_and_exposes_dependency_sync(tmp_path: Path) -> None:
     exit_code = neko_plugin_cli.main(
         [
@@ -4390,3 +4423,46 @@ def test_validate_plugin_dir_accepts_can_freeze_lifecycle_and_lazy_runtime_field
     bad_errors = [msg for level, msg in bad_issues if level == "error"]
     assert any("[plugin_runtime].activation" in msg for msg in bad_errors), bad_errors
     assert any("[plugin_runtime].idle_freeze_seconds" in msg for msg in bad_errors), bad_errors
+
+
+def test_validate_plugin_dir_supports_isolation_in_plugin_and_runtime_tables(
+    tmp_path: Path,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+    plugin_header = "[plugin]\n"
+    runtime_header = "[plugin_runtime]\n"
+    assert plugin_header in base_toml
+    assert runtime_header in base_toml
+
+    valid_toml = base_toml.replace(
+        plugin_header,
+        plugin_header + 'isolation = "dedicated"\n',
+        1,
+    ).replace(
+        runtime_header,
+        runtime_header + 'isolation = "AUTO"\n',
+        1,
+    )
+    manifest.write_text(valid_toml, encoding="utf-8")
+    issues = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues if level == "error"], issues
+    assert not [msg for _level, msg in issues if "isolation" in msg], issues
+
+    for bad_plugin_iso, bad_runtime_iso in [('"bogus"', '"bogus"'), ("true", "123")]:
+        bad_toml = base_toml.replace(
+            plugin_header,
+            plugin_header + f"isolation = {bad_plugin_iso}\n",
+            1,
+        ).replace(
+            runtime_header,
+            runtime_header + f"isolation = {bad_runtime_iso}\n",
+            1,
+        )
+        manifest.write_text(bad_toml, encoding="utf-8")
+        bad_issues = validate_plugin_dir(plugin_dir)
+        bad_errors = [msg for level, msg in bad_issues if level == "error"]
+        assert any("[plugin].isolation" in msg for msg in bad_errors), bad_errors
+        assert any("[plugin_runtime].isolation" in msg for msg in bad_errors), bad_errors
+

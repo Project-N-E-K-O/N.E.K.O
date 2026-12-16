@@ -45,6 +45,36 @@ def _load_memory_toggle_enabled(config_manager, key):
     return enabled
 
 
+@router.get('/summary_health')
+async def get_summary_health():
+    """Read-only proxy for memory_server's background summary health snapshot."""
+    from config import MEMORY_SERVER_PORT
+    from utils.internal_http_client import get_internal_http_client
+
+    url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/summary_health"
+    try:
+        client = get_internal_http_client()
+        resp = await client.get(url, timeout=3.0)
+        if resp.status_code == 200:
+            payload = resp.json()
+            if isinstance(payload, dict):
+                return payload
+        logger.warning("summary_health proxy received HTTP %s", resp.status_code)
+    except Exception as exc:
+        logger.debug("summary_health proxy unavailable: %s", type(exc).__name__)
+    return {
+        "healthy": False,
+        "consecutive_failures": 0,
+        "reason": "memory_server_unavailable",
+        "last_error_at": None,
+        "first_error_at": None,
+        "dead_letter_count": 0,
+        "affected_characters": [],
+        "hard_cap_trimmed_at": None,
+        "active_alert": None,
+    }
+
+
 @router.get('/farewell-summary')
 async def get_farewell_summary():
     """Read-only memory summary of the active character for the desktop exit farewell card.

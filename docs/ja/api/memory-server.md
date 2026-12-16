@@ -38,14 +38,16 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 | メソッド | パス | パラメーター | 応答 |
 |---|---|---|---|
 | `GET` | `/health` | なし | `{"app":"N.E.K.O","service":"memory","status":"ok","instance_id":"..."}` |
+| `GET` | `/summary_health` | なし | バックグラウンド要約圧縮の読み取り専用・機密情報なしのヘルススナップショット（`healthy`、`consecutive_failures`、`reason`、`last_error_at`、`first_error_at`、`dead_letter_count`、`affected_characters`、`hard_cap_trimmed_at`、`active_alert`）。生の API キーや会話本文は返しません |
 | `POST` | `/release_character/{lanlan_name}` | パスに加え、必須クエリ `derived_task_claim_token`（空でない文字列）と `derived_task_claim_generation`（整数）。任意の真偽値 `hold_derived_task_admission` は既定で `false` | 派生タスクを排出して SQLite ハンドルを解放後、`{"status":"success","character_name":"...","cancelled_derived_tasks":N,"derived_task_claim_token":"..."}`。claim パラメーター不足は `400`、撤回済みまたは再送された claim は `status: "cancelled"` と `409`、不正な名前は元の HTTP エラーステータス、それ以外の失敗は `500` |
 | `POST` | `/reload` | 任意の JSON オブジェクト。`resume_derived_task_names: string[]`、対応する非負整数の `resume_derived_task_generations`、または `release_derived_task_claims: {名前: token[]}` | メモリコンポーネントを再構築してアトミックに交換し、列挙された claim token だけを解放して identity generation を公開。`{"status":"success","message":"..."}` または `status: "error"` |
 | `POST` | `/shutdown` | なし | スタンドアロンプロセスで shutdown が有効なら `shutdown_signal_received`、無効なら `shutdown_disabled` |
 | `POST` | `/internal/storage/startup/continue` | 任意の `{"reason":"..."}` | ストレージ準備完了後に limited mode を解除: `{"ok":true,"initialized":true|false}`。まだブロック中なら `409` |
 | `POST` | `/internal/storage/startup/block` | 任意の `{"reason":"..."}` | 上流の起動失敗後に limited mode を復元: `{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | なし | Powerful Memory の `ON` → `OFF` 移行: `{"ok":true,"count":N}` または `{"ok":false,"error":"...","count":0}` |
+| `POST` | `/internal/memory/notify_config_changed` | なし | 軽量な設定保存後の整合処理: コンポーネントを再構築せずに `memory` ティアの設定署名を照合し、古いバックグラウンド圧縮の dead-letter バックオフをリセットして `{"ok":true,"changed":true\|false,"instance_id":"...","clear_epoch":N}` を返します |
 
-3 つの `/internal/*` エンドポイントは、メインプロセスと Memory Server プロセス間の制御プレーンです。ユーザー向け管理ルートとして公開しないでください。
+4 つの `/internal/*` エンドポイントは、メインプロセスと Memory Server プロセス間の制御プレーンです。ユーザー向け管理ルートとして公開しないでください。
 
 `/release_character` と `/reload` の claim フィールドも loopback のライフサイクル制御です。呼び出し側は操作ごとに opaque token を生成し、現在の recent identity generation を取得して、再試行と補償で同じ token を再利用する必要があります。release 成功後も claim は、`/reload` がその token を明示的に解放するか結果 identity を公開するまで有効です。公開時は古い generation の claim だけを削除し、公開 generation の並行 claim は保持します。リポジトリ内の呼び出し側は generation を独自に推測せず、character router の helper を使用してください。
 
@@ -65,43 +67,29 @@ Memory Server は、メインサーバー、チャットランタイム、プロ
 
 ### `POST /process/{lanlan_name}`
 
-会話履歴の増分を処理し、通常の最近の履歴圧縮、生の時系列行の保存、ターン後処理のスケジュール、履歴レビュータスクのゲート判定を行います。
-
-```json
-{ "status": "processed" }
-```
-
-失敗時は `{"status":"error","message":"..."}` です。
+`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `false` になります。`{"status": "processed"}`（または `{"status": "pending", "pending_steps": [...]}`。`pending_steps` の意味は下の `/settle/{lanlan_name}` を参照）を返します。失敗時は `{"status":"error","message":"..."}` です。
 
 ### `POST /renew/{lanlan_name}`
 
-更新されたセッションの最初の履歴増分を処理します。キャラクター単位の settle lock を保持して詳細圧縮を行うため、`/new_dialog` が中途半端なコンテキストを読みません。残りのバックグラウンド処理は `/process` と同じです。
-
-```json
-{ "status": "processed" }
-```
-
-失敗時は `{"status":"error","message":"..."}` です。
+`/settle/{lanlan_name}` への後方互換転送エイリアスです。`detailed` 省略時は `true` になります。`{"status": "processed"}`（または `{"status": "pending", "pending_steps": [...]}`。`pending_steps` の意味は下の `/settle/{lanlan_name}` を参照）を返します。失敗時は `{"status":"error","message":"..."}` です。
 
 ### `POST /settle/{lanlan_name}`
 
-すでに `/cache` で保存済みの会話を確定します。`input_history` が空の配列でも、最近の履歴の詳細な確定処理を実行します。未キャッシュのメッセージが含まれる場合は、時間インデックスへの保存とターン後処理の登録も行います。
+統合された会話確定エンドポイントです。`input_history` が空配列の場合は、すでに `/cache` で保存済みの会話を時間インデックスやターン後処理を繰り返さずに確定します（明示的な `language` がある場合はロケール更新を行います）。空でない場合は `recent.json` への追記、時間インデックスへの保存、ターン後処理の登録をまとめて実行します。要約圧縮は常にバックグラウンドワーカーへ委譲され、`detailed` 省略時は `true` です（ホットリセット時は `true`、通常セッション終了時は `false`）。
 
 ```json
 { "status": "settled" }
 ```
 
-失敗時は `{"status":"error","message":"..."}` です。
+永続化または後続ステップの一部がその場で完了しなかった場合は `{"status": "pending", "pending_steps": [...]}`（`"recent"`、`"summary"`、`"time_index"`、`"post_turn"` を含み得ます）を返します。`"summary"`、`"time_index"`、`"post_turn"` は修復・再試行が登録またはキュー投入されますが、`"recent"` が含まれる場合、会話テキストは**まだ** `recent.json` に書き込まれておらず、プロセス内メモリに保持されたまま次回の `recent` 書き込みを待ちます（独立したバックグラウンド修復タスクは登録されません）。失敗時は `{"status":"error","message":"..."}` です。
+
+**要約アラートの配信と分離プロセス時のメタデータ:** 単一プロセス統合のデスクトップモードでは、プロセス内通知シンクが要約アラートをフロントエンドへ即時配信し、重複トーストを防ぐため HTTP 応答のアラートメタデータを省略します。分離プロセス構成（プロセス内通知シンク未登録）では、バックグラウンド圧縮のアラートは後続の成功した `/process`・`/renew`・`/settle` 応答（`/cache` には付与しません）に相乗りする形で返され、`summary_alert_instance_id`、`summary_alert_clear_epoch`、`summary_alerts`（`instance_id`・`seq`・`code`・`details` を含む順序付き配列）、および `summary_alert`（最新項目）が含まれます。そのため、ある確定処理中に非同期起動されたバックグラウンド失敗は次の確定応答でメインプロセスへ届きます。正常かつ `clear_epoch == 0` の応答ではアラートメタデータフィールドを意図的に省略しています（分離プロセス構成で `memory_server` を単独再起動した場合、アプリ内で API またはサブスクリプション設定を保存すると整合処理が走り、古いオフライン復旧可能通知が撤回されます）。
 
 ## コンテキストと想起のエンドポイント
 
 ### `GET /new_dialog/{lanlan_name}`
 
-新しいモデルセッション用の `text/plain` コンテキストを返します。有効なキャラクターでは、persona、アクティブな pending/confirmed reflections、動的な内面コンテキスト、最近の履歴、会話間隔のヒント、祝日コンテキストをレンダリングします。同じキャラクターの `/renew` または `/settle` が進行中なら待機します。`preempt_summary=true` を付けた場合（セッション開始や Offline VLM への引き継ぎなど、会話がこの応答を待つ場面）は待たずに、そのキャラクターで実行中の要約 LLM 呼び出しを中断してバックグラウンド圧縮に回します。未知のキャラクターは空文字列です。
-
-### `POST /preempt_summary/{lanlan_name}`
-
-キャラクターの要約 LLM 呼び出し（`/renew`、`/settle`、`/process`）を中断してバックグラウンド圧縮に回します。対象は実行中のものと、その後 10 秒以内（または `preempt_summary=true` の `/new_dialog` が終わるまで）に始まるものです。メインサーバーはコールドスタートの前にこれを呼び、要約の後ろで待っている自分の記憶書き込みを、`/new_dialog` が最近の履歴を読む前に届けようとします。これはベストエフォートです。メインサーバーはその書き込みを最大 1.5 秒だけ待ち、その後は `/new_dialog` を要求するため、その時点でまだ待っている書き込みは読み取りの後に届きます。`{"status":"ok"}` を返します。
+新しいモデルセッション用の `text/plain` コンテキストを返します。有効なキャラクターでは、persona、アクティブな pending/confirmed reflections、動的な内面コンテキスト、最近の履歴、会話間隔のヒント、祝日コンテキストをレンダリングします。コールドスタートでは `wait_summary=false`（既定）のままバックグラウンド要約ワーカーを待たずにディスクから直接読み込みます。ホットスワップ準備では `wait_summary=true`（および `until=<boundary_id>`）を渡し、バックグラウンド要約の完了を待ちます。未知のキャラクターは空文字列です。
 
 このエンドポイントは事実のセマンティック想起を実行しません。セマンティックまたは時間指定の想起は、モデルの `recall_memory` ツールが `/query_memory` を別途呼び出します。
 
@@ -295,7 +283,7 @@ reflection の合成を要求し、適用される自動昇格経路をスケジ
 
 ## 主な呼び出し側
 
-- `main_logic/cross_server.py` が `/cache`、`/process`、`/renew`、`/settle` を駆動します。
+- `main_logic/cross_server.py` が `/cache` と `/settle` を駆動します（`/process` と `/renew` は後方互換の settlement エイリアスとして残しています）。
 - チャットライフサイクルと同梱チャネルが `/new_dialog` を取得し、モデルのツールハンドラーが `/query_memory` を呼びます。
 - プロアクティブチャットは `/followup_topics` を読み、実際に使用した reflections を `/record_surfaced` で記録します。
 - キャラクター管理は `/reload` と `/release_character` を使用し、公開メモリブラウザーは最近の履歴を手動編集した後に `/cancel_correction` を使用します。

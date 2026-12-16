@@ -314,6 +314,32 @@ async function _deleteCharaCardWithParticle(name, targetCardElement, triggerButt
     }
 }
 
+function appendPinnedCharacterWindowButton(container, name, listView) {
+    if (window.document?.documentElement?.dataset?.nekoRoleRuntime !== '1') return;
+    // Only a regular browser can open another independent home page here.
+    if (window.electronShell || /\bElectron\//i.test(window.navigator?.userAgent || '')
+            || typeof window.open !== 'function' || typeof name !== 'string' || !name.trim()) return;
+
+    const label = window.t ? window.t('character.openInNewWindow') : '在新窗口打开';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = (listView ? 'list-action-btn' : 'card-action-btn') + ' open-window-btn nk-btn nk-btn--secondary';
+    button.title = label + ' ' + name;
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M15 3h6v6M21 3 10 14"/></svg>';
+    if (!listView) {
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        button.appendChild(caption);
+    }
+    button.onclick = function (e) {
+        e.stopPropagation();
+        const query = new URLSearchParams({ lanlan_name: name, pin_role: '1' });
+        window.open('/?' + query, '_blank', 'popup,noopener,noreferrer');
+    };
+    container.appendChild(button);
+}
+
 // 卡片视图渲染
 function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
     const grid = document.createElement('div');
@@ -433,6 +459,7 @@ function renderCharaCardsGrid(container, cards, currentCatgirl, hiddenKeys) {
         actionsRow.appendChild(deleteBtn);
 
         item.appendChild(actionsRow);
+        appendPinnedCharacterWindowButton(item, name, false);
         grid.appendChild(item);
     });
 
@@ -497,6 +524,7 @@ function renderCharaCardsList(container, cards, currentCatgirl, hiddenKeys) {
             workshopSwitchCatgirl(name);
         };
         actions.appendChild(switchBtn);
+        appendPinnedCharacterWindowButton(actions, name, true);
 
         if (isHidden) {
             const unhideBtn = document.createElement('button');

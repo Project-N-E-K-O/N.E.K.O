@@ -671,3 +671,11 @@ class LLMSessionManager(
         # refresh before actual session entry to align descriptions with
         # then-known user_language.
         self._register_builtin_tools()
+
+        # A character keeps its kernel across text sessions and provider switches.
+        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+
+        if role_runtime_enabled():
+            from main_logic.role_runtime.runtime import get_runtime
+
+            get_runtime(self)

@@ -905,13 +905,15 @@ async def export_catgirl_card(name: str):
 
             if png_data is None:
                 # Fallback: generate a default rectangular character-card image
-                from PIL import Image
-                width, height = 600, 800
-                img = Image.new('RGB', (width, height), color='#E8F4F8')
-                png_path = temp_path / 'character_card.png'
-                img.save(png_path, 'PNG')
-                with open(png_path, 'rb') as f:
-                    png_data = f.read()
+                def _render_default_card_png() -> bytes:
+                    from PIL import Image
+                    width, height = 600, 800
+                    with Image.new('RGB', (width, height), color='#E8F4F8') as img:
+                        buf = io.BytesIO()
+                        img.save(buf, format='PNG')
+                        return buf.getvalue()
+
+                png_data = await to_thread_through_cancellation(_render_default_card_png)
 
             # 6. Embed archive bytes in PNG neKo chunks, valid PNG chunks previewable in Electron
             combined_data = await to_thread_through_cancellation(_embed_zip_file_in_png, png_data, zip_path)
@@ -1054,8 +1056,7 @@ async def import_character_card(
         # Save the uploaded file with streaming reads and size limits
         try:
             file_buffer = await _read_limited_stream(zip_file, MAX_UPLOAD_SIZE)
-            with open(zip_path, 'wb') as f:
-                f.write(file_buffer.getvalue())
+            await to_thread_through_cancellation(zip_path.write_bytes, file_buffer.getvalue())
         except _UploadTooLargeError as e:
             logger.warning(f"[导入角色卡] 文件过大: {e}")
             return JSONResponse({'success': False, 'error': str(e)}, status_code=400)
@@ -1090,38 +1091,42 @@ async def import_character_card(
             MAX_TOTAL_UNCOMPRESSED = 500 * 1024 * 1024  # 500 MB total extracted-size limit
             MAX_MEMBER_UNCOMPRESSED = 100 * 1024 * 1024  # 100 MB per-file limit
             extract_path = temp_path / 'extracted'
-            extract_path.mkdir()
 
-            total_uncompressed_size = 0
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                for member in zf.namelist():
-                    member_path = Path(member)
-                    if member_path.is_absolute() or '..' in member_path.parts or '\\' in member:
-                        logger.warning(f"[导入角色卡] 跳过不安全的路径: {member}")
-                        continue
+            def _extract_card_zip() -> None:
+                extract_path.mkdir()
+                resolved_extract_path = extract_path.resolve()
+                total_uncompressed_size = 0
+                with zipfile.ZipFile(zip_path, 'r') as zf:
+                    for member in zf.namelist():
+                        member_path = Path(member)
+                        if member_path.is_absolute() or '..' in member_path.parts or '\\' in member:
+                            logger.warning(f"[导入角色卡] 跳过不安全的路径: {member}")
+                            continue
 
-                    zip_info = zf.getinfo(member)
-                    member_size = zip_info.file_size
-                    if total_uncompressed_size + member_size > MAX_TOTAL_UNCOMPRESSED:
-                        logger.warning(f"[导入角色卡] 跳过文件，大小超出总限制: {member}")
-                        continue
-                    if member_size > MAX_MEMBER_UNCOMPRESSED:
-                        logger.warning(f"[导入角色卡] 跳过文件，单文件大小超限: {member}")
-                        continue
+                        zip_info = zf.getinfo(member)
+                        member_size = zip_info.file_size
+                        if total_uncompressed_size + member_size > MAX_TOTAL_UNCOMPRESSED:
+                            logger.warning(f"[导入角色卡] 跳过文件，大小超出总限制: {member}")
+                            continue
+                        if member_size > MAX_MEMBER_UNCOMPRESSED:
+                            logger.warning(f"[导入角色卡] 跳过文件，单文件大小超限: {member}")
+                            continue
 
-                    dest_path = extract_path / member_path
-                    try:
-                        dest_path.resolve().relative_to(extract_path.resolve())
-                    except ValueError:
-                        logger.warning(f"[导入角色卡] 跳过路径验证失败: {member}")
-                        continue
-                    if member.endswith('/'):
-                        dest_path.mkdir(parents=True, exist_ok=True)
-                    else:
-                        dest_path.parent.mkdir(parents=True, exist_ok=True)
-                        total_uncompressed_size += member_size
-                        with zf.open(member) as src, open(dest_path, 'wb') as dst:
-                            await asyncio.to_thread(shutil.copyfileobj, src, dst, length=8192)
+                        dest_path = extract_path / member_path
+                        try:
+                            dest_path.resolve().relative_to(resolved_extract_path)
+                        except ValueError:
+                            logger.warning(f"[导入角色卡] 跳过路径验证失败: {member}")
+                            continue
+                        if member.endswith('/'):
+                            dest_path.mkdir(parents=True, exist_ok=True)
+                        else:
+                            dest_path.parent.mkdir(parents=True, exist_ok=True)
+                            total_uncompressed_size += member_size
+                            with zf.open(member) as src, open(dest_path, 'wb') as dst:
+                                shutil.copyfileobj(src, dst, length=8192)
+
+            await to_thread_through_cancellation(_extract_card_zip)
 
             # Read character settings, supporting encrypted/plaintext formats
             character_json_path = extract_path / 'character.json'
@@ -1464,26 +1469,38 @@ async def import_character_card(
                             face_bytes = b''
                         if face_bytes:
                             try:
-                                from utils.screenshot_utils import _validate_image_data
+                                def _reencode_card_face_png(raw_bytes: bytes) -> bytes | None:
+                                    from utils.screenshot_utils import _validate_image_data
 
-                                validated = await asyncio.to_thread(_validate_image_data, face_bytes)
-                                if validated is None:
+                                    validated = _validate_image_data(raw_bytes)
+                                    if validated is None:
+                                        return None
+                                    try:
+                                        img = validated
+                                        if img.mode not in ('RGB', 'RGBA', 'L'):
+                                            img = validated.convert('RGB')
+                                        try:
+                                            out = io.BytesIO()
+                                            img.save(out, format='PNG')
+                                            return out.getvalue()
+                                        finally:
+                                            if img is not validated:
+                                                img.close()
+                                    finally:
+                                        validated.close()
+
+                                valid_png = await to_thread_through_cancellation(_reencode_card_face_png, face_bytes)
+                                if valid_png is None:
                                     logger.warning(f"[导入角色卡] 载体 PNG 验证失败，跳过保存")
+                                elif len(valid_png) > MAX_CARD_FACE_SIZE:
+                                    logger.warning(f"[导入角色卡] 重编码后的卡面图 ({len(valid_png)} bytes) 超过最大限制 ({MAX_CARD_FACE_SIZE} bytes)，跳过保存")
                                 else:
-                                    if validated.mode not in ('RGB', 'RGBA', 'L'):
-                                        validated = validated.convert('RGB')
-                                    out = io.BytesIO()
-                                    validated.save(out, format='PNG')
-                                    valid_png = out.getvalue()
-                                    if len(valid_png) > MAX_CARD_FACE_SIZE:
-                                        logger.warning(f"[导入角色卡] 重编码后的卡面图 ({len(valid_png)} bytes) 超过最大限制 ({MAX_CARD_FACE_SIZE} bytes)，跳过保存")
-                                    else:
-                                        face_path = await to_thread_through_cancellation(
-                                            normalize_card_asset_path, face_path, character_name,
-                                            list(characters['猫娘'].keys()),
-                                        )
-                                        await to_thread_through_cancellation(face_path.write_bytes, valid_png)
-                                        logger.info(f"[导入角色卡] 已将载体 PNG 存为卡面: {face_path}")
+                                    face_path = await to_thread_through_cancellation(
+                                        normalize_card_asset_path, face_path, character_name,
+                                        list(characters['猫娘'].keys()),
+                                    )
+                                    await to_thread_through_cancellation(face_path.write_bytes, valid_png)
+                                    logger.info(f"[导入角色卡] 已将载体 PNG 存为卡面: {face_path}")
                             except Exception as pil_err:
                                 logger.warning(f"[导入角色卡] 卡面图 PNG 处理失败，跳过保存: {pil_err}")
             except Exception as face_err:
@@ -2067,11 +2084,9 @@ async def export_catgirl_with_portrait(
 
         logger.info(f"[导出角色卡] 接收到立绘图片，大小: {len(portrait_data)} bytes")
 
-        png_path = temp_path / 'character_card.png'
-
         # Run the complete PIL rendering chain (validation + card composition + font scanning + PNG encoding) in a worker
         # to avoid blocking the event loop. Dedicated validation exceptions let outer handlers return 400 rather than 500.
-        def _render_card_png(_portrait_data: bytes, _name: str, _png_path) -> None:
+        def _render_card_png(_portrait_data: bytes, _name: str) -> bytes:
             try:
                 with Image.open(io.BytesIO(_portrait_data)) as probe_img:
                     _check_portrait_image_dimensions(probe_img)
@@ -2112,20 +2127,19 @@ async def export_catgirl_with_portrait(
                 final_img = Image.new('RGB', (width, height), color='#E8F4F8')
                 final_img.paste(card_img, (0, 0), card_img)
 
-                final_img.save(_png_path, 'PNG')
+                buf = io.BytesIO()
+                final_img.save(buf, format='PNG')
+                return buf.getvalue()
             finally:
                 portrait_img.close()
 
         try:
-            await to_thread_through_cancellation(_render_card_png, portrait_data, name, png_path)
+            png_data = await to_thread_through_cancellation(_render_card_png, portrait_data, name)
         except _InvalidPortraitError as e:
             logger.warning(f"[导出角色卡] 图片验证失败: {e}")
             return JSONResponse({'success': False, 'error': f'无效的图片文件: {str(e)}'}, status_code=400)
 
         # 6. Embed archive bytes in PNG neKo chunks, valid PNG chunks previewable in Electron
-        with open(png_path, 'rb') as f:
-            png_data = f.read()
-
         combined_data = await to_thread_through_cancellation(_embed_zip_file_in_png, png_data, zip_path)
 
         # 7. Return the image file

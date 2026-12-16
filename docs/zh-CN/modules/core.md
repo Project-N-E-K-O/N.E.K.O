@@ -74,7 +74,7 @@ Manager 拥有 `ToolRegistry`。`register_tool_and_sync()` 及对应 unregister/
 1. **自动新会话上下文** —— 启动和热切换获取 `GET /new_dialog/{lanlan_name}`。记忆服务器把 persona、可用反思、近期压缩历史与时间相关上下文渲染到初始 prompt。
 2. **按需召回** —— `recall_memory` 把自然语言 `query`、`time` 表达式或两者一起发送到 `POST /query_memory/{lanlan_name}`。它搜索事实和反思；persona 因已自动渲染而不进入候选池。
 
-对话持久化由 `main_logic/cross_server.py` 另行协调：增量内容走 `/cache`，回合/会话边界使用 `/process`、`/renew` 或 `/settle`。持久化事实与反思不会全部自动注入。
+对话持久化由 `main_logic/cross_server.py` 另行协调：增量内容走 `/cache`，回合/会话边界统一使用 `/settle`（`/process`、`/renew` 仅保留为向后兼容别名）。持久化事实与反思不会全部自动注入。
 
 ## 执行边界
 

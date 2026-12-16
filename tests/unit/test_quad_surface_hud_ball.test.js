@@ -871,7 +871,7 @@ test('app-plugin-views.js counts waiting_user tasks in the Tasks tab badge', () 
 // 3. Yarn-Ball 14px 4-Color Single-Char Badge + Hover Preview + Goodbye Decoupling
 // =========================================================================
 
-function loadBallAndPreview({ electron = false, desktopApi = null } = {}) {
+function loadBallAndPreview({ electron = false, desktopApi = null, sameWindowApi = null, requestFrame = null } = {}) {
     const shell = new MiniNode('div');
     const header = new MiniNode('div');
     const overlay = new MiniNode('div');
@@ -902,6 +902,10 @@ function loadBallAndPreview({ electron = false, desktopApi = null } = {}) {
         getI18nText: (key, fallback) => fallback,
         dispatchHostEvent(name, detail) { emitted.push({ type: 'react-chat-window:' + name, detail }); },
     };
+    if (sameWindowApi) {
+        parts.usesPageMinimizedBall = () => true;
+        parts.getSameWindowChatApi = () => sameWindowApi;
+    }
     const win = {
         __appReactChatWindowParts: parts,
         reactChatWindowHost: {},
@@ -943,7 +947,7 @@ function loadBallAndPreview({ electron = false, desktopApi = null } = {}) {
         Node: MiniNode,
         ResizeObserver: class { observe() {} disconnect() {} },
         getComputedStyle: () => ({ opacity: '1', transform: 'none', paddingTop: '6px', paddingBottom: '8px', borderTopWidth: '1px', borderBottomWidth: '1px', maxHeight: '280px' }),
-        requestAnimationFrame: (fn) => { fn(); return 1; },
+        requestAnimationFrame: requestFrame || ((fn) => { fn(); return 1; }),
         CustomEvent: FakeCustomEvent,
         console,
         Promise,
@@ -1731,4 +1735,202 @@ test('app-websocket.js agent_task_update clears stale ui_notice when a failed ta
     const finalTask = win._agentTaskMap.get('c_retry');
     assert.equal(finalTask.ui_notice, undefined);
     assert.equal(finalTask.outcome_brief, 'All checks passed');
+});
+
+function createSameWindowPreviewApi(view) {
+    const calls = [];
+    const api = {
+        enabled: true,
+        bounds: { x: 900, y: 600, width: 88, height: 88 },
+        getBounds() { return { ...this.bounds }; },
+        getWorkArea: () => ({ x: 0, y: 0, width: 1920, height: 1040 }),
+        fitMinimized(options) {
+            calls.push(options.reason);
+            // 腾地方时撑大，其余时候按「球加气泡」收紧（这里只记下来，不改大小）。
+            if (options.reason === 'preview-room') this.bounds = { x: 700, y: 260, width: 400, height: 430 };
+            return this.getBounds();
+        },
+    };
+    return { api, calls, view };
+}
+
+test('same-window preview waits for the viewport to catch up before measuring and tightening the view', () => {
+    const frames = [];
+    const { api, calls } = createSameWindowPreviewApi();
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.ok(frame);
+    assert.deepEqual(calls, ['preview-room'], 'no tightening with the 88x88 viewport that is still being reported');
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'not opened at the stale size');
+
+    // 渲染进程收到新尺寸：视口变大、派发 resize。
+    h.win.visualViewport.width = 400;
+    h.win.visualViewport.height = 430;
+    h.win.dispatchEvent({ type: 'resize' });
+    assert.deepEqual(calls, ['preview-room', 'preview-open']);
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(frame.style['--message-available-inline-size'], '384px', 'measured with the new viewport');
+});
+
+test('same-window preview still opens after a few frames when no resize arrives, and closing while waiting does not open it', () => {
+    const frames = [];
+    let now = 0;
+    const runFrames = () => { while (frames.length) { now += 16; frames.shift()(now); } };
+    const { api, calls } = createSameWindowPreviewApi();
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    runFrames();
+    assert.deepEqual(calls, ['preview-room', 'preview-open']);
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+
+    // 再开一次但在等视口时关掉：不再打开，视图缩回。
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    calls.length = 0;
+    frame.toggleAttribute('data-preview-open', false);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    assert.deepEqual(calls, ['preview-room']);
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    runFrames();
+    assert.equal(frame.hasAttribute('data-preview-open'), false);
+    assert.ok(calls.includes('preview-closed'));
+    assert.ok(!calls.includes('preview-open'));
+});
+
+test('same-window preview opens at once when reserving room does not change the view size', () => {
+    const { api, calls } = createSameWindowPreviewApi();
+    api.bounds = { x: 700, y: 260, width: 400, height: 430 };
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: () => { throw new Error('no wait expected'); } });
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.deepEqual(calls, ['preview-room', 'preview-open']);
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+});
+
+function openSameWindowPreviewHarness() {
+    const frames = [];
+    const { api, calls } = createSameWindowPreviewApi();
+    const h = loadBallAndPreview({ electron: true, sameWindowApi: api, requestFrame: (fn) => { frames.push(fn); return frames.length; } });
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.parts.syncMinimizedChatMessage();
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+    ]);
+    const viewportCatchesUp = () => {
+        h.win.visualViewport.width = 400;
+        h.win.visualViewport.height = 430;
+        h.win.dispatchEvent({ type: 'resize' });
+    };
+    return { h, api, calls, frames, viewportCatchesUp };
+}
+
+test('same-window preview waiting to open is closed when its content goes away', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.parts.syncAgentTaskBadge([]);
+    assert.ok(calls.includes('preview-closed'), 'the waiting preview is cancelled and the view shrinks back');
+    assert.equal(frame.hidden, true);
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'removed tasks are not shown later');
+    assert.ok(!calls.includes('preview-open'));
+});
+
+test('same-window preview updates while waiting join the same wait instead of measuring the stale viewport', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.parts.syncAgentTaskBadge([
+        { id: 'c_wait', type: 'task_agent', status: 'waiting_user', question: { id: 'q', kind: 'confirmation', question: '允许写入？' }, familiar: { title: '小码' } },
+        { id: 'c_run', type: 'task_agent', status: 'running', doing: '检索代码', familiar: { title: '侦察' } },
+    ]);
+    assert.deepEqual(calls.filter((reason) => reason !== 'preview-room'), [], 'nothing is tightened before the viewport catches up');
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.equal(calls.filter((reason) => reason !== 'preview-room').length, 1, 'one settle for the merged wait');
+    assert.equal(frame.style['--message-available-inline-size'], '384px');
+});
+
+test('an old close animation finishing does not hide a same-window preview that is waiting to reopen', async () => {
+    const { h, api, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    viewportCatchesUp();
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    // 关掉，关闭动画的回调还没跑（下一个微任务）就又移入球；视图这次要重新撑大。
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    h.win.visualViewport.width = 88;
+    h.win.visualViewport.height = 88;
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(frame.hidden, false, 'the stale close callback leaves the new preview alone');
+    calls.length = 0;
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    assert.deepEqual(calls, ['preview-open']);
+});
+
+test('a same-window reply stays unread when its deferred preview is dismissed before it opens', () => {
+    const { h, api, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.parts.handleMinimizedChatMessageChange({ key: 'reply-1', text: '新的回复' });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true);
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'never shown, so still unread');
+
+    api.bounds = { x: 900, y: 600, width: 88, height: 88 };
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), true, 'still waiting to open');
+    viewportCatchesUp();
+    assert.equal(h.shell.hasAttribute('data-minimized-message-unread'), false, 'read once actually shown');
+});
+
+test('a same-window task replaced while the preview waited to open stays unread', () => {
+    const { h, viewportCatchesUp } = openSameWindowPreviewHarness();
+    const failedA = { id: 'c_fail_a', type: 'task_agent', status: 'failed', terminal_at: Date.now(), outcome_brief: '编译失败', familiar: { title: '小码' } };
+    h.parts.syncAgentTaskBadge([failedA]);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed');
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    // 等视口时来了三个等用户回答的任务，前三项里没有 A 了。
+    const waiting = [1, 2, 3].map((n) => ({
+        id: 'c_wait_' + n, type: 'task_agent', status: 'waiting_user',
+        question: { id: 'q' + n, kind: 'confirmation', question: '允许？' + n }, familiar: { title: '猫' + n },
+    }));
+    h.parts.syncAgentTaskBadge([failedA, ...waiting]);
+    viewportCatchesUp();
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    assert.equal(frame.hasAttribute('data-preview-open'), true);
+    h.win.dispatchEvent({ type: 'pointerdown', target: h.document.body, pointerType: 'mouse', button: 0 });
+    h.parts.syncAgentTaskBadge([failedA]);
+    assert.equal(h.shell.getAttribute('data-neko-ball-badge-mode'), 'failed', 'A was never shown, so it is still unread');
+});
+
+test('Escape cancels a same-window preview that is still waiting to open', () => {
+    const { h, calls, viewportCatchesUp } = openSameWindowPreviewHarness();
+    h.header.dispatchEvent({ type: 'pointerenter', pointerType: 'mouse', buttons: 0 });
+    const frame = h.overlay.querySelector('.neko-minimized-message-frame');
+    h.win.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    assert.ok(calls.includes('preview-closed'));
+    viewportCatchesUp();
+    assert.equal(frame.hasAttribute('data-preview-open'), false, 'Escape is not ignored while waiting');
+    assert.ok(!calls.includes('preview-open'));
 });

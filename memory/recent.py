@@ -80,6 +80,25 @@ from utils.language_utils import (
 )
 from utils.tokenize import acount_tokens
 from utils.screen_comment_guard import strip_screen_labels
+from utils.memory_summary_alerts import (
+    NON_RETRYABLE_REASONS,
+    REASON_INVALID_OUTPUT,
+    SummaryConfigError,
+    TRANSIENT_CHATGPT_AUTH_CODES,
+    aconfirm_summary_config_unchanged,
+    aget_memory_config_signature,
+    capture_summary_config_signature,
+    capture_summary_failure,
+    classify_summary_config_error,
+    classify_summary_exception,
+    clear_captured_summary_failure,
+    compute_memory_config_signature_for_manager,
+    extract_http_status,
+    get_strict_memory_api_config,
+    record_captured_summary_config_signature,
+    record_captured_summary_failure,
+    record_hard_cap_trimmed,
+)
 from config import (
     LLM_OUTPUT_GUARD_MAX_TOKENS,
     MEMORY_LLM_HARD_TIMEOUT_SECONDS,
@@ -159,9 +178,8 @@ class SummaryRetry(NamedTuple):
 
 
 class CompressionSnapshot(list):
-    """Keep the five-argument callback's list API and report the actual foreground splice."""
+    """Keep the five-argument callback's list API while carrying optional retry scope."""
 
-    merged_prefix: list | None = None
     retry_scope: SummaryRetry | None = None
 
 
@@ -350,11 +368,13 @@ def _review_prompt_locale_text(messages: list) -> str:
     )
 
 
-async def _await_recent_mutation_to_completion(func, *args, start_gate: Future | None = None):
+async def _await_recent_mutation_to_completion(
+    func, *args, start_gate: Future | None = None, on_result=None,
+):
     """Wait for a submitted recent-file mutation before propagating cancellation."""
     operation = asyncio.create_task(asyncio.to_thread(func, *args))
     try:
-        return await asyncio.shield(operation)
+        result = await asyncio.shield(operation)
     except asyncio.CancelledError:
         # Cancelling to_thread alone cannot stop a worker that has already been dispatched.
         # Only abandon a queued mutation if the worker can no longer enter it.
@@ -364,8 +384,13 @@ async def _await_recent_mutation_to_completion(func, *args, start_gate: Future |
             with suppress(asyncio.CancelledError):
                 await asyncio.wait({operation})
         with suppress(BaseException):
-            operation.result()
+            result = operation.result()
+            if on_result is not None:
+                on_result(result)
         raise
+    if on_result is not None:
+        on_result(result)
+    return result
 
 
 _REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
@@ -401,16 +426,23 @@ _PARSE_MISS = object()
 
 def _is_non_retryable_client_error(exc: BaseException) -> bool:
     """True for deterministic 4xx provider errors (excluding 408/429) that must fail fast."""
+    cls_name = type(exc).__name__
+    if cls_name == "ChatGPTAuthError":
+        auth_code = str(getattr(exc, "code", "") or "").strip().lower()
+        if auth_code in TRANSIENT_CHATGPT_AUTH_CODES:
+            return False
     status = getattr(exc, 'status_code', None)
     if status is None:
         response = getattr(exc, 'response', None)
         status = getattr(response, 'status_code', None) if response is not None else None
-    return (
-        isinstance(status, int)
-        and not isinstance(status, bool)
-        and 400 <= status < 500
-        and status not in (408, 429)
-    )
+    if cls_name == "ChatGPTResponseError":
+        if status == 429:
+            return True
+        if status is None and "blocked the response" in str(exc).lower():
+            return True
+    if isinstance(status, int) and not isinstance(status, bool):
+        return 400 <= status < 500 and status not in (408, 429)
+    return cls_name == "ChatGPTAuthError"
 
 
 def _parse_llm_json_response(response_content: str):
@@ -2101,7 +2133,13 @@ class CompressedRecentHistoryManager:
         max_retries=0 disables the OpenAI SDK's default 2 automatic retries,
         avoiding a 3× blow-up stacked on the business-level retry.
         """
-        api_config = self._config_manager.get_model_api_config('memory')
+        api_config = get_strict_memory_api_config(self._config_manager)
+        record_captured_summary_config_signature(
+            compute_memory_config_signature_for_manager(api_config, self._config_manager)
+        )
+        config_error = classify_summary_config_error(api_config)
+        if config_error is not None:
+            raise SummaryConfigError(config_error)
         from config import LLM_OUTPUT_GUARD_MAX_TOKENS
         return create_chat_llm(
             api_config['model'], api_config['base_url'],
@@ -2111,6 +2149,15 @@ class CompressedRecentHistoryManager:
             provider_type=api_config.get('provider_type'),
             api_protocol=api_config.get('api_protocol'),
         )
+
+    async def _aget_llm(self):
+        """Build the summary LLM without blocking the event loop on config/OAuth file I/O."""
+        if (
+            "_get_llm" in self.__dict__
+            or type(self)._get_llm is not CompressedRecentHistoryManager._get_llm
+        ):
+            return self._get_llm()
+        return await asyncio.to_thread(self._get_llm)
 
     def _get_review_llm(self, max_completion_tokens: int = MEMORY_THINKING_OUTPUT_MAX_TOKENS):
         """Fetch the review LLM instance dynamically to support config hot-reload.
@@ -2714,53 +2761,6 @@ class CompressedRecentHistoryManager:
             admission_generation,
         )
 
-    def _splice_compressed_locked(
-        self,
-        file_path,
-        lanlan_name,
-        snapshot,
-        memo,
-        expected_generation=None,
-        preserved_messages=(),
-    ) -> str:
-        """Replace the compressed head with ``memo`` and persist, as one critical section.
-
-        Re-reads the file inside the lock. The compression LLM ran for seconds to
-        minutes; before this refactor the splice was computed from the in-memory
-        view taken *before* the LLM call, so every batch persisted during that
-        window was overwritten wholesale.
-        """
-        with recent_file.recent_file_access(
-            file_path, expected_generation=expected_generation,
-        ) as file_path:
-            status, current = self._load_history_unlocked(file_path, lanlan_name)
-            if status == RECENT_READ_UNREADABLE:
-                logger.warning(f"[RecentHistory] {lanlan_name} 压缩结果合并时读盘失败，放弃本轮合并")
-                return 'failed'
-            if not current:
-                # Cleared by /new_dialog / user UI: reinserting memo would resurrect
-                # deleted content. Same moot criterion as merge_backup_memo.
-                logger.info(f"[RecentHistory] {lanlan_name} 压缩期间历史已被清空，丢弃本轮摘要")
-                return 'moot'
-            capacity, cutoff_idx = _compute_review_capacity(snapshot, current)
-            if cutoff_idx is None or capacity != len(snapshot) or cutoff_idx - capacity + 1 != 0:
-                # Fail closed unless snapshot is provably current's complete prefix.
-                # Count-based fallback with short-fingerprint collisions could cut off tail excluded from compression.
-                logger.info(f"[RecentHistory] {lanlan_name} 压缩锚点失配，丢弃本轮摘要")
-                return 'moot'
-            try:
-                # Keep theater capsules outside the memo along with their playthrough counts.
-                new_history, pending = _write_compressed_prefix_unlocked(
-                    file_path, current, cutoff_idx, memo, preserved_messages,
-                )
-            except Exception as e:
-                logger.error(f"[RecentHistory] {lanlan_name} 压缩结果落盘失败: {e}", exc_info=True)
-                return 'failed'
-            self._cache_history_view(
-                file_path, lanlan_name, new_history, pending,
-            )
-            return 'merged'
-
     def _append_keyed_locked(self, file_path, lanlan_name, new_messages, key, expected_generation=None) -> str:
         """Strict keyed append (one critical section). Returns ``'present'``, ``'retired'`` or ``'written'``.
 
@@ -2849,14 +2849,17 @@ class CompressedRecentHistoryManager:
 
     async def update_history(
         self, new_messages, lanlan_name, detailed=False, compress=True, on_compress_done=None,
-        preempted=None, *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
+        *, defer_summary=False, boundary_id=None, resume_boundary_id=None,
         recent_context=None,
     ):
-        """``preempted``: optional future; once it resolves, a summary in progress is abandoned
-        like a failed one (the messages are already persisted and ``on_compress_done`` hands
-        the snapshot to background compression). Callers holding the settle lock pass it so a
-        cold-start /new_dialog does not wait for the summary LLM (#3601).
-        ``defer_summary`` hands off a persisted snapshot before calling the model.
+        """Append ``new_messages`` to recent history and hand off compression to background.
+
+        Summary LLM calls never run synchronously inside ``update_history``: when the
+        ordinary-message count exceeds ``compress_threshold``, a persisted prefix
+        snapshot is handed to ``on_compress_done`` for the background compression worker.
+        ``defer_summary=True`` opts into strict error reporting (raising
+        ``RecentHistoryPendingError`` / ``RecentSummaryPendingError`` when disk
+        persistence or summary registration fails).
         ``boundary_id`` stamps the last dialogue in the same transaction as the append.
         ``resume_boundary_id`` limits a server-side retry to an already admitted prefix.
         """
@@ -2883,15 +2886,13 @@ class CompressedRecentHistoryManager:
             )
         except MaintenanceModeError as exc:
             # Only this check proves the batch was never admitted. A later fence
-            # (for example during compression) can follow a successful append.
+            # (for example during hard-cap trim) can follow a successful append.
             raise RecentHistoryWriteFencedError(exc.mode, operation=exc.operation, target=exc.target) from exc
 
         persisted = False
         retry_cutoff = None
         try:
             # CS-1: read disk + merge pending batches + append + persist in one critical section.
-            # Persist uncompressed state before expensive compress_history: LLM takes seconds to
-            # tens of seconds; process crash/task cancellation during it would lose new_messages.
             history, persisted = await _await_recent_mutation_to_completion(
                 self._append_and_persist_locked,
                 file_path,
@@ -2909,8 +2910,7 @@ class CompressedRecentHistoryManager:
             if not persisted:
                 if defer_summary:
                     raise RecentHistoryPendingError("Recent history could not be persisted")
-                # Like pre-refactor, first persistence failure skips compression (previously exception skipped
-                # the whole section). Batch is in _pending; next update_history writes it together
+                # Batch is parked in _pending; the next update_history writes it together
                 # with disk contents.
                 return
 
@@ -2937,11 +2937,6 @@ class CompressedRecentHistoryManager:
                     else len(history)
                 )
                 snapshot = CompressionSnapshot(history[:cutoff])
-                preserved_theater = [
-                    message
-                    for message in snapshot
-                    if is_theater_memory_message(message)
-                ]
                 compression_input = [
                     message
                     for message in snapshot
@@ -2953,12 +2948,6 @@ class CompressedRecentHistoryManager:
                 ):
                     # Compressible prefix contains only theater capsules (or existing memo); another summary call only
                     # rewrites memo repeatedly. Use capsule-preserving hard-cap trimming instead.
-                    # Unreachable with the shipped constants (threshold 20, keep 10:
-                    # the head holds >= threshold - keep + 2 = 12 ordinary messages),
-                    # but reachable whenever max_history_length > compress_threshold
-                    # (the head shrinks to at most one message, e.g. the memo) or
-                    # max_history_length == 1 (the
-                    # [:-max_history_length+1] slice is [:0], so the head is empty).
                     trim_status = await self.enforce_hard_cap(
                         lanlan_name,
                         admission_generation,
@@ -2966,68 +2955,22 @@ class CompressedRecentHistoryManager:
                     if defer_summary and trim_status == 'failed':
                         raise OSError("Could not persist the recent history trim")
                     return
-                if defer_summary:
-                    retry_cutoff = cutoff
-                    await self._notify_compress_done(
-                        on_compress_done, lanlan_name, snapshot, False, detailed, admission_generation,
-                        require_registration=True,
-                    )
-                    return
-                # Compression LLM runs **outside lock**: seconds to tens of seconds inside critical section would
-                # also block /cache.
-                compressed_result = await self._compress_unless_preempted(
-                    compression_input,
+                # Always hand off compression to the background worker so no foreground
+                # request or settle lock ever blocks on a summary LLM call.
+                # Warning: this callback **must** remain outside every file-lock critical
+                # section; dead-letter synchronously calls enforce_hard_cap, which takes
+                # the same non-reentrant threading.Lock.
+                retry_cutoff = cutoff
+                await self._notify_compress_done(
+                    on_compress_done,
                     lanlan_name,
+                    snapshot,
+                    False,
                     detailed,
-                    preempted,
+                    admission_generation,
+                    require_registration=bool(defer_summary),
                 )
-                if compressed_result is None:
-                    logger.warning(
-                        f"[RecentHistory] {lanlan_name} 摘要失败，跳过本轮压缩以保留原始历史"
-                    )
-                    # Best effort: notify upper layer to launch protected background compression after primary failure.
-                    # Do **not** hard-trim here: otherwise any transient failure above cap
-                    # immediately discards oldest original, while backup uses pre-trim snapshot → mismatched merge
-                    # moot → dialogue permanently lost without summary. Trim only after background best effort fails too
-                    # (memory_server._run_backup_compress / dead-letter branch),
-                    # allowing temporary failures to recover into retained summaries.
-                    #
-                    # Warning: this callback **must** remain outside every critical section; dead-letter synchronously
-                    # calls enforce_hard_cap, which needs same file lock, and threading.Lock
-                    # is not reentrant. Moving inside either section deadlocks the worker indefinitely.
-                    # Background commit locates using full snapshot, sending only ordinary messages to summary model.
-                    await self._notify_compress_done(
-                        on_compress_done,
-                        lanlan_name,
-                        snapshot,
-                        False,
-                        detailed,
-                        admission_generation,
-                    )
-                else:
-                    # CS-2: read disk + locate + splice + persist in one critical section.
-                    splice_status = await _await_recent_mutation_to_completion(
-                        self._splice_compressed_locked,
-                        file_path, lanlan_name, snapshot, compressed_result[0],
-                        admission_generation, preserved_theater,
-                    )
-                    # Only a committed replacement can shorten another settlement's snapshot.
-                    if splice_status == 'merged':
-                        snapshot.merged_prefix = [compressed_result[0], *preserved_theater]
-                    # merged / moot both need no repeat background summary; only read/write failures trigger backup.
-                    await self._notify_compress_done(
-                        on_compress_done,
-                        lanlan_name,
-                        snapshot,
-                        splice_status != 'failed',
-                        detailed,
-                        admission_generation,
-                    )
-                    if splice_status == 'merged':
-                        # The memo is on disk and the file lock is released.
-                        await self.acommit_compression_experiences(
-                            lanlan_name, snapshot, compressed_result, admission_generation,
-                        )
+                return
         except (recent_file.RecentFileDeletedError, RecentHistoryPendingError, RecentSummaryBoundaryLostError):
             raise
         except Exception as e:
@@ -3035,8 +2978,7 @@ class CompressedRecentHistoryManager:
             # append. Let the caller finish indexing and signaling this turn.
             if defer_summary and persisted:
                 raise RecentSummaryPendingError(SummaryRetry.capture(admission_generation, history, retry_cutoff)) from e
-            # Foreground settlement also has to distinguish refusal at the
-            # append lock from a failed splice after the text was saved.
+            # Distinguish refusal at the append lock from later failures.
             if not persisted and isinstance(
                 e, (recent_file.RecentLockDirectoryError, RecentHistoryContextUnavailableError),
             ):
@@ -3217,7 +3159,7 @@ class CompressedRecentHistoryManager:
             )
         return prompt
 
-    async def _invoke_summary_llm(self, prompt, *, extras=None):
+    async def _invoke_summary_llm(self, prompt, *, extras=None, failure_out=None):
         """Call summary LLM (3 retries + exponential network/429 backoff); return summary string on success,
         None on failure. Excludes further_compress / memo wrapping / stale anchors, handled by
         compress_history after receiving summary. Single Stage-1 compression and segmented map
@@ -3227,20 +3169,35 @@ class CompressedRecentHistoryManager:
         ``experiences`` value as the model wrote it (unvalidated), when the
         answer carried one. Whether an answer counts as a summary is decided
         by its ``summary`` key alone, exactly as without ``extras``.
+
+        ``failure_out``: optional dict populated with structured failure
+        metadata (``reason``, ``stage``, ``status_code``, ``error_type``) when
+        returning ``None``.
         """
         retries = 0
         max_retries = 3
+        last_failure: dict | None = None
         while retries < max_retries:
             try:
                 # Try parsing response content as JSON.
                 set_call_type("memory_compression")
-                llm = self._get_llm()
+                llm = await self._aget_llm()
                 try:
                     response_content = (await llm.ainvoke(prompt)).content  # noqa: LLM_INPUT_BUDGET  # compression prompt built from RECENT_PER_MESSAGE_MAX_TOKENS-capped history.
                 finally:
                     await llm.aclose()
                 response_content = str(response_content).strip()
-                summary_json = _parse_llm_json_response(response_content)
+                try:
+                    summary_json = _parse_llm_json_response(response_content)
+                except Exception as parse_exc:
+                    last_failure = {
+                        "reason": REASON_INVALID_OUTPUT,
+                        "stage": "stage1",
+                        "error_type": type(parse_exc).__name__,
+                    }
+                    _safe_print(f'❌ 摘要模型失败：{parse_exc}')
+                    retries += 1
+                    continue
                 # Extract dialogue summary from JSON dict using key agreed in prompt template.
                 if isinstance(summary_json, dict) and 'summary' in summary_json:
                     raw_summary = summary_json['summary']
@@ -3255,12 +3212,28 @@ class CompressedRecentHistoryManager:
                         extras.pop(SUMMARY_EXPERIENCES_KEY, None)
                         if SUMMARY_EXPERIENCES_KEY in summary_json:
                             extras[SUMMARY_EXPERIENCES_KEY] = summary_json[SUMMARY_EXPERIENCES_KEY]
+                    clear_captured_summary_failure(failure_out)
                     return summary
                 else:
+                    last_failure = {
+                        "reason": REASON_INVALID_OUTPUT,
+                        "stage": "stage1",
+                        "error_type": "MissingSummaryKey",
+                    }
                     _safe_print('💥 摘要failed: ', response_content)
                     retries += 1
             except openai_retry_error_types() as e:
+                reason = classify_summary_exception(e)
+                last_failure = {
+                    "reason": reason,
+                    "stage": "stage1",
+                    "status_code": extract_http_status(e),
+                    "error_type": type(e).__name__,
+                }
                 logger.info(f"ℹ️ 捕获到 {type(e).__name__} 错误")
+                if reason in NON_RETRYABLE_REASONS:
+                    _safe_print(f'❌ 摘要模型失败（不可重试）：{e}')
+                    break
                 retries += 1
                 if retries >= max_retries:
                     _safe_print(f'❌ 摘要模型失败，已达到最大重试次数: {e}')
@@ -3270,11 +3243,26 @@ class CompressedRecentHistoryManager:
                 _safe_print(f'⚠️ 遇到网络或429错误，等待 {wait_time} 秒后重试 (第 {retries}/{max_retries} 次)')
                 await asyncio.sleep(wait_time)
             except Exception as e:
+                reason = classify_summary_exception(e)
+                last_failure = {
+                    "reason": reason,
+                    "stage": "stage1",
+                    "status_code": extract_http_status(e),
+                    "error_type": type(e).__name__,
+                }
                 _safe_print(f'❌ 摘要模型失败：{e}')
-                if _is_non_retryable_client_error(e):
+                if _is_non_retryable_client_error(e) or reason in NON_RETRYABLE_REASONS:
                     break
                 # Retry parsing failures.
                 retries += 1
+        info = last_failure or {"reason": REASON_INVALID_OUTPUT, "stage": "stage1"}
+        record_captured_summary_failure(
+            info["reason"],
+            stage=info.get("stage"),
+            status_code=info.get("status_code"),
+            error_type=info.get("error_type"),
+            failure_out=failure_out,
+        )
         return None
 
     def _split_messages_by_budget(self, messages, lanlan_name, *, lang=None):
@@ -3380,8 +3368,58 @@ class CompressedRecentHistoryManager:
             merged = await atruncate_tail_tokens(merged, RECENT_COMPRESS_INPUT_BUDGET_TOKENS)
         return merged
 
+    def get_last_compress_failure(self, lanlan_name: str) -> dict | None:
+        """Return a copy of the latest compression failure metadata for ``lanlan_name``."""
+        failures = getattr(self, "_last_compress_failures", None)
+        if not isinstance(failures, dict):
+            return None
+        entry = failures.get(lanlan_name)
+        return dict(entry) if isinstance(entry, dict) else None
+
+    def _set_last_compress_failure(self, lanlan_name: str, failure: dict | None) -> None:
+        failures = getattr(self, "_last_compress_failures", None)
+        if failure is None:
+            if isinstance(failures, dict):
+                failures.pop(lanlan_name, None)
+            return
+        if not isinstance(failures, dict):
+            failures = {}
+            self._last_compress_failures = failures
+        failures[lanlan_name] = dict(failure)
+
     # detailed: retain as much detail as possible.
-    async def compress_history(self, messages, lanlan_name, detailed=False):
+    async def compress_history(self, messages, lanlan_name, detailed=False, *, failure_out=None):
+        """Summarize ``messages`` into a ``CompressionResult`` memo, or return ``None`` on failure.
+
+        Accepts optional keyword ``failure_out`` to receive structured failure
+        metadata without breaking callers that pass the legacy 3 arguments.
+        """
+        self._set_last_compress_failure(lanlan_name, None)
+
+        def _publish_failure(
+            captured: dict,
+            default_stage: str,
+            *,
+            config_signature: str = "",
+        ) -> None:
+            info = dict(captured) if captured else {"reason": REASON_INVALID_OUTPUT, "stage": default_stage}
+            if "reason" not in info:
+                info["reason"] = REASON_INVALID_OUTPUT
+            if "stage" not in info:
+                info["stage"] = default_stage
+            sig = str(config_signature or info.get("config_signature") or "").strip()
+            if sig:
+                info["config_signature"] = sig
+            self._set_last_compress_failure(lanlan_name, info)
+            record_captured_summary_failure(
+                info["reason"],
+                stage=info.get("stage"),
+                status_code=info.get("status_code"),
+                error_type=info.get("error_type"),
+                config_signature=sig or None,
+                failure_out=failure_out,
+            )
+
         # The summary replaces these messages and is stored as a system memo
         # the screen-history guard does not rewrite: it is made from the
         # replies without source labels, but with every comment kept, so no
@@ -3391,15 +3429,21 @@ class CompressedRecentHistoryManager:
         lang = _detect_recent_prompt_language(locale_text)
         messages_text = self._render_messages_to_text(messages, lanlan_name, lang=lang)
         was_segmented = False
+        captured: dict = {}
         # Oversized input (growing uncompressible backlog) → segmented map-reduce first to reduce
         # per-call input and avoid timeout. Normal input bypasses this path.
         if await acount_tokens(messages_text) > RECENT_COMPRESS_INPUT_BUDGET_TOKENS:
-            reduced = await self._segmented_compress(
-                messages, lanlan_name, detailed, locale_text=locale_text,
-            )
+            with capture_summary_failure(captured), capture_summary_config_signature() as seg_sig_box:
+                reduced = await self._segmented_compress(
+                    messages, lanlan_name, detailed, locale_text=locale_text,
+                )
             if reduced is None:
                 logger.warning(f"[RecentHistory] {lanlan_name} 分段压缩失败，跳过本轮压缩")
+                record_captured_summary_config_signature(seg_sig_box[0])
+                _publish_failure(captured, "segmented", config_signature=seg_sig_box[0])
                 return None
+            if seg_sig_box[0]:
+                record_captured_summary_config_signature(seg_sig_box[0])
             messages_text = reduced
             was_segmented = True
 
@@ -3450,26 +3494,50 @@ class CompressedRecentHistoryManager:
         # nesting 3x(3+3)=18 calls across repeated Stage-2 failures.
         summary = None
         experience_ops = []
+        stage2_failure: dict = {}
+        stage2_sig = ""
+        fallback_sig = ""
         for attempt in range(2):
             # One dict per attempt: the experiences kept are those of the
             # Stage-1 answer that ends up adopted, never of a discarded one.
             extras = {} if wants_experiences else None
-            # Without experiences the call is made exactly as before.
-            s = await (
-                self._invoke_summary_llm(prompt, extras=extras) if wants_experiences
-                else self._invoke_summary_llm(prompt)
-            )
+            captured = {}
+            adopted_sig = ""
+            # Isolate each sub-call's captured config signature so a later
+            # fallback Stage-1 call under a newly saved config cannot overwrite
+            # the source signature of an earlier Stage-2 failure.
+            with capture_summary_failure(captured), capture_summary_config_signature() as s1_sig_box:
+                s = await (
+                    self._invoke_summary_llm(prompt, extras=extras) if wants_experiences
+                    else self._invoke_summary_llm(prompt)
+                )
             if s is None:
                 # Repeated stage-1 failure: never generate empty memo, protecting existing memo/uncompressed originals.
                 logger.warning(f"[RecentHistory] {lanlan_name} 摘要连续失败，跳过本轮压缩")
+                record_captured_summary_config_signature(s1_sig_box[0])
+                _publish_failure(captured, "stage1", config_signature=s1_sig_box[0])
                 return None
             if await acount_tokens(s) <= MAX_SUMMARY_TOKENS:
                 summary = s
+                adopted_sig = s1_sig_box[0]
             elif attempt == 0:
-                reduced = await self.further_compress(s)
+                captured = {}
+                with capture_summary_failure(captured), capture_summary_config_signature() as s2_sig_box:
+                    reduced = await self.further_compress(s)
                 if reduced is not None:
                     summary = reduced if isinstance(reduced, str) else json.dumps(reduced, ensure_ascii=False)
+                    adopted_sig = s2_sig_box[0] or s1_sig_box[0]
+                else:
+                    stage2_failure = (
+                        dict(captured)
+                        if captured
+                        else {"reason": REASON_INVALID_OUTPUT, "stage": "stage2"}
+                    )
+                    stage2_sig = s2_sig_box[0] or s1_sig_box[0]
+            else:
+                fallback_sig = s1_sig_box[0]
             if summary is not None:
+                record_captured_summary_config_signature(adopted_sig)
                 if extras:
                     # A malformed list costs the cards only; the summary stands.
                     experience_ops = await asyncio.to_thread(
@@ -3479,6 +3547,23 @@ class CompressedRecentHistoryManager:
             # Stage-2 failed on attempt 0 → try Stage-1 once more hoping for ≤MAX summary.
         if summary is None:
             logger.warning(f"[RecentHistory] {lanlan_name} 二次压缩连续失败，跳过本轮压缩")
+            if fallback_sig and stage2_sig and fallback_sig != stage2_sig:
+                # Config switched between Stage-2 (config A) and fallback Stage-1
+                # (config B): never attribute A's Stage-2 failure (e.g. 401) to B.
+                # Report B's own oversized output failure paired with B's signature.
+                record_captured_summary_config_signature(fallback_sig)
+                _publish_failure(
+                    {
+                        "reason": REASON_INVALID_OUTPUT,
+                        "stage": "stage1",
+                        "error_type": "SummaryTooLong",
+                    },
+                    "stage1",
+                    config_signature=fallback_sig,
+                )
+            else:
+                record_captured_summary_config_signature(stage2_sig)
+                _publish_failure(stage2_failure, "stage2", config_signature=stage2_sig)
             return None
 
         # Advance past-block update anchor best effort: first compression establishes baseline;
@@ -3494,6 +3579,8 @@ class CompressedRecentHistoryManager:
             MEMORY_MEMO_WITH_SUMMARY,
             lang,
         ).format(summary=summary)
+        self._set_last_compress_failure(lanlan_name, None)
+        clear_captured_summary_failure(failure_out)
         return CompressionResult(SystemMessage(content=memo_text), summary, experience_ops)
 
     async def _experience_addendum(self, lanlan_name, lang):
@@ -3514,13 +3601,12 @@ class CompressedRecentHistoryManager:
     ):
         """Write the shared-experience cards of a compression whose memo was just committed.
 
-        Both commit paths call this, and only after their commit returned
-        ``'merged'``: the foreground splice in ``update_history`` and the
-        background ``merge_backup_memo``. A compression that was preempted,
-        failed or found the history changed writes nothing, so no card
-        describes a summary that never landed. Runs after the recent file's
-        critical section; the store has its own lock and nothing here nests
-        the two. Never raises: losing the cards must not undo the commit.
+        Called after background ``merge_backup_memo`` returns ``'merged'``. A
+        compression that failed, was cancelled, or found the history changed
+        writes nothing, so no card describes a summary that never landed. Runs
+        after the recent file's critical section; the store has its own lock
+        and nothing here nests the two. Never raises: losing the cards must not
+        undo the commit.
 
         ``snapshot`` is the compressed span (theater capsules are skipped):
         its fingerprint makes a replay a no-op, and its message times date
@@ -3528,10 +3614,10 @@ class CompressedRecentHistoryManager:
 
         ``admission_generation`` is the recent file's generation the
         compression was admitted under. A character released or deleted
-        since then gets no cards: both callers reach this after awaits, and
-        the write would otherwise bring the directory back. The store also
-        refuses to create that directory for a compression write, which
-        covers a deletion landing after this check.
+        since then gets no cards: the background worker reaches this after
+        awaits, and the write would otherwise bring the directory back. The
+        store also refuses to create that directory for a compression write,
+        which covers a deletion landing after this check.
         """
         store = getattr(self, "experience_store", None)
         ops = getattr(compressed, "experience_ops", None)
@@ -3566,39 +3652,23 @@ class CompressedRecentHistoryManager:
         except Exception as e:
             logger.warning(f"[RecentHistory] {lanlan_name} 写入共同经历失败: {type(e).__name__}: {e}")
 
-    async def _compress_unless_preempted(self, messages, lanlan_name, detailed, preempted):
-        """Run compress_history, returning None if ``preempted`` resolves first."""
-        if preempted is None:
-            return await self.compress_history(messages, lanlan_name, detailed)
-        if preempted.done():
-            logger.info(f"[RecentHistory] {lanlan_name} 有新会话在等待，本轮摘要转后台")
-            return None
-        compress_task = asyncio.ensure_future(
-            self.compress_history(messages, lanlan_name, detailed)
-        )
-        try:
-            await asyncio.wait({compress_task, preempted}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            # Cancellation of this caller (or a preemption) must not leave the LLM call running.
-            if not compress_task.done():
-                compress_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await compress_task
-        if compress_task.cancelled():
-            logger.info(f"[RecentHistory] {lanlan_name} 有新会话在等待，本轮摘要中断并转后台")
-            return None
-        return compress_task.result()
-
     async def _notify_compress_done(
         self, callback, lanlan_name, snapshot, ok, detailed, admission_generation,
         *, require_registration=False,
     ):
-        """Invoke the best-effort compression callback without blocking the main flow.
+        """Hand off a persisted prefix snapshot to the background compression callback.
 
-        memory_server injects the callback: ok=False starts background
-        compression, while ok=True retires only work covered by the splice.
+        ``memory_server`` injects ``review._on_compress_done`` to schedule or
+        update the background compression worker without running the summary
+        LLM synchronously inside ``update_history``.
         """
         if callback is None:
+            logger.warning(
+                f"[RecentHistory] {lanlan_name} 历史记录已超压缩阈值但未提供 on_compress_done 回调，"
+                "跳过后台压缩与硬上限裁剪"
+            )
+            if require_registration:
+                raise RuntimeError("on_compress_done callback is required when defer_summary=True")
             return
         try:
             await callback(
@@ -3615,6 +3685,9 @@ class CompressedRecentHistoryManager:
 
     async def enforce_hard_cap(
         self, lanlan_name, expected_generation=None, *, expected_prefix=None, trim_gate: Future | None = None,
+        notify_alert: bool = False, alert_config_signature: str | None = None,
+        guard_config_signature: str | None = None,
+        abort_on_config_change: bool = False, config_manager=None,
     ) -> Literal['committed', 'skipped', 'failed']:
         """Keep recent-history prompt size bounded as a final fallback.
 
@@ -3652,7 +3725,7 @@ class CompressedRecentHistoryManager:
         scope = expected_prefix.retry_scope if isinstance(expected_prefix, CompressionSnapshot) else None
 
         def _trim(history):
-            # The generation survives a foreground splice. Verify the failed
+            # The generation survives a background memo merge. Verify the failed
             # prefix on every read, including a retry after a lost commit race.
             if expected_prefix is not None and not history_has_prefix(history, expected_prefix):
                 return None
@@ -3736,6 +3809,48 @@ class CompressedRecentHistoryManager:
                 self._config_manager, operation="save",
                 target=f"memory/{lanlan_name}/recent.json",
             )
+            dropped = len(history) - len(new_history)
+            config_sig = ""
+            source_unknown = False
+            if alert_config_signature is not None:
+                config_sig = str(alert_config_signature).strip()
+                source_unknown = not bool(config_sig)
+            elif notify_alert and dropped > 0:
+                config_sig = await aget_memory_config_signature(
+                    getattr(self, "_config_manager", None),
+                )
+            effective_guard_sig = (
+                str(guard_config_signature).strip()
+                if guard_config_signature is not None
+                else config_sig
+            )
+            if abort_on_config_change and effective_guard_sig:
+                cfg_mgr = (
+                    config_manager
+                    if config_manager is not None
+                    else getattr(self, "_config_manager", None)
+                )
+                if not await aconfirm_summary_config_unchanged(cfg_mgr, effective_guard_sig):
+                    logger.info(
+                        f"[RecentHistory] {lanlan_name} 硬裁剪提交前检测到配置变更或无法确认配置未变，放弃裁剪并保留原文"
+                    )
+                    return 'skipped'
+
+            def _on_hard_cap_commit(status: str) -> None:
+                if status != 'committed':
+                    return
+                logger.warning(
+                    f"[RecentHistory] {lanlan_name} 历史超硬上限 {RECENT_HARD_CAP_TOKENS} token，"
+                    f"丢弃最旧 {dropped} 条未压缩原文以保证有界"
+                )
+                if notify_alert and dropped > 0:
+                    record_hard_cap_trimmed(
+                        lanlan_name,
+                        dropped_count=dropped,
+                        config_signature=config_sig,
+                        source_unknown=source_unknown,
+                    )
+
             try:
                 commit_status = await _await_recent_mutation_to_completion(
                     self._commit_hard_cap_locked,
@@ -3745,17 +3860,13 @@ class CompressedRecentHistoryManager:
                     new_history,
                     admission_generation,
                     trim_gate,
+                    on_result=_on_hard_cap_commit,
                 )
             except recent_file.RecentFileDeletedError:
                 return 'skipped'
             if commit_status == 'failed':
                 return 'failed'
             if commit_status == 'committed':
-                dropped = len(history) - len(new_history)
-                logger.warning(
-                    f"[RecentHistory] {lanlan_name} 历史超硬上限 {RECENT_HARD_CAP_TOKENS} token，"
-                    f"丢弃最旧 {dropped} 条未压缩原文以保证有界"
-                )
                 return 'committed'
             if commit_status != 'stale':
                 return 'skipped'
@@ -3822,7 +3933,8 @@ class CompressedRecentHistoryManager:
         )
         return 'merged'
 
-    async def further_compress(self, initial_summary):
+    async def further_compress(self, initial_summary, *, failure_out=None):
+        """Stage-2 summary compression when Stage-1 output exceeds MAX_SUMMARY_TOKENS."""
         # Stage-2 output cap: RECENT_SUMMARY_MAX_TOKENS + 100 allowance = 1100 tokens.
         # Prompt asks 700 characters/words: 700 CJK characters ≈1050 tokens (×1.5),
         # 700 English words ≈933 tokens, both below 1100 cap.
@@ -3831,11 +3943,12 @@ class CompressedRecentHistoryManager:
         stage2_cap = RECENT_SUMMARY_MAX_TOKENS + 100
         retries = 0
         max_retries = 2
+        last_failure: dict | None = None
         while retries < max_retries:
             try:
                 # Try parsing response content as JSON.
                 set_call_type("memory_compression")
-                llm = self._get_llm()
+                llm = await self._aget_llm()
                 try:
                     response_content = (await llm.ainvoke(
                         # Codex P2: interpolate % before .replace, or % in master_name crashes.
@@ -3851,7 +3964,17 @@ class CompressedRecentHistoryManager:
                 finally:
                     await llm.aclose()
                 response_content = str(response_content).strip()
-                summary_json = _parse_llm_json_response(response_content)
+                try:
+                    summary_json = _parse_llm_json_response(response_content)
+                except Exception as parse_exc:
+                    last_failure = {
+                        "reason": REASON_INVALID_OUTPUT,
+                        "stage": "stage2",
+                        "error_type": type(parse_exc).__name__,
+                    }
+                    _safe_print(f'❌ 第二轮摘要模型失败：{parse_exc}')
+                    retries += 1
+                    continue
                 # Extract dialogue summary from JSON dict using key agreed in prompt template.
                 if isinstance(summary_json, dict) and 'summary' in summary_json:
                     raw_summary = summary_json['summary']
@@ -3872,25 +3995,56 @@ class CompressedRecentHistoryManager:
                     if not sane:
                         sane = summary_text
                     _safe_print(f"💗第二轮摘要结果：{sane}")
+                    clear_captured_summary_failure(failure_out)
                     return sane
                 else:
+                    last_failure = {
+                        "reason": REASON_INVALID_OUTPUT,
+                        "stage": "stage2",
+                        "error_type": "MissingSummaryKey",
+                    }
                     _safe_print('💥 第二轮摘要failed: ', response_content)
                     retries += 1
             except openai_retry_error_types() as e:
+                reason = classify_summary_exception(e)
+                last_failure = {
+                    "reason": reason,
+                    "stage": "stage2",
+                    "status_code": extract_http_status(e),
+                    "error_type": type(e).__name__,
+                }
                 logger.info(f"ℹ️ 捕获到 {type(e).__name__} 错误")
+                if reason in NON_RETRYABLE_REASONS:
+                    _safe_print(f'❌ 第二轮摘要模型失败（不可重试）：{e}')
+                    break
                 retries += 1
                 if retries >= max_retries:
                     _safe_print(f'❌ 第二轮摘要模型失败，已达到最大重试次数: {e}')
-                    return None
+                    break
                 # Exponential backoff: 1, 2, 4 seconds.
                 wait_time = 2 ** (retries - 1)
                 _safe_print(f'⚠️ 遇到网络或429错误，等待 {wait_time} 秒后重试 (第 {retries}/{max_retries} 次)')
                 await asyncio.sleep(wait_time)
             except Exception as e:
+                reason = classify_summary_exception(e)
+                last_failure = {
+                    "reason": reason,
+                    "stage": "stage2",
+                    "status_code": extract_http_status(e),
+                    "error_type": type(e).__name__,
+                }
                 _safe_print(f'❌ 第二轮摘要模型失败：{e}')
-                if _is_non_retryable_client_error(e):
-                    return None
+                if _is_non_retryable_client_error(e) or reason in NON_RETRYABLE_REASONS:
+                    break
                 retries += 1
+        info = last_failure or {"reason": REASON_INVALID_OUTPUT, "stage": "stage2"}
+        record_captured_summary_failure(
+            info["reason"],
+            stage=info.get("stage"),
+            status_code=info.get("status_code"),
+            error_type=info.get("error_type"),
+            failure_out=failure_out,
+        )
         return None
 
     def get_recent_history(self, lanlan_name):

@@ -13,6 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE_PATH = PROJECT_ROOT / "static" / "app" / "app-audio-capture.js"
 APP_SCREEN_PATH = PROJECT_ROOT / "static" / "app" / "app-screen.js"
 APP_BUTTONS_PATH = PROJECT_ROOT / "static" / "app" / "app-buttons.js"
+SESSION_CONTROL_STORE_PATH = PROJECT_ROOT / "static" / "app" / "session-control-store.js"
 APP_UI_PATH = PROJECT_ROOT / "static" / "app" / "app-ui"
 COMMON_UI_PATH = PROJECT_ROOT / "static" / "common_ui.js"
 
@@ -161,10 +162,10 @@ def _event_listener_block(source: str, event_name: str) -> str:
 
 
 def _mic_button_start_flow(source: str) -> str:
-    marker = "micButton.addEventListener('click', async function () {"
+    marker = "async function handleStartVoiceAction() {"
     start = source.find(marker)
     if start < 0:
-        raise AssertionError("missing mic button click listener")
+        raise AssertionError("missing handleStartVoiceAction")
     brace = source.find("{", start)
     return source[start : _balanced_js_block_end(source, brace) + 1]
 
@@ -175,9 +176,11 @@ def _run_floating_mic_toggle_scenario(script_body: str) -> dict:
         pytest.skip("node not found")
 
     listeners = _js_function_block(_read(APP_UI_PATH), "initFloatingButtonListeners")
+    store_path_js = json.dumps(str(SESSION_CONTROL_STORE_PATH))
     node_harness = f"""
 const assert = require('assert');
 const vm = require('vm');
+const {{ createSessionControlStore }} = require({store_path_js});
 
 class FakeClassList {{
   constructor() {{
@@ -205,14 +208,28 @@ class FakeButton {{
     this.onClick = null;
   }}
   click() {{
-    if (this.disabled) return;
-    this.clickCount += 1;
-    if (typeof this.onClick === 'function') this.onClick();
+    throw new Error('floating mic toggle must not call synthetic DOM .click()');
   }}
 }}
 
 const micButton = new FakeButton();
 const screenButton = new FakeButton();
+const resetSessionButton = new FakeButton();
+const muteButton = new FakeButton();
+const stopButton = new FakeButton();
+const elementsById = new Map([
+  ['micButton', micButton],
+  ['screenButton', screenButton],
+  ['resetSessionButton', resetSessionButton],
+  ['muteButton', muteButton],
+  ['stopButton', stopButton],
+]);
+const fakeDoc = {{ getElementById: (id) => elementsById.get(id) || null }};
+const sessionControl = createSessionControlStore({{ document: fakeDoc }});
+sessionControl.registerAction('startVoice', () => {{
+  micButton.clickCount += 1;
+  if (typeof micButton.onClick === 'function') micButton.onClick();
+}});
 const stopCalls = [];
 const startScreenCalls = [];
 const stopScreenCalls = [];
@@ -224,13 +241,14 @@ global.localStorage = {{
 }};
 
 global.window = {{
+  nekoSessionControl: sessionControl,
   appState: {{
     dom: {{
       micButton,
       screenButton,
-      resetSessionButton: new FakeButton(),
-      muteButton: new FakeButton(),
-      stopButton: new FakeButton(),
+      resetSessionButton,
+      muteButton,
+      stopButton,
       textSendButton: new FakeButton(),
       textInputBox: {{}},
       screenshotButton: new FakeButton(),
@@ -275,11 +293,11 @@ global.window = {{
   }},
   startScreenSharing: async function () {{
     startScreenCalls.push('start');
-    screenButton.classList.add('active');
+    sessionControl.setScreenState({{ active: true }}, 'test-start-screen');
   }},
   stopScreenSharing: async function () {{
     stopScreenCalls.push('stop');
-    screenButton.classList.remove('active');
+    sessionControl.setScreenState({{ active: false }}, 'test-stop-screen');
   }},
 }};
 
@@ -779,7 +797,7 @@ def test_every_screen_share_toggle_treats_a_pending_start_as_on():
         "handleScreenCaptureTrackEnded(captureStream);", onended
     )
     assert stale_guard < onended_stop
-    activate = start_once.index("screenButton().classList.add('active')")
+    activate = start_once.index("screen: { disabled: true, active: true }")
     activation_guard = start_once.rfind(
         "discardCancelledScreenSharingStart(attempt)", 0, activate
     )
@@ -864,10 +882,8 @@ def test_outer_voice_start_failure_clears_pending_flags_before_composer_restore(
     start_flow = _mic_button_start_flow(source)
     catch_split = start_flow.split("} catch (error) {", 1)
     assert len(catch_split) == 2, "missing outer catch in mic button start flow"
-    cleanup_marker = "screenButton.classList.remove('active');"
-    cleanup_split = catch_split[1].split(cleanup_marker, 1)
-    assert len(cleanup_split) == 2, "missing screen button cleanup in mic button failure flow"
-    failure = cleanup_split[0]
+    failure = catch_split[1]
+    assert "screen: { disabled: true, active: false }" in failure
 
     sync_call = "window.syncVoiceChatComposerHidden(preserveGoodbyeUi);"
     assert "S.voiceStartPending = false;" in failure
@@ -922,14 +938,13 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
     listeners = _js_function_block(source, "initFloatingButtonListeners")
     mic_toggle = _event_listener_block(listeners, "live2d-mic-toggle")
 
-    assert "micButton.click();" in mic_toggle
+    assert "sessionControl.startVoice(" in mic_toggle
+    assert "micButton.click()" not in mic_toggle
     pending_guard = "if (S.voiceStartPending || window.isMicStarting) {"
-    stale_cleanup = "micButton.classList.remove('active');"
+    stale_cleanup = "prePatch: { mic: { active: false, recording: false, disabled: false } }"
     assert pending_guard in mic_toggle
     assert mic_toggle.index(pending_guard) < mic_toggle.index(stale_cleanup)
-    assert "micButton.classList.remove('active');" in mic_toggle
-    assert "micButton.classList.remove('recording');" in mic_toggle
-    assert "micButton.disabled = false;" in mic_toggle
+    assert "if (startResult !== false) {" in mic_toggle
     assert "window.startMicCapture()" not in mic_toggle
 
 
@@ -948,7 +963,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "recording active click is ignored",
             """
     S.isRecording = true;
-    micButton.classList.add('active', 'recording');
+    sessionControl.setMicState({ active: true, recording: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -958,8 +973,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "pending voice start active click does not restart or clean active state",
             """
     S.voiceStartPending = true;
-    micButton.disabled = true;
-    micButton.classList.add('active');
+    sessionControl.setMicState({ disabled: true, active: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -969,8 +983,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "mic starting active click does not restart or clean active state",
             """
     window.isMicStarting = true;
-    micButton.disabled = true;
-    micButton.classList.add('active');
+    sessionControl.setMicState({ disabled: true, active: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -979,8 +992,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
         (
             "stale active failed start is normalized before re-entering main lifecycle",
             """
-    micButton.disabled = true;
-    micButton.classList.add('active', 'recording');
+    sessionControl.setMicState({ disabled: true, active: true, recording: true });
     await window.dispatchMicToggle(true);
     return {};
             """,
@@ -990,7 +1002,7 @@ def test_floating_mic_stale_active_state_reenters_main_voice_start_lifecycle():
             "inactive toggle during recording stops mic capture",
             """
     S.isRecording = true;
-    micButton.classList.add('active', 'recording');
+    sessionControl.setMicState({ active: true, recording: true });
     await window.dispatchMicToggle(false);
     return {};
             """,
@@ -1019,15 +1031,15 @@ def test_floating_mic_click_during_cat_return_replays_after_return_completion():
     result = _run_floating_mic_toggle_scenario(
         """
     await window.dispatchNamed('neko:cat-return-commit');
-    micButton.disabled = true;
+    sessionControl.setMicState({ disabled: true });
     const togglePromise = window.dispatchMicToggle(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     const clicksBeforeReturnComplete = micButton.clickCount;
 
-    micButton.disabled = false;
+    sessionControl.setMicState({ disabled: false });
     micButton.onClick = function () {
       S.isRecording = true;
-      micButton.classList.add('active', 'recording');
+      sessionControl.setMicState({ active: true, recording: true });
     };
     await window.dispatchNamed('neko:cat-return-complete');
     await togglePromise;
@@ -1044,17 +1056,17 @@ def test_floating_mic_click_during_aborted_cat_return_is_released_immediately():
     result = _run_floating_mic_toggle_scenario(
         """
     await window.dispatchNamed('neko:cat-return-commit');
-    micButton.disabled = true;
+    sessionControl.setMicState({ disabled: true });
     const abortedTogglePromise = window.dispatchMicToggle(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await window.dispatchNamed('neko:cat-return-abort');
     await abortedTogglePromise;
     const clicksAfterAbort = micButton.clickCount;
 
-    micButton.disabled = false;
+    sessionControl.setMicState({ disabled: false });
     micButton.onClick = function () {
       S.isRecording = true;
-      micButton.classList.add('active', 'recording');
+      sessionControl.setMicState({ active: true, recording: true });
     };
     await window.dispatchMicToggle(true);
     return { clicksAfterAbort };

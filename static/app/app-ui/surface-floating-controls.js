@@ -241,7 +241,11 @@
 
         // 麦克风按钮（toggle模式） — Live2D / VRM 浮动按钮共用
         function isScreenSharingActive() {
-            return !!(screenButton && screenButton.classList.contains('active'));
+            const sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return sessionControl.isScreenSharing();
+            }
+            return !!(screenButton && screenButton.classList && screenButton.classList.contains('active'));
         }
 
         let screenSharingStartedByVoice = false;
@@ -376,16 +380,24 @@
                 if (I.S.voiceStartPending || window.isMicStarting) {
                     return;
                 }
-                if (!micButton.classList.contains('active')) {
-                    micButton.click();
-                    await waitForVoiceRecordingReady(5000);
-                } else {
-                    // 按钮卡在 active 但未真正录音：清状态后重试
-                    micButton.classList.remove('active');
-                    micButton.classList.remove('recording');
-                    micButton.disabled = false;
-                    micButton.click();
-                    await waitForVoiceRecordingReady(5000);
+                const sessionControl = window.nekoSessionControl;
+                if (sessionControl && typeof sessionControl.startVoice === 'function') {
+                    // 按钮卡在 active 但未真正录音时，通过原子 prePatch+forceEnable 在
+                    // 门控放行后再清状态重试，避免被 readonly/handover 拒绝时脏改状态或空等 5s。
+                    const startResult = !sessionControl.isMicActive()
+                        ? sessionControl.startVoice({
+                            reason: 'floating-mic-toggle',
+                            requestControlOnReadonly: true
+                        })
+                        : sessionControl.startVoice({
+                            reason: 'floating-mic-stale-recovery',
+                            requestControlOnReadonly: true,
+                            forceEnable: true,
+                            prePatch: { mic: { active: false, recording: false, disabled: false } }
+                        });
+                    if (startResult !== false) {
+                        await waitForVoiceRecordingReady(5000);
+                    }
                 }
                 if (toggleGeneration !== floatingMicToggleGeneration) {
                     return;
@@ -1499,6 +1511,30 @@
         });
 
         // 睡觉按钮（请她离开）
+        const runGoodbyeResetClickIfActive = (reason) => {
+            const goodbyeStillActive = !!(
+                (window.live2dManager && window.live2dManager._goodbyeClicked) ||
+                (window.vrmManager && window.vrmManager._goodbyeClicked) ||
+                (window.mmdManager && window.mmdManager._goodbyeClicked)
+            );
+            if (!goodbyeStillActive) {
+                console.log('[App] 跳过过期的 resetSession：当前已不在 goodbye 状态', reason || '');
+                return false;
+            }
+            console.log('[App] 触发 resetSession，当前 goodbyeClicked 状态:', window.live2dManager ? window.live2dManager._goodbyeClicked : 'undefined', 'reason:', reason || 'delayed-goodbye-reset');
+            // 语音启动会把离开控制置为 disabled；程序化触发需先恢复，
+            // 后续最终控制状态仍交给 reset handler 统一收口。
+            const sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.resetSession === 'function') {
+                return sessionControl.resetSession({
+                    forceEnable: true,
+                    reason: reason || 'delayed-goodbye-reset'
+                });
+            }
+            console.error('[App] sessionControl.resetSession 未找到！');
+            return false;
+        };
+
         window.addEventListener('live2d-goodbye-click', (event) => {
             const goodbyeDetail = event && event.detail && typeof event.detail === 'object' ? event.detail : {};
             const live2DPeekEdgeAnchor = goodbyeDetail.edgeAnchor
@@ -2066,25 +2102,9 @@
                 }
             }
 
-            // 触发原有的离开逻辑
-            const runGoodbyeResetClickIfActive = (reason) => {
-                const goodbyeStillActive = !!(
-                    (window.live2dManager && window.live2dManager._goodbyeClicked) ||
-                    (window.vrmManager && window.vrmManager._goodbyeClicked) ||
-                    (window.mmdManager && window.mmdManager._goodbyeClicked)
-                );
-                if (!goodbyeStillActive) {
-                    console.log('[App] 跳过过期的 resetSessionButton.click()：当前已不在 goodbye 状态', reason || '');
-                    return false;
-                }
-                console.log('[App] 触发 resetSessionButton.click()，当前 goodbyeClicked 状态:', window.live2dManager ? window.live2dManager._goodbyeClicked : 'undefined', 'reason:', reason || 'delayed-goodbye-reset');
-                // 语音启动会把侧栏离开按钮置为 disabled；程序化 click 需要先恢复，
-                // 后续最终按钮状态仍交给 reset handler 统一收口。
-                resetSessionButton.disabled = false;
-                resetSessionButton.click();
-                return true;
-            };
-            if (resetSessionButton) {
+            // 触发原有的离开逻辑（经 SessionControlStore 显式动作）
+            const sessionControlForGoodbye = window.nekoSessionControl;
+            if (sessionControlForGoodbye && typeof sessionControlForGoodbye.resetSession === 'function') {
                 if (window._goodbyeResetClickTimerId) {
                     clearTimeout(window._goodbyeResetClickTimerId);
                 }
@@ -2093,9 +2113,9 @@
                     runGoodbyeResetClickIfActive('delayed-goodbye-reset');
                 }, 10);
             } else {
-                console.error('[App] resetSessionButton 未找到！');
-        }
-    });
+                console.error('[App] sessionControl.resetSession 未找到！');
+            }
+        });
 
         function restoreReturnBallAfterBlockedModelViewport(event) {
             const eventType = String(event && event.type || '');
@@ -2580,9 +2600,21 @@
             I.S.isSwitchingMode = true;
 
             // 清除所有语音相关的状态类
-            micButton.classList.remove('recording');
-            micButton.classList.remove('active');
-            screenButton.classList.remove('active');
+            const returnSessionControl = window.nekoSessionControl;
+            if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                returnSessionControl.patch({
+                    mic: { recording: false, active: false },
+                    screen: { active: false }
+                }, 'return-click-clear-voice-classes');
+            } else {
+                if (micButton && micButton.classList) {
+                    micButton.classList.remove('recording');
+                    micButton.classList.remove('active');
+                }
+                if (screenButton && screenButton.classList) {
+                    screenButton.classList.remove('active');
+                }
+            }
 
             // 确保停止录音状态
             I.S.isRecording = false;
@@ -2649,17 +2681,25 @@
                 }
             }
 
-            // 启用所有基本输入按钮
-            micButton.disabled = false;
-            textSendButton.disabled = false;
-            textInputBox.disabled = false;
-            screenshotButton.disabled = false;
-            resetSessionButton.disabled = false;
-
-            // 禁用语音控制按钮
-            muteButton.disabled = true;
-            screenButton.disabled = true;
-            stopButton.disabled = true;
+            // 启用基本输入按钮并禁用语音控制按钮
+            if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
+                returnSessionControl.patch({
+                    mic: { disabled: false },
+                    reset: { disabled: false },
+                    mute: { disabled: true },
+                    screen: { disabled: true },
+                    stop: { disabled: true }
+                }, 'return-click-restore-controls');
+            } else {
+                if (micButton) micButton.disabled = false;
+                if (resetSessionButton) resetSessionButton.disabled = false;
+                if (muteButton) muteButton.disabled = true;
+                if (screenButton) screenButton.disabled = true;
+                if (stopButton) stopButton.disabled = true;
+            }
+            if (textSendButton) textSendButton.disabled = false;
+            if (textInputBox) textInputBox.disabled = false;
+            if (screenshotButton) screenshotButton.disabled = false;
 
             // 显示文本输入区
             I.S.voiceChatActive = false;

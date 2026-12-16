@@ -182,7 +182,7 @@ const OIIA_CASE = Object.freeze({
 // of the silent CASES table and exercised by dedicated tests below.
 const HISS_CASE = Object.freeze({
   capability: 'cat1_hiss', slot: 'action.cat1.hiss', requestApi: 'requestCat1Hiss',
-  url: 'hiss.gif?v=1', duration: 3500, layout: 'normal',
+  url: 'hiss.webp?v=1', duration: 6750, layout: 'normal',
   started: 'cat1-hiss-action', finished: 'cat1-hiss-action-finished',
 });
 const ALL_CASES = Object.freeze({ ...CASES, oiia: OIIA_CASE, hiss: HISS_CASE, ...SLEEP_CASES });
@@ -257,7 +257,6 @@ function harness(options = {}) {
   const urls = Object.fromEntries(Object.entries(ALL_CASES).map(([key, entry]) => [key, entry.url]));
   const durations = Object.fromEntries(Object.values(ALL_CASES).map((entry) => [entry.url, entry.duration]));
   const demotions = [];
-  const appearanceStates = [];
   let resolveDuration;
   const art = options.hasArt === false ? null : {
     src: options.artSrc || 'idle.gif?v=1',
@@ -372,10 +371,6 @@ function harness(options = {}) {
     ),
     _getNekoCatMindCancelResult: (reason, finished) => reason === finished ? 'done' : 'interrupted',
     _forEachNekoIdleReturnButton: (callback) => callback(button),
-    _beginNekoIdleCatAppearanceState: (state) => appearanceStates.push({ begin: state }),
-    _endNekoIdleCatAppearanceState: (state, endOptions = {}) => (
-      appearanceStates.push({ end: state, hold: endOptions.hold === true })
-    ),
     _getNekoIdleAnimationDurationMs: (src) => options.deferDuration
       ? new Promise((resolve) => { resolveDuration = resolve; })
       : Promise.resolve(durations[src]),
@@ -411,7 +406,7 @@ function harness(options = {}) {
   return {
     context, button, container, art, journey, gates, capabilities, urls,
     attributes, buttonClasses, containerClasses, sources, mirrors, timers, terminals, cleanup, journeyCalls,
-    demotions, appearanceStates,
+    demotions,
     play(key, onTerminal = (result, detail) => terminals.push({ result, detail })) {
       const wrapper = CASES[key].wrapper;
       return wrapper
@@ -609,12 +604,11 @@ function hissHarness() {
   });
 }
 
-test('harassment hiss plays its registry art once with the hiss voice and holds the angry look', async () => {
+test('harassment hiss plays its registry art once with the hiss voice without overriding emotion', async () => {
   const h = hissHarness();
   assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss', {
     onTerminal: (result) => h.terminals.push(result),
   }), true);
-  assert.deepEqual(h.appearanceStates, [{ begin: 'angry' }]);
   assert.equal(h.art.src, HISS_CASE.url, 'the slot URL comes from the registry profile');
   assert.equal(h.attributes.get('data-neko-cat1-visual-action'), 'hiss');
   h.art.dispatch('load');
@@ -623,11 +617,10 @@ test('harassment hiss plays its registry art once with the hiss voice and holds 
   assert.ok(cue, 'the hiss is cued at the first frame');
   cue.callback();
   assert.deepEqual(h.played, [{ src: 'hiss.mp3', volume: 0.12 }]);
-  const finish = h.timers.find((timer) => timer.delay === HISS_CASE.duration);
+  const finish = h.timers.find((timer) => timer.delay === HISS_CASE.duration && !timer.cleared);
   assert.ok(finish, 'one audited cycle of the registry art');
   finish.callback();
   assert.deepEqual(h.terminals, ['done']);
-  assert.deepEqual(h.appearanceStates.at(-1), { end: 'angry', hold: true });
   assert.deepEqual(h.stopped, h.played, 'finishing stops the attached voice');
   assert.equal(h.art.src, 'idle.gif?v=1');
 });
@@ -646,7 +639,7 @@ test('harassment hiss stays silent while cat audio is disabled', async () => {
   assert.deepEqual(h.stopped, h.prepared, 'the prepared clip is released, never played');
 });
 
-test('dragging the cat mid-hiss interrupts it cleanly and keeps the angry tail', async () => {
+test('dragging the cat mid-hiss interrupts it cleanly without forcing anger', async () => {
   const h = hissHarness();
   assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss', {
     onTerminal: (result) => h.terminals.push(result),
@@ -660,18 +653,17 @@ test('dragging the cat mid-hiss interrupts it cleanly and keeps the angry tail',
   finish.callback();
   assert.deepEqual(h.terminals, ['interrupted']);
   assert.deepEqual(h.stopped, h.played);
-  assert.deepEqual(h.appearanceStates.at(-1), { end: 'angry', hold: true });
   assert.equal(h.attributes.has('data-neko-cat1-visual-action'), false);
   assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true,
     'the shared owner is free again after the interruption');
 });
 
-test('return or tier interruption ends the hiss angry look without a tail', async () => {
+test('return or tier interruption releases the hiss slot', async () => {
   for (const reason of ['return-click', 'tier-change']) {
     const h = hissHarness();
     assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true);
     h.cancel({ reason });
-    assert.deepEqual(h.appearanceStates.at(-1), { end: 'angry', hold: false }, reason);
+    assert.equal(h.attributes.has('data-neko-cat1-visual-action'), false);
   }
 });
 
@@ -680,7 +672,6 @@ test('missing hiss resources reject the hiss without touching the art', () => {
   h.capabilities.delete('cat1_hiss');
   assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), false);
   assert.equal(h.art.src, 'idle.gif?v=1');
-  assert.deepEqual(h.appearanceStates, []);
   assert.equal(h.timers.length, 0);
 });
 
@@ -1317,7 +1308,7 @@ test('presentation sync preserves the active visual animation instead of restart
   assert.deepEqual(visualCancels, [{ restoreArt: false, reason: 'tier-change' }],
     'an external tier change releases a sleep action immediately');
   assert.deepEqual(writes.at(-1), {
-    src: 'cat1-idle.gif?v=1', tier: 'cat1', options: {},
+    src: 'cat1-idle.gif?v=1', tier: 'cat1', options: { idlePose: true },
   });
 });
 
@@ -1647,7 +1638,7 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
     fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
     /CAT1_IDLE_RANDOM:\s*'cat1_idle_random'/,
   );
-  assert.match(
+  assert.doesNotMatch(
     fs.readFileSync(path.join(ROOT, 'static/app/app-cat-mind.js'), 'utf8'),
     /CAT1_INACTIVE_SAD:\s*'cat1_inactive_sad'/,
   );
@@ -1676,7 +1667,7 @@ test('all interruption paths cancel the shared owner and action CSS does not alt
     'independent action gates',
   );
   assert.match(independent, /_isNekoIdleCat1VisualActionActive\(button\)/);
-  assert.match(independent, /_isAnyNekoIdleCat1VisualActionActive\(\)/);
+  assert.match(independent, /_isAnyNekoIdleCat1VisualActionActive\(options.exceptVisualButton\)/);
 
   const css = fs.readFileSync(path.join(ROOT, 'static/css/index.css'), 'utf8');
   const commonRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
@@ -1767,198 +1758,6 @@ test('wide and tall visual layouts compensate once in each rendering context', (
   assert.match(RETURN_SOURCE, /display:\s*'flex'/);
   assert.match(RETURN_SOURCE, /alignItems:\s*'center'/);
   assert.match(RETURN_SOURCE, /justifyContent:\s*'center'/);
-});
-
-const ASSETS_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-assets-and-question.js');
-const ASSETS_SOURCE = fs.readFileSync(ASSETS_PATH, 'utf8');
-const REGISTRY_SOURCE = fs.readFileSync(
-  path.join(ROOT, 'static/avatar/avatar-ui-buttons/cat-resource-registry.js'), 'utf8');
-
-function appearanceStateHarness(angryIdleSlot) {
-  // Load the real registry with an optional angry CAT1 idle slot filled in.
-  const registrySource = angryIdleSlot
-    ? REGISTRY_SOURCE.replace(
-      'angry: defineCatStateAppearance(),',
-      `angry: defineCatStateAppearance({ cat1: { idle: '${angryIdleSlot}' } }),`,
-    )
-    : REGISTRY_SOURCE;
-  assert.ok(!angryIdleSlot || registrySource !== REGISTRY_SOURCE, 'angry slot override applied');
-  const registryContext = { globalThis: {} };
-  registryContext.globalThis = registryContext;
-  vm.createContext(registryContext);
-  vm.runInContext(registrySource, registryContext);
-  const registry = registryContext.NekoCatResourceRegistry;
-  let now = 1000;
-  const timers = [];
-  const syncs = [];
-  const art = { src: '', getAttribute() { return this.src; } };
-  const button = {
-    getAttribute: (name) => name === 'data-neko-idle-tier' ? 'cat1' : null,
-    querySelector: () => art,
-  };
-  const context = {
-    Date: { now: () => now },
-    _NEKO_CAT_RESOURCE_REGISTRY: registry,
-    _NEKO_IDLE_TIER_NONE: 'none', _NEKO_IDLE_TIER_CAT1: 'cat1',
-    _NEKO_IDLE_TIER_CAT2: 'cat2', _NEKO_IDLE_TIER_CAT3: 'cat3',
-    _normalizeNekoIdleReturnTier: (tier) => tier,
-    _getNekoIdleReturnAssetVersionSuffix: () => '?v=1',
-    _getNekoCatAppearanceUrl: (slot, options) => {
-      const result = registry.getAppearance(slot, options);
-      return result.available ? result.url : '';
-    },
-    _forEachNekoIdleReturnButton: (callback) => callback(button),
-    _isNekoIdleAnimationRestartUrlForSource: (candidate, base) => candidate === base,
-    _syncNekoIdleReturnCurrentArt: (target, tier) => {
-      syncs.push(tier);
-      art.src = context._getNekoIdleReturnAssetUrl(tier);
-    },
-    setTimeout(callback, delay) { timers.push({ callback, delay }); return timers.length; },
-    clearTimeout() {},
-  };
-  vm.createContext(context);
-  vm.runInContext(between(
-    ASSETS_SOURCE,
-    '// Cat-form emotional appearance',
-    'function _getNekoIdleReturnClickAssetUrl',
-    'cat appearance state',
-  ), context, { filename: ASSETS_PATH });
-  return { context, art, timers, syncs, setNow(ms) { now = ms; } };
-}
-
-test('the hiss angry state resolves idle art through stateAppearances.angry and falls back while empty', () => {
-  const normal = '/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1.webp?v=1';
-  const empty = appearanceStateHarness('');
-  empty.context._beginNekoIdleCatAppearanceState('angry');
-  assert.equal(empty.context._getNekoIdleReturnAssetUrl('cat1'), normal,
-    'today the angry slots are empty, so the normal look is kept');
-  empty.context._endNekoIdleCatAppearanceState('angry', { hold: true });
-  empty.art.src = normal;
-  empty.timers.at(-1).callback();
-  assert.deepEqual(empty.syncs, [], 'an unchanged look is not re-assigned at the end of the tail');
-
-  // A future angry idle asset is picked up from the registry alone.
-  const angrySlot = 'action.cat1.sad';
-  const angryUrl = '/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-sad-1.webp?v=1';
-  const filled = appearanceStateHarness(angrySlot);
-  assert.equal(filled.context._getNekoIdleReturnAssetUrl('cat1'), normal);
-  filled.context._beginNekoIdleCatAppearanceState('angry');
-  assert.equal(filled.context._getNekoIdleReturnAssetUrl('cat1'), angryUrl);
-  filled.context._endNekoIdleCatAppearanceState('angry', { hold: true });
-  assert.equal(filled.timers.at(-1).delay, 6000);
-  assert.equal(filled.context._getNekoIdleReturnAssetUrl('cat1'), angryUrl, 'the tail keeps the angry look');
-  filled.art.src = angryUrl;
-  filled.setNow(7000);
-  filled.timers.at(-1).callback();
-  assert.deepEqual(filled.syncs, ['cat1']);
-  assert.equal(filled.art.src, normal, 'the tail ends by restoring the normal idle art');
-
-  // Exit paths clear the tail even though the hiss action is already inactive.
-  for (const exitTier of ['none', 'cat2']) {
-    const exited = appearanceStateHarness(angrySlot);
-    exited.context._beginNekoIdleCatAppearanceState('angry', 'cat1');
-    exited.context._endNekoIdleCatAppearanceState('angry', { hold: true });
-    exited.context._clearNekoIdleCatAppearanceStateUnlessTier('cat1');
-    assert.equal(exited.context._getNekoIdleReturnAssetUrl('cat1'), angryUrl, 'same tier keeps the tail');
-    exited.context._clearNekoIdleCatAppearanceStateUnlessTier(exitTier);
-    assert.equal(exited.context._getNekoIdleReturnAssetUrl('cat1'), normal, exitTier);
-    exited.timers.at(-1).callback();
-    assert.deepEqual(exited.syncs, [], 'the cleared tail timer does nothing later');
-  }
-  const presentation = PRESENTATION_SOURCE.slice(
-    PRESENTATION_SOURCE.indexOf('function _applyNekoIdleReturnPresentation'));
-  assert.match(presentation.slice(0, 600), /_clearNekoIdleCatAppearanceStateUnlessTier\(/);
-  assert.match(RETURN_SOURCE, /reason: 'return-click' \}\);\s*_clearNekoIdleCatAppearanceStateUnlessTier\(_NEKO_IDLE_TIER_NONE\)/);
-
-  const cut = appearanceStateHarness(angrySlot);
-  cut.context._beginNekoIdleCatAppearanceState('angry');
-  cut.context._endNekoIdleCatAppearanceState('angry', { hold: false });
-  assert.equal(cut.context._getNekoIdleReturnAssetUrl('cat1'), normal);
-  assert.equal(cut.timers.length, 0);
-});
-
-test('CAT1 right-click reports a body poke and yields to a due hiss', () => {
-  const source = between(
-    RETURN_SOURCE,
-    'function _reportNekoIdleCat1BodyPoke',
-    'function _handleNekoIdleCat1VisualActionRandomContextMenu',
-    'body poke adapter',
-  );
-  let tier = 'cat1';
-  let bubble = false;
-  let due = false;
-  let provider = { allowed: true, reason: 'allowed' };
-  let visualKey = '';
-  let gates = {};
-  const dryRuns = [];
-  const observations = [];
-  const context = {
-    Date: { now: () => 4242 },
-    window: {
-      nekoCatMind: { isCat1HarassHissDue: (timestamp) => { assert.equal(timestamp, 4242); return due; } },
-      NekoCatMindActionProviders: {
-        dryRun: (actionId, preflight) => { dryRuns.push({ actionId, preflight }); return provider; },
-        getRuntimeGateSnapshot: () => ({ validCatRuntime: true, ...gates }),
-      },
-    },
-    _isNekoIdleCat1VisualActionActive: (_button, key = '') => !!visualKey && (!key || key === visualKey),
-    _isNekoIdleThoughtBubbleEventHit: () => bubble,
-    _isNekoGoodbyeIdleBallButton: () => false,
-    _normalizeNekoIdleReturnTier: (value) => value,
-    _NEKO_IDLE_TIER_CAT1: 'cat1',
-    _NEKO_CAT_IDLE_OBSERVATION_TYPES: { CAT1_BODY_POKE: 'cat1_body_poke' },
-    _dispatchNekoCatIdleObservationSource: (type, detail) => observations.push({ type, detail }),
-  };
-  vm.createContext(context);
-  vm.runInContext(source, context, { filename: RETURN_PATH });
-  const button = { getAttribute: () => tier };
-  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 0 }), false);
-  tier = 'cat2';
-  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false);
-  tier = 'cat1';
-  bubble = true;
-  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false);
-  bubble = false;
-  assert.equal(observations.length, 0, 'only a CAT1 body right-click is a poke');
-  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false);
-  due = true;
-  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), true);
-  assert.equal(observations.length, 2);
-  assert.equal(dryRuns.length, 1, 'only a due poke runs the read-only hiss preflight');
-  assert.equal(dryRuns[0].actionId, 'cat1_harass_hiss');
-  assert.equal(dryRuns[0].preflight.button, button);
-  assert.equal(dryRuns[0].preflight.ignoreOwnVisualAction, true,
-    'the full provider runs, ignoring only this button\'s own visual presentation');
-
-  // Any remaining blocker keeps the ordinary right-click path.
-  for (const reason of ['appearance_unavailable', 'active_independent_action', 'edge_peek_active', 'missing_art']) {
-    provider = { allowed: false, reason };
-    visualKey = 'stroke';
-    assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false, reason);
-  }
-  provider = { allowed: true, reason: 'allowed' };
-  // Cat Mind's own runtime gates outside the provider keep the right-click too.
-  for (const gate of [{ yarnDragActive: true }, { yarnSettling: true }, { chatSurfaceDragging: true },
-    { validCatRuntime: false }]) {
-    gates = gate;
-    assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false, JSON.stringify(gate));
-  }
-  gates = {};
-  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), true,
-    'the petting presentation started by earlier pokes yields to the hiss');
-  visualKey = 'hiss';
-  assert.equal(context._reportNekoIdleCat1BodyPoke(button, { button: 2 }), false);
-  assert.deepEqual(JSON.parse(JSON.stringify(observations[0])), {
-    type: 'cat1_body_poke',
-    detail: { source: 'return-ball-contextmenu', tier: 'cat1', timestamp: 4242, reason: 'cat1-body-poke' },
-  });
-  // The listener asks for the poke before the petting pool and stops there
-  // when the hiss is due.
-  const listener = RETURN_SOURCE.slice(RETURN_SOURCE.indexOf("addEventListener('contextmenu'"));
-  const pokeAt = listener.indexOf('_reportNekoIdleCat1BodyPoke(returnBtn, event)');
-  const poolAt = listener.indexOf('_handleNekoIdleCat1VisualActionRandomContextMenu(returnBtn, event)');
-  assert.ok(pokeAt > 0 && poolAt > pokeAt);
-  assert.match(listener.slice(pokeAt, poolAt), /return;/);
 });
 
 test('outside Playground only the hiss reports playback start, and only after its art loads', async () => {

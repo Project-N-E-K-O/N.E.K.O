@@ -2544,6 +2544,29 @@ test('release carries both throw axes into gravity, then falls and rebounds insi
   r.settle(); contained(r.state()); assert.equal(r.state().phase, 'resting');
 });
 
+test('only an actual window impact reports the cat velocity change, even with reduced motion', () => {
+  for (const reduceMotion of [false, true]) {
+    const r = runtime({reduceMotion});
+    const changes = [];
+    r.window.nekoCatMind = {recordCatImpact: value => changes.push(value)};
+    r.sample();
+    prepareThrow(r, 0, 100);
+    releaseThrow(r);
+    assert.equal(r.state().vy, 1800);
+    assert.deepEqual(changes, [], 'press, drag and release are not contacts');
+    for (let i = 0; i < 60 && !changes.length; i++) r.frame();
+    assert.equal(changes.length, 1);
+    assert.equal(changes[0], 1800 - r.state().vy);
+    if (reduceMotion) assert.equal(changes[0], 1800);
+    else assert.ok(changes[0] > 1800);
+    r.settle();
+    // A full bounce clears the window floor and strikes it again. Reduced
+    // motion settles on the first contact. Repeated resting frames add none.
+    assert.equal(changes.filter(value => value > 1200).length, reduceMotion ? 1 : 2);
+    assert.ok(changes.every((value, i) => i === 0 || value < changes[i - 1]));
+  }
+});
+
 test('a drag can start outside gravity and finish inside, with capped downward throw speed', () => {
   const r = runtime({ x: 20 }); r.sample(); assert.equal(r.state().phase, 'idle');
   prepareThrow(r, -2000, 2000); releaseThrow(r);
@@ -2996,6 +3019,10 @@ test('continuous drag is limited to Windows Playground cats, including entry fro
 test('real native drag completion preserves the pointer-release time across IPC and viewport waits', async () => {
   for (const cancelled of [false, true]) {
     const r = runtime(); r.sample(); const pointer = installDragProducer(r, 'native');
+    const facts = [];
+    r.window.addEventListener('neko:return-ball-manual-move', ({ detail }) => {
+      if (detail.reason.startsWith('return-ball-drag-')) facts.push(detail);
+    });
     pointer.down(360, 260);
     r.advance(20); pointer.move(380, 240);
     r.advance(20); pointer.move(400, 220);
@@ -3003,6 +3030,9 @@ test('real native drag completion preserves the pointer-release time across IPC 
     r.advance(600); r.restoreNativeViewport();
     await new Promise(resolve => setImmediate(resolve));
     r.frame(100); r.frame(100);
+    assert.equal(facts[0].reason, 'return-ball-drag-start');
+    assert.equal(facts.at(-1).reason, 'return-ball-drag-end');
+    assert.ok(facts[0].activityId && facts.every(fact => fact.activityId === facts[0].activityId));
     assert.equal(r.container.getAttribute('data-dragging'), 'false');
     if (cancelled) {
       assert.equal(r.state().phase, 'idle');
@@ -4006,4 +4036,28 @@ test('unload releases observers, frames and subscriptions; Web creates no gravit
   const web = runtime({ web: true });
   assert.equal(web.window.NekoDesktopWindowGravity, undefined);
   assert.deepEqual(web.resources(), { frames: 0, observers: 0, subscribers: 0 });
+});
+
+test('owned play action transition falls back to default play asset before assetUrl is written', () => {
+  const r = runtime({ web: true });
+  const { actions } = installSharedCatPresentation(r);
+  attachPlaygroundBody(r, { width: 122, height: 122, grounded: true });
+  actions.play = true;
+  r.button.__nekoIdleCat1PlayActionState = { active: true };
+  r.art.__nekoIdleTransitionTo = r.context._buildNekoIdleAnimationRestartUrl('play.gif', 1);
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    true
+  );
+
+  r.button.__nekoIdleCat1PlayActionState.assetUrl = 'play_sad.gif';
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    false
+  );
+  r.art.__nekoIdleTransitionTo = r.context._buildNekoIdleAnimationRestartUrl('play_sad.gif', 2);
+  assert.equal(
+    r.context._isNekoIdleCat1PlaygroundCatPresentationStable(r.button, { allowOwnedActionTransition: true }),
+    true
+  );
 });

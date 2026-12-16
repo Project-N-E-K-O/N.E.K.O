@@ -99,6 +99,19 @@
     }
     const PROACTIVE_SELF_RANK = _computeSelfRank();
 
+    // The request uses the resolved chat character, including on an unpinned
+    // default page. Do not lead while a pinned page is still loading its role.
+    const _roleElection = document.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
+
+    function _proactiveChannelName() {
+        if (!_roleElection) return PROACTIVE_LEADER_CHANNEL;
+        const name = window.lanlan_config?.lanlan_name;
+        const pin = window.nekoWindowRole?.pinnedName;
+        if (!name || (pin && pin !== name) || S.isSwitchingCatgirl) return null;
+        return PROACTIVE_LEADER_CHANNEL + ':' + name;
+    }
+
+    let _leaderChannelName = _proactiveChannelName();
     // peer_id -> { rank, expireAt }
     const _proactivePeers = new Map();
     let _proactiveLeaderChannel = null;
@@ -378,10 +391,12 @@
         return Math.max(5000, Math.min(remainingMs || 5000, 30000));
     }
 
-    try {
-        if (typeof BroadcastChannel !== 'undefined' && PROACTIVE_SELF_RANK !== 99) {
-            _proactiveLeaderChannel = new BroadcastChannel(PROACTIVE_LEADER_CHANNEL);
+    function _joinProactiveElection() {
+        if (typeof BroadcastChannel === 'undefined' || PROACTIVE_SELF_RANK === 99 || !_leaderChannelName) return;
+        try {
+            _proactiveLeaderChannel = new BroadcastChannel(_leaderChannelName);
             _proactiveLeaderChannel.onmessage = function (event) {
+                if (_roleElection && _leaderChannelName !== _proactiveChannelName()) return;
                 const data = event && event.data;
                 if (!data || typeof data !== 'object') return;
                 if (!data.id || data.id === PROACTIVE_SELF_ID) return;
@@ -428,9 +443,28 @@
                     _refreshChatInputSlowdown({ fromPeer: true });
                 }
             };
+        } catch (e) {
+            console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
         }
-    } catch (e) {
-        console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
+    }
+
+    function _syncProactiveElection() {
+        if (!_roleElection || PROACTIVE_SELF_RANK === 99) return false;
+        const name = _proactiveChannelName();
+        if (_leaderChannelName === name) return false;
+        if (_proactiveLeaderChannel) {
+            _proactiveBroadcast('goodbye');
+            _proactiveLeaderChannel.onmessage = null;
+            _proactiveLeaderChannel.close();
+            _proactiveLeaderChannel = null;
+        }
+        _proactivePeers.clear();
+        _wasLeaderLastTick = null;
+        _lastProactiveSuppression = false;
+        _leaderChannelName = name;
+        _joinProactiveElection();
+        _proactiveBroadcast('announce');
+        return true;
     }
 
     // Multi-terminal input control: a read-only terminal, or a controller about
@@ -442,6 +476,7 @@
 
     function _proactiveBroadcast(type, activity = {}) {
         if (!_proactiveLeaderChannel) return;
+        if (_roleElection && type !== 'goodbye' && _leaderChannelName !== _proactiveChannelName()) return;
         try {
             _proactiveLeaderChannel.postMessage({
                 type: type || 'heartbeat',
@@ -825,6 +860,7 @@
     mod.refreshProactiveSuppression = refreshProactiveSuppression;
 
     function isProactiveLeader() {
+        if (_roleElection && (!_leaderChannelName || _leaderChannelName !== _proactiveChannelName())) return false;
         if (PROACTIVE_SELF_RANK === 99) return false; // 不参与的页面永远不是
         if (_terminalBlocksProactive()) return false;
         _purgeStaleProactivePeers();
@@ -888,9 +924,19 @@
         });
     }
 
-    if (_proactiveLeaderChannel) {
+    function _refreshProactiveRole() {
+        const active = S._proactiveSchedulerInitialized || S.proactiveChatTimer || _wasLeaderLastTick !== null;
+        if (!_syncProactiveElection()) return;
+        stopProactiveChatSchedule();
+        if (active) _onProactiveLeadershipMaybeChanged();
+    }
+
+    _joinProactiveElection();
+    if (_proactiveLeaderChannel || (_roleElection && PROACTIVE_SELF_RANK !== 99)) {
+        if (_roleElection) window.addEventListener('neko-character-switch-settled', _refreshProactiveRole);
         _proactiveBroadcast('announce');
         _proactiveLeaderHeartbeatTimer = setInterval(function () {
+            _refreshProactiveRole();
             // Before any takeover below: a woken follower must inherit the quiet window.
             _checkWallClockJump();
             _proactiveBroadcast('heartbeat');
@@ -1135,6 +1181,7 @@
      * 主动搭话定时触发功能
      */
     function scheduleProactiveChat() {
+        _syncProactiveElection();
         _checkWallClockJump();
         // 清除现有定时器
         if (S.proactiveChatTimer) {
@@ -2075,8 +2122,14 @@
         }
         
         if (attachments.links && attachments.links.length > 0) {
+            const origin = _roleElection && window.appChatAvatarState?.getIdentity?.();
+            const name = window.lanlan_config?.lanlan_name;
+            const attempt = S._switchAttemptCounter;
             setTimeout(function () {
-                _showProactiveSourceCards(attachments.links, turnId);
+                if (_roleElection && (S.isSwitchingCatgirl || attempt !== S._switchAttemptCounter
+                    || name !== window.lanlan_config?.lanlan_name
+                    || (origin && !window.appChatAvatarState?.isCurrent?.(origin)))) return;
+                _showProactiveSourceCards(attachments.links, turnId, _roleElection && !origin);
             }, 3000);
         }
         
@@ -2090,7 +2143,7 @@
     /**
      * 在聊天区域临时显示来源链接卡片
      */
-    function _showProactiveSourceCards(otherLinks, targetTurnId) {
+    function _showProactiveSourceCards(otherLinks, targetTurnId, localOnly) {
         try {
             if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
             var host = window.reactChatWindowHost;
@@ -2104,7 +2157,7 @@
                     return { type: 'link', url: link.safeUrl, title: link.title || link.url, siteName: link.source || '' };
                 })
             };
-            if (typeof window.__nekoMirrorChatAppend === 'function') window.__nekoMirrorChatAppend(host, message);
+            if (!localOnly && typeof window.__nekoMirrorChatAppend === 'function') window.__nekoMirrorChatAppend(host, message);
             else host.appendMessage(message);
         } catch (e) {
             console.warn('Proactive source card could not be displayed:', e);
@@ -2618,8 +2671,15 @@
 
         // 仅在条件满足时启动：已开启主动视觉 && 正在录音 && 未手动屏幕共享
         if (!canProactiveVisionRunDuringSpeech() || !S.isRecording) return;
-        var screenButton = document.getElementById('screenButton');
-        if (screenButton && screenButton.classList.contains('active')) return; // 手动共享时不启动
+        function isManualScreenShareActive() {
+            var sessionControl = window.nekoSessionControl;
+            if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
+                return sessionControl.isScreenSharing();
+            }
+            var screenButton = document.getElementById('screenButton');
+            return !!(screenButton && screenButton.classList && screenButton.classList.contains('active'));
+        }
+        if (isManualScreenShareActive()) return; // 手动共享时不启动
         noteProactiveVisionInUse();
 
         S.proactiveVisionFrameTimer = setInterval(async function () {
@@ -2636,8 +2696,7 @@
             }
 
             // 如果手动开启了屏幕共享，重置计数器（即跳过发送）
-            var sb = document.getElementById('screenButton');
-            if (sb && sb.classList.contains('active')) {
+            if (isManualScreenShareActive()) {
                 // do nothing this tick, just wait for next interval
                 return;
             }
@@ -3208,8 +3267,11 @@
 
     function releaseProactiveVisionStream() {
         // 如果用户手动开启了屏幕共享，不要释放流
-        var screenButton = document.getElementById('screenButton');
-        if (screenButton && screenButton.classList.contains('active')) {
+        var sessionControl = window.nekoSessionControl;
+        var manualScreenShareActive = sessionControl && typeof sessionControl.isScreenSharing === 'function'
+            ? sessionControl.isScreenSharing()
+            : !!(document.getElementById('screenButton') && document.getElementById('screenButton').classList.contains('active'));
+        if (manualScreenShareActive) {
             console.log('[主动视觉] 手动屏幕共享活跃中，不释放流');
             return;
         }

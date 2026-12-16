@@ -755,6 +755,9 @@
         "MEMORY_WRITE_FAILED": "The conversation could not be saved to memory.",
         "MEMORY_WRITE_PENDING": "This conversation is in memory only. It will be saved to disk on the next successful write.",
         "MEMORY_WRITE_UNKNOWN": "Could not confirm whether the conversation was saved. To avoid duplicates, it will not be sent again.",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "⚠️ Background memory summary failed due to an API key, quota, or model configuration error. Please check your memory model settings.",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "⚠️ Background memory summary has failed repeatedly. Older messages are kept uncompressed and summarization will retry on new conversation or after updating memory model settings.",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "⚠️ Background memory summary failed and recent history reached the safety limit, so the oldest uncompressed messages were trimmed. Please check your memory model settings.",
         "MINIMAX_API_KEY_MISSING": "MiniMax API Key is not configured. Please add it in settings first.",
         "INVALID_JSON": "Invalid request data.",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs API Key is not configured. Please add it in settings first.",
@@ -3790,6 +3793,7 @@
         "useRecommended": "Use recommended path"
     },
     "character": {
+        "openInNewWindow": "Open in a new window",
         "moliliMasterTitle":  "Your identity",
         "moliliMasterDetected": "You in Molili: {{fields}}",
         "moliliMasterCurrentLoading":  "Loading your profile...",

@@ -241,18 +241,78 @@ if (document.readyState === 'complete' || document.readyState === 'interactive')
 async function waitForStorageLocationStartupBarrierInternal() {
     if (typeof window.waitForStorageLocationStartupBarrier === 'function') {
         try {
-            await window.waitForStorageLocationStartupBarrier();
+            return await window.waitForStorageLocationStartupBarrier();
         } catch (error) {
             console.warn('[Init] waitForStorageLocationStartupBarrier failed', error);
+            return null;
         }
     } else if (window.__nekoStorageLocationStartupBarrier
         && typeof window.__nekoStorageLocationStartupBarrier.then === 'function') {
         try {
-            await window.__nekoStorageLocationStartupBarrier;
+            return await window.__nekoStorageLocationStartupBarrier;
         } catch (error) {
             console.warn('[Init] __nekoStorageLocationStartupBarrier failed', error);
+            return null;
         }
     }
+    return null;
+}
+
+// 通用引导管理器统一启动入口（从 subtitle.js 剥离归位到应用启动编排器）：
+// 在 DOM 就绪且存储位置启动闸门放行后初始化；chat.html 等未加载 universal-manager.js
+// 的页面直接早退，已由其他入口初始化过的页面受幂等标记与在途 Promise 保护不重复 init。
+let universalTutorialBootstrapPromise = null;
+function resolveUniversalTutorialInitFn() {
+    if (typeof window.initUniversalTutorialManager === 'function') {
+        return window.initUniversalTutorialManager;
+    }
+    if (typeof initUniversalTutorialManager === 'function') {
+        return initUniversalTutorialManager;
+    }
+    return null;
+}
+
+function initUniversalTutorialManagerAfterStorageBarrier() {
+    if (window.__universalTutorialManagerInitialized || !resolveUniversalTutorialInitFn()) {
+        return Promise.resolve(false);
+    }
+    if (universalTutorialBootstrapPromise) {
+        return universalTutorialBootstrapPromise;
+    }
+    universalTutorialBootstrapPromise = (async () => {
+        const storageDecision = await waitForStorageLocationStartupBarrierInternal();
+        if (storageDecision && storageDecision.canContinue === false) {
+            return false;
+        }
+        const initFn = resolveUniversalTutorialInitFn();
+        if (window.__universalTutorialManagerInitialized || !initFn) {
+            return false;
+        }
+        try {
+            const initialized = await initFn();
+            if (initialized !== false) {
+                window.__universalTutorialManagerInitialized = true;
+                console.log('[App] 通用引导管理器已初始化');
+            }
+            return initialized;
+        } catch (error) {
+            console.error('[App] 通用引导管理器初始化失败:', error);
+            return false;
+        }
+    })().finally(() => {
+        universalTutorialBootstrapPromise = null;
+    });
+    return universalTutorialBootstrapPromise;
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+        void initUniversalTutorialManagerAfterStorageBarrier();
+    });
+} else {
+    setTimeout(() => {
+        void initUniversalTutorialManagerAfterStorageBarrier();
+    }, 0);
 }
 
 // 启动提示（chat 独立窗口不弹）

@@ -77,11 +77,12 @@
                     return;
                 }
 
-                // Only the switch handler knows whether a stamped receipt is already satisfied
-                // or must retry a failed load. Keep legacy and other message dedupe unchanged.
-                var stampedSwitch = message.action === 'catgirl_switched'
-                    && Number.isSafeInteger(message.switch_revision)
-                    && message.switch_revision > 0;
+                // Distinct renames can share one millisecond. Let the switch handler
+                // deduplicate by role, predecessor and revision, including retries.
+                var stampedSwitch = message.action === 'catgirl_renamed'
+                    || (message.action === 'catgirl_switched'
+                        && Number.isSafeInteger(message.switch_revision)
+                        && message.switch_revision > 0);
                 var switchRecoverySync = message.action === 'request_catgirl_switch_recovery_state'
                     || message.action === 'catgirl_switch_recovery_state'
                     || message.action === 'catgirl_switch_recovery_retry'
@@ -149,6 +150,7 @@
                     case 'reload_model_parameters':
                         await I.handleReloadModelParametersMessage(event.data);
                         break;
+                    case 'catgirl_renamed':
                     case 'catgirl_switched': {
                         // 兜底：character_card_manager 切角色后用 BroadcastChannel 通知主窗口热切换。
                         // 后端的 catgirl_switched WebSocket 只送到有活跃 session 的连接，
@@ -161,6 +163,7 @@
                         // entry-point name check can discard the very event needed to recover.
                         if (typeof window.handleCatgirlSwitch === 'function') {
                             window.handleCatgirlSwitch(newCatgirl, oldCatgirl, {
+                                ...(message.action === 'catgirl_renamed' ? { rename: message } : {}),
                                 switchRevision: Number.isSafeInteger(event.data.switch_revision)
                                     ? event.data.switch_revision
                                     : 0

@@ -77,8 +77,15 @@
             : null;
         I.dragState = {
             sameWindowView: sameWindowView,
+            // 同窗：光标拖出视图所在那块屏时交给桌面端读光标挪视图（hostDrag），视图换到那块屏的宿主窗。
+            hostDrag: false,
+            touch: opts.touch === true,
             startScreenX: sameWindowView ? opts.screenX : null,
             startScreenY: sameWindowView ? opts.screenY : null,
+            // 同窗：按下时抓在视图里的哪一点（页面坐标）。交给桌面端时一起给过去，桌面端按
+            // 「光标减抓点」放视图，交接时视图卡在屏边的那段差值不会一直带着。
+            grabClientX: clientX,
+            grabClientY: clientY,
             pointerOffsetX: clientX - rect.left,
             pointerOffsetY: clientY - rect.top,
             startClientX: clientX,
@@ -100,6 +107,20 @@
         dispatchMinimizedYarnDragPhase('start', I.dragState, shell);
     }
 
+    // 光标是不是已经离开视图所在那块屏的工作区（本页挪视图时桌面端就夹在这里面，出了它视图跟不上）。
+    // 不看宿主窗的范围：游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
+    // 用视图的屏幕原点加页面坐标，不用事件的 screenX：它在 Windows 上实测已经含视图偏移
+    // （Electron 41.2.0），在 macOS 上没测过。
+    function isPointerOffSameWindowHost(api, clientX, clientY) {
+        if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
+        var view = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        var area = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
+        if (!view || !area) return false;
+        var x = view.x + clientX;
+        var y = view.y + clientY;
+        return x < area.x || y < area.y || x >= area.x + area.width || y >= area.y + area.height;
+    }
+
     function updateDrag(clientX, clientY, screenX, screenY) {
         if (!I.dragState) return;
         if (I.isYuiGuideDragLocked()) {
@@ -117,12 +138,38 @@
             }
             if (!I.dragState.moved) return;
             var api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            // 桌面端在挪视图：这里只甩线头（触屏时把触点报过去，桌面端读不到触点）。
+            if (I.dragState.hostDrag) {
+                if (I.dragState.touch && api && typeof api.moveHostDrag === 'function') {
+                    api.moveHostDrag({ clientX: clientX, clientY: clientY });
+                }
+                dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+                return;
+            }
+            // 同一块屏里照常由本页按屏幕坐标挪视图。光标离开视图所在那块屏（拖过屏）时才交给桌面端：
+            // 视图要换到那块屏的宿主窗，换窗以后这一页不一定还收得到 mousemove，之后由桌面端读光标挪、
+            // 发现松手。旧桌面端没有这个接口时一直由本页挪（拖不过屏）。
+            if (api && typeof api.beginHostDrag === 'function'
+                && isPointerOffSameWindowHost(api, clientX, clientY)
+                && api.beginHostDrag({
+                    clientX: clientX,
+                    clientY: clientY,
+                    touch: I.dragState.touch,
+                    grabClientX: I.dragState.grabClientX,
+                    grabClientY: I.dragState.grabClientY
+                })) {
+                I.dragState.hostDrag = true;
+                dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+                return;
+            }
             if (api) {
+                // 大小按视图现在的：拖动途中气泡收完，视图只变小、原点没动时没有通知，按起拖时的会又撑回去。
+                var viewNow = typeof api.getBounds === 'function' ? api.getBounds() : null;
                 api.setBounds({
                     x: Math.round(sameWindowView.x + sdx),
                     y: Math.round(sameWindowView.y + sdy),
-                    width: sameWindowView.width,
-                    height: sameWindowView.height
+                    width: (viewNow || sameWindowView).width,
+                    height: (viewNow || sameWindowView).height
                 }, { shift: false, reason: 'ball-drag' });
             }
             dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
@@ -148,6 +195,20 @@
         dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
     }
 
+    // 同窗：桌面端读到主键松开时收尾。只有桌面端带回了松手时光标在本页的位置，才按一次 mouseup
+    // 收尾（光标在球上就照常重开悬停气泡）；没带就只收拖动，不拿球心去冒充松手点，免得光标不在球上
+    // 也把悬停气泡强开、之后收不到 pointerleave 关不掉。
+    function finishSameWindowHostDragRelease(detail) {
+        if (!I.dragState || !I.dragState.hostDrag) return;
+        var clientX = detail ? Number(detail.clientX) : NaN;
+        var clientY = detail ? Number(detail.clientY) : NaN;
+        if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+            I.stopDrag({ type: 'mouseup', button: 0, clientX: clientX, clientY: clientY });
+            return;
+        }
+        I.stopDrag({});
+    }
+
     I.stopDrag = function stopDrag(options) {
         if (!I.dragState) return;
         var opts = options || {};
@@ -156,6 +217,11 @@
         var wasMoved = I.dragState.moved;
         var wasCompactSurface = !!I.dragState.compactSurface;
         var completedDragState = I.dragState;
+        if (completedDragState.hostDrag) {
+            // 停掉桌面端挪视图（松手是桌面端先发现的话这里什么都不做），视图位置随之同步回来。
+            var hostDragApi = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+            if (hostDragApi && typeof hostDragApi.endHostDrag === 'function') hostDragApi.endHostDrag();
+        }
 
         var shell = I.getShell();
         if (shell) {
@@ -230,7 +296,8 @@
             if (!event.touches || event.touches.length === 0) return;
             startDrag(event.touches[0].clientX, event.touches[0].clientY, {
                 screenX: event.touches[0].screenX,
-                screenY: event.touches[0].screenY
+                screenY: event.touches[0].screenY,
+                touch: true
             });
         }, { passive: true });
 
@@ -277,6 +344,23 @@
                 width: Number(detail.bounds.width) || view.width,
                 height: Number(detail.bounds.height) || view.height
             };
+            if (Number.isFinite(I.dragState.grabClientX)) I.dragState.grabClientX += dx;
+            if (Number.isFinite(I.dragState.grabClientY)) I.dragState.grabClientY += dy;
+        });
+
+        // 同窗：桌面端挪视图途中，换到别的屏以后本页可能收不到 mousemove；视图每挪一次桌面端都会
+        // 同步几何，这里照样甩线头。松手由桌面端读主键发现，通知过来收尾（见 finishSameWindowHostDragRelease）。
+        window.addEventListener('neko:same-window-chat-geometry', function () {
+            if (!I.dragState || !I.dragState.hostDrag) return;
+            // 教程接管：和 updateDrag 一样当场中断（换屏后本页可能收不到 mousemove，不能只靠那边）。
+            if (I.isYuiGuideDragLocked()) {
+                I.stopDrag({ suppressClick: true });
+                return;
+            }
+            dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
+        });
+        window.addEventListener('neko:same-window-chat-host-drag-release', function (event) {
+            finishSameWindowHostDragRelease(event && event.detail);
         });
 
         document.addEventListener('touchmove', function (event) {
@@ -680,6 +764,8 @@
             I.setHomeTutorialInputLocked(true, 'tutorial-startup');
         }
         I.lastRestorableChatSurfaceMode = I.state.chatSurfaceMode;
+        // 同窗：桌面端打开聊天不等存储位置确认，走到这里时可能已经收成球了，形态要跟着是球。
+        if (I.minimized && I.isSameWindowChatHost()) I.state.chatSurfaceMode = 'minimized';
         I.resetCompactChatState();
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),
@@ -784,7 +870,10 @@
             I.scheduleCompactMinimizeBallTracking();
             var overlay = I.getOverlay();
             if (overlay && !overlay.hidden) {
-                if (I.minimized) {
+                if (I.minimized && I.isSameWindowChatHost()) {
+                    // 同窗：视图是贴着球（和气泡）开的，球不会在外面。视口比视图晚一拍，
+                    // 按旧视口夹反而把球挪离桌面端记着的位置。
+                } else if (I.minimized) {
                     // 最小化态下，根据当前布局（桌面圆球 / 手机胶囊）重新贴到视口内。
                     // 手机胶囊宽度由 CSS !important 控制（width: calc(100vw - 12px)），
                     // 这里只需修正左上角坐标，避免旋转屏或拖窗后溢出。
@@ -1150,6 +1239,8 @@
         },
         isGalgameModeEnabled: function () { return !!I.state.galgameModeEnabled; },
         getChatSurfaceMode: function () { return I.getCurrentChatSurfaceMode(); },
+        // 收放动画没放完时，新的模式请求先排着、放完才生效；没有排着的返回 null。
+        getPendingChatSurfaceMode: function () { return I.pendingChatSurfaceMode ? I.pendingChatSurfaceMode.mode : null; },
         isDesktopHomeCompactSurfaceRoute: I.isDesktopHomeCompactSurfaceRoute,
         getCompactSurfaceBaseRect: I.getCompactSurfaceBaseRect,
         republishCompactSurfaceLayoutChange: I.republishCompactSurfaceLayoutChange,

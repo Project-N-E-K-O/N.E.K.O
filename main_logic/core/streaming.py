@@ -1181,6 +1181,11 @@ class StreamingMixin:
 
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
+                    if (getattr(self, "_role_runtime", None) is not None
+                            and record_data.strip() and is_chat_input_source(message_source)):
+                        from main_logic.role_runtime.runtime import interrupt
+
+                        interrupt(self)
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,
                     # alongside interruption, TTS cleanup, and focused-cognition checks below; retrieve results before model submission,
                     # sharing one time budget. Query with visible original user text (record_data),

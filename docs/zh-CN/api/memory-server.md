@@ -38,14 +38,16 @@
 | 方法 | 路径 | 参数 | 响应 |
 |---|---|---|---|
 | `GET` | `/health` | 无 | `{"app":"N.E.K.O","service":"memory","status":"ok","instance_id":"..."}` |
+| `GET` | `/summary_health` | 无 | 只读、无敏感信息的后台摘要压缩健康快照（`healthy`、`consecutive_failures`、`reason`、`last_error_at`、`first_error_at`、`dead_letter_count`、`affected_characters`、`hard_cap_trimmed_at`、`active_alert`），绝不暴露原始 API Key 或对话内容 |
 | `POST` | `/release_character/{lanlan_name}` | 路径参数，加必需查询参数 `derived_task_claim_token`（非空字符串）和 `derived_task_claim_generation`（整数）；可选布尔参数 `hold_derived_task_admission` 默认为 `false` | 排空派生任务并释放 SQLite 句柄后返回 `{"status":"success","character_name":"...","cancelled_derived_tasks":N,"derived_task_claim_token":"..."}`。缺少 claim 参数返回 `400`；已撤销或重放的 claim 返回 `409` 和 `status: "cancelled"`；非法名称保留对应 HTTP 错误状态，其他失败返回 `500` |
 | `POST` | `/reload` | 可选 JSON 对象：`resume_derived_task_names: string[]`、对应的非负整数 `resume_derived_task_generations`，以及/或者 `release_derived_task_claims: {角色名: token[]}` | 重建并原子替换记忆组件，仅释放列出的 claim token，并发布列出的身份 generation；返回 `{"status":"success","message":"..."}` 或 `status: "error"` |
 | `POST` | `/shutdown` | 无 | 独立进程启用了 shutdown 时返回 `shutdown_signal_received`，否则返回 `shutdown_disabled` |
 | `POST` | `/internal/storage/startup/continue` | 可选 `{"reason":"..."}` | 存储就绪后释放 limited mode：`{"ok":true,"initialized":true|false}`；仍受阻时返回 `409` |
 | `POST` | `/internal/storage/startup/block` | 可选 `{"reason":"..."}` | 上游启动失败后恢复 limited mode：`{"ok":true,"limited_mode":true,"reason":"..."}` |
 | `POST` | `/internal/memory/reset_confirmed_at` | 无 | 强力记忆 `ON` → `OFF` 迁移：`{"ok":true,"count":N}`，或 `{"ok":false,"error":"...","count":0}` |
+| `POST` | `/internal/memory/notify_config_changed` | 无 | 轻量配置保存对账：重新对账 `memory` 档配置签名并重置过期的后台压缩 dead-letter 退避（不重建组件），返回 `{"ok":true,"changed":true\|false,"instance_id":"...","clear_epoch":N}` |
 
-三个 `/internal/*` 端点是主进程与记忆进程之间的控制面调用，不应暴露为面向用户的管理路由。
+四个 `/internal/*` 端点是主进程与记忆进程之间的控制面调用，不应暴露为面向用户的管理路由。
 
 `/release_character` 和 `/reload` 的 claim 字段同样属于 loopback 生命周期控制。调用方必须为每次操作生成一个 opaque token、捕获当前 recent identity generation，并在重试和补偿时复用同一个 token。release 成功后 claim 会保持有效，直到 `/reload` 精确释放该 token 或显式发布结果身份；发布只移除旧 generation 的 claim，并保留发布 generation 上的并发 claim。仓库内调用方应使用角色路由 helper，不应自行推测 generation。
 
@@ -65,43 +67,29 @@
 
 ### `POST /process/{lanlan_name}`
 
-处理一段新增对话历史：允许常规近期历史压缩、写入原始时间序列行、调度轮后任务，并让历史复核任务经过启动门控。
-
-```json
-{ "status": "processed" }
-```
-
-失败返回 `{"status":"error","message":"..."}`。
+`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `false`。返回 `{"status": "processed"}`（或返回 `{"status": "pending", "pending_steps": [...]}`，详见下文 `/settle/{lanlan_name}` 对 `pending_steps` 的说明）。失败返回 `{"status":"error","message":"..."}`。
 
 ### `POST /renew/{lanlan_name}`
 
-处理会话续接后的第一段新增历史。它在持有角色 settle lock 时执行详细压缩，使 `/new_dialog` 不会读到只完成一半的上下文；其余后台任务与 `/process` 相同。
-
-```json
-{ "status": "processed" }
-```
-
-失败返回 `{"status":"error","message":"..."}`。
+`/settle/{lanlan_name}` 的向后兼容转发别名，未显式传入 `detailed` 时默认 `true`。返回 `{"status": "processed"}`（或返回 `{"status": "pending", "pending_steps": [...]}`，详见下文 `/settle/{lanlan_name}` 对 `pending_steps` 的说明）。失败返回 `{"status":"error","message":"..."}`。
 
 ### `POST /settle/{lanlan_name}`
 
-结算已经通过 `/cache` 写入的对话。即使 `input_history` 是空列表，也会执行详细的近期历史结算。如果请求中包含尚未缓存的消息，也会将其写入时间索引并登记轮后处理。
+统一的对话结算端点。`input_history` 为空时，仅结算已通过 `/cache` 写入的对话而不重复写时间索引或轮后信号（显式传入 `language` 仍会持久化语言偏好）；非空时会同时追加到 `recent.json`、写入时间索引并登记轮后信号。摘要压缩始终交由后台 worker 异步执行，`detailed` 省略时默认 `true`（热重置传 `true`，普通会话结束传 `false`）。
 
 ```json
 { "status": "settled" }
 ```
 
-失败返回 `{"status":"error","message":"..."}`。
+若任一落盘或后续步骤未能当场完成，则返回 `{"status": "pending", "pending_steps": [...]}`（可能包含 `"recent"`、`"summary"`、`"time_index"`、`"post_turn"`）：其中 `"summary"`、`"time_index"`、`"post_turn"` 会登记或排队等待修复/重试；当包含 `"recent"` 时，对话文本**尚未**写入 `recent.json`，而是暂留在进程内存中等待下一次 `recent` 写入时一并落盘，且不会为其登记独立的后台修复任务。失败返回 `{"status":"error","message":"..."}`。
+
+**摘要告警触达与拆进程元数据：** 在合并单进程桌面模式下，进程内通知 sink 会实时将摘要告警推送到前端，同时省略 HTTP 响应中的告警元数据以避免重复弹窗。在拆进程模式下（未注册进程内通知 sink），后台压缩告警会随后续成功的 `/process`、`/renew` 和 `/settle` 响应捎带返回（不挂载在 `/cache`），包含 `summary_alert_instance_id`、`summary_alert_clear_epoch`、`summary_alerts`（按序排列的告警列表，每条含 `instance_id`、`seq`、`code`、`details`）以及 `summary_alert`（最新一条）；因此某次结算期间异步派生的后台压缩失败会在下一次结算响应中触达主进程。健康且 `clear_epoch == 0` 的响应有意省略告警元数据字段（拆进程模式下若独立重启 `memory_server`，在应用内保存 API 或订阅配置即可触发对账并撤回遗留的离线可恢复弹窗）。
 
 ## 上下文与召回端点
 
 ### `GET /new_dialog/{lanlan_name}`
 
-返回用于新模型会话的 `text/plain` 上下文。对合法角色，它会渲染 persona、活动的 pending/confirmed 反思、动态内心活动、近期历史、聊天间隔提示和节假日上下文。它会等待同角色正在执行的 `/renew` 或 `/settle`。带 `preempt_summary=true` 时（开会话、交接到 Offline VLM 等对话在等这次响应的场景）则不等，而是让该角色正在跑的摘要 LLM 调用中断，交给后台压缩。未知角色返回空字符串。
-
-### `POST /preempt_summary/{lanlan_name}`
-
-让该角色的摘要 LLM 调用（`/renew`、`/settle`、`/process`）中断并交给后台压缩，范围是正在跑的，以及之后 10 秒内（或带 `preempt_summary=true` 的 `/new_dialog` 结束前）开始的。主服务在冷启动前调用它，尽量让排在摘要后面的自身记忆写入在 `/new_dialog` 读取近期历史之前送达。这是尽力而为：主服务最多等这些写入 1.5 秒，之后照常请求 `/new_dialog`，届时仍在排队的写入会在读取之后才送达。返回 `{"status":"ok"}`。
+返回用于新模型会话的 `text/plain` 上下文。对合法角色，它会渲染 persona、活动的 pending/confirmed 反思、动态内心活动、近期历史、聊天间隔提示和节假日上下文。冷启动调用方默认 `wait_summary=false`，直接从磁盘读取而不会等待后台摘要 worker；热切换准备传入 `wait_summary=true`（配合 `until=<boundary_id>`）等待后台摘要完成。未知角色返回空字符串。
 
 该端点不会执行语义事实召回。语义或时间召回由模型的 `recall_memory` 工具另行通过 `/query_memory` 请求。
 
@@ -294,7 +282,7 @@
 
 ## 主要调用方
 
-- `main_logic/cross_server.py` 驱动 `/cache`、`/process`、`/renew` 和 `/settle`。
+- `main_logic/cross_server.py` 驱动 `/cache` 和 `/settle`（`/process` 与 `/renew` 仅保留为向后兼容的结算别名）。
 - 聊天生命周期和内置渠道读取 `/new_dialog`；模型工具处理器调用 `/query_memory`。
 - 主动聊天读取 `/followup_topics`，并通过 `/record_surfaced` 记录实际使用的反思。
 - 角色管理使用 `/reload` 和 `/release_character`；公开记忆浏览器手动编辑近期历史后使用 `/cancel_correction`。

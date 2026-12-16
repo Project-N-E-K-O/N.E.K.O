@@ -884,3 +884,132 @@ test('a yarn mass change from another window is applied through the storage even
   assert.equal(yarn.mass, 0.65, 'clearing all storage restores the original mass');
   assert.equal(yarn.inverseMass, 1 / 0.65);
 });
+
+test('PG floor reflects the actual velocity change once, including reduced motion and entry immunity', () => {
+  for (const entryFall of [false, true]) {
+    const r = runtime('cat1', {catOnly: true});
+    const hits = [];
+    r.window.nekoCatMind = { recordCatImpact: value => hits.push(value) };
+    r.window.matchMedia = () => ({matches: true});
+    settleCat(r, 300);
+    Object.assign(r.body, { grounded: false, vy: 1800, vx: 0 });
+    r.state.entryFall = entryFall;
+    r.state.lastTickAt = 100;
+    r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 110);
+    r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 120);
+    assert.equal(hits.length, entryFall ? 0 : 1);
+    if (!entryFall) assert.ok(hits[0] >= 1800);
+    assert.equal(r.state.entryFall, false);
+  }
+});
+
+function enterFalling(r) {
+  const hits = [];
+  r.window.nekoCatMind = { recordCatImpact: value => hits.push(value) };
+  r.window.matchMedia = () => ({matches: true});
+  settleCat(r, 300);
+  Object.assign(r.body, { grounded: false, vy: 1800, vx: 0 });
+  r.state.entryFall = true;
+  r.state.entryMovedBodies = new Set();
+  return hits;
+}
+
+// Released prop (no drag, no single-slot impulse) meets the falling cat.
+function touchCat(r, prop) {
+  prop.dragging = false;
+  r.state.userImpulse = null;
+  r.context._setNekoIdleCat1PlaygroundBodyPosition(prop, r.body.x + 10, r.body.y);
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+}
+
+test('PG entry landing stays immune while the user drags an unrelated prop', () => {
+  const r = runtime();
+  const hits = enterFalling(r);
+  const yarn = settleYarn(r, 700);
+  grab(r, yarn);
+  movePointer(r, yarn.x + 48 + 30, yarn.y + 48);
+  assert.equal(r.state.entryFall, true, 'a distant prop drag keeps the cat entry exemption');
+  r.state.lastTickAt = 100;
+  r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 110);
+  r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 120);
+  assert.equal(hits.length, 0, 'the automatic landing is not a user impact');
+});
+
+test('PG entry exemption ends only when the cat meets a prop the user actually moved', () => {
+  // Press without displacement: still an automatic entry.
+  let r = runtime();
+  enterFalling(r);
+  let yarn = settleYarn(r, 700);
+  grab(r, yarn);
+  r.context._setNekoIdleCat1PlaygroundBodyPosition(yarn, r.body.x + 10, r.body.y);
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+  assert.equal(r.state.entryFall, true, 'pressing a prop is not moving it');
+
+  // A moved prop keeps its source after another gesture takes the single impulse slot.
+  r = runtime();
+  enterFalling(r);
+  yarn = settleYarn(r, 700);
+  grab(r, yarn);
+  movePointer(r, yarn.x + 48 + 30, yarn.y + 48);
+  touchCat(r, yarn);
+  assert.equal(r.state.entryFall, false, 'a moved prop contact is user-caused');
+
+  // A first sample clamped to zero by the floor does not lose the later real move.
+  r = runtime();
+  enterFalling(r);
+  yarn = settleYarn(r, 700);
+  grab(r, yarn);
+  movePointer(r, yarn.x + 48, yarn.y + 48 + 80);
+  assert.equal(r.state.entryMovedBodies.size, 0, 'a clamped sample is not a move');
+  movePointer(r, yarn.x + 48, yarn.y + 48 - 60);
+  touchCat(r, yarn);
+  assert.equal(r.state.entryFall, false);
+});
+
+test('PG a clamped first sample still makes the later real push into a touching cat one impact', () => {
+  const r = runtime();
+  const hits = enterFalling(r);
+  settleCat(r, 300);
+  r.state.entryFall = true;
+  // The held ball already touches the cat while the entry is exempt.
+  const yarn = settleYarn(r, 340);
+  grab(r, yarn);
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+  assert.ok(r.state.bodyCollisionContacts.size, 'the contact is already registered');
+  movePointer(r, yarn.x + 48, yarn.y + 48 + 80);
+  assert.equal(yarn.y, yarn.floorY, 'the floor clamps the first sample to zero');
+  assert.equal(r.state.userImpulse, null, 'a clamped sample is not a gesture source');
+  assert.equal(hits.length, 0);
+  // Physics frames have damped the exempt push before the next pointer sample.
+  r.body.vx = 0;
+  movePointer(r, yarn.x + 48 - 40, yarn.y + 48);
+  assert.equal(r.state.entryFall, false);
+  assert.equal(hits.length, 1, 'the real push is reported exactly once');
+  r.body.vx = 0;
+  movePointer(r, yarn.x + 48 - 10, yarn.y + 48);
+  assert.equal(hits.length, 1, 'the same contact is not charged again');
+});
+
+test('PG repeated pair solver contacts charge the cat once until separation or a fresh user impulse', () => {
+  const r = runtime();
+  const hits = [];
+  r.window.nekoCatMind = {recordCatImpact: value => hits.push(value)};
+  const contact = () => {
+    settleCat(r, 300);
+    const yarn = settleYarn(r, 325);
+    r.body.vx = 1600;
+    yarn.vx = -1600;
+    r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+  };
+  contact();
+  assert.equal(hits.length, 1);
+  contact();
+  assert.equal(hits.length, 1);
+  r.state.userImpulse = r.state.bodies.get('yarn');
+  contact();
+  assert.equal(hits.length, 2);
+  settleYarn(r, 700);
+  r.context._resolveNekoIdleCat1PlaygroundBodyCollisions(r.state);
+  contact();
+  assert.equal(hits.length, 3);
+});

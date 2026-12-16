@@ -277,6 +277,9 @@ jobs:
           tests/frontend/desktop_window_gravity.test.cjs
           tests/frontend/desktop_window_sensing_cat1.test.cjs
           tests/frontend/cat_happy_independent_action.test.cjs
+          tests/frontend/cat_emotion_reaction.test.cjs
+          tests/frontend/cat_mind_interaction_consequences.test.cjs
+          tests/frontend/cat_resource_registry.test.cjs
           tests/frontend/cat_drag_interruption_semantics.test.cjs
           tests/frontend/cat_playground_drag_semantics.test.cjs
           tests/frontend/cat_playground_drag_collision.test.cjs

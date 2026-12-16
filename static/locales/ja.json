@@ -755,6 +755,9 @@
         "MEMORY_WRITE_FAILED": "今回の会話を記憶に保存できませんでした。",
         "MEMORY_WRITE_PENDING": "今回の会話はメモリに一時保存されています。次の保存時にディスクへの書き込みを再試行します。",
         "MEMORY_WRITE_UNKNOWN": "今回の会話が保存されたか確認できませんでした。重複を防ぐため、再送しません。",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "⚠️ バックグラウンドの記憶要約に失敗しました。API キー、利用枠、またはモデル設定に問題があります。記憶整理モデルの設定を確認してください。",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "⚠️ バックグラウンドの記憶要約が繰り返し失敗しています。以前の会話は未圧縮のまま保持され、新しい会話や記憶整理モデル設定の更新後に再試行されます。",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "⚠️ バックグラウンドの記憶要約に失敗し、最近の履歴が安全上限に達したため、最も古い未圧縮メッセージを整理しました。記憶整理モデルの設定を確認してください。",
         "MINIMAX_API_KEY_MISSING": "MiniMax API キーが未設定です。先に設定で入力してください",
         "INVALID_JSON": "リクエストデータが無効です。",
         "ELEVENLABS_API_KEY_MISSING": "ElevenLabs APIキーが設定されていません。先に設定画面で追加してください。",
@@ -3790,6 +3793,7 @@
         "useRecommended": "おすすめのパスを使う"
     },
     "character": {
+        "openInNewWindow": "新しいウィンドウで開く",
         "moliliMasterTitle":  "あなたの情報",
         "moliliMasterDetected": "Molili でのあなた：{{fields}}",
         "moliliMasterCurrentLoading":  "プロフィールを読み込み中...",

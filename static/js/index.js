@@ -23,12 +23,51 @@ function isReservedPagePath(pathname) {
     return pathParts.length > 0 && RESERVED_PAGE_PATHS.has(pathParts[0]);
 }
 
+const roleWindowsEnabled = window.document?.documentElement?.dataset?.nekoRoleRuntime === '1';
+
 function explicitPageCharacterName() {
     const fromQuery = new URLSearchParams(window.location.search || '').get('lanlan_name');
-    if (fromQuery) return fromQuery;
+    if (fromQuery) return roleWindowsEnabled ? fromQuery.trim() : fromQuery;
     const pathParts = String(window.location.pathname || '').split('/').filter(Boolean);
     if (!pathParts.length || RESERVED_PAGE_PATHS.has(pathParts[0])) return '';
-    try { return decodeURIComponent(pathParts[0]); } catch (_) { return ''; }
+    try {
+        const name = decodeURIComponent(pathParts[0]);
+        return roleWindowsEnabled ? name.trim() : name;
+    } catch (_) { return ''; }
+}
+
+// A named preview still follows the default unless the window opts in.
+// Pinning is local to this document and never writes the default character.
+function pageRoleBinding() {
+    const pin = roleWindowsEnabled && window.location?.search && new URLSearchParams(window.location.search).get('pin_role') === '1';
+    let pinnedName = pin ? explicitPageCharacterName() : '';
+    return Object.freeze({
+        get pinnedName() { return pinnedName; },
+        accepts(name) { return !pinnedName || name === pinnedName; },
+        prepareRename(oldName, newName, uid, predecessor) {
+            if (!pinnedName || !newName || oldName === newName || !uid) return null;
+            // A successor may only extend the exact in-flight role. On replay
+            // there is no predecessor, so re-check the committed pin and UID.
+            if (!predecessor && oldName !== pinnedName) return null;
+            const identity = predecessor || window.appChatAvatarState?.getIdentity?.();
+            if (identity?.name !== oldName || identity.uid !== uid) return null;
+            // Wait for both the switch revision and the loaded target UID to match.
+            return () => {
+                const { pathname, search, hash } = window.location;
+                const query = new URLSearchParams(search);
+                query.set('lanlan_name', newName);
+                // Canonicalize a /<role> preview so the old name is gone from the path, too.
+                const page = isReservedPagePath(pathname) ? pathname : '/';
+                window.history.replaceState(window.history.state, '', page + '?' + query + (hash || ''));
+                pinnedName = newName;
+            };
+        },
+    });
+}
+window.nekoWindowRole = pageRoleBinding();
+if (window.nekoWindowRole.pinnedName) {
+    // The page sets a role-specific title. Later translations must not replace it with the generic app name.
+    window.document?.querySelector?.('title[data-i18n="app.title"]')?.removeAttribute('data-i18n');
 }
 
 function pageNeedsModelSnapshotSettlement() {
@@ -347,7 +386,7 @@ async function finishModelBootstrap(expected) {
 async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = false } = {}) {
     try {
         // Query and path-form previews share one parser.
-        const lanlanNameFromUrl = explicitPageCharacterName();
+        const lanlanNameFromUrl = window.nekoWindowRole.pinnedName || explicitPageCharacterName();
 
         // Only model/bootstrap reads opt into waiting for lifecycle settlement.
         const params = new URLSearchParams();
@@ -363,6 +402,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
 
         if (data.success) {
             // Check before applying any part of the snapshot, including paths, DOM and boot side effects.
+            if (!window.nekoWindowRole.accepts(data.lanlan_name)) return false;
             const switchRevision = validPageSwitchRevision(data.switch_revision);
             const expected = window.__nekoPageModelConfigPending;
             // Explicit named previews are intentionally outside current-character
@@ -759,7 +799,7 @@ function startMultiWindowPageConfigLoad() {
                 emptyConfigRetryTimer = null;
             }
             window.removeEventListener('neko:config-injected', handler);
-            const explicitName = explicitPageCharacterName();
+            const explicitName = window.nekoWindowRole.pinnedName || explicitPageCharacterName();
             if (explicitName && explicitName !== d.lanlan_name) {
                 resolve(await loadMatchingPageConfig(explicitName, 0, true));
                 return;
@@ -830,7 +870,7 @@ function startMultiWindowPageConfigLoad() {
             lanlan_config.master_profile_name = window.master_profile_name;
             lanlan_config.master_nickname = window.master_nickname;
             lanlan_config.master_display_name = window.master_display_name;
-            var pageTitleName = lanlan_config.master_display_name || lanlan_config.lanlan_name;
+            var pageTitleName = window.nekoWindowRole.pinnedName || lanlan_config.master_display_name || lanlan_config.lanlan_name;
             document.title = pageTitleName ? `${pageTitleName} Terminal - Project N.E.K.O.` : 'Project N.E.K.O.';
             if (d.avatarDataUrl) await applyInjectedAvatar(d, switchRevision);
             // resolve 类型与 5s 超时分支（loadPageConfig() → bool）保持一致，

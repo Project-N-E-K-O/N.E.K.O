@@ -15,7 +15,7 @@ const _NEKO_IDLE_RETURN_SUBACTION_CAT1_CHAT_FOLLOW = Object.freeze({
         targetKind: 'data-neko-cat1-target'
     }),
     assets: Object.freeze({
-        idle: () => _getNekoIdleReturnAssetUrl(_NEKO_IDLE_TIER_CAT1),
+        idle: button => _getNekoIdleReturnAssetUrl(_NEKO_IDLE_TIER_CAT1, button),
         walking: _getNekoIdleCat1WalkingAssetUrl,
         interactive: _getNekoIdleCat1InteractiveAssetUrl
     }),
@@ -451,6 +451,7 @@ function _clearNekoIdleHoverPlayback(art) {
     }
     art.__nekoIdleHoverToken = (art.__nekoIdleHoverToken || 0) + 1;
     art.__nekoIdleHoverSrc = '';
+    art.__nekoIdleHoverFallback = null;
     art.__nekoIdleHoverTier = '';
     art.__nekoIdleHoverStartedAt = 0;
     art.__nekoIdleHoverPausedJourney = false;
@@ -493,7 +494,7 @@ function _getNekoIdleReturnCurrentArtUrl(button, tier) {
         return _getNekoIdleReturnDragActionAssetUrl(button, normalizedTier);
     }
     if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && _isNekoIdleCat1PlayActionActive(button)) {
-        return _NEKO_IDLE_CAT1_PLAY_ASSET_URL;
+        return button.__nekoIdleCat1PlayActionState.assetUrl || _NEKO_IDLE_CAT1_PLAY_ASSET_URL;
     }
     if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && _isNekoIdleCat1EatActionActive(button)) {
         return _getNekoIdleCat1EatActionAssetUrl(button);
@@ -519,13 +520,13 @@ function _getNekoIdleReturnCurrentArtUrl(button, tier) {
         const airborne = body ? !body.grounded : playground.phase === 'dropping';
         if (airborne) {
             return _getNekoCatAppearanceUrl(`playground.${normalizedTier}.air`, { random: false }) ||
-                _getNekoIdleReturnAssetUrl(normalizedTier);
+                _getNekoIdleReturnAssetUrl(normalizedTier, button);
         }
-        return _getNekoIdleReturnAssetUrl(normalizedTier);
+        return _getNekoIdleReturnAssetUrl(normalizedTier, button);
     }
     return normalizedTier === _NEKO_IDLE_TIER_CAT1
         ? _getNekoIdleCat1ArtSource(button)
-        : _getNekoIdleReturnAssetUrl(normalizedTier);
+        : _getNekoIdleReturnAssetUrl(normalizedTier, button);
 }
 
 function _getNekoIdleReturnButtonFromArt(art) {
@@ -1253,11 +1254,11 @@ function _getNekoIdleCat1ArtSource(button) {
         return _getNekoIdleCat1StretchAssetUrl();
     }
     const state = button && (button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey);
-    if (!state) return profile.assets.idle();
+    if (!state) return profile.assets.idle(button);
     if (state.substate === profile.walkingSubstate) {
         return profile.assets.walking();
     }
-    return profile.assets.idle();
+    return profile.assets.idle(button);
 }
 
 function _formatNekoIdleCat1WalkSpeedRate(rate) {
@@ -1594,7 +1595,11 @@ function _setNekoIdleCat1Classes(button, state) {
 
 function _cancelNekoIdleCat1Frame(state) {
     if (state && state.frame) {
-        window.cancelAnimationFrame(state.frame);
+        if (typeof state.frame === 'function') {
+            try { state.frame(); } catch (_) {}
+        } else {
+            window.cancelAnimationFrame(state.frame);
+        }
         state.frame = 0;
     }
     if (state && state.inputRegionMotionSuppressed) {
@@ -1604,7 +1609,11 @@ function _cancelNekoIdleCat1Frame(state) {
 
 function _cancelNekoIdleCat1SyncFrame(state) {
     if (state && state.syncFrame) {
-        window.cancelAnimationFrame(state.syncFrame);
+        if (typeof state.syncFrame === 'function') {
+            try { state.syncFrame(); } catch (_) {}
+        } else {
+            window.cancelAnimationFrame(state.syncFrame);
+        }
         state.syncFrame = 0;
     }
 }
@@ -1639,6 +1648,7 @@ function _cancelNekoIdleReturnPendingWalk(state) {
 function _settleNekoIdleCat1CancelledWalkActivity(state, reason) {
     if (!state || typeof _completeNekoIdleCat1WalkActivity !== 'function') return null;
     const targetKind = state.targetKind || (state.target && state.target.kind) || '';
+    if (state.walkActivity) state.walkActivity.cancelled = true;
     const activityFacts = _completeNekoIdleCat1WalkActivity(state);
     if (!activityFacts) return null;
     // CAT1_WALK_DONE_NEAR_CHAT is the existing physical-walk observation. A
@@ -1730,7 +1740,11 @@ function _cancelNekoIdleCat1PairMove(state, options = {}) {
         state.pairMoveTimer = 0;
     }
     if (state.pairMoveFrame) {
-        window.cancelAnimationFrame(state.pairMoveFrame);
+        if (typeof state.pairMoveFrame === 'function') {
+            try { state.pairMoveFrame(); } catch (_) {}
+        } else {
+            window.cancelAnimationFrame(state.pairMoveFrame);
+        }
         state.pairMoveFrame = 0;
     }
     state.pairMoveToken = (state.pairMoveToken || 0) + 1;
@@ -1766,7 +1780,7 @@ function _interruptNekoIdleCat1PairMoveForRetarget(button, state) {
         _setNekoIdleCat1Classes(button, state);
         const art = button.querySelector('.neko-idle-return-art');
         if (art) {
-            _setNekoIdleReturnArtSource(art, profile.assets.idle(), profile.tier, { animate: false });
+            _setNekoIdleReturnArtSource(art, profile.assets.idle(button), profile.tier, { animate: false });
         }
     }
     return true;
@@ -1928,7 +1942,7 @@ function _cancelNekoIdleCat1Journey(button, options = {}) {
         if (art) {
             _setNekoIdleReturnArtSource(
                 art,
-                profile.assets.idle(),
+                profile.assets.idle(button),
                 profile.tier,
                 { animate: false }
             );
@@ -2147,7 +2161,7 @@ function _dropNekoIdleCat1FromCompactTopEdge(button, target, nowMs) {
 
     const art = button.querySelector('.neko-idle-return-art');
     if (art) {
-        _setNekoIdleReturnArtSource(art, profile.assets.idle(), profile.tier, { animate: false });
+        _setNekoIdleReturnArtSource(art, profile.assets.idle(button), profile.tier, { animate: false });
     }
     _setNekoIdleCat1Classes(button, state);
     _dispatchNekoCatIdleObservationSource(_NEKO_CAT_IDLE_OBSERVATION_TYPES.CAT1_COMPACT_TOP_EDGE_DROP, {

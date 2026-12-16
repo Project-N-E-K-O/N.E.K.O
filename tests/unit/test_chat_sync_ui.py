@@ -960,7 +960,8 @@ def test_memory_refresh_keeps_context_reset_and_manual_notices(silent, recording
         window.stopMicCapture=options=>{assert.deepEqual(options,{normalEnd:false});stopped++;};
         window.clearAudioQueue=async()=>{cleared++;};
         window.showStatusToast=(message,duration)=>toasts.push({message,duration});
-        document.getElementById=id=>id==='micButton'?{click(){reconnected++;}}:null;
+        window.nekoSessionControl={startVoice(){reconnected++;return true;}};
+        document.getElementById=()=>null;
         vm.runInThisContext(fs.readFileSync(INTERPAGE,'utf8'));
         const handler=window.__appInterpageParts.handleMemoryEdited;
         if(silent)await handler('Neko',{silent:true});

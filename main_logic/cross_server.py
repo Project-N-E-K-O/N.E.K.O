@@ -28,6 +28,7 @@ from typing import Any, Callable, NamedTuple
 from urllib.parse import quote
 
 import asyncio
+import threading
 import time
 import pickle
 import aiohttp
@@ -53,6 +54,80 @@ from services.chat_sync.source import LATE_TEXT_GRACE_SECONDS, AssistantOriginal
 # Setup logger for this module
 logger = get_module_logger(__name__, "Main")
 _session_close_tasks: set[asyncio.Task[Any]] = set()
+_SUMMARY_ALERT_SEND_TIMEOUT_S = 2.0
+_summary_alert_send_tasks: set[asyncio.Task[Any]] = set()
+_split_process_alert_state_lock = threading.Lock()
+_split_process_alert_seq_by_instance: dict[str, int] = {}
+_split_process_enqueued_recoverable_epoch: dict[str, int] = {}
+_split_process_max_clear_epoch_by_instance: dict[str, int] = {}
+
+
+def reset_split_process_summary_alert_state() -> None:
+    """Reset shared split-process summary alert watermarks and clear-epoch state (for tests)."""
+    with _split_process_alert_state_lock:
+        _split_process_alert_seq_by_instance.clear()
+        _split_process_enqueued_recoverable_epoch.clear()
+        _split_process_max_clear_epoch_by_instance.clear()
+
+
+def _record_split_process_clear_epoch_locked(inst: str, epoch: int) -> None:
+    prev_max = _split_process_max_clear_epoch_by_instance.get(inst)
+    if prev_max is None or epoch > prev_max:
+        _split_process_max_clear_epoch_by_instance[inst] = epoch
+        while len(_split_process_max_clear_epoch_by_instance) > 16:
+            oldest_key = next(iter(_split_process_max_clear_epoch_by_instance))
+            del _split_process_max_clear_epoch_by_instance[oldest_key]
+
+
+def reconcile_split_process_recoverable_notices(
+    resp_inst: str,
+    resp_epoch: int | None,
+    *,
+    force_if_untracked: bool = False,
+) -> bool:
+    """Withdraw stale split-process recoverable prominent notices using monotonic clear_epoch."""
+    from main_logic.core.notices import remove_prominent_notices_by_codes
+    from utils.memory_summary_alerts import RECOVERABLE_PROMINENT_NOTICE_CODES
+
+    inst = str(resp_inst or "").strip()
+    epoch = resp_epoch if (isinstance(resp_epoch, int) and not isinstance(resp_epoch, bool) and resp_epoch >= 0) else None
+    should_clear = False
+    with _split_process_alert_state_lock:
+        if epoch is not None:
+            _record_split_process_clear_epoch_locked(inst, epoch)
+        if _split_process_enqueued_recoverable_epoch:
+            expired_keys: list[str] = []
+            for tracked_inst, tracked_epoch in _split_process_enqueued_recoverable_epoch.items():
+                if epoch is not None:
+                    if inst and tracked_inst and inst != tracked_inst:
+                        expired_keys.append(tracked_inst)
+                    elif epoch > tracked_epoch:
+                        expired_keys.append(tracked_inst)
+                elif tracked_epoch < 0:
+                    expired_keys.append(tracked_inst)
+            for key in expired_keys:
+                _split_process_enqueued_recoverable_epoch.pop(key, None)
+            if expired_keys and not _split_process_enqueued_recoverable_epoch:
+                should_clear = True
+        elif force_if_untracked:
+            should_clear = True
+        if should_clear:
+            # Perform removal while holding _split_process_alert_state_lock (notices lock
+            # is a pure leaf lock) so concurrent fallback enqueues cannot interleave.
+            remove_prominent_notices_by_codes(RECOVERABLE_PROMINENT_NOTICE_CODES)
+    return should_clear
+
+
+def _on_summary_alert_send_done(task: asyncio.Task[Any]) -> None:
+    _summary_alert_send_tasks.discard(task)
+    if task.cancelled():
+        return
+    try:
+        exc = task.exception()
+    except Exception:
+        return
+    if exc is not None:
+        logger.debug("summary alert status_callback failed: %s", exc)
 AVATAR_INTERACTION_MEMORY_DEDUPE_WINDOW_MS = AVATAR_INTERACTION_DEDUPE_WINDOW_MS
 MEMORY_CACHE_SCOPE_AVATAR = "avatar interaction cache"
 MEMORY_CACHE_SCOPE_TURN_END = "turn end cache"
@@ -966,6 +1041,7 @@ async def _post_memory_server(
     timeout_s: float,
     language: str | None = None,
     render_language: str | None = None,
+    detailed: bool | None = None,
     summary_in_background: bool = False,
     boundary_id: str | None = None,
     recent_context: str | None = None,
@@ -985,6 +1061,8 @@ async def _post_memory_server(
     request_payload = {
         "input_history": json.dumps(history, indent=2, ensure_ascii=False),
     }
+    if detailed is not None:
+        request_payload["detailed"] = detailed
     if summary_in_background:
         request_payload["summary_in_background"] = True
     if boundary_id:
@@ -1158,6 +1236,7 @@ async def run_sync_connector(
     tool_names_provider=None,
     agent_enabled_provider=None,
     conversation_id_provider=None,
+    summary_alert_callback=None,
 ):
     """Async-native sync connector, running on the caller's main event loop.
 
@@ -1414,7 +1493,7 @@ async def run_sync_connector(
     }
 
     # Memory-server writes run one at a time on this lane, in the order the loop produced them,
-    # and the loop never waits for them (#3601): a hot-reset /renew summary or a slow /cache must
+    # and the loop never waits for them (#3601): a hot-reset /settle or a slow /cache must
     # not hold up analyzer requests, bullet forwarding, or the next turn of a live conversation.
     memory_lane: asyncio.Queue = asyncio.Queue()
     recent_context = queue_recent_context(message_queue)
@@ -1460,6 +1539,201 @@ async def run_sync_connector(
                 status_callback(json.dumps({"code": code}))
             except Exception:
                 pass  # A failed status push must not disrupt ordered writes.
+
+    async def _forward_summary_alert(result: object) -> None:
+        if not isinstance(result, dict):
+            return
+        raw_alerts = result.get("summary_alerts")
+        if isinstance(raw_alerts, list):
+            alerts = [item for item in raw_alerts if isinstance(item, dict)]
+        else:
+            single = result.get("summary_alert")
+            alerts = [single] if isinstance(single, dict) else []
+
+        raw_epoch = result.get("summary_alert_clear_epoch")
+        resp_epoch = raw_epoch if (_is_plain_int(raw_epoch) and raw_epoch >= 0) else None
+        resp_inst_raw = result.get("summary_alert_instance_id")
+        resp_inst = str(resp_inst_raw).strip() if isinstance(resp_inst_raw, str) else ""
+
+        from utils.memory_summary_alerts import RECOVERABLE_ALERT_CODES
+
+        has_recoverable = any(
+            isinstance(a.get("code"), str) and a["code"].strip() in RECOVERABLE_ALERT_CODES
+            for a in alerts
+        )
+        if not has_recoverable:
+            try:
+                reconcile_split_process_recoverable_notices(resp_inst, resp_epoch)
+            except Exception as clear_exc:
+                # Best-effort withdrawal of stale prominent notices must not disrupt ordered writes.
+                logger.debug("summary notice cleanup skipped: %s", clear_exc)
+        elif resp_epoch is not None:
+            try:
+                # Even when a response carries recoverable alerts at a newer epoch,
+                # advance max_clear_epoch and withdraw any older-epoch stranded notices
+                # first so they are never trapped behind the bumped epoch tracker.
+                if resp_inst:
+                    reconcile_split_process_recoverable_notices(resp_inst, resp_epoch)
+                else:
+                    seen_insts = {
+                        str(a.get("instance_id") or "").strip()
+                        for a in alerts
+                        if isinstance(a.get("instance_id"), str)
+                    } or {""}
+                    for a_inst in seen_insts:
+                        reconcile_split_process_recoverable_notices(a_inst, resp_epoch)
+            except Exception as clear_exc:
+                logger.debug("summary notice pre-enqueue reconcile skipped: %s", clear_exc)
+
+        failed_instances: set[str] = set()
+        for alert in alerts:
+            seq = alert.get("seq")
+            code = alert.get("code")
+            if not _is_plain_int(seq) or seq <= 0:
+                continue
+            if not isinstance(code, str) or not code.strip():
+                continue
+            code_str = code.strip()
+            inst_raw = alert.get("instance_id")
+            inst_key = str(inst_raw).strip() if isinstance(inst_raw, str) else ""
+            if inst_key in failed_instances:
+                continue
+            is_recoverable = code_str in RECOVERABLE_ALERT_CODES
+            epoch_lookup_key = inst_key or resp_inst
+            with _split_process_alert_state_lock:
+                max_seen_epoch = _split_process_max_clear_epoch_by_instance.get(epoch_lookup_key)
+                seen_seq = _split_process_alert_seq_by_instance.get(inst_key, 0)
+            if (
+                is_recoverable
+                and resp_epoch is not None
+                and max_seen_epoch is not None
+                and resp_epoch < max_seen_epoch
+            ):
+                # A newer clear_epoch already superseded this delayed recoverable alert;
+                # skip it while still allowing historical hard-cap trim alerts through.
+                continue
+            if seq <= seen_seq:
+                continue
+
+            payload: dict[str, Any] = {"code": code_str}
+            details = alert.get("details")
+            details_dict = dict(details) if isinstance(details, dict) else {}
+            if details_dict:
+                payload["details"] = details_dict
+            payload_str = json.dumps(payload, ensure_ascii=False)
+
+            alert_cb = summary_alert_callback or status_callback
+            delivered = False
+            if alert_cb:
+                try:
+                    cb_result = alert_cb(payload_str)
+                    if inspect.isawaitable(cb_result):
+                        if isinstance(cb_result, asyncio.Future):
+                            send_future: asyncio.Future[Any] = cb_result
+                        elif inspect.iscoroutine(cb_result):
+                            send_future = asyncio.ensure_future(cb_result)
+                        else:
+                            async def _await_cb(awaitable: Any) -> Any:
+                                return await awaitable
+
+                            send_future = asyncio.ensure_future(_await_cb(cb_result))
+                        if isinstance(send_future, asyncio.Task):
+                            _summary_alert_send_tasks.add(send_future)
+                            send_future.add_done_callback(_on_summary_alert_send_done)
+                        # Shield the in-flight send so a deadline miss never cancels a mid-frame
+                        # WebSocket write, while bounding how long the memory lane can stall.
+                        async with asyncio.timeout(_SUMMARY_ALERT_SEND_TIMEOUT_S):
+                            cb_result = await asyncio.shield(send_future)
+                    # A callback returning explicit False signals a disconnected socket / failed send.
+                    delivered = cb_result is not False
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    delivered = False
+
+            dropped_stale = False
+            watermark_recorded = False
+            if not delivered:
+                try:
+                    from main_logic.core.notices import (
+                        enqueue_prominent_notice,
+                        remove_prominent_notices_by_codes,
+                    )
+                    from utils.memory_summary_alerts import (
+                        ALERT_FALLBACK_MESSAGES,
+                        RECOVERABLE_PROMINENT_NOTICE_CODES,
+                    )
+
+                    with _split_process_alert_state_lock:
+                        if is_recoverable and resp_epoch is not None:
+                            latest_max_epoch = _split_process_max_clear_epoch_by_instance.get(
+                                epoch_lookup_key
+                            )
+                            if latest_max_epoch is not None and resp_epoch < latest_max_epoch:
+                                # Recovery or config-save reconciliation advanced clear_epoch
+                                # while awaiting status_callback; drop this stale recoverable
+                                # alert without enqueueing or advancing the watermark.
+                                dropped_stale = True
+                        if not dropped_stale and seq <= _split_process_alert_seq_by_instance.get(inst_key, 0):
+                            # Another connector already delivered or enqueued this seq while
+                            # we were awaiting status_callback; skip duplicate prominent enqueue.
+                            delivered = True
+                            watermark_recorded = True
+                        elif not dropped_stale:
+                            if is_recoverable:
+                                enqueued_epoch = resp_epoch if resp_epoch is not None else -1
+                                superseded_keys: list[str] = []
+                                for tracked_inst, tracked_epoch in _split_process_enqueued_recoverable_epoch.items():
+                                    if enqueued_epoch >= 0:
+                                        if inst_key and tracked_inst and inst_key != tracked_inst:
+                                            superseded_keys.append(tracked_inst)
+                                        elif enqueued_epoch > tracked_epoch:
+                                            superseded_keys.append(tracked_inst)
+                                if superseded_keys:
+                                    for key in superseded_keys:
+                                        _split_process_enqueued_recoverable_epoch.pop(key, None)
+                                    if not _split_process_enqueued_recoverable_epoch:
+                                        remove_prominent_notices_by_codes(
+                                            RECOVERABLE_PROMINENT_NOTICE_CODES
+                                        )
+                            enqueue_prominent_notice(
+                                {
+                                    "code": f"errors.{code_str}",
+                                    "message": ALERT_FALLBACK_MESSAGES.get(code_str, ""),
+                                    "details": details_dict,
+                                },
+                                deduplicate_by_code=True,
+                            )
+                            if is_recoverable:
+                                enqueued_epoch = resp_epoch if resp_epoch is not None else -1
+                                prev_epoch = _split_process_enqueued_recoverable_epoch.get(inst_key)
+                                if prev_epoch is None or enqueued_epoch >= prev_epoch:
+                                    _split_process_enqueued_recoverable_epoch[inst_key] = enqueued_epoch
+                            if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
+                                _split_process_alert_seq_by_instance[inst_key] = seq
+                                while len(_split_process_alert_seq_by_instance) > 16:
+                                    oldest_key = next(iter(_split_process_alert_seq_by_instance))
+                                    del _split_process_alert_seq_by_instance[oldest_key]
+                            delivered = True
+                            watermark_recorded = True
+                except Exception:
+                    delivered = False
+
+            if dropped_stale:
+                continue
+
+            if delivered:
+                if not watermark_recorded:
+                    with _split_process_alert_state_lock:
+                        if seq > _split_process_alert_seq_by_instance.get(inst_key, 0):
+                            _split_process_alert_seq_by_instance[inst_key] = seq
+                            while len(_split_process_alert_seq_by_instance) > 16:
+                                oldest_key = next(iter(_split_process_alert_seq_by_instance))
+                                del _split_process_alert_seq_by_instance[oldest_key]
+            else:
+                # Stop processing later alerts for this instance in this batch so a subsequent
+                # success cannot advance the single watermark past an undelivered seq.
+                failed_instances.add(inst_key)
 
     def _discard_unsent_writes() -> None:
         while deferred_writes:
@@ -1533,7 +1807,9 @@ async def run_sync_connector(
             # Pending, a late index error or an ambiguous timeout may all
             # follow admission. A second append would duplicate the turn.
             deferred_writes.popleft()
-            if not ok:
+            if ok:
+                await _forward_summary_alert(result)
+            else:
                 logger.warning(f"[{lanlan_name}] 记忆结算重试失败 ({endpoint}): {detail}")
                 if on_failure:
                     on_failure(_memory_write_failure_code(result))
@@ -1569,6 +1845,8 @@ async def run_sync_connector(
                 pass
             else:
                 if ok or result.get("error_code") not in _MEMORY_PRE_ADMISSION_CODES:
+                    if ok:
+                        await _forward_summary_alert(result)
                     return ok, detail, result
         # An empty /settle still carries the session's language and summary check.
         deferred_writes.append(_DeferredMemoryWrite(endpoint, payload, options, on_failure))
@@ -1701,8 +1979,8 @@ async def run_sync_connector(
     async def _settle_hot_reset(messages, language, render_language, boundary_id):
         # Hot-reset failures are logged without interrupting the live session.
         payload = _take_memory_carry(messages, language, render_language)
-        # Select /renew for new messages, otherwise /settle to complete summaries/timestamps.
-        endpoint = "renew" if payload else "settle"
+        # Unified /settle handles both non-empty and empty payloads; detailed=True keeps the 800-char hot-reset summary.
+        endpoint = "settle"
         try:
             ok, err_detail, result = await _post_settlement(
                 endpoint,
@@ -1710,6 +1988,7 @@ async def run_sync_connector(
                 timeout_s=10.0,
                 language=language,
                 render_language=render_language,
+                detailed=True,
                 summary_in_background=True,
                 boundary_id=boundary_id,
             )
@@ -1729,7 +2008,7 @@ async def run_sync_connector(
 
     async def _settle_session_end(messages, is_context_reset_barrier, language, render_language):
         payload = _take_memory_carry(messages, language, render_language)
-        # Ordinary-session settlement: /process with new messages, otherwise /settle.
+        # Ordinary session end always settles through unified /settle with detailed=False (500-char prompt).
         # The language-switch barrier authoritatively clears recent.json afterward, so skip
         # summaries destined for deletion; write only unsynced tails through lightweight /cache into
         # the time index/outbox. Without a tail, proceed directly to cleanup callbacks.
@@ -1759,7 +2038,7 @@ async def run_sync_connector(
             payload = held
             endpoint = "cache" if payload else None
         else:
-            endpoint = "process" if payload else "settle"
+            endpoint = "settle"
         if endpoint is None:
             return
         await _send_session_end(endpoint, payload, language, render_language)
@@ -1768,15 +2047,20 @@ async def run_sync_connector(
         # Decide after folding in undelivered turns. An empty settlement
         # cannot fail to save text already accepted by a previous /cache.
         on_failure = _notify_session_write if payload else None
+        options: dict = {
+            "timeout_s": 10.0,
+            "language": language,
+            "render_language": render_language,
+            "summary_in_background": endpoint != "cache",
+        }
+        if endpoint != "cache":
+            options["detailed"] = False
         try:
             ok, err_detail, result = await _post_settlement(
                 endpoint,
                 payload,
-                timeout_s=10.0,
-                language=language,
-                render_language=render_language,
-                summary_in_background=endpoint != "cache",
                 on_failure=on_failure,
+                **options,
             )
         except Exception as e:
             ok, err_detail, result = False, f"{type(e).__name__}: {e}", e

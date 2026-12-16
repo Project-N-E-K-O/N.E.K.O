@@ -43,6 +43,7 @@
     function getCurrentAssistantName() {
         return sanitizeDisplayName(
             window.__NEKO_TUTORIAL_ASSISTANT_NAME_OVERRIDE__
+            || window.nekoWindowRole?.pinnedName
             || (window.lanlan_config && window.lanlan_config.lanlan_name)
             || window._currentCatgirl
             || window.currentCatgirl
@@ -2567,7 +2568,7 @@
         var host = getHost();
         if (host && typeof host.openWindow === 'function') {
             _bindPowerDetailBridgeToHost(host);
-            host.openWindow();
+            host.openWindow({ auto: true });
         } else {
             setTimeout(autoOpenReactChat, 200);
         }

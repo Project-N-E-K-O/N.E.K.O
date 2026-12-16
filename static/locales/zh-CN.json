@@ -755,6 +755,9 @@
         "MEMORY_WRITE_FAILED": "本次对话未能写入记忆。",
         "MEMORY_WRITE_PENDING": "本次对话已暂存，尚未写入磁盘。下次保存时会重试。",
         "MEMORY_WRITE_UNKNOWN": "无法确认本次对话是否已保存。为避免重复写入，将不再重试。",
+        "MEMORY_SUMMARY_CONFIG_ERROR": "⚠️ 后台记忆摘要失败：API 密钥、额度或模型配置异常。请检查记忆整理模型设置。",
+        "MEMORY_SUMMARY_FAILED_REPEATEDLY": "⚠️ 后台记忆摘要已连续多次失败，较早的对话暂未压缩；后续有新对话或修改记忆整理模型设置后会重新尝试。",
+        "MEMORY_SUMMARY_HARD_CAP_TRIMMED": "⚠️ 后台记忆摘要失败且近期记录达到安全上限，已裁剪最旧的未压缩对话以保持会话正常。请检查记忆整理模型设置。",
         "MINIMAX_API_KEY_MISSING": "未配置 MiniMax API Key，请先在设置中填写",
         "INVALID_JSON": "请求数据格式无效。",
         "ELEVENLABS_API_KEY_MISSING": "未配置 ElevenLabs API Key，请先在设置中填写。",
@@ -3790,6 +3793,7 @@
         "useRecommended": "使用推荐路径"
     },
     "character": {
+        "openInNewWindow": "在新窗口打开",
         "moliliMasterTitle":  "我的身份",
         "moliliMasterDetected": "Molili 中的你：{{fields}}",
         "moliliMasterCurrentLoading":  "「我的档案」加载中...",

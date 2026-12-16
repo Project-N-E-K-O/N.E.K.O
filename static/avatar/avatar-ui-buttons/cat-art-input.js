@@ -15,6 +15,14 @@
     let hover = null;
     let previousPointer = null;
 
+    function schedulePacedFrame(callback) {
+        const pacing = typeof window !== 'undefined' ? window.nekoFramePacing : null;
+        if (pacing && typeof pacing.requestPacedFrame === 'function') {
+            return pacing.requestPacedFrame(callback);
+        }
+        return requestAnimationFrame(callback);
+    }
+
     function endHover() {
         if (!hover) return;
         const { layer, edgeEntryTimer, sampleTimer } = hover;
@@ -270,6 +278,7 @@
         layer.appendChild(surface);
         const abort = new AbortController();
         const frame = { art, canvas, svg, surface, anchors, revision: 0, url: art.src };
+        const frameBottom = window.NekoCatResourceRegistry?.getAppearanceFrameBottom?.(frame.url);
         let decoder;
         let timer;
         let touchActive = false;
@@ -279,7 +288,7 @@
         const finishTouch = event => {
             if (event.targetTouches.length) return;
             touchActive = false;
-            if (disposed) requestAnimationFrame(() => surface.remove());
+            if (disposed) schedulePacedFrame(() => surface.remove());
         };
         shape.addEventListener('touchend', finishTouch, { passive: true });
         shape.addEventListener('touchcancel', finishTouch, { passive: true });
@@ -308,8 +317,14 @@
             }
             context.clearRect(0, 0, width, height);
             context.drawImage(source, 0, 0);
-            const path = opaqueRects(context.getImageData(0, 0, width, height).data, width, height)
-                .map(r => `M${r.x} ${r.y}h${r.width}v${r.height}h-${r.width}Z`).join('');
+            const rects = opaqueRects(context.getImageData(0, 0, width, height).data, width, height);
+            if (frameBottom != null && rects.length) {
+                // Move the picture and its hit mask together, without moving the physics body.
+                const bottom = rects.reduce((max, r) => Math.max(max, r.y + r.height), 0);
+                const offset = (frameBottom - bottom / height) * 100;
+                canvas.style.translate = svg.style.translate = `0 ${offset}%`;
+            }
+            const path = rects.map(r => `M${r.x} ${r.y}h${r.width}v${r.height}h-${r.width}Z`).join('');
             if (shape.getAttribute('d') !== path) {
                 shape.setAttribute('d', path);
                 frame.revision++;
@@ -332,7 +347,11 @@
                     restoreImage();
                     return;
                 }
-                const type = response.headers.get('content-type')?.split(';')[0];
+                // Windows can serve the bundled WebP files as generic binary data.
+                // ImageDecoder needs the image type even after the HTML image loaded.
+                const mediaType = response.headers.get('content-type')?.split(';')[0];
+                const type = mediaType === 'application/octet-stream' && /\.webp(?:[?#]|$)/i.test(frame.url)
+                    ? 'image/webp' : mediaType;
                 if (!type || !await ImageDecoder.isTypeSupported(type)) {
                     if (abort.signal.aborted) return;
                     restoreImage();
@@ -497,7 +516,7 @@
         });
         const resize = new ResizeObserver(schedule);
         function schedule() {
-            if (!animation) animation = requestAnimationFrame(update);
+            if (!animation) animation = schedulePacedFrame(update);
         }
         function update() {
             animation = 0;

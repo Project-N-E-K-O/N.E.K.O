@@ -502,6 +502,9 @@ async function loadCharacterCards() {
 
     // 只处理猫娘数据，忽略其他角色类型（包括主人）
     const catgirls = characterData['猫娘'] || {};
+    if (loadSequence === characterCardLoadSequence && typeof _observeListedRoleNames === 'function') {
+        _observeListedRoleNames(catgirls);
+    }
     for (const [name, data] of Object.entries(catgirls)) {
         window.characterCards.push(buildCharacterCardEntry(name, data, idCounter++));
     }

@@ -753,10 +753,11 @@ I.mod = window.appInterpage;
             }
             // Wait for backend session to fully end
             await new Promise(function (resolve) { setTimeout(resolve, 1500); });
-            // Trigger full startup flow via micButton click
+            // Trigger full startup flow via SessionControlStore
             try {
-                var micButton = document.getElementById('micButton');
-                if (micButton) micButton.click();
+                if (window.nekoSessionControl && typeof window.nekoSessionControl.startVoice === 'function') {
+                    window.nekoSessionControl.startVoice({ reason: 'memory-edited-reconnect' });
+                }
             } catch (e) {
                 console.error('[Memory] 自动重连语音失败:', e);
             }

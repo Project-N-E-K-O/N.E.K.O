@@ -405,7 +405,7 @@ reconciler: Reconciler | None = None
 
 # memory-enhancements P2: vector embedding warmup + backfill worker.
 # Lazily constructed in startup hook; held at module scope so
-# /process / /renew handlers can call notify_first_process() to
+# /settle / /process / /renew handlers can call notify_first_process() to
 # unblock the warmup wait early. None when vectors are disabled or
 # the worker bootstrap raised.
 embedding_warmup_worker = None
@@ -433,6 +433,8 @@ user_profile_store = None
 
 # Lock protecting reloads.
 _reload_lock = asyncio.Lock()
+_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS = 1.0
+_pending_reload_reconcile_tasks: set[asyncio.Task] = set()
 _deferred_time_managers: list[TimeIndexedMemory] = []
 _memory_runtime_init_lock = asyncio.Lock()
 _memory_runtime_init_completed = False
@@ -591,6 +593,9 @@ async def reload_memory_components(
                 routes._replace_locale_identity(name)
         old_time_manager = time_manager
         try:
+            from utils.config_manager import read_cache
+
+            read_cache.invalidate()
             locale_state.invalidate_prompt_locale_caches()
             # Create all replacement instances first.
             new_recent = CompressedRecentHistoryManager()
@@ -714,6 +719,45 @@ async def reload_memory_components(
                     reconcile_exc,
                 )
             
+            cfg_mgr = _config_manager
+
+            async def _reconcile_summary_alerts_after_reload() -> None:
+                try:
+                    from utils.memory_summary_alerts import areconcile_memory_config_signature
+
+                    new_sig, changed, _instance_id, _clear_epoch, config_gen = (
+                        await areconcile_memory_config_signature(cfg_mgr, clear_if_unknown=True)
+                    )
+                    if new_sig:
+                        review.cancel_pending_backup_trims(
+                            new_sig,
+                            cancel_unknown=bool(changed),
+                            expected_config_generation=config_gen,
+                        )
+                        await review.reset_compress_backup_backoff_for_config_change(
+                            new_sig,
+                            expected_config_generation=config_gen,
+                        )
+                except Exception as alert_exc:
+                    logger.debug(
+                        "[MemoryServer] reload: summary alert config reconciliation skipped: %s",
+                        alert_exc,
+                    )
+
+            reconcile_task = asyncio.create_task(_reconcile_summary_alerts_after_reload())
+            _pending_reload_reconcile_tasks.add(reconcile_task)
+            reconcile_task.add_done_callback(_pending_reload_reconcile_tasks.discard)
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(reconcile_task),
+                    timeout=_RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.debug(
+                    "[MemoryServer] reload: summary alert reconciliation deferred to background after %.1fs",
+                    _RELOAD_SUMMARY_RECONCILE_TIMEOUT_SECONDS,
+                )
+
             logger.info("[MemoryServer] ✅ 记忆组件配置重新加载完成")
             return True
         except Exception as e:
@@ -951,101 +995,9 @@ shutdown_event = asyncio.Event()
 enable_shutdown = False
 
 
-# Per-character settlement locks block /new_dialog during initial summaries, ensuring fresh data after hot switching.
+# Per-character settlement locks serialize recent/timeindex writes and /new_dialog reads.
+# Summary LLM calls always run in the background worker outside this lock.
 _settle_locks: dict[str, asyncio.Lock] = {}
-
-# Foreground callers that a conversation is waiting on, and the summary LLM calls for that
-# character they preempt (#3601): starting a session (or an Offline VLM handoff) cannot proceed
-# before /new_dialog returns, and the main server first waits for its own queued memory writes,
-# which may sit behind a /renew, /settle or /process summary taking minutes with retries.
-# Preempted summaries go to the existing background compression.
-# - waiters: cold-start /new_dialog requests in flight (they also wait for the settle lock);
-# - windows: loop-time deadlines opened by POST /preempt_summary, covering the main server's
-#   wait for its queued writes before it sends that /new_dialog.
-_summary_preemption_waiters: dict[str, int] = {}
-_summary_preemption_windows: dict[str, float] = {}
-_preemptible_summaries: dict[str, set[asyncio.Future]] = {}
-
-
-def _summary_preemption_active(lanlan_name: str) -> bool:
-    if _summary_preemption_waiters.get(lanlan_name, 0) > 0:
-        return True
-    deadline = _summary_preemption_windows.get(lanlan_name)
-    if deadline is None:
-        return False
-    if asyncio.get_running_loop().time() < deadline:
-        return True
-    _summary_preemption_windows.pop(lanlan_name, None)
-    return False
-
-
-def _preempt_running_summaries(lanlan_name: str) -> None:
-    for future in _preemptible_summaries.get(lanlan_name, ()):
-        if not future.done():
-            future.set_result(None)
-
-
-def _open_summary_preemption_window(lanlan_name: str, seconds: float) -> None:
-    """Preempt ``lanlan_name``'s summaries now and any starting in the next ``seconds``.
-
-    The cold-start /new_dialog that follows closes the window when it finishes.
-    """
-    loop = asyncio.get_running_loop()
-    _summary_preemption_windows[lanlan_name] = max(
-        _summary_preemption_windows.get(lanlan_name, 0.0), loop.time() + seconds,
-    )
-    _preempt_running_summaries(lanlan_name)
-
-
-class _preempting_summaries:
-    """Mark a cold-start /new_dialog for ``lanlan_name`` for the duration of the block.
-
-    Entering preempts the character's running summaries; summaries starting before the block
-    exits start out preempted. Exit is synchronous, so it runs before the next settle-lock
-    holder resumes, and the last such exit closes any preemption window.
-    """
-
-    def __init__(self, lanlan_name: str) -> None:
-        self._name = lanlan_name
-
-    def __enter__(self) -> None:
-        _summary_preemption_waiters[self._name] = _summary_preemption_waiters.get(self._name, 0) + 1
-        _preempt_running_summaries(self._name)
-
-    def __exit__(self, *exc_info) -> None:
-        remaining = _summary_preemption_waiters.get(self._name, 0) - 1
-        if remaining > 0:
-            _summary_preemption_waiters[self._name] = remaining
-        else:
-            _summary_preemption_waiters.pop(self._name, None)
-            _summary_preemption_windows.pop(self._name, None)
-
-
-class _summary_preemption:
-    """Yield a future that resolves when a foreground caller preempts ``lanlan_name``'s summaries.
-
-    Wrap a summary-producing ``update_history`` call (/renew, /settle, /process) and pass the
-    future as ``update_history(preempted=...)``.
-    """
-
-    def __init__(self, lanlan_name: str) -> None:
-        self._name = lanlan_name
-        self._future: asyncio.Future | None = None
-
-    def __enter__(self) -> asyncio.Future:
-        future = asyncio.get_running_loop().create_future()
-        if _summary_preemption_active(self._name):
-            future.set_result(None)
-        _preemptible_summaries.setdefault(self._name, set()).add(future)
-        self._future = future
-        return future
-
-    def __exit__(self, *exc_info) -> None:
-        sections = _preemptible_summaries.get(self._name)
-        if sections is not None:
-            sections.discard(self._future)
-            if not sections:
-                _preemptible_summaries.pop(self._name, None)
 
 
 # Strong-reference registry prevents fire-and-forget task garbage collection.
@@ -1703,6 +1655,12 @@ async def shutdown_event_handler():
     if _recent_sync_wake_task is not None:
         _recent_sync_wake_task.cancel()
         await asyncio.gather(_recent_sync_wake_task, return_exceptions=True)
+    if _pending_reload_reconcile_tasks:
+        pending_reconciles = list(_pending_reload_reconcile_tasks)
+        _pending_reload_reconcile_tasks.clear()
+        for t in pending_reconciles:
+            t.cancel()
+        await asyncio.gather(*pending_reconciles, return_exceptions=True)
     # P2 vector worker: kick off stop() as a task before we touch the
     # reload lock so its bounded 2s wait overlaps with manager cleanup
     # below instead of serializing in front of it.

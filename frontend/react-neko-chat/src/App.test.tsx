@@ -6695,6 +6695,53 @@ describe('App', () => {
     expect(container.querySelector('.compact-chat-speech')).not.toHaveAttribute('inert');
   });
 
+  it('keeps a plugin pinned during this session on the toolbar when the character changes', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/agent/user_plugin/toolbar_plugins')) {
+        return new Response(JSON.stringify({
+          success: true,
+          nekopower_enabled: true,
+          plugins: [{
+            id: 'lifekit',
+            name: 'LifeKit',
+            description: 'Daily utilities',
+            short_description: 'Utilities',
+            status: 'running',
+            has_panel: true,
+            in_development: false,
+            toolbar: null,
+            quick_actions: [],
+          }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const app = (assistantName: string) => (
+      <App chatSurfaceMode="compact" compactChatState="input" assistantName={assistantName} />
+    );
+
+    const { rerender } = render(app('Alpha'));
+    await openCompactInputTools();
+    enterArrange();
+    await waitFor(() => expect(document.body.querySelector('[data-tray-id="plugin:lifekit"]')).not.toBeNull());
+    fireEvent.click(document.body.querySelector('[data-tray-id="plugin:lifekit"]') as HTMLButtonElement);
+    expect(readToolbar()).toContain('plugin:lifekit');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide tools' }));
+    expect(getCompactToolDrawer()).toHaveAttribute('data-compact-input-tool-drawer-open', 'false');
+
+    rerender(app('Beta'));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([input]) => (
+        String(input).includes('/toolbar_plugins') && String(input).includes('lanlan_name=Beta')
+      ))).toBe(true);
+      expect(shownToolIds()).toContain('plugin:lifekit');
+    });
+  });
+
   it('hangs up the one the click guide is teaching and gives the own buttons back when it ends', async () => {
     seedToolbar(['rps']);
     const guide = (reason: string, open = true) => (

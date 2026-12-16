@@ -2159,6 +2159,10 @@
             I.lastRestorableChatSurfaceMode = previousMode;
         }
 
+        // 同窗：收着期间小剧场可能已经要求了输入态（setViewProps），放出条时照它来。其他时候展开都是默认态。
+        var requestedCompactState = previousMinimized && isSameWindowHost() && I.isTheaterPresentationActive()
+            ? I.getCurrentCompactChatState()
+            : 'default';
         I.resetCompactChatState();
         I.syncGoodbyeComposerHidden('chat-surface-mode-change', { localOnly: true });
         I.requestGoodbyeComposerHiddenState('chat-surface-mode-change');
@@ -2200,6 +2204,8 @@
             I.seedCompactSurfaceAnchorForRender();
             if (typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive()) {
                 I.setCompactChatState('input');
+            } else if (requestedCompactState !== 'default') {
+                I.setCompactChatState(requestedCompactState);
             }
         }
         I.renderWindow();
@@ -2214,6 +2220,8 @@
                 && pageMinimizedBall
                 && (transitionOptions.skipShellCollapseAnimation === true || isSameWindowHost())) {
                 setMinimized(nextMinimized, { skipShellCollapseAnimation: true });
+            } else if (nextMinimized && transitionOptions.desktopBallAlreadyTakenOver === true) {
+                setMinimized(nextMinimized, { desktopBallAlreadyTakenOver: true });
             } else if (previousMinimized
                 && normalized === 'compact'
                 && pageMinimizedBall) {
@@ -2355,7 +2363,10 @@
             shell.classList.remove('is-collapsing', 'is-expanding', 'is-minimized');
             shell.style.removeProperty('transform');
             shell.style.removeProperty('transform-origin');
-            shell.style.removeProperty('opacity');
+            // 独立毛线球已接管时，保留桌面端的隐藏设置，避免缩窗前闪出完整聊天框。
+            if (transitionOptions.desktopBallAlreadyTakenOver !== true) {
+                shell.style.removeProperty('opacity');
+            }
             I.isMinimizeTransitioning = false;
             I.syncChatSurfaceModeUI();
             return;
@@ -2837,7 +2848,10 @@
 
     var pendingOpenAfterModelManagerHidden = false;
 
-    I.openWindow = function openWindow() {
+    // options.auto：页面加载后的自动打开，桌面端和 app-chat-adapter.js 各会来一次，先后不定。同窗时它不改
+    // 聊天的形态：重载前就收着、开着小游戏的，这时可能已经收成球了。
+    I.openWindow = function openWindow(options) {
+        var auto = !!(options && options.auto === true);
         if (!I.isElectronChatWindow() && isMainUIHiddenByModelManager()) {
             pendingOpenAfterModelManagerHidden = true;
             return;
@@ -2854,13 +2868,32 @@
                     pendingOpenAfterModelManagerHidden = true;
                     return;
                 }
+                var wasHidden = overlay.hidden;
                 // closeWindow 已经会重置 minimized，所以到这里通常 minimized=false
                 // 但如果外部直接调用 openWindow（未经 closeWindow），仍需处理
                 var wasMinimized = I.minimized;
                 if (wasMinimized && isSameWindowHost() && I.getShell()) {
-                    // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
-                    // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
-                    I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+                    if (!I.mounted && !I.mountWindow()) {
+                        I.showToast(I.getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
+                        return;
+                    }
+                    // 已经是球了，重载前收着的那次不用再画；不记下来的话，展开后下一次自动打开又会收回去。
+                    sameWindowInitialMinimizedConsumed = true;
+                    // 还没打开过就被收起的，先亮出来：藏着时切换形态不会重画，聊天就一直不出现。
+                    overlay.hidden = false;
+                    document.body.classList.add('react-chat-window-open');
+                    if (auto) {
+                        I.syncChatSurfaceModeUI();
+                    } else {
+                        // 同窗：收起的球就在本页里，打开等于从球放出条。走和点球一样的模式切换：
+                        // 先请桌面端把视图撑回原来那条的大小、钉替身球，再让条自己放线。
+                        I.setChatSurfaceMode(I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode));
+                    }
+                    // 选项只在第一次亮出来时补拉：收着时回复照常会拉选项，再拉一次会把已有的清掉重来。
+                    if (wasHidden) {
+                        window.dispatchEvent(new Event('react-chat-window:opened'));
+                        refetchGalgameOptionsAfterOpen();
+                    }
                     return;
                 }
                 if (wasMinimized) {
@@ -2897,32 +2930,15 @@
                     if (I.getCurrentChatSurfaceMode() === 'compact') {
                         I.syncCompactSurfaceAnchor();
                         I.scheduleCompactMinimizeBallTracking();
-                        openSameWindowInitialMinimizedIfNeeded();
+                        openSameWindowInitialMinimizedIfNeeded(auto);
                     } else if (I.getCurrentChatSurfaceMode() === 'full') {
                         // 刷新/打开时还原 full 记住的位置（无记忆则保持居中）。
                         I.restoreFullPosition();
                     }
                     I.scheduleMobileContentLayout();
                 }
-                // closeWindow / hidden-state turn-end both invalidate the
-                // GalGame option list, so reopening must re-fetch for the
-                // latest assistant turn or the user would see a permanently
-                // empty panel until the next reply arrives.
-                // Wait for app-chat-adapter's realistic queue to drain before
-                // building the request — same race the turn-end handler
-                // protects against, just with a shorter cap because by the
-                // time the user reopens the window the queue has usually
-                // already finished.
-                if (I.state.galgameModeEnabled) {
-                    var seqAtOpen = I.state._galgameRequestSeq;
-                    I.waitForAssistantBubblesFlushed(2000).then(function () {
-                        if (!I.state.galgameModeEnabled) return;
-                        if (I.state._galgameRequestSeq !== seqAtOpen) return;
-                        var overlayNow = I.getOverlay();
-                        if (!overlayNow || overlayNow.hidden) return;
-                        I.fetchPendingIcebreakerGalgameHandoffOrLatest();
-                    });
-                }
+                if (wasHidden) window.dispatchEvent(new Event('react-chat-window:opened'));
+                refetchGalgameOptionsAfterOpen();
             })
             .catch(function (error) {
                 console.error('[ReactChatWindow] open failed:', error);
@@ -2930,15 +2946,52 @@
             });
     }
 
+    // closeWindow / hidden-state turn-end both invalidate the
+    // GalGame option list, so reopening must re-fetch for the
+    // latest assistant turn or the user would see a permanently
+    // empty panel until the next reply arrives.
+    // Wait for app-chat-adapter's realistic queue to drain before
+    // building the request — same race the turn-end handler
+    // protects against, just with a shorter cap because by the
+    // time the user reopens the window the queue has usually
+    // already finished.
+    function refetchGalgameOptionsAfterOpen() {
+        if (!I.state.galgameModeEnabled) return;
+        var seqAtOpen = I.state._galgameRequestSeq;
+        I.waitForAssistantBubblesFlushed(2000).then(function () {
+            if (!I.state.galgameModeEnabled) return;
+            if (I.state._galgameRequestSeq !== seqAtOpen) return;
+            var overlayNow = I.getOverlay();
+            if (!overlayNow || overlayNow.hidden) return;
+            I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+        });
+    }
+
     // 同窗：页面重载（或崩溃后重开）时桌面端的状态机说「收起着」，第一次打开就直接画球，
     // 不先画一帧条。球放在视图正中（视图还是重载前球那么大）。
+    // 明说要打开的（教程、使魔提问、小剧场）赶在自动打开前面时不画球：页面本来就是条，只让桌面端撑开视图、
+    // 清掉「收起着」。绕道画一次球会清掉小剧场要的输入态，正在放语音消息时还收不成，桌面端就一直当它收着。
     var sameWindowInitialMinimizedConsumed = false;
-    function openSameWindowInitialMinimizedIfNeeded() {
+    function openSameWindowInitialMinimizedIfNeeded(auto) {
         if (sameWindowInitialMinimizedConsumed) return;
         sameWindowInitialMinimizedConsumed = true;
         if (!isSameWindowHost() || I.minimized) return;
         var flag = window.__NEKO_SAME_WINDOW_CHAT__;
         if (!flag || flag.initialMinimized !== true) return;
+        if (!auto) {
+            var sameWindowApi = I.getSameWindowChatApi();
+            if (sameWindowApi) {
+                try { sameWindowApi.cancelInitialMinimized?.(); } catch (_) {}
+                try { sameWindowApi.prepareExpand?.(); } catch (_) {}
+            }
+            I.syncCompactSurfaceAnchor();
+            I.dispatchHostEvent('chat-surface-mode-change', {
+                mode: 'compact',
+                previousMode: 'minimized',
+                desktopBallAlreadyTakenOver: false
+            });
+            return;
+        }
         var size = I.MINIMIZED_SIZE;
         I.sameWindowMinimizedTargetOverride = {
             width: size,
@@ -2986,6 +3039,10 @@
                 }
                 shell.style.removeProperty('right');
                 shell.style.removeProperty('bottom');
+                // 关窗会重置 minimized，重开时不会再经过 setMinimized(false) 清除毛线球接管时的隐藏样式。
+                if (I.isElectronChatWindow() && shell.style.opacity === '0') {
+                    shell.style.removeProperty('opacity');
+                }
                 shell.style.transform = 'none';
             }
             I.minimized = false;

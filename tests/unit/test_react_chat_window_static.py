@@ -619,7 +619,7 @@ def test_close_from_minimized_preserves_compact_surface_mode():
 def test_open_from_minimized_restores_surface_mode_before_mounting():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    open_block = source.split("function openWindow()", 1)[1].split(
+    open_block = source.split("function openWindow(options)", 1)[1].split(
         "function closeWindow()",
         1,
     )[0]
@@ -1891,21 +1891,30 @@ def test_externalized_tutorial_chat_ready_replays_input_lock():
 
 
 def test_new_user_icebreaker_choice_listener_posts_context():
-    script = (Path(__file__).resolve().parents[2] / "static" / "icebreaker/new-user-icebreaker.js").read_text(encoding="utf-8")
-    choice_block = script.split("function completeFromChoice(detail)", 1)[1].split(
-        "function handleTutorialEnded",
+    script = (Path(__file__).resolve().parents[2] / "static" / "tutorial/icebreaker/new-user-icebreaker.js").read_text(encoding="utf-8")
+    choice_block = script.split("function handleChoice(detail)", 1)[1].split(
+        "function applyFreeTextInterpretation",
+        1,
+    )[0]
+    append_block = script.split("function appendChatMessage(role, text, meta)", 1)[1].split(
+        "function speakViaProjectTts",
+        1,
+    )[0]
+    context_block = script.split("function postContextWithHeaders(headers, allowRetry)", 1)[1].split(
+        "function recordChoiceToPool",
         1,
     )[0]
 
-    assert "const option = detail && detail.option" in choice_block
-    assert "const choice = String((detail && detail.choice) || option.choice || '')" in choice_block
-    assert "const label = String((detail && detail.label) || option.label || '')" in choice_block
-    assert "const contextSynced = await postContext('user', label || choice, session.id);" in choice_block
-    assert "completed: contextSynced" in choice_block
-    assert "contextSyncPending: !contextSynced" in choice_block
-    assert "activeSession = null;" in choice_block
-    assert "fetch('/api/icebreaker/context'" in script
-    assert "return !!(body && body.ok === true);" in script
+    assert "window.addEventListener('neko:icebreaker-choice-selected'" in script
+    assert "handleChoice(event && event.detail);" in script
+    assert "var choice = String(detail.choice || '');" in choice_block
+    assert "var label = (detail.option && detail.option.label) || getText(session.localeData, option.labelKey);" in choice_block
+    assert "appendChatMessage('user', label, {" in choice_block
+    assert "return advanceWithChoice(session, option, choice, label, choiceNodeId);" in choice_block
+    assert "return appendLlmContext(role, messageText, meta || {}).then(" in append_block
+    assert "var ICEBREAKER_API_BASE = '/api/icebreaker';" in script
+    assert "fetch(ICEBREAKER_API_BASE + '/context'" in context_block
+    assert "return !!(data && data.ok);" in script
 
 
 def test_interpage_bundle_uses_static_asset_version_on_home_and_chat():

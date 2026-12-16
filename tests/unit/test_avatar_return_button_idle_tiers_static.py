@@ -1126,7 +1126,7 @@ def test_model_cat_transition_contract_is_present():
     )
     assert "window._goodbyeResetClickTimerId = setTimeout(() => {" in source
     assert "const goodbyeStillActive = !!(" in source
-    assert "跳过过期的 resetSessionButton.click()" in source
+    assert "跳过过期的 resetSession" in source
     assert "const hadPendingGoodbyeReset = !!window._goodbyeResetClickTimerId;" in source
     assert "runGoodbyeResetClickIfActive('return-viewport-blocked')" in source
     _assert_source_order(
@@ -2410,7 +2410,7 @@ def test_return_button_drag_reports_one_terminal_physical_activity_summary():
     assert "...dragActivityFacts" not in native_motion
 
 
-def test_cat1_small_move_done_reports_plan_distance_duration_and_run_activity_id():
+def test_cat1_small_move_done_reports_actual_path_duration_and_run_activity_id():
     source = _read_avatar_ui_buttons_source()
     finish_block = _source_slice_between(
         source,
@@ -2424,10 +2424,26 @@ def test_cat1_small_move_done_reports_plan_distance_duration_and_run_activity_id
         "const completedPlan = state.pairMovePlan;",
         "_applyNekoIdleCat1PairMovePlan(completedPlan, 1);",
         "state.pairMovePlan = null;",
-        "activityId: completedPlan.activityId || state.catMindRunId || '',",
-        "distancePx: Math.hypot(completedPlan.dx, completedPlan.dy),",
-        "pathDistancePx: Math.hypot(completedPlan.dx, completedPlan.dy),",
-        "plannedDurationMs: completedPlan.durationMs",
+        "_getNekoIdleCat1PairMoveActivityFacts(completedPlan, Date.now())",
+        "detail: Object.assign({ restored: true }, activityFacts)",
+    )
+    facts_block = _source_slice_between(
+        source,
+        "function _beginNekoIdleCat1PairMoveActivity(plan, run)",
+        "function _dispatchNekoIdleCat1MotionInputRegionState(",
+        "cat1 small move measured activity",
+    )
+    _assert_source_order(
+        facts_block,
+        "measure the real path even when the planned destination differs",
+        "plan.activityId = run && run.runId",
+        "const actualDistance = Math.hypot(actualOffsetX, actualOffsetY);",
+        "Number(plan.activityPathDistancePx)",
+        "activityId: plan.activityId || '',",
+        "distancePx: actualDistance,",
+        "pathDistancePx: actualPathDistance,",
+        "plannedDurationMs: Math.max(0, Number(plan.durationMs) || 0)",
+        "facts.durationMs = Math.max(0, finishedAt - Number(plan.activityStartedAt));",
     )
 
     start_block = _source_slice_between(
@@ -2436,7 +2452,7 @@ def test_cat1_small_move_done_reports_plan_distance_duration_and_run_activity_id
         "function _refreshNekoIdleCat1Observer(button)",
         "cat1 small move start",
     )
-    assert "plan.activityId = run && run.runId ? run.runId" in start_block
+    assert "_beginNekoIdleCat1PairMoveActivity(plan, run);" in start_block
 
 
 def test_cat1_walk_done_near_chat_reports_actual_terminal_path_facts():

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en"{% if role_runtime_enabled is defined and role_runtime_enabled() %} data-neko-role-runtime="1"{% endif %}>
 
 <head>
     <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
@@ -39,6 +39,8 @@
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
     <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
+    <!-- 会话控制单一状态源（替代 #sidebar 隐藏 DOM 按钮读写与合成 .click()；过渡期单向镜像同步到 #sidebar） -->
+    <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
          即保持原行为。详见 static/frame-pacing.js。 -->
@@ -441,6 +443,7 @@
     </script>
 
     <script type="module" src="/static/js/APlayer/main.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>
     <script src="/static/jukebox/music_ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-recommendations.js?v={{ static_asset_version }}"></script>
     <script src="/static/feedback-upgrade-notice.js?v={{ static_asset_version }}" defer></script>

@@ -32,18 +32,23 @@
         });
     }
 
-    const defaultCatState = 'normal';
+    const defaultCatState = 'happy';
     const stateAppearances = Object.freeze({
         [defaultCatState]: defineCatStateAppearance(),
-        happy: defineCatStateAppearance(),
-        angry: defineCatStateAppearance(),
-        sad: defineCatStateAppearance(),
-        tired: defineCatStateAppearance()
+        angry: defineCatStateAppearance({ cat1: { idle: 'idle.cat1.angry', hover: 'click.cat1.angry' } }),
+        sad: defineCatStateAppearance({ cat1: {
+            idle: 'idle.cat1.sad', hover: 'click.cat1.sad',
+            reaction: Object.freeze({ sad: 'action.cat1.sad', sad_2: 'action.cat1.sad_2', cry: 'action.cat1.cry' })
+        } })
     });
 
-    // Union of opaque pixels across each animation's frames. Keep collision geometry
+    // Union of visible pixels after frame alignment. Keep collision geometry
     // stable during playback, but select it by the actual asset, not cat tier.
     const appearanceBounds = {
+        'idle/cat-idle-cat1-angry.webp': [256, 256, 36, 39, 221, 247],
+        'idle/cat-idle-cat1-sad.webp': [256, 256, 45, 26, 198, 247],
+        'click/cat-idle-cat1-click-sad.webp': [256, 256, 45, 35, 201, 247],
+        'click/cat-idle-cat1-click-angry.webp': [256, 256, 34, 36, 223, 247],
         'idle/cat-idle-cat1.webp': [256, 256, 44, 24, 198, 247],
         'idle/cat-idle-cat2.webp': [256, 256, 10, 75, 246, 204],
         'idle/cat-idle-cat3.webp': [256, 256, 26, 69, 232, 231],
@@ -79,6 +84,8 @@
         'action/cat-idle-cat1-wag-2.webp': [256, 256, 11, 22, 197, 256],
         'action/cat-idle-cat1-oiia.webp': [256, 256, 34, 26, 233, 247],
         'action/cat-idle-cat1-wave.webp': [256, 256, 39, 23, 200, 256],
+        // Hiss frames share the standing CAT1 baseline after transparent padding is removed.
+        'action/cat-idle-cat1-hiss.webp': [256, 256, 2, 16, 222, 247],
         'action/cat-idle-cat1-sad-1.webp': [256, 256, 42, 26, 218, 247],
         'action/cat-idle-cat1-sad-2.webp': [256, 256, 45, 25, 211, 252],
         'action/cat-idle-cat1-scared.webp': [256, 256, 13, 0, 218, 256],
@@ -101,6 +108,11 @@
         'action/cat-idle-cat2-turn-1.webp': 'wide-centered'
     });
     const appearanceDurationsMs = Object.freeze({
+        'idle/cat-idle-cat1-angry.webp': 5000,
+        'idle/cat-idle-cat1-sad.webp': 5000,
+        'click/cat-idle-cat1-click-sad.webp': 5000,
+        'click/cat-idle-cat1-click-angry.webp': 5000,
+        'movement/cat-idle-cat4-2.gif': 3500,
         'idle/cat-idle-cat1.webp': 7590,
         'idle/cat-idle-cat2.webp': 7410,
         'idle/cat-idle-cat3.webp': 8640,
@@ -133,6 +145,7 @@
         'action/cat-idle-cat1-wag-2.webp': 5040,
         'action/cat-idle-cat1-oiia.webp': 1960,
         'action/cat-idle-cat1-wave.webp': 4040,
+        'action/cat-idle-cat1-hiss.webp': 6750,
         'action/cat-idle-cat1-sad-1.webp': 4040,
         'action/cat-idle-cat1-sad-2.webp': 6040,
         'action/cat-idle-cat1-scared.webp': 4040,
@@ -160,13 +173,18 @@
         const normal = Object.freeze({ left: x + left * scale, top: y + top * scale,
             right: 1 - (x + right * scale), bottom: 1 - (y + bottom * scale) });
         const mirrored = Object.freeze({ ...normal, left: normal.right, right: normal.left });
-        appearanceInsets.set(`/static/assets/cat-resources/appearance/dev_neko/${asset}`, { normal, mirrored });
+        const frameBottom = asset === 'action/cat-idle-cat1-hiss.webp' ? bottom / height : null;
+        appearanceInsets.set(`/static/assets/cat-resources/appearance/dev_neko/${asset}`, { normal, mirrored, frameBottom });
     }
 
     function getAppearanceVisibleInsets(url, options = {}) {
         const path = String(url || '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
         const entry = appearanceInsets.get(path);
         return entry ? (options.facingRight ? entry.mirrored : entry.normal) : null;
+    }
+
+    function getAppearanceFrameBottom(url) {
+        return appearanceInsets.get(normalizeResourcePath(url))?.frameBottom ?? null;
     }
 
     function getAppearanceDurationMs(url) {
@@ -178,9 +196,13 @@
     const appearanceGroups = {
         dev_neko: {
             'idle.cat1': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1.webp'],
+            'idle.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-angry.webp'],
+            'idle.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-sad.webp'],
             'idle.cat2': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat2.webp'],
             'idle.cat3': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat3.webp'],
             'click.cat1': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click.webp'],
+            'click.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-angry.webp'],
+            'click.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-sad.webp'],
             'click.cat2': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat2-click.webp'],
             'click.cat3': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat3-click.webp'],
             'drag.cat1': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-1.webp', '/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp'],
@@ -189,9 +211,7 @@
             'drag.rapid': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-5.webp'],
             'movement.cat1.walking': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-1.gif'],
             'movement.cat1.stretch': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
-            // Default hiss look until a dedicated hiss animation exists: swap
-            // only this slot (plus its duration/bounds entries) to change it.
-            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
+            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-hiss.webp'],
             'movement.cat1.interactive': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-3.gif'],
             'action.cat1.eat': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-eat.webp'],
             'action.cat1.happy': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-happy.webp'],
@@ -229,9 +249,13 @@
         },
         yui_neko: {
             'idle.cat1': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1.webp'],
+            'idle.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-angry.webp'],
+            'idle.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat1-sad.webp'],
             'idle.cat2': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat2.webp'],
             'idle.cat3': ['/static/assets/cat-resources/appearance/dev_neko/idle/cat-idle-cat3.webp'],
             'click.cat1': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click.webp'],
+            'click.cat1.angry': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-angry.webp'],
+            'click.cat1.sad': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat1-click-sad.webp'],
             'click.cat2': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat2-click.webp'],
             'click.cat3': ['/static/assets/cat-resources/appearance/dev_neko/click/cat-idle-cat3-click.webp'],
             'drag.cat1': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-1.webp', '/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-2.webp'],
@@ -240,9 +264,7 @@
             'drag.rapid': ['/static/assets/cat-resources/appearance/dev_neko/drag/cat-idle-cat-move-5.webp'],
             'movement.cat1.walking': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-1.gif'],
             'movement.cat1.stretch': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
-            // Default hiss look until a dedicated hiss animation exists: swap
-            // only this slot (plus its duration/bounds entries) to change it.
-            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-2.gif'],
+            'action.cat1.hiss': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-hiss.webp'],
             'movement.cat1.interactive': ['/static/assets/cat-resources/appearance/dev_neko/movement/cat-idle-cat4-3.gif'],
             'action.cat1.eat': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-eat.webp'],
             'action.cat1.happy': ['/static/assets/cat-resources/appearance/dev_neko/action/cat-idle-cat1-happy.webp'],
@@ -328,8 +350,6 @@
         },
         cat2_idle_random: { appearance: ['action.cat2.back1_1', 'action.cat2.turn_1'], voice: [] },
         cat3_idle_random: { appearance: ['action.cat3.turn_2', 'action.cat3.back1_1', 'action.cat3.back1_2'], voice: [] },
-        cat1_inactive_sad: { appearance: ['action.cat1.sad'], voice: [] },
-        cat1_harass_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
         cat2_nap_feedback: { appearance: ['idle.cat2'], voice: ['cat2.sleep'] },
         cat3_sleep_feedback: { appearance: ['idle.cat3'], voice: ['cat3.sleep'] },
         cat1_happy: { appearance: ['action.cat1.happy'], voice: [] },
@@ -354,7 +374,6 @@
         cat1_wave: { appearance: ['action.cat1.wave'], voice: [] },
         cat1_sad: { appearance: ['action.cat1.sad'], voice: [] },
         cat1_sad_2: { appearance: ['action.cat1.sad_2'], voice: [] },
-        cat1_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
         cat1_scared: { appearance: ['action.cat1.scared'], voice: [] },
         cat1_stroke: { appearance: ['action.cat1.stroke'], voice: [] },
         cat1_wagging: { appearance: ['action.cat1.wagging'], voice: [] },
@@ -363,6 +382,7 @@
         cat3_turn_2: { appearance: ['action.cat3.turn_2'], voice: [] },
         cat3_back1_1: { appearance: ['action.cat3.back1_1'], voice: [] },
         cat3_back1_2: { appearance: ['action.cat3.back1_2'], voice: [] },
+        cat1_hiss: { appearance: ['action.cat1.hiss'], voice: ['cat1.hiss'] },
         cat1_hiss_stretch: { appearance: ['movement.cat1.stretch'], voice: ['cat1.hiss'] }
     };
 
@@ -397,14 +417,31 @@
         return getAppearanceForGroup(selectedAppearanceGroupId, slot, options);
     }
 
-    function resolveStateAppearanceUrl(state, tier, pose, getNormalUrl, options) {
-        const slot = stateAppearances[state]?.[tier]?.[pose];
+    // Map alternate poses to their defaults for fallback and keyboard eligibility.
+    // Hover support uses the visible bounds of the actual animation.
+    const poseBases = new Map();
+    for (const [variant, base] of [
+        ['idle.cat1.angry', 'idle.cat1'], ['idle.cat1.sad', 'idle.cat1'],
+        ['click.cat1.angry', 'click.cat1'], ['click.cat1.sad', 'click.cat1']
+    ]) {
+        const url = getAppearance(variant, { random: false }).url;
+        if (url) poseBases.set(url, getAppearance(base, { random: false }).url);
+    }
+
+    function getStatePoseBaseUrl(url) {
+        return poseBases.get(normalizeResourcePath(url)) || '';
+    }
+
+    function resolveStateAppearanceUrl(state, tier, pose, getDefaultUrl, options) {
+        if (state === defaultCatState) return getDefaultUrl();
+        const entry = stateAppearances[state]?.[tier]?.[pose];
+        const slot = typeof entry === 'string' ? entry : entry?.[options?.sadVariant];
         if (typeof slot === 'string' && slot) {
             const appearance = getAppearance(slot, options);
             if (appearance.available) return appearance.url;
         }
-        // The caller keeps ownership of the regular idle or hover selection.
-        return getNormalUrl();
+        // The caller owns the original selection for this exact pose/action.
+        return getDefaultUrl();
     }
 
     function normalizeResourcePath(value) {
@@ -486,10 +523,12 @@
         defaultCatState,
         stateAppearances,
         resolveStateAppearanceUrl,
+        getStatePoseBaseUrl,
         getAppearanceForGroup,
         getAppearanceSlotForUrl,
         getAppearance,
         getAppearanceVisibleInsets,
+        getAppearanceFrameBottom,
         getAppearanceDurationMs,
         getVoice,
         getActionCapabilities
