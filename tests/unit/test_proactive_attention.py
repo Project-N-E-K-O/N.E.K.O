@@ -1,0 +1,206 @@
+"""Synthetic turns at the ordinary proactive service and model boundaries."""
+
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from main_logic.proactive_chat import contracts, generation, service
+from main_logic.proactive_chat.attention import DispatchSkipped, Opportunity, ProactiveDispatch
+from main_logic.role_runtime import composition, resources, runtime
+from main_logic.session_state import SessionStateMachine
+
+
+def _manager(name="Yui", key="a"):
+    return SimpleNamespace(
+        lanlan_name=name, lanlan_basic_config={name: {"_reserved": {"character_uid": key * 32}}},
+        state=SessionStateMachine(name), is_active=False,
+        last_user_engagement_time=None, last_user_message_time=None, current_speech_id="s",
+        user_language="en", _user_language_explicit=False, _conversation_render_language=None,
+    )
+
+
+@pytest.fixture
+def pool(monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    # Install only the work state under test, even in a full composition.
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    budget = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", budget)
+    return budget
+
+
+def test_disabled_opening_does_not_create_a_role_or_read_work(monkeypatch):
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    mgr = _manager()
+    assert Opportunity.capture(mgr) is None
+    assert not hasattr(mgr, "_role_runtime")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice,working", [(False, True), (True, True), (True, False)])
+async def test_opening_on_original_service_respects_work_without_waiting_for_model(pool, monkeypatch, voice, working):
+    mgr = _manager()
+    owner = runtime.get_runtime(mgr)
+    if working:
+        work = SimpleNamespace(revision=1, read=lambda: {"mode": "work", "initiative": "quiet", "quiet": False})
+        owner.attach("work", work)
+    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_: None)
+    monkeypatch.setattr(service, "_should_fetch_activity_snapshot", lambda *_: False)
+    monkeypatch.setattr(service, "is_music_refusal_cooldown_active", lambda _: False)
+    mgr.trigger_voice_proactive_nudge = AsyncMock(return_value=False)
+    if voice:
+        mgr.is_active, mgr.session = True, SimpleNamespace()
+        monkeypatch.setattr(service, "OmniRealtimeClient", SimpleNamespace)
+    with pool.attempt("B", "deliberation") as ok:
+        assert ok
+        result = await service.handle_proactive_chat(
+            contracts.ProactiveChatCommand(lanlan_name="Yui", voice_mode=voice),
+            config_manager=SimpleNamespace(), session_manager={"Yui": mgr},
+            character_data=("Local", "Yui", None, None, None, {}, None, None, None),
+            game_route_active_for=lambda _name: False,
+            break_config_manager_provider=lambda: SimpleNamespace(),
+            run_mini_game_invite_short_circuit=AsyncMock(),
+            push_mini_game_invite_options=AsyncMock(), push_mini_game_invite_resolved=AsyncMock(),
+        )
+    if working:
+        assert result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_DISABLED
+        mgr.trigger_voice_proactive_nudge.assert_not_awaited()
+    else:
+        mgr.trigger_voice_proactive_nudge.assert_awaited_once()
+    assert mgr.state.phase.value == "idle"
+    assert pool.snapshot()["proactive"]["attempts"] == 0
+    await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_work_round_trip_does_not_revive_an_old_opening(pool):
+    mgr, peer = _manager(), _manager("B", "b")
+    owner = runtime.get_runtime(mgr)
+    view = {"mode": "leisure", "initiative": "steady", "quiet": False}
+    work = owner.attach("work", SimpleNamespace(revision=0, read=lambda: view))
+    first = Opportunity.capture(mgr)
+    other = Opportunity.capture(peer)
+    assert first.allowed() and other.allowed()
+    for mode in ("work", "leisure"):
+        work.revision += 1
+        view["mode"] = mode
+        assert not first.current() and other.allowed()
+    assert Opportunity.capture(mgr).allowed()
+    work.revision += 1
+    view["initiative"] = "quiet"
+    assert not Opportunity.capture(mgr).allowed()
+    runtime.interrupt(mgr)
+    assert other.allowed()
+    await runtime.close_all([mgr, peer])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["busy", "input", "switch", "ok"])
+async def test_phase_one_reserves_only_the_actual_call(pool, monkeypatch, cause):
+    manager = _manager()
+    opening = Opportunity.capture(manager)
+    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current)
+    calls = []
+
+    @asynccontextmanager
+    async def client():
+        async def ask(messages):
+            assert pool.snapshot()["proactive"]["active"] == 1
+            calls.append("ask")
+            return SimpleNamespace(content="ok")
+
+        try:
+            if cause == "input":
+                runtime.interrupt(manager)
+            if cause == "switch":
+                runtime.retire(manager)
+            yield SimpleNamespace(ainvoke=ask)
+        finally:
+            calls.append("closed")
+
+    async def build(*args, **kwargs):
+        assert pool.snapshot()["proactive"]["active"] == 0
+        calls.append("setup")
+        return client()
+
+    monkeypatch.setattr(generation, "_make_proactive_llm", build)
+    monkeypatch.setattr(generation, "_proactive_llm_retry_error_types", lambda: (TimeoutError,))
+
+    async def run():
+        return await generation._llm_call_with_retry(
+            dispatch=dispatch, model_config=None, proactive_lang="en", lanlan_name="Yui",
+            system_prompt="Synthetic", label="test",
+        )
+
+    if cause == "busy":
+        with pool.attempt("B", "deliberation") as ok:
+            assert ok
+            with pytest.raises(DispatchSkipped) as exc:
+                await run()
+        assert exc.value.reason == contracts.PROACTIVE_REASON_PASS_BUSY
+        assert calls == []
+    elif cause == "ok":
+        assert await run() == "ok"
+        assert calls == ["setup", "ask", "closed"]
+    else:
+        with pytest.raises(DispatchSkipped) as exc:
+            await run()
+        assert exc.value.reason == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+        assert calls == ["setup", "closed"]
+    assert pool.diagnostics()["active"] == 0
+    assert pool.snapshot()["proactive"]["attempts"] == int(cause == "ok")
+    await runtime.close_all([manager])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+async def test_stream_releases_original_turn_on_busy_or_user_input(pool, monkeypatch, busy):
+    mgr = _manager()
+    opening = Opportunity.capture(mgr)
+    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current)
+
+    class Client:
+        closed = False
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            self.closed = True
+
+        async def astream(self, messages, **kwargs):
+            assert pool.snapshot()["proactive"]["active"] == 1
+            yield SimpleNamespace(content="[CHAT]")
+            runtime.interrupt(mgr)
+            yield SimpleNamespace(content="stale")
+            pytest.fail("the stale stream was consumed again")
+
+    if busy:
+        # A ready explicit question has priority over optional generation.
+        withdraw = pool.contend("now", "B")
+    client = Client()
+    release = AsyncMock(return_value=False)
+    monkeypatch.setattr(generation, "_release_proactive_turn", release)
+    monkeypatch.setattr(generation, "count_tokens", len)
+    monkeypatch.setattr(generation, "_make_proactive_llm", AsyncMock(return_value=client))
+    monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *args, **kwargs: False)
+    result = await generation._run_phase2_generation(
+        dispatch=dispatch, round_is_current=dispatch.current, mgr=mgr, proactive_sid="s",
+        model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None), lanlan_name="Yui",
+        proactive_lang="en", master_name="Local", system_prompt="test", dynamic_context="",
+        screenshot_b64=None, focus_thinking=False, expects_source_tag=True, active_channels=[],
+        selected_music_link=None, selected_meme_link=None, music_content=None, meme_content=None,
+        is_playing_music=False, music_cooldown=False,
+    )
+    if busy:
+        withdraw()
+        assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_BUSY
+        generation._make_proactive_llm.assert_not_awaited()
+    else:
+        assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+        assert client.closed
+    assert pool.diagnostics()["active"] == 0
+    release.assert_awaited_once_with(mgr, "s")
+    await runtime.close_all([mgr])

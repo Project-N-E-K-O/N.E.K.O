@@ -25,6 +25,8 @@ from functools import lru_cache, partial
 from itertools import zip_longest
 from typing import Any, Awaitable, Callable
 
+from main_logic.proactive_chat.attention import DispatchSkipped, ProactiveDispatch
+
 from config import (
     ANTI_REPEAT_DROP_THRESHOLD,
     ANTI_REPEAT_EXEMPT_SOURCE_TAGS,
@@ -483,6 +485,7 @@ async def _make_proactive_llm(
 
 async def _llm_call_with_retry(
     *,
+    dispatch: ProactiveDispatch | None = None,
     model_config: ProactiveModelConfig,
     proactive_lang: str,
     lanlan_name: str,
@@ -520,10 +523,11 @@ async def _llm_call_with_retry(
     from utils.token_tracker import set_call_type
 
     set_call_type("proactive")
+    make_llm = dispatch.wrap(_make_proactive_llm) if dispatch is not None else _make_proactive_llm
     retry_delays = [1, 2]
     for attempt in range(3):
         try:
-            async with await _make_proactive_llm(
+            async with await make_llm(
                 model_config,
                 max_completion_tokens=max_completion_tokens,
                 use_vision=use_vision,
@@ -598,6 +602,7 @@ class Phase2GuardedOutput:
 
 async def _run_unified_phase1(
     *,
+    dispatch: ProactiveDispatch | None = None,
     model_config: ProactiveModelConfig,
     proactive_lang: str,
     lanlan_name: str,
@@ -639,6 +644,7 @@ async def _run_unified_phase1(
             master_name=master_name,
         )
         result_text = await _llm_call_with_retry(
+            dispatch=dispatch,
             model_config=model_config,
             proactive_lang=proactive_lang,
             lanlan_name=lanlan_name,
@@ -657,6 +663,8 @@ async def _run_unified_phase1(
             f"meme_kw={parsed.get('meme_keyword', 'N/A')}"
         )
         return parsed
+    except DispatchSkipped:
+        raise
     except Exception as exc:
         active_logger.warning(
             f"[{lanlan_name}] Phase 1 合并 LLM 调用异常: "
@@ -895,6 +903,7 @@ async def _finalize_messenger_phase2_output(
 
 async def _run_phase2_generation(
     *,
+    dispatch: ProactiveDispatch | None = None,
     mgr: Any,
     proactive_sid: Any,
     model_config: ProactiveModelConfig,
@@ -1023,6 +1032,9 @@ async def _run_phase2_generation(
                     await llm.aclose()
                 raise
         return llm
+
+    if dispatch is not None:
+        make_llm = dispatch.wrap(make_llm)
     silence_since_before_generation = _proactive_silence_since(mgr)
     generated: Phase2Generation | None = None
     messenger_used_output = False
@@ -1248,6 +1260,7 @@ async def _run_phase2_generation(
             return round_is_current is None or round_is_current()
 
         generated = await _generate_phase2_stream(
+            current=dispatch.current if dispatch is not None else None,
             mgr=mgr,
             proactive_sid=proactive_sid,
             lanlan_name=lanlan_name,
@@ -1373,6 +1386,7 @@ def _decide_phase1_channels(
 
 async def _generate_phase2_stream(
     *,
+    current: Callable[[], bool] | None = None,
     mgr: Any,
     proactive_sid: Any,
     lanlan_name: str,
@@ -1473,7 +1487,7 @@ async def _generate_phase2_stream(
                         if on_model_reply is not None:
                             on_model_reply()
                             on_model_reply = None
-                        if mgr.state.is_proactive_preempted(proactive_sid):
+                        if mgr.state.is_proactive_preempted(proactive_sid) or (current is not None and not current()):
                             print(
                                 f"[{lanlan_name}] Phase 2 astream chunk 前检测到抢占，abort"
                             )
@@ -1556,6 +1570,8 @@ async def _generate_phase2_stream(
                         )
                         if safe_text and await _emit_safe(safe_text):
                             break
+    except DispatchSkipped as skipped:
+        _abort(skipped.reason)
     except (asyncio.TimeoutError, Exception) as exc:
         active_logger.warning(
             "[%s] Phase 2 流式调用异常: %s: %s",
@@ -1641,6 +1657,8 @@ async def _generate_phase2_stream(
                         ) or ""
                         fix_metadata = getattr(fix_response, "response_metadata", None) or {}
                         fix_truncated = fix_metadata.get("finish_reason") in {"length", "max_tokens"}
+            except DispatchSkipped as skipped:
+                _abort(skipped.reason)
             except Exception as exc:
                 active_logger.warning(
                     "[%s] Phase 2 格式自救 regen 失败: %s",
@@ -2167,6 +2185,9 @@ async def _guard_phase2_output(
                         if hasattr(regen_response, "content")
                         else ""
                     ) or ""
+        except DispatchSkipped as skipped:
+            await _release_proactive_turn(mgr, proactive_sid)
+            return _output(result=ProactiveChatResult(body=_proactive_pass_body(skipped.reason)))
         except Exception as exc:
             active_logger.warning(
                 "[%s] proactive BM25 regen LLM call failed: %s",
