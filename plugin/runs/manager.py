@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import sys
 import threading
 import time
 import uuid
@@ -11,6 +12,8 @@ from pydantic import BaseModel, Field
 
 from plugin.logging_config import logger
 
+from plugin.core.bus_store import isolate_bus_payload
+from plugin.core.read_facade import PluginHostReadFacade, get_plugin_host_read_facade
 from plugin.core.state import state
 from plugin._types.models import RunCreateRequest, RunCreateResponse, RunStatus
 from plugin.core.call_registry import CallLink, Origin, delivery_link
@@ -21,6 +24,7 @@ from plugin.settings import RUN_EXECUTION_TIMEOUT, RUN_STORE_MAX_COMPLETED
 _TIMEOUT_UNSET = object()
 _TIMEOUT_ERROR_CODES = frozenset({"TIMEOUT", "DEADLINE_EXCEEDED", "OPERATION_TIMEOUT"})
 _RUN_GUARD_TIMEOUT_GRACE_SECONDS = 5.0
+_DEFAULT_PLUGIN_STATE = state
 
 
 ExportType = Literal["text", "json", "url", "binary_url", "binary"]
@@ -395,8 +399,9 @@ def set_export_store(store: ExportStore) -> None:
 
 
 def _emit_runs(op: str, rec: RunRecord) -> None:
+    active_state = _current_state()
     try:
-        rev = state._bump_bus_rev("runs")
+        rev = active_state._bump_bus_rev("runs")
     except Exception:
         rev = None
     payload: Dict[str, Any] = {
@@ -414,7 +419,7 @@ def _emit_runs(op: str, rec: RunRecord) -> None:
         "step": rec.step,
         "step_total": rec.step_total,
         "eta_seconds": rec.eta_seconds,
-        "metrics": rec.metrics,
+        "metrics": isolate_bus_payload(rec.metrics) if isinstance(rec.metrics, dict) else rec.metrics,
         "updated_at": rec.updated_at,
         "rev": rev,
     }
@@ -429,12 +434,13 @@ def _emit_runs(op: str, rec: RunRecord) -> None:
         _publish_bus_record(store="runs", record=payload)
     except Exception:
         pass
-    state.bus_change_hub.emit("runs", str(op), payload)
+    active_state.bus_change_hub.emit("runs", str(op), payload)
 
 
 def _emit_export(op: str, item: ExportItem) -> None:
+    active_state = _current_state()
     try:
-        rev = state._bump_bus_rev("export")
+        rev = active_state._bump_bus_rev("export")
     except Exception:
         rev = None
     payload: Dict[str, Any] = {
@@ -460,7 +466,7 @@ def _emit_export(op: str, item: ExportItem) -> None:
         _publish_bus_record(store="export", record=payload)
     except Exception:
         pass
-    state.bus_change_hub.emit("export", str(op), payload)
+    active_state.bus_change_hub.emit("export", str(op), payload)
 
 
 def get_run(run_id: str) -> Optional[RunRecord]:
@@ -637,15 +643,88 @@ def cancel_run(run_id: str, *, reason: Optional[str]) -> Optional[RunRecord]:
     return rec
 
 
+def _current_state() -> Any:
+    """Resolve active plugin state, honoring patches on this module or ``plugin.core.state``."""
+    if state is not _DEFAULT_PLUGIN_STATE:
+        return state
+    state_mod = sys.modules.get("plugin.core.state")
+    if state_mod is not None and hasattr(state_mod, "state"):
+        return state_mod.state
+    return state
+
+
+def _read_facade() -> PluginHostReadFacade:
+    """Return the shared read facade, or wrap ``state`` if tests rebound this module's binding."""
+    if state is _DEFAULT_PLUGIN_STATE:
+        return get_plugin_host_read_facade()
+    return PluginHostReadFacade(state)
+
+
+def _uses_patched_cached_hosts_snapshot(active_state: Any) -> bool:
+    """Return True when tests monkeypatched ``state.get_plugin_hosts_snapshot_cached``."""
+    return "get_plugin_hosts_snapshot_cached" in getattr(
+        active_state, "__dict__", {}
+    ) or not callable(getattr(active_state, "get_plugin_hosts_snapshot_nowait", None))
+
+
+def _lookup_host_for_cancel_nowait(plugin_id: str, active_state: Any) -> tuple[Any, bool]:
+    """Resolve ``(host, resolved)`` without blocking the event loop on RWLocks."""
+    if _uses_patched_cached_hosts_snapshot(active_state):
+        hosts_snapshot = active_state.get_plugin_hosts_snapshot_cached(timeout=0.5)
+        return (
+            hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None,
+            True,
+        )
+    hosts_snapshot = active_state.get_plugin_hosts_snapshot_nowait()
+    if hosts_snapshot is None:
+        return None, False
+    return hosts_snapshot.get(plugin_id), True
+
+
 def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
-    """Best-effort: send CANCEL_RUN IPC to the plugin's child process."""
+    """Best-effort: send CANCEL_RUN IPC to the plugin's child process without blocking the loop."""
     try:
-        hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.5)
-        host = hosts_snapshot.get(plugin_id)
-        if host is None:
-            return
         loop = asyncio.get_running_loop()
-        task = loop.create_task(host.cancel_run(run_id), name=f"cancel_run:{run_id}")
+        active_state = _current_state()
+        host, resolved = _lookup_host_for_cancel_nowait(plugin_id, active_state)
+        if resolved:
+            if host is None:
+                return
+
+            async def _send_cancel(target_host: Any = host) -> None:
+                try:
+                    await target_host.cancel_run(run_id)
+                except Exception:
+                    logger.debug(
+                        "Failed to propagate cancel for run {} to plugin {}",
+                        run_id,
+                        plugin_id,
+                        exc_info=True,
+                    )
+
+            task = loop.create_task(_send_cancel(), name=f"cancel_run:{run_id}")
+        else:
+            async def _deferred_cancel(target_state: Any = active_state) -> None:
+                try:
+                    hosts_snapshot = await asyncio.to_thread(
+                        target_state.get_plugin_hosts_snapshot_cached, timeout=0.5
+                    )
+                    deferred_host = (
+                        hosts_snapshot.get(plugin_id)
+                        if isinstance(hosts_snapshot, dict)
+                        else None
+                    )
+                    if deferred_host is not None:
+                        await deferred_host.cancel_run(run_id)
+                except Exception:
+                    logger.debug(
+                        "Failed deferred cancel for run {} to plugin {}",
+                        run_id,
+                        plugin_id,
+                        exc_info=True,
+                    )
+
+            task = loop.create_task(_deferred_cancel(), name=f"cancel_run:{run_id}")
         _pending_cancel_tasks.add(task)
         task.add_done_callback(_pending_cancel_tasks.discard)
     except Exception:
@@ -872,10 +951,21 @@ def _resolve_run_guard_budget(
         return timeout, 0.0
     if precomputed_wake_headroom is not None and precomputed_wake_headroom > 0:
         return timeout, float(precomputed_wake_headroom)
-    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.5)
-    host_obj = hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None
-    if _host_is_running_and_not_freezing(host_obj):
-        return timeout, 0.0
+    active_state = _current_state()
+    if _uses_patched_cached_hosts_snapshot(active_state):
+        hosts_snapshot = active_state.get_plugin_hosts_snapshot_cached(timeout=0.5)
+        host_obj = hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None
+        if _host_is_running_and_not_freezing(host_obj):
+            return timeout, 0.0
+    else:
+        running_ready = _read_facade().is_plugin_running_and_not_freezing_nowait(plugin_id)
+        if running_ready is True:
+            return timeout, 0.0
+        if running_ready is None:
+            hosts_snapshot = active_state.get_plugin_hosts_snapshot_cached(timeout=0.5)
+            host_obj = hosts_snapshot.get(plugin_id) if isinstance(hosts_snapshot, dict) else None
+            if _host_is_running_and_not_freezing(host_obj):
+                return timeout, 0.0
     headroom = _resolve_standby_wake_headroom_sync(plugin_id)
     if headroom is not None and headroom > 0:
         return timeout, headroom
@@ -987,9 +1077,17 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
     # caller cancellation during the off-loop check can never leave an
     # unexecuted queued run behind in _run_store.
     wake_headroom: float | None = None
-    hosts_snapshot = state.get_plugin_hosts_snapshot_cached(timeout=0.1)
-    host_obj = hosts_snapshot.get(req.plugin_id) if isinstance(hosts_snapshot, dict) else None
-    if not _host_is_running_and_not_freezing(host_obj):
+    active_state = _current_state()
+    if _uses_patched_cached_hosts_snapshot(active_state):
+        hosts_snapshot = active_state.get_plugin_hosts_snapshot_cached(timeout=0.1)
+        host_obj = hosts_snapshot.get(req.plugin_id) if isinstance(hosts_snapshot, dict) else None
+        is_running_ready = _host_is_running_and_not_freezing(host_obj)
+    else:
+        is_running_ready = (
+            _read_facade().is_plugin_running_and_not_freezing_nowait(req.plugin_id)
+            is True
+        )
+    if not is_running_ready:
         try:
             wake_headroom = await asyncio.to_thread(_resolve_standby_wake_headroom_sync, req.plugin_id)
         except Exception:

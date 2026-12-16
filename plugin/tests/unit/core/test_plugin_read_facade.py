@@ -1,0 +1,749 @@
+"""Tests for ``PluginHostReadFacade``, cross-thread safety, and agent_server decoupling.
+
+Covers the ``1C2-PR3`` contracts:
+1. ``PluginSummaryView`` is frozen and deeply immutable (scalars only, no leaked
+   mutable ``meta`` dicts or live ``PluginHost`` handles).
+2. ``get_plugin_display_name_nowait`` and ``app.agent_server.plugin_host`` NEVER
+   block on ``acquire_plugins_read_lock()`` when the cache is cold or write-locked.
+3. ``get_alive_plugins_and_revision_nowait`` evaluates ``host.is_alive()`` inside
+   the facade, excludes unavailable plugins, and raises ``RuntimeError`` without
+   blocking when snapshots are contended on a cold cache.
+4. ``PluginSummaryView.lifecycle_state`` works both with explicit
+   ``lifecycle_state`` fields (post-``1C2-PR2``) and deterministic fallback from
+   ``plugin_status`` / ``is_alive`` / frozen state (pre-``1C2-PR2``), without
+   importing ``PluginLifecycleState``.
+5. ``subscribe_lifecycle_changes`` late-binds through
+   ``plugin.core.state.state.bus_change_hub.subscribe`` so monkeypatches remain
+   effective, and ``BusChangeHub.emit`` delivers deeply-isolated payload copies
+   outside all locks.
+6. ``record_user_context_event`` isolates cross-thread user-context payloads and
+   ``app/agent_server/`` has zero direct imports of ``plugin.core.state``.
+7. ``plugin/runs/manager.py`` does not block the event loop on ``plugin_hosts``
+   RWLocks during ``create_run`` or ``_propagate_cancel_to_plugin``.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+from dataclasses import FrozenInstanceError, asdict
+from enum import Enum
+import importlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any, Dict, List
+
+import pytest
+
+from plugin.core.bus_store import BusChangeHub, isolate_bus_payload
+from plugin.core.read_facade import (
+    PluginHostReadFacade,
+    PluginSummaryView,
+    get_plugin_host_read_facade,
+)
+from plugin.core.state import GlobalState
+from tests.process_isolation import child_process_env
+
+pytestmark = pytest.mark.plugin_unit
+
+state_module = importlib.import_module("plugin.core.state")
+
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_PLUGIN_CORE_DIR = _REPO_ROOT / "plugin" / "core"
+_AGENT_SERVER_DIR = _REPO_ROOT / "app" / "agent_server"
+
+
+class _FakeHost:
+    def __init__(
+        self,
+        *,
+        alive: bool = True,
+        freezing: bool = False,
+        exitcode: int | None = None,
+        lifecycle_state: Any = None,
+        raise_on_is_alive: bool = False,
+    ) -> None:
+        self._alive = alive
+        self.is_freezing = freezing
+        self.process = SimpleNamespace(exitcode=exitcode)
+        if lifecycle_state is not None:
+            self.lifecycle_state = lifecycle_state
+        self._raise_on_is_alive = raise_on_is_alive
+        self.cancelled_runs: list[str] = []
+
+    def is_alive(self) -> bool:
+        if self._raise_on_is_alive:
+            raise RuntimeError("host probe failed")
+        return self._alive
+
+    async def cancel_run(self, run_id: str) -> None:
+        self.cancelled_runs.append(run_id)
+
+
+def _hold_write_lock(rwlock: Any) -> tuple[threading.Thread, threading.Event]:
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _worker() -> None:
+        assert rwlock.acquire_write(timeout=2.0)
+        try:
+            acquired.set()
+            release.wait(timeout=5.0)
+        finally:
+            rwlock.release_write()
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    assert acquired.wait(timeout=2.0), "writer thread failed to acquire write lock"
+    return thread, release
+
+
+def _hold_mutex(lock: threading.Lock) -> tuple[threading.Thread, threading.Event]:
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _worker() -> None:
+        assert lock.acquire(timeout=2.0)
+        try:
+            acquired.set()
+            release.wait(timeout=5.0)
+        finally:
+            lock.release()
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    assert acquired.wait(timeout=2.0), "worker failed to acquire mutex"
+    return thread, release
+
+
+def test_plugin_summary_view_is_frozen_scalar_and_isolated_from_source_mutation() -> None:
+    gs = GlobalState()
+    meta: Dict[str, Any] = {
+        "id": "weather",
+        "name": "Weather Plugin",
+        "runtime_load_state": "loaded",
+        "runtime_source_missing": False,
+        "extra": {"mutable": [1, 2]},
+    }
+    gs.plugins["weather"] = meta
+    gs.plugin_hosts["weather"] = _FakeHost(alive=True)
+
+    facade = PluginHostReadFacade(gs)
+    view = facade.get_plugin_summary_nowait("weather")
+    assert isinstance(view, PluginSummaryView)
+    assert view == PluginSummaryView(
+        plugin_id="weather",
+        name="Weather Plugin",
+        lifecycle_state="running",
+        runtime_load_state="loaded",
+        runtime_source_missing=False,
+        is_alive=True,
+    )
+
+    # Frozen dataclass rejects field mutation, deletion, and arbitrary attribute injection.
+    with pytest.raises(FrozenInstanceError):
+        view.name = "Tampered"  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        view.is_alive = False  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        del view.name  # type: ignore[misc]
+    with pytest.raises(FrozenInstanceError):
+        view.injected = "nope"  # type: ignore[attr-defined]
+
+    # Hashable and pure JSON-serializable scalar fields only.
+    assert hash(view) == hash(view)
+    serialized = asdict(view)
+    assert json.loads(json.dumps(serialized)) == serialized
+    assert all(isinstance(v, (str, bool)) for v in serialized.values())
+
+    # Mutating underlying state metadata after read does not alter returned view.
+    meta["name"] = "Mutated After Read"
+    meta["runtime_source_missing"] = True
+    assert view.name == "Weather Plugin"
+    assert view.runtime_source_missing is False
+
+
+def test_get_plugin_display_name_nowait_never_blocks_under_write_lock_contention() -> None:
+    gs = GlobalState()
+    gs.plugins["demo"] = {"id": "demo", "name": "Demo Display Name"}
+    facade = PluginHostReadFacade(gs)
+
+    # Cold cache + active write lock MUST return None immediately (zero blocking).
+    thread, release = _hold_write_lock(gs._plugins_rwlock)
+    try:
+        t0 = time.monotonic()
+        result = facade.get_plugin_display_name_nowait("demo")
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    assert result is None
+    assert elapsed < 0.2, f"cold-cache contended lookup blocked for {elapsed:.3f}s"
+
+    # Uncontended call succeeds and populates warm cache.
+    assert facade.get_plugin_display_name_nowait("demo") == "Demo Display Name"
+    assert facade.get_plugin_display_name_nowait("unknown") is None
+    assert facade.get_plugin_display_name_nowait("") is None
+
+    # Warm cache + active write lock returns cached display name without blocking.
+    thread2, release2 = _hold_write_lock(gs._plugins_rwlock)
+    try:
+        t0 = time.monotonic()
+        warm_result = facade.get_plugin_display_name_nowait("demo")
+        warm_elapsed = time.monotonic() - t0
+    finally:
+        release2.set()
+        thread2.join(timeout=2.0)
+
+    assert warm_result == "Demo Display Name"
+    assert warm_elapsed < 0.2, f"warm-cache contended lookup blocked for {warm_elapsed:.3f}s"
+
+    # Falls back to meta["id"] when "name" is empty/missing.
+    with gs.acquire_plugins_write_lock():
+        gs.plugins["id_only"] = {"id": "id_only_fallback", "name": "   "}
+    assert facade.get_plugin_display_name_nowait("id_only") == "id_only_fallback"
+
+
+@pytest.mark.asyncio
+async def test_agent_server_plugin_host_fallback_never_blocks_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent_server import plugin_host
+    from utils import internal_http_client
+
+    gs = GlobalState()
+    gs.plugins["p_locked"] = {"id": "p_locked", "name": "Locked Plugin"}
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(plugin_host, "_plugin_name_cache", {})
+    monkeypatch.setattr(plugin_host, "_plugin_name_cache_time", 0.0)
+
+    class _FailingClient:
+        async def get(self, *_args: Any, **_kwargs: Any) -> Any:
+            raise ConnectionError("embedded plugin server unreachable")
+
+    monkeypatch.setattr(
+        internal_http_client, "get_internal_http_client", lambda: _FailingClient()
+    )
+
+    # Cold cache + write lock held: _get_plugin_display_id must fall back to plugin_id immediately.
+    thread, release = _hold_write_lock(gs._plugins_rwlock)
+    try:
+        t0 = time.monotonic()
+        friendly = await plugin_host._get_plugin_friendly_name("p_locked")
+        display_id = await plugin_host._get_plugin_display_id("p_locked")
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    assert friendly is None
+    assert display_id == "p_locked"
+    assert elapsed < 0.2, f"agent_server plugin_host blocked event loop for {elapsed:.3f}s"
+
+    # Once unlocked, HTTP failure still resolves display name via non-blocking facade.
+    assert await plugin_host._get_plugin_display_id("p_locked") == "Locked Plugin"
+
+
+def test_get_alive_plugins_and_revision_nowait_filters_unavailable_and_raises_under_contention(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent_server import api_runtime
+
+    gs = GlobalState()
+    gs.plugins["alpha"] = {"id": "alpha", "name": "Alpha"}
+    gs.plugins["beta"] = {"id": "beta", "name": "Beta", "runtime_source_missing": True}
+    gs.plugins["gamma"] = {"id": "gamma", "name": "Gamma", "runtime_load_state": "failed"}
+    gs.plugins["delta"] = {"id": "delta", "name": "Delta"}
+    gs.plugins["broken"] = {"id": "broken", "name": "Broken"}
+    gs.plugin_hosts["alpha"] = _FakeHost(alive=True)
+    gs.plugin_hosts["beta"] = _FakeHost(alive=True)
+    gs.plugin_hosts["gamma"] = _FakeHost(alive=True)
+    gs.plugin_hosts["delta"] = _FakeHost(alive=False)
+    gs.plugin_hosts["broken"] = _FakeHost(alive=True, raise_on_is_alive=True)
+    gs.plugin_hosts["zeta"] = _FakeHost(alive=True)  # host without plugins meta
+
+    monkeypatch.setattr(state_module, "state", gs)
+
+    # Cold cache + contended hosts write lock -> raises immediately without blocking.
+    thread, release = _hold_write_lock(gs._plugin_hosts_rwlock)
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(RuntimeError, match="unavailable without blocking"):
+            api_runtime._plugin_list_change_token()
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+    assert elapsed < 0.2
+
+    rev, alive = api_runtime._plugin_list_change_token()
+    assert isinstance(rev, tuple) and len(rev) == 2
+    assert isinstance(alive, tuple)
+    assert alive == ("alpha", "zeta")
+
+    # Bumping lifecycle rev and invalidating handlers cache advances the revision tuple.
+    gs._bump_bus_rev("lifecycle")
+    gs.invalidate_snapshot_cache("handlers")
+    rev2, alive2 = api_runtime._plugin_list_change_token()
+    assert rev2 == (rev[0] + 1, rev[1] + 1)
+    assert alive2 == ("alpha", "zeta")
+
+
+def test_lifecycle_state_compatibility_with_explicit_and_derived_modes() -> None:
+    class _SimulatedLifecycleEnum(str, Enum):
+        STANDBY = "standby"
+        RUNNING = "running"
+
+    gs = GlobalState()
+    gs.plugins["explicit_meta_enum"] = {
+        "id": "explicit_meta_enum",
+        "name": "Meta Enum",
+        "lifecycle_state": _SimulatedLifecycleEnum.STANDBY,
+    }
+    gs.plugins["explicit_meta_str"] = {
+        "id": "explicit_meta_str",
+        "name": "Meta Str",
+        "lifecycle_state": "STARTING",
+    }
+    gs.plugins["derived_running"] = {"id": "derived_running", "name": "Live"}
+    gs.plugin_hosts["derived_running"] = _FakeHost(alive=True)
+
+    gs.plugins["derived_freezing"] = {"id": "derived_freezing", "name": "Freezing"}
+    gs.plugin_hosts["derived_freezing"] = _FakeHost(alive=True, freezing=True)
+
+    gs.plugins["derived_frozen"] = {"id": "derived_frozen", "name": "Frozen"}
+    gs.mark_plugin_frozen("derived_frozen")
+
+    gs.plugins["derived_status_standby"] = {"id": "derived_status_standby", "name": "Standby"}
+    gs.plugin_status["derived_status_standby"] = {"status": {"status": "standby"}}
+
+    gs.plugins["derived_dead_crash"] = {"id": "derived_dead_crash", "name": "Crashed"}
+    gs.plugin_hosts["derived_dead_crash"] = _FakeHost(alive=False, exitcode=137)
+    gs.plugin_status["derived_dead_crash"] = {"status": {"status": "running"}}
+
+    gs.plugins["derived_dead_clean"] = {"id": "derived_dead_clean", "name": "CleanExit"}
+    gs.plugin_hosts["derived_dead_clean"] = _FakeHost(alive=False, exitcode=0)
+
+    gs.plugins["derived_missing_src"] = {
+        "id": "derived_missing_src",
+        "name": "Missing",
+        "runtime_source_missing": True,
+    }
+    gs.plugin_hosts["derived_missing_src"] = _FakeHost(alive=True)
+
+    gs.plugins["derived_load_failed"] = {
+        "id": "derived_load_failed",
+        "name": "LoadFailed",
+        "runtime_load_state": "failed",
+    }
+
+    gs.plugins["derived_registered_only"] = {"id": "derived_registered_only", "name": "Reg"}
+
+    facade = PluginHostReadFacade(gs)
+    summaries = facade.get_plugin_summaries_nowait()
+    assert summaries is not None
+    assert isinstance(summaries, tuple)
+    by_id = {v.plugin_id: v for v in summaries}
+
+    assert by_id["explicit_meta_enum"].lifecycle_state == "standby"
+    assert by_id["explicit_meta_str"].lifecycle_state == "starting"
+    assert by_id["derived_running"].lifecycle_state == "running"
+    assert by_id["derived_running"].is_alive is True
+    assert by_id["derived_freezing"].lifecycle_state == "freezing"
+    assert by_id["derived_frozen"].lifecycle_state == "frozen"
+    assert by_id["derived_status_standby"].lifecycle_state == "standby"
+    assert by_id["derived_dead_crash"].lifecycle_state == "failed"
+    assert by_id["derived_dead_clean"].lifecycle_state == "stopped"
+    assert by_id["derived_missing_src"].lifecycle_state == "failed"
+    assert by_id["derived_missing_src"].runtime_source_missing is True
+    assert by_id["derived_load_failed"].lifecycle_state == "failed"
+    assert by_id["derived_load_failed"].runtime_load_state == "failed"
+    assert by_id["derived_registered_only"].lifecycle_state == "stopped"
+
+    # Optional registry-level non-blocking lifecycle getter (future 1C2-PR2 shape) takes precedence.
+    gs.runtime_registry.get_lifecycle_states_snapshot_nowait = lambda: {  # type: ignore[attr-defined]
+        "derived_registered_only": _SimulatedLifecycleEnum.RUNNING
+    }
+    refreshed = facade.get_plugin_summary_nowait("derived_registered_only")
+    assert refreshed is not None
+    assert refreshed.lifecycle_state == "running"
+
+    # Single-plugin non-blocking lifecycle getter, host.lifecycle_state, and status lifecycle_state.
+    gs2 = GlobalState()
+    gs2.plugins["p_single"] = {"id": "p_single", "name": "Single"}
+    gs2.plugins["p_host_lc"] = {"id": "p_host_lc", "name": "HostLC"}
+    gs2.plugin_hosts["p_host_lc"] = _FakeHost(alive=True, lifecycle_state="STOPPING")
+    gs2.plugins["p_status_lc"] = {"id": "p_status_lc", "name": "StatusLC"}
+    gs2.plugin_status["p_status_lc"] = {"status": {"lifecycle_state": "FREEZING"}}
+    gs2.runtime_registry.get_lifecycle_state_nowait = (  # type: ignore[attr-defined]
+        lambda pid: _SimulatedLifecycleEnum.STANDBY if pid == "p_single" else None
+    )
+    facade2 = PluginHostReadFacade(gs2)
+    assert facade2.get_plugin_summary_nowait("p_single").lifecycle_state == "standby"  # type: ignore[union-attr]
+    assert facade2.get_plugin_summary_nowait("p_host_lc").lifecycle_state == "stopping"  # type: ignore[union-attr]
+    assert facade2.get_plugin_summary_nowait("p_status_lc").lifecycle_state == "freezing"  # type: ignore[union-attr]
+
+    # Contended cold hosts cache returns None for summary (never fabricates partial is_alive=False).
+    gs3 = GlobalState()
+    gs3.plugins["p_cold"] = {"id": "p_cold", "name": "Cold"}
+    gs3.plugin_hosts["p_cold"] = _FakeHost(alive=True)
+    facade3 = PluginHostReadFacade(gs3)
+    thread, release = _hold_write_lock(gs3._plugin_hosts_rwlock)
+    try:
+        assert facade3.get_plugin_summary_nowait("p_cold") is None
+        assert facade3.get_plugin_summaries_nowait() is None
+        assert facade3.is_plugin_running_and_not_freezing_nowait("p_cold") is None
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+
+def test_get_plugin_summaries_nowait_does_not_block_on_status_or_frozen_locks() -> None:
+    gs = GlobalState()
+    gs.plugins["p1"] = {"id": "p1", "name": "P1"}
+    gs.plugin_hosts["p1"] = _FakeHost(alive=True)
+    facade = PluginHostReadFacade(gs)
+
+    # Warm snapshots first so only auxiliary locks are contested.
+    assert facade.get_plugin_summaries_nowait() is not None
+
+    t_status, rel_status = _hold_mutex(gs.plugin_status_lock)
+    t_frozen, rel_frozen = _hold_mutex(gs._frozen_plugins_lock)
+    try:
+        t0 = time.monotonic()
+        summaries = facade.get_plugin_summaries_nowait()
+        elapsed = time.monotonic() - t0
+    finally:
+        rel_status.set()
+        rel_frozen.set()
+        t_status.join(timeout=2.0)
+        t_frozen.join(timeout=2.0)
+
+    assert summaries is not None and len(summaries) == 1
+    assert summaries[0].lifecycle_state == "running"
+    assert elapsed < 0.2
+
+
+def test_subscribe_lifecycle_changes_late_binds_bus_change_hub_monkeypatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gs = GlobalState()
+    monkeypatch.setattr(state_module, "state", gs)
+
+    recorded: list[tuple[str, Any]] = []
+    unsubscribed: list[str] = []
+
+    def _patched_subscribe(bus: str, cb: Any) -> Any:
+        recorded.append((bus, cb))
+        return lambda: unsubscribed.append(bus)
+
+    monkeypatch.setattr(gs.bus_change_hub, "subscribe", _patched_subscribe)
+
+    def _on_change(_op: str, _payload: Dict[str, Any]) -> None:
+        return None
+
+    unsub = get_plugin_host_read_facade().subscribe_lifecycle_changes(_on_change)
+    assert recorded == [("lifecycle", _on_change)]
+    unsub()
+    assert unsubscribed == ["lifecycle"]
+
+
+def test_bus_change_hub_deep_payload_isolation_and_lock_free_dispatch() -> None:
+    hub = BusChangeHub()
+    original_record: Dict[str, Any] = {
+        "lifecycle_id": "lc-1",
+        "nested": {"items": [1, 2], "meta": {"ok": True}},
+    }
+    received_second: list[Dict[str, Any]] = []
+    lock_free_observed = False
+
+    def _mutating_subscriber(_op: str, payload: Dict[str, Any]) -> None:
+        nonlocal lock_free_observed
+        # Lock must NOT be held during callback dispatch.
+        acquired = hub._lock.acquire(blocking=False)
+        if acquired:
+            lock_free_observed = True
+            hub._lock.release()
+        payload["record"]["nested"]["items"].append(999)
+        payload["record"]["nested"]["meta"]["ok"] = False
+        payload["tampered"] = True
+
+    def _observer_subscriber(_op: str, payload: Dict[str, Any]) -> None:
+        received_second.append(payload)
+
+    unsub1 = hub.subscribe("lifecycle", _mutating_subscriber)
+    unsub2 = hub.subscribe("lifecycle", _observer_subscriber)
+    try:
+        hub.emit("lifecycle", "add", {"record": original_record, "rev": 1})
+    finally:
+        unsub1()
+        unsub2()
+
+    assert lock_free_observed is True
+    assert original_record["nested"]["items"] == [1, 2]
+    assert original_record["nested"]["meta"]["ok"] is True
+    assert len(received_second) == 1
+    assert received_second[0]["record"]["nested"]["items"] == [1, 2]
+    assert received_second[0]["record"]["nested"]["meta"]["ok"] is True
+    assert "tampered" not in received_second[0]
+
+    # Cyclic structures and uncopyable objects never crash isolate_bus_payload.
+    cyclic: Dict[str, Any] = {"name": "loop", "lock": threading.Lock()}
+    cyclic["self"] = cyclic
+    cloned = isolate_bus_payload(cyclic)
+    assert cloned is not cyclic
+    assert cloned["self"] is cloned
+    assert cloned["name"] == "loop"
+
+    # End-to-end GlobalState lifecycle emission isolates internal _lifecycle_store records.
+    gs = GlobalState()
+    seen_after: list[Dict[str, Any]] = []
+
+    def _corrupt_store_subscriber(_op: str, payload: Dict[str, Any]) -> None:
+        payload["record"]["detail"]["nested"].append("mutated")
+
+    def _clean_store_subscriber(_op: str, payload: Dict[str, Any]) -> None:
+        seen_after.append(payload)
+
+    unsub_a = gs.bus_change_hub.subscribe("lifecycle", _corrupt_store_subscriber)
+    unsub_b = gs.bus_change_hub.subscribe("lifecycle", _clean_store_subscriber)
+    try:
+        gs.append_lifecycle_record(
+            {"lifecycle_id": "lc-store-1", "detail": {"nested": ["ok"]}}
+        )
+    finally:
+        unsub_a()
+        unsub_b()
+
+    assert seen_after[0]["record"]["detail"]["nested"] == ["ok"]
+    assert gs.list_lifecycle_records()[-1]["detail"]["nested"] == ["ok"]
+
+
+def test_record_user_context_event_isolates_payload_and_routes_api_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agent_server import api_runtime
+
+    gs = GlobalState()
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(api_runtime, "_user_plugins_enabled", lambda: True)
+
+    facade = get_plugin_host_read_facade()
+    raw_payload: Dict[str, Any] = {
+        "type": "user_message",
+        "event_id": "evt-isolate-1",
+        "_ts": time.time(),
+        "content": "hello",
+        "meta": {"tags": ["a"]},
+    }
+    facade.record_user_context_event("YUI", raw_payload)
+    # Mutating caller's dict after boundary call must not alter stored record.
+    raw_payload["content"] = "tampered"
+    raw_payload["meta"]["tags"].append("b")
+
+    stored = gs.get_user_context("YUI")
+    assert len(stored) == 1
+    assert stored[0]["content"] == "hello"
+    assert stored[0]["meta"]["tags"] == ["a"]
+
+    # Spy PluginHostReadFacade.record_user_context_event to verify api_runtime routes through it.
+    routed_calls: list[tuple[str, Dict[str, Any]]] = []
+    original_record = PluginHostReadFacade.record_user_context_event
+
+    def _spy_record(self: PluginHostReadFacade, bucket_id: str, payload: Any) -> None:
+        routed_calls.append((bucket_id, dict(payload)))
+        original_record(self, bucket_id, payload)
+
+    monkeypatch.setattr(PluginHostReadFacade, "record_user_context_event", _spy_record)
+
+    event = {
+        "event_type": "conversation_turn_observed",
+        "event_id": "evt-route-1",
+        "lanlan_name": "Lan",
+        "turn_type": "user_message",
+        "content": "forwarded utterance",
+        "source": "main_logic.core",
+        "ts": time.time(),
+        "metadata": {"is_voice": False},
+    }
+    api_runtime._forward_user_context(event)
+
+    assert [bucket for bucket, _ in routed_calls] == ["default", "Lan"]
+    assert gs.get_user_context("default")[-1]["event_id"] == "evt-route-1"
+    assert gs.get_user_context("Lan")[-1]["event_id"] == "evt-route-1"
+
+
+@pytest.mark.asyncio
+async def test_runs_manager_create_and_cancel_never_block_loop_under_hosts_write_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin._types.models import RunCreateRequest
+    from plugin.runs import manager as runs_manager
+
+    gs = GlobalState()
+    host = _FakeHost(alive=True)
+    gs.plugin_hosts["demo_run"] = host
+
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(runs_manager, "state", gs)
+    monkeypatch.setattr(runs_manager, "_run_store", runs_manager.InMemoryRunStore())
+    monkeypatch.setattr(runs_manager, "_export_store", runs_manager.InMemoryExportStore())
+    monkeypatch.setattr(runs_manager, "_active_run_tasks", {})
+    monkeypatch.setattr(runs_manager, "_emit_runs", lambda *_a, **_k: None)
+    monkeypatch.setattr(runs_manager, "_emit_export", lambda *_a, **_k: None)
+    monkeypatch.setattr(runs_manager, "_resolve_standby_wake_headroom_sync", lambda _pid: None)
+
+    async def _noop_exec(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(runs_manager, "_execute_run_guarded", _noop_exec)
+
+    # Hold hosts write lock with a COLD cache; create_run and _propagate_cancel_to_plugin
+    # must return immediately without waiting on the RWLock, and deferred cancel must
+    # still deliver once the write lock is released.
+    thread, release = _hold_write_lock(gs._plugin_hosts_rwlock)
+    try:
+        t0 = time.monotonic()
+        resp = await runs_manager.create_run(
+            RunCreateRequest(plugin_id="demo_run", entry_id="ping", args={}),
+            client_host="127.0.0.1",
+        )
+        runs_manager._propagate_cancel_to_plugin("demo_run", resp.run_id)
+        elapsed = time.monotonic() - t0
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    assert elapsed < 0.2, f"runs/manager blocked event loop under hosts write lock ({elapsed:.3f}s)"
+    pending = list(runs_manager._pending_cancel_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+    assert host.cancelled_runs == [resp.run_id]
+
+    # When host is running and not freezing, create_run fast-path skips standby headroom lookup.
+    standby_calls: list[str] = []
+    monkeypatch.setattr(
+        runs_manager,
+        "_resolve_standby_wake_headroom_sync",
+        lambda pid: standby_calls.append(pid) or 42.0,
+    )
+    resp_fast = await runs_manager.create_run(
+        RunCreateRequest(plugin_id="demo_run", entry_id="ping", args={}),
+        client_host="127.0.0.1",
+    )
+    assert resp_fast.wake_headroom_seconds is None
+    assert standby_calls == []
+
+
+def test_runs_manager_emit_runs_isolates_metrics_across_subscribers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.runs import manager as runs_manager
+
+    gs = GlobalState()
+    monkeypatch.setattr(runs_manager, "state", gs)
+    monkeypatch.setattr(runs_manager, "_publish_bus_record", lambda **_kw: None)
+
+    second_seen: list[Dict[str, Any]] = []
+
+    def _sub1(_op: str, payload: Dict[str, Any]) -> None:
+        payload["metrics"]["nested"]["count"] = 999
+
+    def _sub2(_op: str, payload: Dict[str, Any]) -> None:
+        second_seen.append(payload)
+
+    u1 = gs.bus_change_hub.subscribe("runs", _sub1)
+    u2 = gs.bus_change_hub.subscribe("runs", _sub2)
+    try:
+        rec = runs_manager.RunRecord(
+            run_id="run-metrics-1",
+            plugin_id="demo",
+            entry_id="work",
+            status="running",
+            created_at=1.0,
+            updated_at=2.0,
+            metrics={"nested": {"count": 1}},
+        )
+        runs_manager._emit_runs("change", rec)
+    finally:
+        u1()
+        u2()
+
+    assert rec.metrics["nested"]["count"] == 1
+    assert second_seen[0]["metrics"]["nested"]["count"] == 1
+
+
+def test_agent_server_has_no_direct_plugin_core_state_imports_or_blocking_read_locks() -> None:
+    """AST guard: app/agent_server/ must reach plugin state only via read_facade."""
+    violations: List[str] = []
+    for path in sorted(_AGENT_SERVER_DIR.glob("*.py")):
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "plugin.core.state" or alias.name.startswith(
+                        "plugin.core.state."
+                    ):
+                        violations.append(f"{path.name}:{node.lineno}: import {alias.name}")
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod == "plugin.core.state" or mod.startswith("plugin.core.state."):
+                    violations.append(f"{path.name}:{node.lineno}: from {mod} import ...")
+                elif mod == "plugin.core" and any(a.name == "state" for a in node.names):
+                    violations.append(f"{path.name}:{node.lineno}: from plugin.core import state")
+            elif isinstance(node, ast.Attribute) and node.attr == "acquire_plugins_read_lock":
+                violations.append(
+                    f"{path.name}:{node.lineno}: blocking acquire_plugins_read_lock"
+                )
+    assert violations == [], f"Direct plugin.core.state access found in app/agent_server/: {violations}"
+
+
+def test_read_facade_has_no_top_level_state_or_lifecycle_enum_imports_and_imports_cleanly(
+    tmp_path: Path,
+) -> None:
+    path = _PLUGIN_CORE_DIR / "read_facade.py"
+    tree = ast.parse(path.read_bytes(), filename=str(path))
+
+    # No top-level import of plugin.core.state (avoids circular imports).
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                assert not alias.name.startswith("plugin.core.state")
+        elif isinstance(stmt, ast.ImportFrom):
+            assert not (stmt.module or "").startswith("plugin.core.state")
+            assert not (stmt.module == "plugin.core" and any(a.name == "state" for a in stmt.names))
+
+    # Must never hard-depend on PluginLifecycleState (parallel 1C2-PR2 compatibility).
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert all(a.name != "PluginLifecycleState" for a in node.names)
+        elif isinstance(node, ast.Name):
+            assert node.id != "PluginLifecycleState"
+
+    env = child_process_env(tmp_path)
+    env["PYTHONPATH"] = os.pathsep.join(
+        filter(None, (str(_REPO_ROOT), env.get("PYTHONPATH")))
+    )
+    script = (
+        "import plugin.core.read_facade as rf\n"
+        "from plugin.core import state\n"
+        "assert rf.get_plugin_host_read_facade()._resolve_state() is state\n"
+        "print('ok')\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=str(_REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert completed.stdout.strip().splitlines()[-1] == "ok"
