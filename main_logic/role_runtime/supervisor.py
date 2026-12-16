@@ -448,12 +448,15 @@ class Reviews:
         if resolved_by is not None:
             item.bindings.add(resolved_by)
 
-        def read():
+        from main_logic.omni_offline_client._turn_context import AdviceProjection
+
+        def read(available: int):
             if not turn.current() or not self.valid(item):
                 return None
-            return render(item.issue, self.read(item), item.policy.project, allow_drift=item.policy.allow_drift)
+            return render(item.issue, self.read(item), item.policy.project,
+                          allow_drift=item.policy.allow_drift, available=available)
 
-        return read
+        return AdviceProjection(read)
 
     def _clear(self, keep=None):
         if keep is None:
