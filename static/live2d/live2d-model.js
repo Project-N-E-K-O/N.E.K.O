@@ -2670,6 +2670,10 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     // CSS opacity=0 都能绝对保证用户看不到任何渲染瑕疵。
     // 画布仍然正常渲染（不同于 display:none），GL 资源得以完整预热。
     if (this.pixi_app.view) {
+        if (this._canvasRevealTimer) {
+            clearTimeout(this._canvasRevealTimer);
+            this._canvasRevealTimer = null;
+        }
         this.pixi_app.view.style.transition = 'none';
         this.pixi_app.view.style.opacity = '0';
     }
@@ -2762,6 +2766,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
         try {
             await this._loadDisplayInfo(settings);
         } catch (_) {}
+        if (!this._isLoadTokenActive(loadToken)) return;
     } else {
         this._displayInfo = null;
     }
@@ -2821,6 +2826,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
             } catch (e) {
                 console.warn('获取服务器端表情文件列表失败，将使用模型配置中的路径:', e);
             }
+            if (!this._isLoadTokenActive(loadToken)) return;
 
             // 优先使用顶层 EmotionMapping，否则从 FileReferences 推导
             if (settings.EmotionMapping && (settings.EmotionMapping.expressions || settings.EmotionMapping.motions)) {
@@ -2879,7 +2885,9 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
         }
     } else {
         try { await this.syncEmotionMappingWithServer({ replacePersistentOnly: true }); } catch(_) {}
+        if (!this._isLoadTokenActive(loadToken)) return;
         await this.setupPersistentExpressions();
+        if (!this._isLoadTokenActive(loadToken)) return;
     }
 
     // 调用常驻表情应用完成的回调（事件驱动方式，替代不可靠的 setTimeout）
@@ -2973,15 +2981,16 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
         return;
     }
     await this._preTickPhysics(model, minimalEmbed ? 480 : 2000, 16, loadToken);
+    if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
+        return;
+    }
 
     this._modelLoadState = 'settling';
-    if (this._isLoadTokenActive(loadToken)) {
-        await this._waitForModelVisualStability(model, loadToken, minimalEmbed ? {
-            requiredStableFrames: 2,
-            maxFrames: 18,
-            minElapsedMs: 96
-        } : {});
-    }
+    await this._waitForModelVisualStability(model, loadToken, minimalEmbed ? {
+        requiredStableFrames: 2,
+        maxFrames: 18,
+        minElapsedMs: 96
+    } : {});
     if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
         return;
     }
@@ -2990,11 +2999,17 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
     if (!minimalEmbed && typeof this._checkSnapRequired === 'function') {
         try {
             const snapInfo = await this._checkSnapRequired(model);
+            if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
+                return;
+            }
             if (snapInfo && Number.isFinite(snapInfo.targetX) && Number.isFinite(snapInfo.targetY)) {
                 model.x = snapInfo.targetX;
                 model.y = snapInfo.targetY;
             }
         } catch (e) {
+            if (!this._isLoadTokenActive(loadToken) || !model || model.destroyed) {
+                return;
+            }
             console.warn('[Live2D Model] 初次加载边界校正失败:', e);
         }
     }
@@ -3023,6 +3038,7 @@ Live2DManager.prototype._configureLoadedModel = async function(model, modelPath,
         // 过渡完成后清除内联样式，避免干扰后续功能
         if (this._canvasRevealTimer) clearTimeout(this._canvasRevealTimer);
         this._canvasRevealTimer = setTimeout(() => {
+            if (!this._isLoadTokenActive(loadToken)) return;
             cv.style.transition = '';
             cv.style.opacity = '';
             this._canvasRevealTimer = null;

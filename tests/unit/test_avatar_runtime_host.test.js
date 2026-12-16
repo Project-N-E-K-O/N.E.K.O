@@ -2471,3 +2471,229 @@ test('19. Real pngtuber-core.js + vrm-init.js: VRM->PNGTuber during isSwitchingC
         harness.cleanup();
     }
 });
+
+test('20. Host activate failure/abort rolls back latestRequestedKind (no dual-avatar overlap) AND live2d _configureLoadedModel blocks stale preemption clobbering', async () => {
+    // Part A (verifier P1 #1): Failed/aborted activate rolls back latestRequestedKind so late stale winner is unmounted.
+    const winA = makeEventBusWindow();
+    const docA = makeFakeDocument();
+    const hostA = createAvatarRuntimeHost({ window: winA, document: docA });
+
+    const slowL2dDeferred = createDeferred();
+    let vrmFailUnmount = false;
+    let l2dMountMode = 'slow';
+    const live2dA = makeValidAdapter('live2d', {
+        mount() {
+            if (l2dMountMode === 'slow') {
+                return slowL2dDeferred.promise.then(() => {
+                    live2dA.state.mounted = true;
+                    return { mounted: true };
+                });
+            }
+            if (l2dMountMode === 'abort') return { aborted: true };
+            if (l2dMountMode === 'false') return { mounted: false };
+            if (l2dMountMode === 'throw') throw new Error('l2d-mount-boom');
+            live2dA.state.mounted = true;
+            return { mounted: true };
+        },
+    });
+    const vrmA = makeValidAdapter('vrm', {
+        unmount(reason) {
+            if (vrmFailUnmount) {
+                return Promise.reject(new Error('vrm-unmount-fail'));
+            }
+            vrmA.state.unmountReasons.push(reason);
+            vrmA.state.mounted = false;
+        },
+    });
+    hostA.registerAdapter(live2dA);
+    hostA.registerAdapter(vrmA);
+
+    // 1) Slow live2d #1 (token 1) in flight -> switch to vrm (token 2).
+    const slowL2dPromise = hostA.activate({ kind: 'live2d', modelPath: '/slow.model3.json' });
+    await hostA.activate({ kind: 'vrm', modelPath: '/vrm.vrm' });
+    assert.equal(hostA.getActiveKind(), 'vrm');
+    assert.equal(hostA.getLatestRequestedKind(), 'vrm');
+
+    // 2) Switch back to live2d #2 (token 3), but vrm.unmount rejects -> latestRequestedKind MUST roll back to 'vrm'.
+    vrmFailUnmount = true;
+    await assert.rejects(() => hostA.activate({ kind: 'live2d', modelPath: '/l2d-2.model3.json' }), /vrm-unmount-fail/);
+    assert.equal(hostA.getActiveKind(), 'vrm');
+    assert.equal(hostA.getLatestRequestedKind(), 'vrm', 'failed activate unmount must roll back latestRequestedKind to active vrm');
+
+    // 3) Slow live2d #1 resolves late -> cleanupStaleWinner must unmount it (no dual-avatar overlap!).
+    slowL2dDeferred.resolve();
+    const staleL2dRes = await slowL2dPromise;
+    assert.equal(staleL2dRes.stale, true);
+    assert.equal(vrmA.state.mounted, true, 'active VRM must stay mounted');
+    assert.equal(live2dA.state.mounted, false, 'late stale Live2D must be unmounted rather than overlapping active VRM');
+    assert.ok(live2dA.state.unmountReasons.includes('stale-switch'));
+
+    // 4) Unregistered adapter, aborted, mounted:false, mount throw, and registerAdapter replacement all roll back latestRequestedKind.
+    // Note: when vrm is unmounted during activate(), activeKind becomes null -> rollback must clear latestRequestedKind to null (not keep targetKind).
+    vrmFailUnmount = false;
+    const unregRes = await hostA.activate({ kind: 'mmd', forceUnmountOthers: false });
+    assert.equal(unregRes.reason, 'unregistered-adapter');
+    assert.equal(hostA.getActiveKind(), null);
+    assert.equal(hostA.getLatestRequestedKind(), null, 'unregistered-adapter must clear latestRequestedKind rather than leaving mmd');
+
+    await hostA.activate({ kind: 'vrm', modelPath: '/vrm.vrm' });
+    l2dMountMode = 'abort';
+    const abortRes = await hostA.activate({ kind: 'live2d', forceUnmountOthers: false });
+    assert.equal(abortRes.aborted, true);
+    assert.equal(hostA.getLatestRequestedKind(), null, 'aborted mount must roll back latestRequestedKind (not leave live2d)');
+
+    await hostA.activate({ kind: 'vrm', modelPath: '/vrm.vrm' });
+    l2dMountMode = 'false';
+    const failRes = await hostA.activate({ kind: 'live2d', forceUnmountOthers: false });
+    assert.equal(failRes.failed, true);
+    assert.equal(hostA.getLatestRequestedKind(), null, 'mounted:false must roll back latestRequestedKind (not leave live2d)');
+
+    await hostA.activate({ kind: 'vrm', modelPath: '/vrm.vrm' });
+    l2dMountMode = 'throw';
+    await assert.rejects(() => hostA.activate({ kind: 'live2d', forceUnmountOthers: false }), /l2d-mount-boom/);
+    assert.equal(hostA.getLatestRequestedKind(), null, 'sync mount throw must roll back latestRequestedKind (not leave live2d)');
+
+    await hostA.activate({ kind: 'vrm', modelPath: '/vrm.vrm' });
+    assert.equal(hostA.getActiveKind(), 'vrm');
+    assert.equal(hostA.getLatestRequestedKind(), 'vrm');
+    const replacementVrm = makeValidAdapter('vrm');
+    hostA.registerAdapter(replacementVrm);
+    assert.equal(hostA.getActiveKind(), null);
+    assert.equal(hostA.getLatestRequestedKind(), null, 'replacing active adapter must clear stale latestRequestedKind');
+    hostA.destroy();
+
+    // Part B (verifier P1 #2): Real live2d-model.js _configureLoadedModel blocks stale A from clobbering newer B across fetch/preTick awaits.
+    const fetchAReached = createDeferred();
+    const fetchADeferred = createDeferred();
+    const preTickCReached = createDeferred();
+    const preTickCDeferred = createDeferred();
+    let fetchCalls = 0;
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-model.js',
+            'static/live2d/live2d-init.js',
+        ],
+        sandboxExtra: {
+            requestAnimationFrame: (cb) => {
+                queueMicrotask(() => cb(16));
+                return 1;
+            },
+            fetch: (url) => {
+                fetchCalls += 1;
+                if (String(url).includes('modelA')) {
+                    fetchAReached.resolve();
+                    return fetchADeferred.promise;
+                }
+                return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+            },
+        },
+    });
+    try {
+        const { win, doc, sandbox } = harness;
+        const host = win.AvatarRuntimeHost;
+        const mgr = win.live2dManager;
+        const canvas = doc.getElementById('live2d-canvas');
+        mgr.pixi_app = {
+            view: canvas,
+            stage: { addChild() {}, removeChild() {} },
+            ticker: { started: true, start() { this.started = true; }, stop() { this.started = false; }, remove() {} },
+        };
+        mgr.ensurePIXIReady = async () => {};
+        mgr.applyModelSettings = () => {};
+        mgr.setupDragAndDrop = () => {};
+        mgr.setupWheelZoom = () => {};
+        mgr.setupTouchZoom = () => {};
+        mgr.enableMouseTracking = () => {};
+        mgr.setupFloatingButtons = () => {};
+        mgr.setFullscreenTrackingEnabled = () => {};
+        mgr.setupHTMLLockIcon = () => {};
+        mgr._validateEyeBlinkGroup = () => {};
+        mgr._forceEyeBlinkOpen = () => {};
+        mgr.installMouthOverride = () => {};
+        mgr._loadDisplayInfo = async () => {};
+        mgr._loadModelDirectoryParameters = async () => ({});
+        mgr._applyEffectiveModelParameters = () => {};
+        mgr.setupIdleMotionLoop = () => {};
+        mgr.setEmotion = async () => {};
+        mgr.removeModel = async () => { mgr.currentModel = null; };
+
+        let recordInitialCalls = 0;
+        let setupPersistentCalls = 0;
+        mgr.recordInitialParameters = () => { recordInitialCalls += 1; };
+        mgr.syncEmotionMappingWithServer = async () => {};
+        mgr.setupPersistentExpressions = async () => { setupPersistentCalls += 1; };
+        mgr._waitForModelVisualStability = async () => true;
+        mgr._preTickPhysics = async (model) => {
+            if (model.name === 'modelC') {
+                preTickCReached.resolve();
+                await preTickCDeferred.promise;
+            }
+        };
+        mgr._checkSnapRequired = async (model) => ({ targetX: model.name === 'modelC' ? 999 : 10, targetY: 20 });
+
+        const makeFakeLive2DModel = (name, happyFile) => ({
+            name,
+            destroyed: false,
+            alpha: 1,
+            x: 0,
+            y: 0,
+            parent: mgr.pixi_app.stage,
+            destroy() { this.destroyed = true; },
+            internalModel: {
+                coreModel: {},
+                settings: {
+                    json: {
+                        EmotionMapping: { expressions: { happy: [happyFile] }, motions: {} },
+                        FileReferences: { Expressions: [{ Name: 'happy', File: happyFile }] },
+                    },
+                },
+            },
+        });
+        sandbox.PIXI.live2d.Live2DModel.from = async (path) => {
+            if (String(path).includes('modelA')) return makeFakeLive2DModel('modelA', 'a_happy.exp3.json');
+            if (String(path).includes('modelB')) return makeFakeLive2DModel('modelB', 'b_happy.exp3.json');
+            if (String(path).includes('modelC')) return makeFakeLive2DModel('modelC', 'c_happy.exp3.json');
+            return makeFakeLive2DModel('modelD', 'd_happy.exp3.json');
+        };
+
+        // Probe 1: Model A suspends in fetch(filesApiUrl), Model B preempts & completes, then A's fetch rejects.
+        const loadAPromise = host.activate({ kind: 'live2d', modelPath: '/static/live2d/modelA/modelA.model3.json', forceUnmountOthers: false });
+        await fetchAReached.promise;
+        assert.ok(fetchCalls >= 1, 'Model A should have reached fetch(filesApiUrl)');
+
+        const loadBRes = await host.activate({ kind: 'live2d', modelPath: '/static/live2d/modelB/modelB.model3.json', forceUnmountOthers: false });
+        assert.equal(loadBRes.ok, true);
+        assert.equal(mgr.currentModel.name, 'modelB');
+        assert.deepEqual(mgr.emotionMapping.expressions.happy, ['b_happy.exp3.json']);
+        assert.equal(mgr._modelLoadState, 'ready');
+        assert.equal(recordInitialCalls, 1);
+        assert.equal(setupPersistentCalls, 1);
+
+        fetchADeferred.reject(new Error('network-fail-for-stale-A'));
+        const loadARes = await loadAPromise;
+        assert.equal(loadARes.stale, true);
+        assert.equal(mgr.currentModel.name, 'modelB', 'stale A must NOT replace currentModel B');
+        assert.deepEqual(mgr.emotionMapping.expressions.happy, ['b_happy.exp3.json'], 'stale A fetch catch must NOT clobber Model B emotionMapping');
+        assert.equal(recordInitialCalls, 1, 'stale A must NOT re-run recordInitialParameters on Model B');
+        assert.equal(setupPersistentCalls, 1, 'stale A must NOT re-run setupPersistentExpressions on Model B');
+        assert.equal(mgr._modelLoadState, 'ready');
+
+        // Probe 2: Model C suspends in _preTickPhysics, Model D preempts & reaches 'ready', then C's _preTickPhysics resolves.
+        const loadCPromise = host.activate({ kind: 'live2d', modelPath: '/static/live2d/modelC/modelC.model3.json', forceUnmountOthers: false });
+        await preTickCReached.promise;
+        const loadDRes = await host.activate({ kind: 'live2d', modelPath: '/static/live2d/modelD/modelD.model3.json', forceUnmountOthers: false });
+        assert.equal(loadDRes.ok, true);
+        assert.equal(mgr.currentModel.name, 'modelD');
+        assert.equal(mgr._modelLoadState, 'ready');
+
+        preTickCDeferred.resolve();
+        const loadCRes = await loadCPromise;
+        assert.equal(loadCRes.stale, true);
+        assert.equal(mgr.currentModel.name, 'modelD');
+        assert.equal(mgr._modelLoadState, 'ready', 'stale C returning from _preTickPhysics must NOT overwrite ready state with settling');
+    } finally {
+        harness.cleanup();
+    }
+});

@@ -208,9 +208,14 @@
             validateAdapter(adapter);
             const previousAdapter = adapters.get(adapter.kind);
             adapters.set(adapter.kind, adapter);
-            if (previousAdapter && previousAdapter !== adapter && activeKind === adapter.kind) {
-                activeKind = null;
-                activeMeta = null;
+            if (previousAdapter && previousAdapter !== adapter) {
+                if (activeKind === adapter.kind) {
+                    activeKind = null;
+                    activeMeta = null;
+                }
+                if (latestRequestedKind === adapter.kind) {
+                    latestRequestedKind = activeKind || null;
+                }
             }
             emit({
                 type: 'adapter-registered',
@@ -223,6 +228,9 @@
                     if (activeKind === adapter.kind) {
                         activeKind = null;
                         activeMeta = null;
+                    }
+                    if (latestRequestedKind === adapter.kind) {
+                        latestRequestedKind = activeKind || null;
                     }
                     emit({
                         type: 'adapter-unregistered',
@@ -411,6 +419,15 @@
             const guard = createGuard(token, targetKind, adapter);
             const previousKind = getActiveKind();
             const unmountReason = spec.unmountReason || 'switch';
+            const rollbackRequestedKindIfCurrent = () => {
+                if (isDestroyed || switchToken !== token || latestRequestedKind !== targetKind) {
+                    return;
+                }
+                latestRequestedKind = activeKind && adapters.has(activeKind) ? activeKind : (getActiveKind() || null);
+                if (adapter && latestRequestedKind !== targetKind && safeCall(() => adapter.isMounted(), `${targetKind}.isMounted`)) {
+                    cleanupStaleWinner(adapter, token, targetKind);
+                }
+            };
 
             emit({
                 type: 'switch-start',
@@ -431,6 +448,7 @@
                             error: err
                         };
                     }
+                    rollbackRequestedKindIfCurrent();
                     emit({
                         type: 'switch-error',
                         token,
@@ -454,13 +472,19 @@
                         return Promise.reject(rethrown);
                     }
                 }
-                const finishMissing = () => ({
-                    ok: false,
-                    stale: guard.isStale(),
-                    token,
-                    kind: targetKind,
-                    reason: 'unregistered-adapter'
-                });
+                const finishMissing = () => {
+                    const stale = guard.isStale();
+                    if (!stale) {
+                        rollbackRequestedKindIfCurrent();
+                    }
+                    return {
+                        ok: false,
+                        stale,
+                        token,
+                        kind: targetKind,
+                        reason: 'unregistered-adapter'
+                    };
+                };
                 return isThenable(unmountRes)
                     ? unmountRes.then(finishMissing, handleMissingUnmountError)
                     : Promise.resolve(finishMissing());
@@ -486,6 +510,7 @@
                 }
                 removeInFlight(targetKind, token);
                 if (result && result.aborted === true) {
+                    rollbackRequestedKindIfCurrent();
                     return {
                         ok: false,
                         stale: false,
@@ -498,6 +523,7 @@
                     };
                 }
                 if (spec.prepareOnly !== true && spec.skipLoad !== true && result && result.mounted === false) {
+                    rollbackRequestedKindIfCurrent();
                     const manager = safeCall(() => adapter.getManager(), `${targetKind}.getManager`) || null;
                     emit({
                         type: 'switch-failed',
@@ -574,6 +600,7 @@
                             error: err
                         });
                     }
+                    rollbackRequestedKindIfCurrent();
                     emit({
                         type: 'switch-error',
                         token,
@@ -598,6 +625,7 @@
                                     error: err
                                 };
                             }
+                            rollbackRequestedKindIfCurrent();
                             emit({
                                 type: 'switch-error',
                                 token,
@@ -623,6 +651,7 @@
                         error: err
                     };
                 }
+                rollbackRequestedKindIfCurrent();
                 emit({
                     type: 'switch-error',
                     token,
