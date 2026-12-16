@@ -1933,13 +1933,9 @@ class ProactiveMixin:
             def may_publish() -> bool:
                 if not ProactiveMixin._proactive_round_owned(self, expected_round_id):
                     return False
-                # Recheck the opening only before the first text-only publication.
-                if (
-                    text_still_allowed is not None
-                    and not observation["started"]
-                    and not observation["audio_expected"]
-                    and self.use_tts is False
-                ):
+                # Only the caller knows whether text is the first output:
+                # enabling TTS does not mean it accepted the first chunk.
+                if text_still_allowed is not None and not observation["started"]:
                     return text_still_allowed()
                 return True
 

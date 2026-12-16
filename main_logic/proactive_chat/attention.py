@@ -63,15 +63,18 @@ class FirstOutputGuard:
     """Keep the original opportunity and any veto at its first delivery point."""
 
     current: Callable[[], bool]
-    voice: bool
-    rejected: bool = field(default=False, init=False)
+    rejected: bool | None = field(default=None, init=False)
 
     @classmethod
-    def for_turn(cls, mgr, dispatch: ProactiveDispatch | None) -> FirstOutputGuard | None:
-        if dispatch is None:
-            return None
-        voice = getattr(mgr, "use_tts", None)
-        return cls(dispatch.current, voice) if isinstance(voice, bool) else None
+    def for_turn(cls, dispatch: ProactiveDispatch | None) -> FirstOutputGuard | None:
+        return cls(dispatch.current) if dispatch is not None else None
+
+    def before_text(self, accepted: bool) -> dict:
+        # A disabled feed can return True without ever checking the first output.
+        # A checked feed can still explicitly decline it. Text is first in both cases.
+        if self.rejected is None or accepted is False:
+            return {"text_still_allowed": self}
+        return {}
 
     def __call__(self) -> bool:
         self.rejected = not self.current()

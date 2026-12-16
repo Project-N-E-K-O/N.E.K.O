@@ -318,14 +318,14 @@ async def _commit_proactive_delivery(
             delivery=None,
         )
 
-    guard = FirstOutputGuard.for_turn(mgr, dispatch)
+    guard = FirstOutputGuard.for_turn(dispatch)
     try:
         tts_accepted = await mgr.feed_tts_chunk(
             response_text,
             expected_speech_id=proactive_sid,
             expected_user_engagement_time=expected_user_engagement_time,
             **delivery_round,
-            **({"first_output_allowed": guard} if guard is not None and guard.voice else {}),
+            **({"first_output_allowed": guard} if guard is not None else {}),
         )
         if tts_accepted is False and guard is not None and guard.rejected:
             # Nothing was handed off. End the original round without a text fallback.
@@ -355,7 +355,7 @@ async def _commit_proactive_delivery(
             vision_screenshot_b64=staged_screenshot,
             vision_consent_epoch=vision_consent_epoch,
             **delivery_round,
-            **({"text_still_allowed": guard} if guard is not None and not guard.voice else {}),
+            **(guard.before_text(tts_accepted) if guard is not None else {}),
         )
     except Exception as exc:
         active_logger.warning(

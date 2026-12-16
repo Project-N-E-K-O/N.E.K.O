@@ -35,24 +35,40 @@ async def _claimed_turn():
     return mgr
 
 
-@pytest.mark.parametrize("case", ["messenger", "stream", "format_retry", "bm25", "user"])
+@pytest.mark.parametrize("case", [
+    "messenger", "stream", "format_retry", "bm25", "user",
+    "work_messenger", "work_stream", "work_format_retry", "work_bm25",
+])
 async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
     mgr = await _claimed_turn()
     lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="old-round")
+    switch_to_work = case.startswith("work_")
+    case = case.removeprefix("work_")
+    if switch_to_work:
+        view = {"mode": "leisure", "initiative": "steady", "quiet": False}
+        work = runtime.get_runtime(mgr).attach("work", SimpleNamespace(revision=0, read=lambda: view))
     opening = Opportunity.capture(mgr)
+    assert opening.allowed()
     dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current)
     previous_activity = mgr.state.last_user_activity
     budget = resources.inference_budget
     withdraw = None
+
+    def interrupt():
+        nonlocal withdraw
+        if switch_to_work:
+            view["mode"] = "work"
+            work.revision += 1
+        else:
+            withdraw = budget.contend("now", "B")
 
     class Draft:
         async def __aenter__(self):
             return self
 
         async def __aexit__(self, *_):
-            nonlocal withdraw
-            if case in ("format_retry", "bm25"):
-                withdraw = budget.contend("now", "B")
+            if case == "format_retry" or (case == "bm25" and not switch_to_work):
+                interrupt()
 
         async def astream(self, messages, **kwargs):
             if case == "user":
@@ -71,7 +87,13 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
 
         corpus = Mock(apreload=AsyncMock())
         corpus.score_unanswered_proactive_draft.return_value = SimpleNamespace(triggered=False)
-        corpus.score_draft.return_value = (100.0, {"topic": 100.0})
+
+        def high_score(*_args, **_kwargs):
+            if switch_to_work:
+                interrupt()
+            return 100.0, {"topic": 100.0}
+
+        corpus.score_draft.side_effect = high_score
         monkeypatch.setattr(anti_repeat, "get_anti_repeat_corpus", lambda: corpus)
         monkeypatch.setattr(generation, "_proactive_directive_hits", lambda *_: [])
         for check in ("_find_similar_recent_proactive_chat", "_find_verbatim_recent_proactive_chat"):
@@ -86,7 +108,7 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
     monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *a, **kw: case == "messenger")
     try:
         if case in ("messenger", "stream"):
-            withdraw = budget.contend("now", "B")
+            interrupt()
         output = await generation._run_phase2_generation(
             dispatch=dispatch, round_is_current=dispatch.current, mgr=mgr, proactive_sid="s",
             model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
@@ -107,9 +129,14 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
             assert mgr.state.user_sid == mgr.current_speech_id == "new"
             mgr._clear_tts_pipeline.assert_not_awaited()
         else:
-            assert reason == contracts.PROACTIVE_REASON_PASS_BUSY
+            if switch_to_work:
+                assert reason == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+                assert not opening.current()
+            else:
+                assert reason == contracts.PROACTIVE_REASON_PASS_BUSY
+                assert opening.current()
             assert not mgr.state.is_proactive_preempted()
-            assert lifecycle.owns_round() and opening.current()
+            assert lifecycle.owns_round()
             assert mgr.state.owner is TurnOwner.PROACTIVE
             assert mgr.state.last_user_activity == previous_activity
             assert mgr.state.user_sid is None
@@ -123,6 +150,10 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
         await lifecycle.finalize(output.result)
         assert mgr.state.phase is ProactivePhase.PHASE1
         assert mgr.state.proactive_round_id == "next-round"
+        if switch_to_work:
+            fresh = Opportunity.capture(mgr)
+            assert fresh.owner is opening.owner and fresh.current() and not fresh.allowed()
+            assert not opening.current()
         await mgr.state.fire(SessionEvent.PROACTIVE_DONE, round_id="next-round")
     finally:
         if withdraw is not None:
@@ -130,18 +161,29 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
         await runtime.close_all([mgr])
 
 
-@pytest.mark.parametrize("case", ["expired", "current", "no-dispatch"])
-async def test_plain_delivery_rechecks_opening_after_last_wait(case):
+@pytest.mark.parametrize("case", ["expired", "current", "no-dispatch", "disabled"])
+@pytest.mark.parametrize("fallback", [False, True], ids=["text", "unaccepted"])
+async def test_plain_delivery_rechecks_opening_after_last_wait(monkeypatch, case, fallback):
     from main_logic.proactive_chat.delivery import _commit_proactive_delivery
     from tests.unit.test_proactive_sid_guard import _make_mgr as text_manager
 
+    if case == "disabled":
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = text_manager()
     mgr.lanlan_name = "Yui"
     mgr.lanlan_basic_config = _manager().lanlan_basic_config
     mgr.current_speech_id = "s"
-    mgr.use_tts = False
+    mgr.use_tts = fallback
     mgr.session = SimpleNamespace(_conversation_history=[])
-    mgr.feed_tts_chunk = AsyncMock(return_value=True)
+    first_checks = []
+
+    async def decline_first(*args, **kwargs):
+        allowed = kwargs.get("first_output_allowed")
+        if allowed is not None:
+            first_checks.append(allowed())
+        return False
+
+    mgr.feed_tts_chunk = AsyncMock(side_effect=decline_first) if fallback else AsyncMock(return_value=True)
     mgr.send_user_activity = AsyncMock()
     mgr.finish_proactive_delivery = AsyncMock(wraps=mgr.finish_proactive_delivery)
     mgr._proactive_screenshot_request_id = "old-round"
@@ -152,12 +194,19 @@ async def test_plain_delivery_rechecks_opening_after_last_wait(case):
     previous_activity = mgr.state.last_user_activity
     owner = runtime.get_runtime(mgr)
     view = {"mode": "leisure", "initiative": "steady", "quiet": False}
-    work = owner.attach("work", SimpleNamespace(revision=0, read=lambda: view))
+    work = SimpleNamespace(revision=0, read=lambda: view)
+    if owner is not None:
+        owner.attach("work", work)
     opening = Opportunity.capture(mgr)
-    assert opening.allowed()
+    if case == "disabled":
+        assert owner is None and opening is None
+    else:
+        assert opening.allowed()
     waiting, resume = asyncio.Event(), asyncio.Event()
     decisions, published = [], []
-    dispatch = None if case == "no-dispatch" else ProactiveDispatch(owner.kernel.role_id, opening.current)
+    dispatch = None
+    if opening is not None and case != "no-dispatch":
+        dispatch = ProactiveDispatch(owner.kernel.role_id, opening.current)
 
     async def before_first_output(_text, *, publish_if, **_kwargs):
         waiting.set()
@@ -181,18 +230,24 @@ async def test_plain_delivery_rechecks_opening_after_last_wait(case):
         try:
             await asyncio.wait_for(waiting.wait(), timeout=2)
             assert mgr.state.phase is ProactivePhase.COMMITTING
-            assert opening.current()
+            if opening is not None:
+                assert opening.current()
             if case != "current":
                 view["mode"] = "work"
                 work.revision += 1
-                assert not opening.current() and lifecycle.owns_round()
+                assert lifecycle.owns_round()
+                if opening is not None:
+                    assert not opening.current()
         finally:
             resume.set()
             outcome = await task
+        if fallback:
+            mgr.feed_tts_chunk.assert_awaited_once()
+            assert first_checks == ([True] if dispatch is not None else [])
         mgr.finish_proactive_delivery.assert_awaited_once()
         kwargs = mgr.finish_proactive_delivery.await_args.kwargs
+        assert decisions == [case != "expired"], (decisions, len(published))
         assert ("text_still_allowed" in kwargs) == (dispatch is not None)
-        assert decisions == [case != "expired"]
         assert mgr.state.owner is TurnOwner.PROACTIVE
         if case == "expired":
             assert not published

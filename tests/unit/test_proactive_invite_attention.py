@@ -206,7 +206,9 @@ async def test_expired_unsent_invite_only_finalizes_its_own_round(monkeypatch, c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["live", "expired", "other-refusal", "no-dispatch"])
+@pytest.mark.parametrize(
+    "case", ["live", "expired", "other-refusal", "no-dispatch", "declined-live", "declined-expired"],
+)
 async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
     import asyncio
 
@@ -216,10 +218,11 @@ async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
     from main_logic.session_state import SessionEvent, TurnOwner
     from tests.unit.test_proactive_sid_guard import _make_mgr as text_manager
 
-    changed = case in {"expired", "other-refusal"}
+    declined = case.startswith("declined-")
+    changed = case in {"expired", "other-refusal", "declined-expired"}
     mgr = text_manager()
-    mgr.use_tts = False
-    mgr.feed_tts_chunk = None
+    mgr.use_tts = declined
+    mgr.feed_tts_chunk = AsyncMock(return_value=False) if declined else None
     mgr.handle_new_message = AsyncMock()
     mgr.lanlan_basic_config = {mgr.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
@@ -241,7 +244,9 @@ async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
         return True
 
     async def publish(text, *, publish_if, **kwargs):
-        assert mgr.use_tts is False and opening.current()
+        assert mgr.use_tts is declined and opening.current()
+        if declined:
+            mgr.feed_tts_chunk.assert_awaited_once()
         waiting.set()
         await release.wait()
         if case == "other-refusal":
@@ -277,7 +282,7 @@ async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
             release.set()
             result = await task
         finished = await lifecycle.finalize(result.result)
-        assert mgr.use_tts is False
+        assert mgr.use_tts is declined
         assert len(published) == int(not changed)
         assert ("text_still_allowed" in mgr.finish_proactive_delivery.await_args.kwargs) == (dispatch is not None)
         if case == "other-refusal":

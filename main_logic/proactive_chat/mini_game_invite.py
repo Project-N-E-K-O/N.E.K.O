@@ -664,7 +664,7 @@ async def _attempt_mini_game_invite_delivery(
         )
     if preempted():
         return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
-    guard = FirstOutputGuard.for_turn(mgr, dispatch)
+    guard = FirstOutputGuard.for_turn(dispatch)
     expected_user_engagement_time = getattr(
         mgr,
         "last_user_engagement_time",
@@ -679,7 +679,7 @@ async def _attempt_mini_game_invite_delivery(
                 expected_speech_id=proactive_sid,
                 expected_user_engagement_time=expected_user_engagement_time,
                 **delivery_round,
-                **({"first_output_allowed": guard} if guard is not None and guard.voice else {}),
+                **({"first_output_allowed": guard} if guard is not None else {}),
             )
     except Exception as exc:
         logger.warning(
@@ -706,7 +706,7 @@ async def _attempt_mini_game_invite_delivery(
         expected_speech_id=proactive_sid,
         expected_user_engagement_time=expected_user_engagement_time,
         **delivery_round,
-        **({"text_still_allowed": guard} if guard is not None and not guard.voice else {}),
+        **(guard.before_text(tts_accepted) if guard is not None else {}),
     )
     if not committed:
         if guard is None or not guard.rejected:

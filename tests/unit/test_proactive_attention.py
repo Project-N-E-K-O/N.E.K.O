@@ -157,19 +157,19 @@ async def test_phase_one_reserves_only_the_actual_call(pool, monkeypatch, cause)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("busy", [False, True])
-async def test_stream_interrupts_only_on_user_input_not_busy(pool, monkeypatch, busy):
+async def test_stream_skips_busy_or_stale_opening_without_user_preemption(pool, monkeypatch, busy):
     mgr = _manager()
     opening = Opportunity.capture(mgr)
     dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current)
 
     class Client:
-        closed = False
+        close_count = 0
 
         async def __aenter__(self):
             return self
 
         async def __aexit__(self, *exc):
-            self.closed = True
+            self.close_count += 1
 
         async def astream(self, messages, **kwargs):
             assert pool.snapshot()["proactive"]["active"] == 1
@@ -199,11 +199,15 @@ async def test_stream_interrupts_only_on_user_input_not_busy(pool, monkeypatch, 
         withdraw()
         assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_BUSY
         generation._make_proactive_llm.assert_not_awaited()
-        release.assert_not_awaited()
     else:
         assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
-        assert client.closed
-        release.assert_awaited_once_with(mgr, "s")
+        assert not opening.current()
+        generation._make_proactive_llm.assert_awaited_once()
+    # Invalidating an opportunity does not mark a user interruption on the turn.
+    assert not mgr.state.is_proactive_preempted("s")
+    release.assert_not_awaited()
+    assert client.close_count == int(not busy)
+    assert pool.snapshot()["proactive"]["attempts"] == int(not busy)
     assert pool.diagnostics()["active"] == 0
     await runtime.close_all([mgr])
 
@@ -333,7 +337,8 @@ async def test_phase_two_records_last_snapshot_even_when_stream_stops(pool, monk
     async def client():
         yield SimpleNamespace(astream=stream)
 
-    monkeypatch.setattr(generation, "_release_proactive_turn", AsyncMock(return_value=False))
+    release = AsyncMock(return_value=False)
+    monkeypatch.setattr(generation, "_release_proactive_turn", release)
     monkeypatch.setattr(generation, "count_tokens", len)
     result = await generation._generate_phase2_stream(
         current=dispatch.current, mgr=_manager(), proactive_sid="s", lanlan_name="Yui",
@@ -342,6 +347,7 @@ async def test_phase_two_records_last_snapshot_even_when_stream_stops(pool, monk
         expects_source_tag=True, proactive_lang="en", master_name="Local", human_text="test", screenshot_b64=None,
     )
     if preempt:
+        release.assert_not_awaited()
         assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
     else:
         assert result.result is None and result.response_text == "Hello! Again."

@@ -32,7 +32,7 @@ async def _run_phase(monkeypatch, dispatch, client):
         is_playing_music=False, music_cooldown=False,
     )
     assert pool.diagnostics()["active"] == 0
-    return result, guard, count, release, manager
+    return result, guard, count, release
 
 
 @pytest.mark.unit
@@ -55,11 +55,11 @@ async def test_last_chunk_is_rechecked_before_flushing(monkeypatch, when):
         if when == "cleanup":
             current = False
 
-    result, guard, count, release, manager = await _run_phase(monkeypatch, dispatch, client)
+    result, guard, count, release = await _run_phase(monkeypatch, dispatch, client)
     if when in {"eof", "cleanup"}:
         guard.assert_not_awaited()
         count.assert_not_called()  # The short body was still in the final PASS probe.
-        release.assert_awaited_once_with(manager, "s")
+        release.assert_not_awaited()  # No user turn to record.
         assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
     else:
         guard.assert_awaited_once()
@@ -92,11 +92,11 @@ async def test_format_repair_rechecks_round_before_accepting_text(monkeypatch, w
         if fixed.await_count and when == "cleanup":
             current = False
 
-    result, guard, _, release, manager = await _run_phase(monkeypatch, dispatch, client)
+    result, guard, _, release = await _run_phase(monkeypatch, dispatch, client)
     fixed.assert_awaited_once()
     if when in {"repair", "cleanup"}:
         guard.assert_not_awaited()
-        release.assert_awaited_once_with(manager, "s")
+        release.assert_not_awaited()
         assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
     else:
         guard.assert_awaited_once()

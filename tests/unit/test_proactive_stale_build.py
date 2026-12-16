@@ -77,7 +77,8 @@ async def test_stale_opportunity_during_phase_two_build_preserves_preemption(mon
     )
     assert not live and not mgr.state.is_proactive_preempted("s")
     assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
-    release.assert_awaited_once_with(mgr, "s")
+    # Only the opening expired. Do not synthesize user input to end this round.
+    release.assert_not_awaited()
     assert pool.diagnostics()["active"] == 0
     if at_handoff:
         closed.assert_awaited_once_with()
