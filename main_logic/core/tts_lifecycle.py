@@ -3,6 +3,7 @@
 import asyncio
 
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.session_state import _GenerationSignal
 
 from ._shared import logger
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
@@ -14,6 +15,7 @@ from .tts_records import (
     TTS_SWITCH_SETTLE_SECONDS,
     TtsCapacityError,
     TtsRuntimeRecord,
+    notify_generation_signal_threadsafe,
     tts_output_runtime,
 )
 
@@ -26,6 +28,42 @@ class TtsLifecycleMixin:
             self._tts_runtimes = []
             self._tts_runtime = None
             self._tts_cleanup_tasks = set()
+        if not hasattr(self, "_tts_capacity_signal"):
+            self._tts_capacity_signal = _GenerationSignal()
+        if not hasattr(self, "_tts_state_signal"):
+            self._tts_state_signal = _GenerationSignal()
+
+    def _get_tts_capacity_signal(self) -> _GenerationSignal:
+        signal = getattr(self, "_tts_capacity_signal", None)
+        if signal is None:
+            signal = _GenerationSignal()
+            self._tts_capacity_signal = signal
+        return signal
+
+    def _notify_tts_capacity_changed(self) -> None:
+        signal = getattr(self, "_tts_capacity_signal", None)
+        if signal is not None:
+            notify_generation_signal_threadsafe(signal)
+
+    def _get_tts_state_signal(self) -> _GenerationSignal:
+        signal = getattr(self, "_tts_state_signal", None)
+        if signal is None:
+            signal = _GenerationSignal()
+            self._tts_state_signal = signal
+        return signal
+
+    def _notify_tts_state_changed(self, runtime=None) -> None:
+        notified = set()
+        for candidate in (runtime, getattr(self, "_tts_runtime", None)):
+            if candidate is None or id(candidate) in notified:
+                continue
+            notified.add(id(candidate))
+            state_signal = getattr(candidate, "state_signal", None)
+            if state_signal is not None:
+                notify_generation_signal_threadsafe(state_signal)
+        mgr_signal = getattr(self, "_tts_state_signal", None)
+        if mgr_signal is not None:
+            notify_generation_signal_threadsafe(mgr_signal)
 
     def _snapshot_tts_runtime(self):
         self._init_tts_lifecycle_state()
@@ -126,6 +164,11 @@ class TtsLifecycleMixin:
         handler = runtime.handler
         if handler is not None and not handler.done() and not handler.cancelling():
             handler.cancel()
+        wake_interrupts = getattr(runtime, "wake_interrupt_waiters_on_retire", None)
+        if callable(wake_interrupts):
+            wake_interrupts()
+        self._notify_tts_state_changed(runtime)
+        self._notify_tts_capacity_changed()
         self._schedule_tts_cleanup(runtime)
         return runtime
 
@@ -158,6 +201,8 @@ class TtsLifecycleMixin:
         # object itself remains valid for callers already waiting on its events.
         if runtime in self._tts_runtimes:
             self._tts_runtimes.remove(runtime)
+        self._notify_tts_capacity_changed()
+        self._notify_tts_state_changed(runtime)
 
     async def _wait_tts_capacity(self, deadline=None, *, worker=None):
         loop = asyncio.get_running_loop()
@@ -172,17 +217,43 @@ class TtsLifecycleMixin:
             deadline = deadline_getter() if deadline_getter else None
         if deadline is None:
             deadline = loop.time() + 15.0
-        while self._live_tts_runtime_count() >= self._tts_capacity_limit(worker):
-            for runtime in tuple(self._tts_runtimes):
-                if runtime.retired:
-                    self._schedule_tts_cleanup(runtime)
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                raise TtsCapacityError("TTS runtime capacity exhausted before startup deadline")
-            await asyncio.sleep(min(0.02, remaining))
-            check = getattr(self, "_check_start_operation", None)
-            if check:
-                check()
+        capacity_signal = self._get_tts_capacity_signal()
+        try:
+            async with asyncio.timeout_at(deadline):
+                while True:
+                    cap_gen = capacity_signal.generation
+                    if self._live_tts_runtime_count() < self._tts_capacity_limit(worker):
+                        return
+                    for runtime in tuple(self._tts_runtimes):
+                        if runtime.retired:
+                            self._schedule_tts_cleanup(runtime)
+                    check = getattr(self, "_check_start_operation", None)
+                    if check:
+                        check()
+                    if self._live_tts_runtime_count() < self._tts_capacity_limit(worker):
+                        return
+                    has_unretired_live = any(
+                        not record.retired
+                        and record.thread is not None
+                        and record.thread.is_alive()
+                        for record in self._tts_runtimes
+                    )
+                    if has_unretired_live:
+                        step_deadline = min(deadline, loop.time() + 0.25)
+                        try:
+                            async with asyncio.timeout_at(step_deadline):
+                                await capacity_signal.wait_change(cap_gen)
+                        except TimeoutError:
+                            if loop.time() >= deadline:
+                                raise
+                    else:
+                        await capacity_signal.wait_change(cap_gen)
+                    if check:
+                        check()
+        except TimeoutError as exc:
+            raise TtsCapacityError(
+                "TTS runtime capacity exhausted before startup deadline"
+            ) from exc
 
     def schedule_tts_switch_follow(self, *, cooldown=None, settle=None, poll=None):
         """Have the live session follow the saved "disable TTS" switch, with no reset.
@@ -220,8 +291,12 @@ class TtsLifecycleMixin:
         loop = asyncio.get_running_loop()
         idle_since = None
         failed = False
+        ensure_stage2 = getattr(self, "_ensure_stage2_state", None)
         while True:
             try:
+                lifecycle = ensure_stage2().lifecycle if callable(ensure_stage2) else None
+                turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
+                life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
                 now = loop.time()
                 quiet_left = self._tts_switch_quiet_until - now
                 if quiet_left > 0:
@@ -250,7 +325,49 @@ class TtsLifecycleMixin:
                         if self._tts_switch_requests == requests:
                             return
                     idle_since = None
-                await asyncio.sleep(poll)
+                    continue
+                if idle_since is not None:
+                    remaining_settle = max(0.0, settle - (loop.time() - idle_since))
+                    wait_cap = min(poll, remaining_settle)
+                else:
+                    has_queued_tts = bool(getattr(self, "tts_pending_chunks", None))
+                    request_queue = getattr(self, "tts_request_queue", None)
+                    if not has_queued_tts and request_queue is not None:
+                        has_queued_tts = not request_queue.empty()
+                    wait_cap = poll if (lifecycle is None or has_queued_tts) else max(poll, 1.0)
+                watched = set()
+                helper_tasks = []
+                preparing = getattr(self, "background_preparation_task", None)
+                if preparing is not None and not preparing.done():
+                    watched.add(preparing)
+                swap = getattr(self, "final_swap_task", None)
+                if swap is not None and not swap.done():
+                    watched.add(swap)
+                if lifecycle is not None:
+                    turn_wait = asyncio.create_task(lifecycle.turn_idle.wait_change(turn_gen))
+                    life_wait = asyncio.create_task(lifecycle.lifecycle_changed.wait_change(life_gen))
+                    watched.update((turn_wait, life_wait))
+                    helper_tasks.extend((turn_wait, life_wait))
+                step_deadline = loop.time() + max(0.0, wait_cap)
+                if watched:
+                    try:
+                        try:
+                            async with asyncio.timeout_at(step_deadline):
+                                await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+                        except TimeoutError:
+                            pass
+                    finally:
+                        for task in helper_tasks:
+                            if not task.done():
+                                task.cancel()
+                        if helper_tasks:
+                            await asyncio.gather(*helper_tasks, return_exceptions=True)
+                else:
+                    try:
+                        async with asyncio.timeout_at(step_deadline):
+                            await asyncio.sleep(max(0.0, wait_cap))
+                    except TimeoutError:
+                        pass
             except asyncio.CancelledError:
                 raise
             except Exception:

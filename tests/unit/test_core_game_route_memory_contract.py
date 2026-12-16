@@ -4162,7 +4162,11 @@ async def test_clear_tts_pipeline_drops_only_unplayed_echo_cache(monkeypatch):
 
     assert await completion_future is False
     assert mgr._game_speech_completion_waiter is None
-    assert mgr.tts_request_queue.messages == [("__interrupt__", None)]
+    assert len(mgr.tts_request_queue.messages) == 1
+    assert mgr.tts_request_queue.messages[0][0] == "__interrupt__"
+    assert isinstance(mgr.tts_request_queue.messages[0][1], int)
+    assert not isinstance(mgr.tts_request_queue.messages[0][1], bool)
+    assert mgr.tts_request_queue.messages[0][1] >= 1
     assert mgr.tts_pending_chunks == []
     assert mgr._pending_ai_voice_echo_text == ""
     assert list(mgr._pending_ai_voice_echo_chunks) == []

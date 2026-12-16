@@ -68,8 +68,9 @@ from utils.tts.native_voice_registry import (
     resolve_native_voice_for_routing,
 )
 from utils.api_config_loader import get_livestream_config
+import threading
 from threading import Thread
-from queue import Queue
+from queue import Empty, Queue
 from ._shared import (
     logger,
     NO_RETRY_TTS_CODES,
@@ -81,8 +82,15 @@ from ._shared import (
 from .notices import enqueue_voice_migration_notice
 from .game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE, GameSpeechCaptureOwner
 from .tts_records import (
-    MAX_LIVE_TTS_RUNTIMES, TTS_FRAME_WRITE_TIMEOUT_SECONDS, TTS_HANDLER_CANCEL_GRACE_SECONDS,
-    TTS_SOCKET_CLOSE_TIMEOUT_SECONDS, TtsCapacityError, TtsRuntimeRecord, tts_output_runtime,
+    AsyncNotifyingQueue,
+    MAX_LIVE_TTS_RUNTIMES,
+    TTS_FRAME_WRITE_TIMEOUT_SECONDS,
+    TTS_HANDLER_CANCEL_GRACE_SECONDS,
+    TTS_INTERRUPT_ACK_TIMEOUT_SECONDS,
+    TTS_SOCKET_CLOSE_TIMEOUT_SECONDS,
+    TtsCapacityError,
+    TtsRuntimeRecord,
+    tts_output_runtime,
 )
 
 # Late-binding read point for symbols that tests rebind on the facade via
@@ -869,6 +877,12 @@ class TtsRuntimeMixin:
                 request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
             except Exception:
                 pass
+        response_queues = getattr(self, "_game_speech_preload_response_queues", ())
+        for response_queue in list(response_queues):
+            try:
+                response_queue.notify_waiter()
+            except Exception:
+                pass
 
     async def preflight_game_speech_audio(self, text: str, *, render_language: str = "") -> dict:
         """Validate the current provider even when the probe audio is cached."""
@@ -908,7 +922,6 @@ class TtsRuntimeMixin:
                 90.0,
             ),
         )
-        poll_seconds = 0.01
         unique_lines: list[str] = []
         seen: set[str] = set()
         for value in list(lines or []):
@@ -932,6 +945,9 @@ class TtsRuntimeMixin:
             self._game_speech_preload_pending_batches = 0
             self._game_speech_preload_cancel_epoch = 0
             self._game_speech_preload_active_workers = {}
+            self._game_speech_preload_response_queues = set()
+        elif not hasattr(self, "_game_speech_preload_response_queues"):
+            self._game_speech_preload_response_queues = set()
         pending = int(getattr(self, "_game_speech_preload_pending_batches", 0))
         if pending >= max_pending_batches:
             return {"ok": False, "reason": "busy", "results": []}
@@ -1011,42 +1027,52 @@ class TtsRuntimeMixin:
 
                 meta = TTS_PROVIDER_REGISTRY.get(provider_key) if provider_key else None
                 normalize_spaces = not meta or meta.category != "ws_bistream"
+                loop = asyncio.get_running_loop()
                 request_queue = Queue()
-                response_queue = Queue()
+                response_queue = AsyncNotifyingQueue(loop)
+                worker_done = threading.Event()
                 capture_owner = GameSpeechCaptureOwner()
+
+                def _run_preload_worker() -> None:
+                    try:
+                        worker(request_queue, response_queue, api_key, route_voice_id)
+                    finally:
+                        worker_done.set()
+                        response_queue.notify_waiter()
+
                 thread = Thread(
-                    target=worker,
-                    args=(request_queue, response_queue, api_key, route_voice_id),
+                    target=_run_preload_worker,
                     daemon=True,
                 )
                 self._game_speech_preload_active_workers[thread] = request_queue
+                self._game_speech_preload_response_queues.add(response_queue)
                 thread.start()
 
-                async def next_response(timeout_seconds: float):
-                    deadline = time.monotonic() + timeout_seconds
-                    while True:
-                        if epoch != self._game_speech_preload_cancel_epoch:
-                            raise _GameSpeechPreloadCancelled
-                        try:
-                            return response_queue.get_nowait()
-                        except Exception:
-                            if not thread.is_alive() and response_queue.empty():
+                async def next_response(response_deadline: float):
+                    async with asyncio.timeout_at(response_deadline):
+                        while True:
+                            gen = response_queue.signal_generation
+                            if epoch != self._game_speech_preload_cancel_epoch:
+                                raise _GameSpeechPreloadCancelled
+                            try:
+                                return response_queue.get_nowait()
+                            except Empty:
+                                pass
+                            if (
+                                (worker_done.is_set() or not thread.is_alive())
+                                and response_queue.empty()
+                            ):
                                 raise RuntimeError("tts_worker_stopped")
-                            if time.monotonic() >= deadline:
-                                raise asyncio.TimeoutError
-                            await asyncio.sleep(poll_seconds)
+                            if loop.time() >= response_deadline:
+                                raise TimeoutError
+                            await response_queue.wait_change(gen)
 
                 try:
                     ready = False
-                    ready_deadline = (
-                        time.monotonic()
-                        + ready_timeout_seconds
-                    )
+                    ready_deadline = loop.time() + ready_timeout_seconds
                     try:
                         while not ready:
-                            message = await next_response(
-                                max(0.001, ready_deadline - time.monotonic())
-                            )
+                            message = await next_response(ready_deadline)
                             if (
                                 isinstance(message, tuple)
                                 and len(message) == 2
@@ -1111,15 +1137,10 @@ class TtsRuntimeMixin:
                         loaded = False
                         failure_reason = "tts_incomplete"
                         received_bytes = 0
-                        item_deadline = (
-                            time.monotonic()
-                            + item_timeout_seconds
-                        )
+                        item_deadline = loop.time() + item_timeout_seconds
                         try:
                             while True:
-                                message = await next_response(
-                                    max(0.001, item_deadline - time.monotonic())
-                                )
+                                message = await next_response(item_deadline)
                                 if (
                                     isinstance(message, tuple)
                                     and len(message) == 3
@@ -1211,6 +1232,7 @@ class TtsRuntimeMixin:
                                 }
                             break
                 finally:
+                    self._game_speech_preload_response_queues.discard(response_queue)
                     try:
                         request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
                     except Exception:
@@ -1262,17 +1284,31 @@ class TtsRuntimeMixin:
             await self._finish_tts_clear(interrupt, still_owned=still_owned)
 
     @staticmethod
-    def _drain_tts_responses(response_queue) -> None:
+    def _drain_tts_responses(response_queue, runtime=None) -> None:
         # A cancelled handler still owns its executor's blocking get().
-        # Discard audio, but return its wakeups after draining the queue.
+        # Discard audio, preserve handler-exit wakeups, and resolve (or preserve)
+        # interrupt acknowledgements so concurrent interrupts never swallow acks.
         wakeups = []
+        resolve_ack = (
+            getattr(runtime, "resolve_interrupt_ack", None)
+            if runtime is not None
+            else None
+        )
         while not response_queue.empty():
             try:
                 item = response_queue.get_nowait()
             except Exception:
                 break
-            if isinstance(item, tuple) and len(item) == 2 and item[0] == "__handler_exit__":
-                wakeups.append(item)
+            if isinstance(item, tuple) and len(item) == 2:
+                if item[0] == "__handler_exit__":
+                    wakeups.append(item)
+                    continue
+                if item[0] == "__interrupt_ack__":
+                    if callable(resolve_ack):
+                        resolve_ack(item[1])
+                    else:
+                        wakeups.append(item)
+                    continue
         for item in wakeups:
             response_queue.put_nowait(item)
 
@@ -1321,15 +1357,20 @@ class TtsRuntimeMixin:
         self._clear_game_speech_correlation()
         GAME_SPEECH_AUDIO_CACHE.discard_owner(self)
         interrupted = False
+        interrupt_gen = None
         if self._tts_runtime_is_current(runtime) and self.tts_thread and self.tts_thread.is_alive():
-            self._drain_tts_responses(response_queue)
+            self._drain_tts_responses(response_queue, runtime=runtime)
+            next_gen = getattr(runtime, "next_interrupt_generation", None)
+            if callable(next_gen):
+                interrupt_gen = next_gen()
             try:
-                request_queue.put(("__interrupt__", None))
+                request_queue.put(("__interrupt__", interrupt_gen))
             except Exception as e:
+                interrupt_gen = None
                 logger.warning(f"⚠️ 发送TTS中断信号失败: {e}")
             self._reset_tts_stream_normalizer()
             interrupted = True
-        return runtime, response_queue, pending_chunks, session, speech_id, interrupted
+        return runtime, response_queue, pending_chunks, session, speech_id, interrupted, interrupt_gen
 
     async def _let_tts_interrupt_land(self, interrupt, still_owned=None) -> None:
         """Wait for an interrupt from ``_interrupt_tts_now`` to land, then drop
@@ -1341,20 +1382,51 @@ class TtsRuntimeMixin:
         before the drop: a caller taken over in the wait leaves the queue to
         its taker.
         """
-        if interrupt is None or not interrupt[-1]:
+        if interrupt is None:
             return
-        # Wait for TTS worker to process __interrupt__ and mute callbacks (worker polls ~10ms).
-        # Then clear response queue again to discard all audio leaked by old synthesizer.
-        await asyncio.sleep(0.02)
+        runtime = interrupt[0]
+        response_queue = interrupt[1]
+        interrupted = interrupt[5]
+        interrupt_gen = interrupt[6] if len(interrupt) > 6 else None
+        if not interrupted:
+            return
+        register_waiter = getattr(runtime, "register_interrupt_ack_waiter", None)
+        discard_waiter = getattr(runtime, "discard_interrupt_ack_waiter", None)
+        if (
+            callable(register_waiter)
+            and isinstance(interrupt_gen, int)
+            and not isinstance(interrupt_gen, bool)
+            and interrupt_gen > 0
+        ):
+            if (
+                getattr(runtime, "retired", False)
+                or getattr(runtime, "acked_interrupt_generation", 0) >= interrupt_gen
+            ):
+                # Yield once so a response handler that already dequeued an audio
+                # item flushes it ahead of any discard notice sent by the caller.
+                await asyncio.sleep(0)
+            else:
+                waiter = register_waiter(interrupt_gen)
+                try:
+                    async with asyncio.timeout(TTS_INTERRUPT_ACK_TIMEOUT_SECONDS):
+                        await waiter.wait()
+                except TimeoutError:
+                    pass
+                finally:
+                    if callable(discard_waiter):
+                        discard_waiter(interrupt_gen, waiter)
+        else:
+            # Compatibility fallback for minimal test doubles without TtsRuntimeRecord.
+            await asyncio.sleep(0.02)
         if still_owned is None or still_owned():
-            self._drain_tts_responses(interrupt[1])
+            self._drain_tts_responses(response_queue, runtime=runtime)
 
     async def _finish_tts_clear(self, interrupt, *, still_owned=None) -> None:
         """The last step of ``_clear_tts_pipeline``, given what
         ``_interrupt_tts_now`` returned: the pending caches."""
         if interrupt is None:
             return
-        runtime, response_queue, pending_chunks, session, speech_id, _interrupted = interrupt
+        runtime, response_queue, pending_chunks, session, speech_id = interrupt[:5]
         async with self.tts_cache_lock:
             owns_queues = (runtime is getattr(self, "_tts_runtime", None)
                            and response_queue is self.tts_response_queue)
@@ -1594,6 +1666,9 @@ class TtsRuntimeMixin:
         # worker-specific check below after their physical exit.
         if self._live_tts_runtime_count() >= MAX_LIVE_TTS_RUNTIMES:
             self._tts_capacity_exhausted = True
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
             raise TtsCapacityError("TTS worker capacity is still occupied")
         old_runtime = self._snapshot_tts_runtime()
         if old_runtime is not None and not old_runtime.retired:
@@ -1612,6 +1687,9 @@ class TtsRuntimeMixin:
         )
         if self._live_tts_runtime_count() >= self._tts_capacity_limit(tts_worker):
             self._tts_capacity_exhausted = True
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state(old_runtime)
             raise TtsCapacityError("TTS worker requires prior runtime to exit")
         if disabled:
             logger.info("TTS 已被用户禁用, 使用 dummy worker")
@@ -1669,6 +1747,11 @@ class TtsRuntimeMixin:
         except BaseException:
             self._retire_tts_runtime(runtime)
             raise
+        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+        if callable(notify_tts_state):
+            if old_runtime is not None:
+                notify_tts_state(old_runtime)
+            notify_tts_state(runtime)
 
     def _activate_configured_tts_fallback(self, failure_stage: str) -> bool:
         """Exclude a failed configured provider and restart with existing order."""
@@ -1684,6 +1767,9 @@ class TtsRuntimeMixin:
 
         if self._live_tts_runtime_count() >= MAX_LIVE_TTS_RUNTIMES:
             self._tts_capacity_exhausted = True
+            notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+            if callable(notify_tts_state):
+                notify_tts_state()
             raise TtsCapacityError("TTS fallback cannot exceed live worker capacity")
 
         # The ledger is authoritative after response.done: some realtime paths
@@ -1851,6 +1937,9 @@ class TtsRuntimeMixin:
                 finally:
                     if runtime is not None and runtime.fallback_task is fallback_task:
                         runtime.fallback_task = None
+                    notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+                    if callable(notify_tts_state):
+                        notify_tts_state(runtime)
                 if (
                     getattr(self, "session", None) is not expected_session
                     or getattr(self, "use_tts", None) != expected_use_tts
@@ -2656,6 +2745,12 @@ class TtsRuntimeMixin:
                 if isinstance(data, tuple) and len(data) == 2 and data[0] == "__handler_exit__":
                     continue
 
+                if isinstance(data, tuple) and len(data) == 2 and data[0] == "__interrupt_ack__":
+                    resolve_ack = getattr(runtime, "resolve_interrupt_ack", None)
+                    if callable(resolve_ack):
+                        resolve_ack(data[1])
+                    continue
+
                 if (
                     isinstance(data, tuple)
                     and len(data) == 3
@@ -2721,6 +2816,9 @@ class TtsRuntimeMixin:
                             if not self._tts_runtime_is_current(runtime) or q is not self.tts_response_queue:
                                 return
                             self.tts_ready = ready_flag
+                        notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+                        if callable(notify_tts_state):
+                            notify_tts_state(runtime)
                         if ready_flag:
                             logger.info(
                                 "[voice-chain] stage=tts_ready ready=true speech_id=%s",
@@ -3075,6 +3173,9 @@ class TtsRuntimeMixin:
                 self._tts_capacity_exhausted = False
                 if self._tts_runtime_is_current(runtime):
                     self.tts_ready = False
+                    notify_tts_state = getattr(self, "_notify_tts_state_changed", None)
+                    if callable(notify_tts_state):
+                        notify_tts_state(runtime)
                     await self.send_status(json.dumps({"code": "TTS_CONNECTION_FAILED"}))
                 return
             except asyncio.CancelledError:

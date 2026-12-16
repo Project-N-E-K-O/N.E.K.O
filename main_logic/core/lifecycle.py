@@ -1277,15 +1277,30 @@ class LifecycleMixin:
             # it accumulates nominal 50ms intervals, while event-loop stalls or oversleep can put real
             # elapsed time seconds ahead, overestimating budget and permitting up to 12s of ASR
             # connection work, delivering the replacement acknowledgment after frontend timeout (Codex P2).
-            _wait_started = time.monotonic()
-            _waited = 0.0
             response_deadline = deadline - (0.25 if request_id is not None else 0)
-            while self._starting_session_count > 0 and asyncio.get_running_loop().time() < response_deadline:
-                await asyncio.sleep(0.05)
-                _waited += 0.05
-                if not inflight_is_current():
-                    await fail_deduped_request()
-                    return True
+            loop = asyncio.get_running_loop()
+            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
+            lifecycle_signal = lifecycle.lifecycle_changed if lifecycle is not None else None
+            if (
+                self._starting_session_count > 0
+                and inflight_is_current()
+                and loop.time() < response_deadline
+            ):
+                try:
+                    async with asyncio.timeout_at(response_deadline):
+                        while self._starting_session_count > 0 and inflight_is_current():
+                            if lifecycle_signal is not None:
+                                gen = lifecycle_signal.generation
+                                if self._starting_session_count <= 0 or not inflight_is_current():
+                                    break
+                                await lifecycle_signal.wait_change(gen)
+                            else:
+                                await asyncio.sleep(0.05)
+                except TimeoutError:
+                    pass
+            if not inflight_is_current():
+                await fail_deduped_request()
+                return True
             # Resend session_started only when in-flight startup truly settled (count zero, loop exited
             # by settlement rather than timeout) and the session is active, idempotent with
             # in-flight startup's acknowledgment through the frontend's one-shot resolver. On timeout
@@ -1367,10 +1382,27 @@ class LifecycleMixin:
                 if start_reload_generation is None
                 else start_reload_generation
             )
-            _waited = 0.0
-            while self._starting_session_count > 0 and _waited < _core_facade.CROSS_MODE_RESTART_WAIT_SECONDS and asyncio.get_running_loop().time() < deadline:
-                await asyncio.sleep(0.05)
-                _waited += 0.05
+            loop = asyncio.get_running_loop()
+            _wait_start = loop.time()
+            effective_deadline = min(
+                deadline,
+                _wait_start + _core_facade.CROSS_MODE_RESTART_WAIT_SECONDS,
+            )
+            if self._starting_session_count > 0 and _wait_start < effective_deadline:
+                try:
+                    async with asyncio.timeout_at(effective_deadline):
+                        while self._starting_session_count > 0:
+                            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
+                            if lifecycle is not None:
+                                settled_event = lifecycle.start_settled_event
+                                if self._starting_session_count <= 0:
+                                    break
+                                await settled_event.wait()
+                            else:
+                                await asyncio.sleep(0.05)
+                except TimeoutError:
+                    pass
+            _waited = max(0.0, loop.time() - _wait_start)
             # Both connection conditions must hold before restarting:
             #   1) This request's ws parameter remains connected. Failed in-flight startup's
             #      _handle_session_start_exception -> cleanup() clears self.websocket to
@@ -1691,40 +1723,55 @@ class LifecycleMixin:
         self._check_start_operation()
         # The handler is the sole response queue consumer, including during
         # initialization. Fallback transfers that handler to its fresh runtime.
-        while True:
-            self._check_start_operation()
-            runtime = self._snapshot_tts_runtime()
-            ready = False
-            if runtime is not None and not self._tts_runtime_is_current(runtime):
-                self._check_start_operation()
-                fallback_task = runtime.fallback_task
-                if not (
-                    fallback_task is not None
-                    and fallback_task is self.tts_handler_task
-                    and not fallback_task.done()
-                    and not fallback_task.cancelling()
-                ):
-                    raise RuntimeError("TTS runtime retired during startup")
-                # An owned fallback may wait for this worker's physical exit.
-                # Use the same bounded polling below until its successor is ready.
-            else:
-                async with self.tts_cache_lock:
+        get_mgr_signal = getattr(self, "_get_tts_state_signal", None)
+        try:
+            async with asyncio.timeout_at(deadline):
+                while True:
                     self._check_start_operation()
-                    if not self._tts_runtime_is_current(runtime):
+                    runtime = self._snapshot_tts_runtime()
+                    state_signal = getattr(runtime, "state_signal", None) if runtime is not None else None
+                    mgr_signal = get_mgr_signal() if callable(get_mgr_signal) else None
+                    runtime_gen = state_signal.generation if state_signal is not None else None
+                    mgr_gen = mgr_signal.generation if mgr_signal is not None else None
+                    ready = False
+                    if runtime is not None and not self._tts_runtime_is_current(runtime):
+                        self._check_start_operation()
+                        fallback_task = runtime.fallback_task
+                        if not (
+                            fallback_task is not None
+                            and fallback_task is self.tts_handler_task
+                            and not fallback_task.done()
+                            and not fallback_task.cancelling()
+                        ):
+                            raise RuntimeError("TTS runtime retired during startup")
+                        # An owned fallback may wait for this worker's physical exit.
+                        # Wait on its state signal until its successor is ready.
+                    else:
+                        async with self.tts_cache_lock:
+                            self._check_start_operation()
+                            if not self._tts_runtime_is_current(runtime):
+                                continue
+                            ready = bool(self.tts_ready and self.tts_thread and self.tts_thread.is_alive())
+                    if ready:
+                        await self._flush_tts_pending_chunks()
+                        self._check_start_operation()
+                        if not self._tts_runtime_is_current(runtime):
+                            continue
+                        return True
+                    if getattr(self, "_tts_capacity_exhausted", False):
+                        raise RuntimeError("TTS runtime capacity exhausted")
+                    if loop.time() >= deadline:
+                        raise TimeoutError("TTS runtime was not ready before startup deadline")
+                    if mgr_signal is not None and mgr_signal.generation != mgr_gen:
                         continue
-                    ready = bool(self.tts_ready and self.tts_thread and self.tts_thread.is_alive())
-            if ready:
-                await self._flush_tts_pending_chunks()
-                self._check_start_operation()
-                if not self._tts_runtime_is_current(runtime):
-                    continue
-                return True
-            if getattr(self, "_tts_capacity_exhausted", False):
-                raise RuntimeError("TTS runtime capacity exhausted")
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise TimeoutError("TTS runtime was not ready before startup deadline")
-            await asyncio.sleep(min(0.02, remaining))
+                    if state_signal is not None:
+                        await state_signal.wait_change(runtime_gen)
+                    elif mgr_signal is not None:
+                        await mgr_signal.wait_change(mgr_gen)
+                    else:
+                        await asyncio.sleep(0.02)
+        except TimeoutError as exc:
+            raise TimeoutError("TTS runtime was not ready before startup deadline") from exc
 
     def _new_dialog_request_kwargs(self, *, foreground: bool = True) -> dict:
         """Share explicit-locale provenance across initial and hot-swap bootstrap.
@@ -3129,6 +3176,59 @@ class LifecycleMixin:
         except Exception as e:
             logger.error(f"💥 Extra Reply: preparation trigger error: {e}")
 
+    @staticmethod
+    def _get_stage2_lifecycle(manager):
+        ensure = getattr(manager, "_ensure_stage2_state", None)
+        if callable(ensure):
+            return ensure().lifecycle
+        return None
+
+    @staticmethod
+    async def _wait_renewal_signals(
+        deadline: float,
+        *,
+        lifecycle,
+        turn_gen: int | None,
+        life_gen: int | None,
+        fallback_seconds: float = 0.2,
+        extra_tasks: tuple[asyncio.Task, ...] = (),
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        cap = 1.0 if lifecycle is not None else fallback_seconds
+        step_deadline = min(deadline, loop.time() + cap)
+        if step_deadline <= loop.time():
+            return
+        watched = {task for task in extra_tasks if task is not None}
+        helper_tasks = []
+        if lifecycle is not None:
+            if turn_gen is not None:
+                turn_wait = asyncio.create_task(lifecycle.turn_idle.wait_change(turn_gen))
+                watched.add(turn_wait)
+                helper_tasks.append(turn_wait)
+            if life_gen is not None:
+                life_wait = asyncio.create_task(lifecycle.lifecycle_changed.wait_change(life_gen))
+                watched.add(life_wait)
+                helper_tasks.append(life_wait)
+        if watched:
+            try:
+                try:
+                    async with asyncio.timeout_at(step_deadline):
+                        await asyncio.wait(watched, return_when=asyncio.FIRST_COMPLETED)
+                except TimeoutError:
+                    pass
+            finally:
+                for task in helper_tasks:
+                    if not task.done():
+                        task.cancel()
+                if helper_tasks:
+                    await asyncio.gather(*helper_tasks, return_exceptions=True)
+        else:
+            try:
+                async with asyncio.timeout_at(step_deadline):
+                    await asyncio.sleep(max(0.0, step_deadline - loop.time()))
+            except TimeoutError:
+                pass
+
     async def renew_session_now(self, *, wait_seconds: float = 60.0) -> bool:
         """Swap in a session prepared now, with the opening prompt and tools as they are at this moment.
 
@@ -3169,10 +3269,21 @@ class LifecycleMixin:
         if not await drop_preparation():
             return False
         # The turn under way ends first, so that what it said is in memory for the new session.
-        while not self._can_release_proactive():
+        while True:
+            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
+            turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
+            life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
+            if self._can_release_proactive():
+                break
             if loop.time() >= deadline or ended():
                 return False
-            await asyncio.sleep(0.2)
+            await LifecycleMixin._wait_renewal_signals(
+                deadline,
+                lifecycle=lifecycle,
+                turn_gen=turn_gen,
+                life_gen=life_gen,
+                fallback_seconds=0.2,
+            )
         if ended():
             return False
         # Swapped meanwhile all the same (a renewal begun since): that one is what is renewed.
@@ -3191,10 +3302,19 @@ class LifecycleMixin:
         try:
             async with asyncio.timeout_at(deadline):
                 while True:
+                    lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
+                    turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
+                    life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
                     if loop.time() >= deadline or not still_up():
                         return False
                     if not self._can_release_proactive():
-                        await asyncio.sleep(0.2)
+                        await LifecycleMixin._wait_renewal_signals(
+                            deadline,
+                            lifecycle=lifecycle,
+                            turn_gen=turn_gen,
+                            life_gen=life_gen,
+                            fallback_seconds=0.2,
+                        )
                         continue
                     turn_end_version = getattr(queue, "turn_end_version", 0)
                     drained = await self._wait_queued_memory_writes(self.lanlan_name)
@@ -3215,14 +3335,32 @@ class LifecycleMixin:
         if warmed is None:
             return False
         while not warmed.is_set():
+            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
+            life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
             preparing = self.background_preparation_task
-            if loop.time() >= deadline or preparing is None or (preparing.done() and not warmed.is_set()):
-                return False
             if not still_up():
                 await drop_preparation()
                 return False
-            await asyncio.sleep(0.2)
+            if loop.time() >= deadline or preparing is None or (preparing.done() and not warmed.is_set()):
+                return False
+            warmed_wait = asyncio.create_task(warmed.wait())
+            try:
+                await LifecycleMixin._wait_renewal_signals(
+                    deadline,
+                    lifecycle=lifecycle,
+                    turn_gen=None,
+                    life_gen=life_gen,
+                    fallback_seconds=0.2,
+                    extra_tasks=(warmed_wait, preparing),
+                )
+            finally:
+                if not warmed_wait.done():
+                    warmed_wait.cancel()
+                await asyncio.gather(warmed_wait, return_exceptions=True)
         while loop.time() < deadline:
+            lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
+            turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
+            life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
             if self.session is not session:
                 if self.is_active and self.session is not None:
                     return True
@@ -3232,13 +3370,43 @@ class LifecycleMixin:
             if not self.is_active:
                 await drop_preparation()
                 return False
-            swapping = self.final_swap_task is not None and not self.final_swap_task.done()
+            swap_task = self.final_swap_task
+            swapping = swap_task is not None and not swap_task.done()
+            spawned_here = False
             if not swapping and not self.is_hot_swap_imminent and self._can_release_proactive():
                 # As the end of a turn does (turn.py), without waiting for one.
                 set_manager_hot_swap_imminent(self, True)
                 self.pending_session_final_prime_complete_event = asyncio.Event()
-                self.final_swap_task = asyncio.create_task(self._perform_final_swap_sequence())
-            await asyncio.sleep(0.5)
+                swap_task = asyncio.create_task(self._perform_final_swap_sequence())
+                self.final_swap_task = swap_task
+                swapping = True
+                spawned_here = True
+                if lifecycle is not None:
+                    life_gen = lifecycle.lifecycle_changed.generation
+            await LifecycleMixin._wait_renewal_signals(
+                deadline,
+                lifecycle=lifecycle,
+                turn_gen=turn_gen,
+                life_gen=life_gen,
+                fallback_seconds=0.2,
+                extra_tasks=(swap_task,) if swapping and swap_task is not None else (),
+            )
+            if (
+                spawned_here
+                and swap_task is not None
+                and swap_task.done()
+                and self.session is session
+                and self.is_active
+            ):
+                # Avoid a tight retry spin if our own swap attempt aborted
+                # without replacing the session while still active and idle.
+                backoff_deadline = min(deadline, loop.time() + 0.5)
+                if backoff_deadline > loop.time():
+                    try:
+                        async with asyncio.timeout_at(backoff_deadline):
+                            await asyncio.sleep(max(0.0, backoff_deadline - loop.time()))
+                    except TimeoutError:
+                        pass
         return self.session is not session and self.is_active and self.session is not None
 
     async def _drop_renewal_preparation(self, *, closing_within: "float | None" = None) -> bool:
@@ -4990,6 +5158,9 @@ class LifecycleMixin:
             self._release_swap_prime_passive_claims(_passive_sel)
             self._purge_undeliverable_callbacks()
             set_manager_hot_swap_imminent(self, False)  # Always reset this flag
+            notify_lifecycle = getattr(self, "_notify_lifecycle_changed", None)
+            if callable(notify_lifecycle):
+                notify_lifecycle()
             if self.final_swap_task and self.final_swap_task.done():
                 self.final_swap_task = None
 
@@ -5114,6 +5285,12 @@ class LifecycleMixin:
             # targetless server-side config cleanup. Revoke before the first
             # await so retirement owns its startup children and TTS resources.
             operation.valid = False
+            notify_lifecycle = getattr(self, "_notify_lifecycle_changed", None)
+            if callable(notify_lifecycle):
+                notify_lifecycle()
+            notify_slots = getattr(self, "_notify_connection_slot_changed", None)
+            if callable(notify_slots):
+                notify_slots()
         generation = self._session_generation
         try:
             await self.end_session(by_server=True, expected_session=expected_session,
