@@ -332,40 +332,34 @@ _REGISTRATION_ID_MAX_LENGTH = 64
 _MAX_MANIFEST_BYTES = 1024 * 1024
 
 
-def _lookup_plugin_config_path(plugin_id: str) -> Optional[Path]:
-    """Find ``plugin.toml`` path from host state without blocking startup imports."""
-    from plugin.core.state import state
-
-    config_path: object = None
-    with state.acquire_plugins_read_lock():
-        meta = state.plugins.get(plugin_id)
-        if isinstance(meta, dict):
-            config_path = meta.get("config_path")
-        elif meta is not None:
-            config_path = getattr(meta, "config_path", None)
-    if not config_path:
-        with state.acquire_plugin_hosts_read_lock():
-            host = state.plugin_hosts.get(plugin_id)
-            if host is not None:
-                config_path = getattr(host, "config_path", None)
-    if not isinstance(config_path, (str, Path)) or not str(config_path).strip():
-        return None
-    return Path(str(config_path))
-
-
 def _load_plugin_manifest(config_path: Path) -> Optional[Dict[str, Any]]:
     """Read ``plugin.toml`` safely without taking the operation lock."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        info = config_path.stat()
+        fd = os.open(config_path, flags)
     except OSError:
         return None
-    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_MANIFEST_BYTES:
-        return None
     try:
-        with config_path.open("rb") as stream:
-            data = stream.read(_MAX_MANIFEST_BYTES + 1)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_MANIFEST_BYTES:
+            return None
+        chunks: List[bytes] = []
+        total = 0
+        limit = _MAX_MANIFEST_BYTES + 1
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        data = b"".join(chunks)
     except OSError:
         return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
     if len(data) > _MAX_MANIFEST_BYTES:
         return None
     try:
@@ -387,8 +381,11 @@ def _resolve_tool_permission_summary(
         tier_rank,
     )
     from plugin.sdk.shared.permissions.declarations import parse_permission_declarations
+    from plugin.server.infrastructure.config_paths import (
+        _resolve_registered_plugin_config_path,
+    )
 
-    config_path = _lookup_plugin_config_path(plugin_id)
+    config_path = _resolve_registered_plugin_config_path(plugin_id)
     if config_path is None:
         return None, None
     manifest = _load_plugin_manifest(config_path)
@@ -606,11 +603,19 @@ async def _register_remote_tool_locked(
     callback_url = build_callback_url(plugin_id, name)
     httpx = await ensure_httpx()
     host = _tool_host_instance
-    resolved_permissions, resolved_risk_tier = await asyncio.to_thread(
-        _resolve_tool_permission_summary,
-        plugin_id,
-        permissions,
-    )
+    try:
+        resolved_permissions, resolved_risk_tier = await asyncio.to_thread(
+            _resolve_tool_permission_summary,
+            plugin_id,
+            permissions,
+        )
+    except Exception as exc:  # summary is observability-only; never block registration
+        logger.warning(
+            "LLM tool permission summary unavailable for plugin '{}': {}",
+            plugin_id,
+            type(exc).__name__,
+        )
+        resolved_permissions, resolved_risk_tier = None, None
     payload = {
         "name": name,
         "description": description,

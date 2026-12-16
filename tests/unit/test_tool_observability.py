@@ -237,6 +237,86 @@ def test_resolve_tool_permission_summary_falls_back_to_host_and_handles_missing_
     manifest.write_text("[invalid toml", encoding="utf-8")
     assert _resolve_tool_permission_summary("demo_host", None) == (None, None)
 
+    other = tmp_path / "other.toml"
+    other.write_text(
+        '[plugin]\nid = "demo_host"\n'
+        '[permissions.require."system.fs:read"]\nreason = "r"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(state, "plugin_hosts", {"demo_host": SimpleNamespace(config_path=other)})
+    assert _resolve_tool_permission_summary("demo_host", None) == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_register_remote_tool_succeeds_when_permission_summary_raises(main_app, monkeypatch):
+    from plugin.core.communication import PluginCommunicationResourceManager
+    from plugin.server.application.plugins import project_sources
+    from plugin.server.messaging import llm_tool_registry
+    from plugin.server.messaging.handlers.llm_tools import handle_llm_tool_register
+
+    app, _session = main_app
+    monkeypatch.setattr(project_sources, "plugin_in_development", lambda _pid: False)
+
+    errors = iter([TimeoutError("plugins read lock busy"), RuntimeError("unexpected parser crash")])
+
+    def _boom(_plugin_id, _narrowed):
+        raise next(errors)
+
+    monkeypatch.setattr(llm_tool_registry, "_resolve_tool_permission_summary", _boom)
+
+    sent_payloads: list[dict] = []
+    real_post_register = llm_tool_registry._post_register
+
+    async def _recording_post_register(httpx_mod, client, url, payload, *, plugin_id, name):
+        sent_payloads.append(dict(payload))
+        return await real_post_register(httpx_mod, client, url, payload, plugin_id=plugin_id, name=name)
+
+    monkeypatch.setattr(llm_tool_registry, "_post_register", _recording_post_register)
+
+    shared_client = _asgi_client(app)
+    monkeypatch.setattr(llm_tool_registry, "_get_http_client", lambda: shared_client)
+    monkeypatch.setattr(llm_tool_registry, "_main_server_base_url", lambda: "http://127.0.0.1:48911")
+
+    try:
+        comm = PluginCommunicationResourceManager.__new__(PluginCommunicationResourceManager)
+        comm.plugin_id = "plugin_busy"
+        comm.logger = logging.getLogger("test.comm")
+        await comm._handle_llm_tool_register({
+            "type": "LLM_TOOL_REGISTER",
+            "plugin_id": "plugin_busy",
+            "name": "tool_notify_ok",
+            "description": "notification tool",
+            "parameters": {"type": "object", "properties": {}},
+        })
+
+        rpc_out = await handle_llm_tool_register(
+            SimpleNamespace(from_plugin="plugin_busy"),
+            {
+                "type": "LLM_TOOL_REGISTER_REQUEST",
+                "name": "tool_rpc_ok",
+                "description": "rpc tool",
+                "parameters": {"type": "object", "properties": {}},
+                "registration_id": "reg_busy_1",
+            },
+        )
+        assert rpc_out["ok"] is True
+
+        assert len(sent_payloads) == 2
+        for sent in sent_payloads:
+            assert "permissions" not in sent
+            assert "risk_tier" not in sent
+
+        resp = await shared_client.get("/api/tools")
+        assert resp.status_code == 200
+        tools = {item["name"]: item for item in resp.json()["tools_by_role"]["Demo"]}
+        assert tools["tool_notify_ok"]["permissions"] is None
+        assert tools["tool_notify_ok"]["risk_tier"] is None
+        assert tools["tool_rpc_ok"]["permissions"] is None
+        assert tools["tool_rpc_ok"]["risk_tier"] is None
+    finally:
+        await llm_tool_registry.clear_plugin_tools("plugin_busy")
+        await shared_client.aclose()
+
 
 @pytest.mark.asyncio
 async def test_register_remote_tool_end_to_end_surfaces_permissions_and_replay(
@@ -498,7 +578,9 @@ async def test_tool_registry_execute_emits_privacy_safe_observation_logs(capture
     r_remote_err = await reg.execute(ToolCall(name="remote_err", arguments={"text": secret_arg}, call_id="c5"))
     assert r_remote_err.is_error is True
 
-    r_missing = await reg.execute(ToolCall(name="ghost", arguments={"text": secret_arg}, call_id="c6"))
+    r_missing = await reg.execute(
+        ToolCall(name="ghost\x85line\u2028sep\u2029end", arguments={"text": secret_arg}, call_id="c6")
+    )
     assert r_missing.is_error is True
 
     reg_no_disp = ToolRegistry()
@@ -511,16 +593,17 @@ async def test_tool_registry_execute_emits_privacy_safe_observation_logs(capture
 
     assert "tool=local_ok source=builtin kind=local risk_tier=low outcome=ok " in exec_logs[0]
     assert "call_id=cid_injected" in exec_logs[0]
-    assert "\n" not in exec_logs[0] and "\r" not in exec_logs[0]
     assert "tool=local_err_env source=builtin kind=local risk_tier=- outcome=error " in exec_logs[1]
     assert "tool=local_boom source=plugin:demo kind=local risk_tier=high outcome=exception " in exec_logs[2]
     assert "error_type=RuntimeError" in exec_logs[2]
     assert "tool=local_cancel source=builtin kind=local risk_tier=- outcome=cancelled " in exec_logs[3]
     assert "tool=remote_err source=plugin:demo kind=remote risk_tier=medium outcome=error " in exec_logs[4]
-    assert "tool=ghost source=- kind=unknown risk_tier=- outcome=not_registered " in exec_logs[5]
+    assert "tool=ghost_line_sep_end source=- kind=unknown risk_tier=- outcome=not_registered " in exec_logs[5]
     assert "tool=r_only source=plugin:x kind=remote risk_tier=- outcome=no_dispatcher " in exec_logs[6]
 
     for line in exec_logs:
+        for forbidden_sep in ("\n", "\r", "\x85", "\u2028", "\u2029"):
+            assert forbidden_sep not in line
         for secret in (secret_arg, secret_raw, secret_out, secret_err):
             assert secret not in line
 

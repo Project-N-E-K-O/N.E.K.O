@@ -573,7 +573,7 @@ class ToolOwnershipError(ToolRegistryError):
         super().__init__(f"tool '{name}' is owned by another source")
 
 
-_LOG_TOKEN_WHITESPACE_RE = re.compile(r"[\x00-\x20\x7f]+")
+_LOG_TOKEN_WHITESPACE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 
 def _safe_log_token(value: Any, *, default: str = "-") -> str:
