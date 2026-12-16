@@ -280,7 +280,7 @@ async def test_empty_or_suppressed_voice_does_not_replace_a_prepared_answer(monk
 
     monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
     manager = _make_transcript_manager()
-    manager._should_suppress_dirty_voice_transcript = lambda value: bool(value)
+    manager._should_suppress_dirty_voice_transcript = bool
     owner = _owner(monkeypatch, manager)
     prepare = Mock(return_value=lambda: "ready")
     expression.register(owner, "observation", prepare)
