@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from plugin._types.exceptions import HostFreezingError
-from plugin.core.responses import fail
+from plugin.core.responses import fail, ok
 from plugin.core.state import GlobalState
 from plugin.runs import manager as runs_manager
 from plugin.runs import trigger_service
@@ -221,6 +221,7 @@ class _ExecutableCancelHost:
         self._response = response or fail("CANCELLED", "Execution cancelled")
         self.is_freezing = is_freezing
         self.cancelled_runs: list[str] = []
+        self.triggered_runs: list[str] = []
 
     def is_alive(self) -> bool:
         return True
@@ -231,7 +232,10 @@ class _ExecutableCancelHost:
     async def trigger(
         self, entry_id: str, args: dict[str, object], timeout: float | None
     ) -> object:
-        del entry_id, args, timeout
+        del entry_id, timeout
+        ctx = args.get("_ctx")
+        run_id = ctx.get("run_id") if isinstance(ctx, dict) else None
+        self.triggered_runs.append(str(run_id or ""))
         if self._entered is not None:
             self._entered.set()
         if self._raise_exc is not None:
@@ -664,3 +668,104 @@ async def test_cancel_run_bound_host_gc_cleanup_and_unbound_fallback(
     runs_manager.bind_run_execution_host("run-fork-scrub", slotted_host)
     runs_manager._reset_run_execution_hosts_after_fork()
     assert "run-fork-scrub" not in runs_manager._RUN_EXECUTION_HOSTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "freeze_wake_after_detach_host",
+        "freeze_wake_with_old_host_attached",
+        "initial_standby_wake",
+    ],
+)
+async def test_cancel_run_during_wake_windows_aborts_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
+) -> None:
+    """Canceling while waiting on standby wake or HostFreezingError recovery must abort before dispatch."""
+    from plugin.server.application.runtime import lazy_activation_service
+
+    gs = GlobalState()
+    plugin_id = f"wake_cancel_{scenario}"
+    gs.runtime_registry.register_plugin_meta(plugin_id, {"id": plugin_id, "name": plugin_id})
+
+    woken_host = _ExecutableCancelHost(response=ok(data={"ran": True}))
+    old_host: _ExecutableCancelHost | None = None
+    if scenario != "initial_standby_wake":
+        old_host = _ExecutableCancelHost(raise_exc=HostFreezingError("freezing"))
+        gs.runtime_registry.attach_host(plugin_id, old_host)
+
+    monkeypatch.setattr(state_module, "state", gs)
+    monkeypatch.setattr(runs_manager, "state", gs)
+    monkeypatch.setattr(trigger_service, "state", gs)
+
+    wake_started = asyncio.Event()
+    release_wake = asyncio.Event()
+
+    class _ControlledLazyActivation:
+        def is_standby_sync(self, pid: str, *, allow_freezing_host: bool = False) -> bool:
+            del pid, allow_freezing_host
+            return True
+
+        async def ensure_awake(self, pid: str, *, reason: str = "trigger") -> None:
+            del reason
+            if scenario == "freeze_wake_after_detach_host":
+                # Real runtime_registry.detach_host() invalidates hosts snapshot cache so
+                # _deferred_cancel observes a fresh empty {} snapshot during wake.
+                gs.runtime_registry.detach_host(pid, expected_host=old_host)
+            wake_started.set()
+            await release_wake.wait()
+            gs.runtime_registry.attach_host(pid, woken_host)
+
+    monkeypatch.setattr(
+        lazy_activation_service,
+        "get_lazy_activation_service",
+        lambda: _ControlledLazyActivation(),
+    )
+
+    run_id = f"run-cancel-{scenario}"
+    reason = f"canceled during {scenario}"
+    runs_manager._run_store.create(
+        runs_manager.RunRecord(
+            run_id=run_id,
+            plugin_id=plugin_id,
+            entry_id="work",
+            status="queued",
+            created_at=1.0,
+            updated_at=1.0,
+        )
+    )
+
+    exec_task = asyncio.create_task(
+        runs_manager._execute_run(
+            run_id,
+            plugin_id=plugin_id,
+            entry_id="work",
+            args={},
+            task_id=None,
+            client_host=None,
+        )
+    )
+    await asyncio.wait_for(wake_started.wait(), timeout=2.0)
+
+    # Cancel arrives while trigger_plugin is awaiting ensure_awake() with no host bound.
+    mid = runs_manager.cancel_run(run_id, reason=reason)
+    assert mid is not None
+    assert mid.status == "cancel_requested"
+    pending = list(runs_manager._pending_cancel_tasks)
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending), timeout=2.0)
+
+    release_wake.set()
+    await asyncio.wait_for(exec_task, timeout=2.0)
+
+    final = runs_manager._run_store.get(run_id)
+    assert final is not None
+    assert final.status == "canceled"
+    assert final.error is not None
+    assert final.error.code == "CANCELED"
+    assert final.error.message == reason
+    assert woken_host.triggered_runs == []
+    assert woken_host.cancelled_runs == []
+    assert run_id not in runs_manager._RUN_EXECUTION_HOSTS

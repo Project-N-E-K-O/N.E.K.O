@@ -31,6 +31,10 @@ _DEFAULT_TRIGGER_PLUGIN = trigger_plugin
 _BOUND_HOST_EXPIRED = object()
 
 
+class _RunCanceledBeforeDispatchError(Exception):
+    """Internal sentinel raised by ``on_host_resolved`` to abort dispatch for a canceled run."""
+
+
 ExportType = Literal["text", "json", "url", "binary_url", "binary"]
 ExportCategory = Literal["system", "user"]
 
@@ -1034,6 +1038,26 @@ async def _execute_run(
         except Exception:
             logger.debug("Failed to inject run_id into _ctx for run {}", run_id, exc_info=True)
 
+        def _on_host_resolved(resolved_host: Any) -> None:
+            if resolved_host is None:
+                unbind_run_execution_host(run_id)
+                return
+            latest = _run_store.get(run_id)
+            if latest is not None and (
+                latest.cancel_requested or latest.status in _TERMINAL_STATUSES
+            ):
+                unbind_run_execution_host(run_id)
+                raise _RunCanceledBeforeDispatchError(latest.cancel_reason or "canceled")
+            bind_run_execution_host(run_id, resolved_host)
+            latest_after = _run_store.get(run_id)
+            if latest_after is not None and (
+                latest_after.cancel_requested or latest_after.status in _TERMINAL_STATUSES
+            ):
+                unbind_run_execution_host(run_id)
+                raise _RunCanceledBeforeDispatchError(
+                    latest_after.cancel_reason or "canceled"
+                )
+
         with delivery_link(CallLink(Origin.of("run", run_id))):
             if trigger_plugin is _DEFAULT_TRIGGER_PLUGIN:
                 resp = await trigger_plugin(
@@ -1042,9 +1066,7 @@ async def _execute_run(
                     args=trigger_args,
                     task_id=task_id,
                     client_host=client_host,
-                    on_host_resolved=lambda resolved_host, rid=run_id: bind_run_execution_host(
-                        rid, resolved_host
-                    ),
+                    on_host_resolved=_on_host_resolved,
                 )
             else:
                 resp = await trigger_plugin(
@@ -1130,6 +1152,24 @@ async def _execute_run(
         unbind_run_execution_host(run_id)
         if term is not None:
             _emit_runs("change", term)
+    except _RunCanceledBeforeDispatchError as cancel_exc:
+        latest = _run_store.get(run_id)
+        unbind_run_execution_host(run_id)
+        if latest is None or latest.status not in _TERMINAL_STATUSES:
+            cancel_msg = (
+                latest.cancel_reason
+                if (latest is not None and latest.cancel_reason)
+                else (str(cancel_exc) or "canceled")
+            )
+            term = _run_store.commit_terminal(
+                run_id,
+                status="canceled",
+                error=RunError(code="CANCELED", message=cancel_msg),
+                result_refs=[],
+            )
+            unbind_run_execution_host(run_id)
+            if term is not None:
+                _emit_runs("change", term)
     except Exception as e:
         latest = _run_store.get(run_id)
         if latest is not None and latest.cancel_requested:

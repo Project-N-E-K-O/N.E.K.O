@@ -3361,7 +3361,7 @@ def test_deferred_load_failure_recovery_completes_when_last_host_or_handle_detac
     assert rec4.pending_load_recovery is False
 
     # Subcase 5: arming pending_load_recovery via a healthy refresh and then receiving
-    # runtime_load_state="failed" again must disarm pending_load_recovery (runtime_registry.py:1184)
+    # runtime_load_state="failed" again must disarm pending_load_recovery (_apply_meta_state_locked)
     # so subsequent detach stays FAILED.
     pid5 = "still_failed_after_detach"
     host5 = _DummyHost(alive=False)

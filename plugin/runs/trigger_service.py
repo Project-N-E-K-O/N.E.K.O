@@ -618,7 +618,10 @@ async def trigger_plugin(
     When ``on_host_resolved`` is supplied (e.g. by ``plugin.runs.manager``), it
     is called with the concrete execution host immediately before dispatch,
     cleared with ``None`` if ``HostFreezingError`` rejects admission, and called
-    again with ``woken_host`` before retrying after wake/abort recovery.
+    again with ``woken_host`` before retrying after wake/abort recovery. The
+    callback runs outside ``HostFreezingError`` handling so callers may raise an
+    exception (such as a pre-dispatch cancel sentinel) to abort execution before
+    ``_execute_trigger`` invokes the plugin host.
     """
     trace_id = str(uuid.uuid4())
     received_at = now_iso()
