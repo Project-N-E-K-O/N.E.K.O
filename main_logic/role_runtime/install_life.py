@@ -131,6 +131,12 @@ class Studio:
             if self.owner._attached() and (self._deadline is None or self.desk.clock() < self._deadline):
                 self._arm()
             return
+        self._checkpoint()
+
+    def _checkpoint(self):
+        """Queue elapsed work now, keeping any scheduled save at its original time."""
+        if self._since is None:
+            return
         now = self.desk.clock()
         self._accrue(now)
         if self._deadline is None or now < self._deadline:
@@ -157,11 +163,8 @@ class Studio:
         self._shown = None
         if command not in desk_intent.STUDIO_INTENTS and command not in _SHOW and command != "read":
             return None
-        if command in _CHOOSE and self._since is not None:
-            now = self.desk.clock()
-            self._accrue(now)
-            self._since = now
-            self._arm()
+        if command in _CHOOSE:
+            self._checkpoint()
         if command in _SHOW:
             self._read_receipt = asyncio.get_running_loop().create_future()
         self._recent = None
@@ -208,6 +211,9 @@ class Studio:
         """Run a confirmed change behind accrued work, then publish the committed snapshot."""
         if self._closed or not self.owner.current() or expected is None or not expected.goal:
             return False
+        # Enqueue both operations before yielding. Time spent awaiting the
+        # writer belongs to the next slice, never to the previous allocation.
+        self._checkpoint()
         receipt = asyncio.get_running_loop().create_future()
         self._submit(_Change("stage", self.today(), expected=expected, update=update, receipt=receipt))
         return await receipt
@@ -215,6 +221,10 @@ class Studio:
     def _apply(self, change):
         """Single writer. Only the ledger chooses, renders and advances the active draft."""
         command = change.command
+        # A failed credit clears the published work. Do not open an older
+        # ledger snapshot and apply an edit over that missing settlement.
+        if command in ("credit", "stage") and self.work is None:
+            return None
         creating = command in _CHOOSE or command == "visit" or command in desk_intent.PREFERENCE_CONTROLS
         if self._ledger is None:
             ledger = HobbyLedger(*self.identity, create=creating)

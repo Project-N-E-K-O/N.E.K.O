@@ -204,6 +204,69 @@ async def test_leaving_work_credits_only_elapsed_time(project, work_clock):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reallocate", [False, True])
+async def test_budget_starts_at_the_edit_without_resetting_the_save_tick(project, work_clock, reallocate):
+    owner, life, _ = project
+    actions = ("/neko work", ADOPT, BUDGET) if reallocate else ("/neko work", ADOPT)
+    for command in actions:
+        _say(owner, command)
+        await _settle(owner)
+    timer = life._timer
+    work_clock.seconds = 60
+    action = "把这件作品的阶段工时预算改为1分钟" if reallocate else "给这件作品的阶段目标分配1分钟有效工时"
+    change = _say(owner, action)
+    await _settle(owner)
+    assert json.loads(change())["role_observation"]["project_request"] == "applied"
+    assert life._timer is timer and not timer.cancelled()
+    work_clock.seconds = 90
+    timer.cancel()
+    life._save()
+    await _settle(owner)
+    saved = HobbyLedger(*life.identity, create=False).saved_stage_budget()
+    assert saved.credited_s == 90 and saved.remaining_s == 30 and saved.baseline_s == 60
+    assert json.loads(_say(owner, READ)())["role_observation"]["remaining_s"] == 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [CLEAR, CANCEL])
+async def test_removing_a_stage_or_budget_keeps_the_work_already_done(project, work_clock, command):
+    owner, life, _ = project
+    for action in ("/neko work", ADOPT, BUDGET):
+        _say(owner, action)
+        await _settle(owner)
+    work_clock.seconds = 60
+    changed = _say(owner, command)
+    await _settle(owner)
+    assert json.loads(changed())["role_observation"]["project_request"] == "applied"
+    assert life.work.seconds == 60 and life.pending_seconds() == 0
+    assert life.work.goal.pending == (command == CLEAR)
+    assert life.work.budget is None or life.work.budget.minutes is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_failed_or_completed_work_cannot_take_an_edit_for_the_old_stage(project, work_clock, monkeypatch, failed):
+    owner, life, _ = project
+    for action in ("/neko work", ADOPT, BUDGET):
+        _say(owner, action)
+        await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    before = book.saved_stage_budget()
+    if failed:
+        monkeypatch.setattr(HobbyLedger, "advance_interval", lambda *a, **kw: (None, 0.0))
+    work_clock.seconds = 60 if failed else 900
+    changed = _say(owner, "把这件作品的阶段工时预算改为1分钟")
+    await _settle(owner)
+    assert json.loads(changed())["role_observation"]["project_request"] == "not_executed"
+    if failed:
+        assert book.saved_stage_budget() == before
+    else:
+        assert life.work.stage == 2 and life.work.seconds == 900
+        assert not life.work.goal.pending and book.saved_stage_budget() is None
+        assert book.latest_stage_result().minutes == 10
+
+
+@pytest.mark.asyncio
 async def test_disabled_runtime_ignores_explicit_stage_input(project, monkeypatch):
     owner, life, _ = project
     _say(owner, "/neko work")
