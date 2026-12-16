@@ -95,7 +95,7 @@ def _lookup_directory_entry(
     *,
     repo_root: Path | None = None,
     manifest_path: Path | None = None,
-) -> tuple[str, dict[str, Any]] | None:
+) -> tuple[str, dict[str, Any], dict[str, Any]] | None:
     root = repo_root if repo_root is not None else REPO_ROOT
     rel_key = _normalize_repo_rel_key(directory, root)
     if rel_key is None:
@@ -107,7 +107,26 @@ def _lookup_directory_entry(
     assert isinstance(entry, dict), (
         f"invalid domain-sources directory entry for {rel_key!r}"
     )
-    return rel_key, entry
+    return rel_key, entry, manifest
+
+
+def _remaining_unmigrated_disk_js_parts(
+    directory: Path,
+    *,
+    repo_root: Path,
+    manifest_files: dict[str, Any],
+) -> tuple[Path, ...]:
+    if not directory.is_dir():
+        return ()
+    remaining: list[Path] = []
+    for path in sorted(directory.glob("*.js")):
+        rel_key = _normalize_repo_rel_key(path, repo_root)
+        if rel_key is not None and rel_key in manifest_files:
+            # Coexistence window (e.g. 1B-C4b): this legacy .js file is already
+            # represented by its migrated .ts source in domain-sources.json.
+            continue
+        remaining.append(path)
+    return tuple(remaining)
 
 
 def _resolve_repo_relative_path(rel_path: str, repo_root: Path, label: str) -> Path:
@@ -185,17 +204,22 @@ def js_part_paths(
     )
     manifest_paths = _load_manifest_part_paths(directory)
 
-    if migrated_paths is not None and manifest_paths is not None:
+    if migrated_paths is not None:
+        remaining_paths = (
+            manifest_paths
+            if manifest_paths is not None
+            else _remaining_unmigrated_disk_js_parts(
+                directory, repo_root=root, manifest_files=migrated[2]["files"]
+            )
+        )
         seen: set[Path] = set()
         combined: list[Path] = []
-        for candidate in (*migrated_paths, *manifest_paths):
+        for candidate in (*migrated_paths, *remaining_paths):
             resolved = candidate.resolve()
             if resolved not in seen:
                 seen.add(resolved)
                 combined.append(candidate)
         return tuple(combined)
-    if migrated_paths is not None:
-        return migrated_paths
     if manifest_paths is not None:
         return manifest_paths
     part_paths = tuple(sorted(directory.glob("*.js")))
@@ -335,7 +359,7 @@ def add_js_parts(
         directory, repo_root=root, manifest_path=manifest_path
     )
     if migrated is not None:
-        rel_key, entry = migrated
+        rel_key, entry, manifest = migrated
         bundle_rel = entry.get("bundle")
         assert isinstance(bundle_rel, str) and bundle_rel.strip(), (
             f"Migrated directory {rel_key!r} must specify a built 'bundle' path in domain-sources.json."
@@ -377,12 +401,18 @@ def add_js_parts(
             page.evaluate(_ACTIVATE_DOMAIN_JS, domain_name)
 
         remaining_manifest_parts = _load_manifest_part_paths(directory)
-        if remaining_manifest_parts is not None:
-            for part_path in remaining_manifest_parts:
-                assert part_path.suffix.lower() not in _TS_SUFFIXES, (
-                    f"Refusing to inject TypeScript source into Chromium via page.add_script_tag: {part_path}"
-                )
-                page.add_script_tag(path=str(part_path))
+        remaining_js_parts = (
+            remaining_manifest_parts
+            if remaining_manifest_parts is not None
+            else _remaining_unmigrated_disk_js_parts(
+                directory, repo_root=root, manifest_files=manifest["files"]
+            )
+        )
+        for part_path in remaining_js_parts:
+            assert part_path.suffix.lower() not in _TS_SUFFIXES, (
+                f"Refusing to inject TypeScript source into Chromium via page.add_script_tag: {part_path}"
+            )
+            page.add_script_tag(path=str(part_path))
         return
 
     for part_path in js_part_paths(

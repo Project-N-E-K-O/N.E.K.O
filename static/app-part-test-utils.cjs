@@ -262,17 +262,35 @@ function loadDomainDirectoryPartPaths(directory, options = {}) {
         }
         resolved.push(absSource);
     }
-    return resolved;
+    return { paths: resolved, manifest, repoRoot };
+}
+
+
+function loadRemainingUnmigratedDiskJsParts(directory, repoRoot, manifestFiles) {
+    if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {
+        return [];
+    }
+    return fs.readdirSync(directory)
+        .filter((name) => name.endsWith('.js'))
+        .sort()
+        .map((name) => path.join(directory, name))
+        .filter((fullPath) => {
+            const rel = toPosixRelative(fullPath, repoRoot);
+            return !(rel && Object.prototype.hasOwnProperty.call(manifestFiles, rel));
+        });
 }
 
 
 function jsPartPaths(directory, options = {}) {
-    const migratedPaths = loadDomainDirectoryPartPaths(directory, options);
+    const migrated = loadDomainDirectoryPartPaths(directory, options);
     const manifestPaths = loadManifestPartPaths(directory);
-    if (migratedPaths !== null && manifestPaths !== null) {
+    if (migrated !== null) {
+        const remainingPaths = manifestPaths !== null
+            ? manifestPaths
+            : loadRemainingUnmigratedDiskJsParts(directory, migrated.repoRoot, migrated.manifest.files);
         const seen = new Set();
         const combined = [];
-        for (const p of [...migratedPaths, ...manifestPaths]) {
+        for (const p of [...migrated.paths, ...remainingPaths]) {
             const key = path.resolve(p);
             if (!seen.has(key)) {
                 seen.add(key);
@@ -280,9 +298,6 @@ function jsPartPaths(directory, options = {}) {
             }
         }
         return combined;
-    }
-    if (migratedPaths !== null) {
-        return migratedPaths;
     }
     if (manifestPaths !== null) {
         return manifestPaths;

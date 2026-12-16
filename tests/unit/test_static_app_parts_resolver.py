@@ -673,3 +673,105 @@ assert.throws(
     )
     result = run_node_script(node_path, node_script, rerun_safe=True)
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_partial_migration_without_parts_manifest_keeps_remaining_sorted_js_and_skips_coexisting_mapped_js(
+    tmp_path: Path,
+) -> None:
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
+    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
+    existing_pkg = None
+    if (app_shell_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
+    elif (react_chat_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
+    if existing_pkg is None:
+        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
+
+    ts_file = tmp_path / "frontend" / "app-shell" / "src" / "avatar" / "migrated.ts"
+    ts_file.parent.mkdir(parents=True)
+    ts_file.write_text(
+        "export const migratedLoaded = true;\n"
+        "(globalThis as unknown as { __order?: string[] }).__order = ['migrated-ts'];\n",
+        encoding="utf-8",
+    )
+
+    legacy_dir = tmp_path / "static" / "avatar" / "avatar-ui-buttons"
+    legacy_dir.mkdir(parents=True)
+    legacy_b = legacy_dir / "b-legacy.js"
+    legacy_a = legacy_dir / "a-legacy.js"
+    coexisting_js = legacy_dir / "migrated.js"
+    legacy_b.write_text("globalThis.__order.push('b-legacy');\n", encoding="utf-8")
+    legacy_a.write_text("globalThis.__order.push('a-legacy');\n", encoding="utf-8")
+    coexisting_js.write_text("globalThis.__order.push('DUPLICATE-SHOULD-BE-SKIPPED');\n", encoding="utf-8")
+
+    bundle = tmp_path / "static" / "dist" / "app-shell" / "neko-avatar-buttons-base.iife.js"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("(function(){})();\n", encoding="utf-8")
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/avatar/avatar-ui-buttons": {
+                        "domain": "avatar-ui-buttons-home-extras",
+                        "bundle": "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+                        "sources": ["frontend/app-shell/src/avatar/migrated.ts"],
+                    }
+                },
+                "files": {
+                    "static/avatar/avatar-ui-buttons/migrated.js": "frontend/app-shell/src/avatar/migrated.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Python js_part_paths & read_js_parts include migrated TS + remaining sorted .js,
+    # skipping the coexisting .js that is already mapped in manifest["files"].
+    py_paths = js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert py_paths == (ts_file.resolve(), legacy_a, legacy_b)
+
+    # 2. Python add_js_parts injects built bundle + initDomain + remaining sorted unmigrated .js.
+    page = _FakePlaywrightPage()
+    add_js_parts(page, legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert page.script_tags == [str(bundle.resolve()), str(legacy_a), str(legacy_b)]
+    assert [arg for _, arg in page.evaluations] == ["avatar-ui-buttons-home-extras"]
+
+    # 3. Node jsPartPaths & runJsPartsInNewContext mirror Python exactly.
+    node_script = (
+        """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+
+const opts = {
+  repoRoot: __TMP_ROOT__,
+  manifestPath: __MANIFEST__,
+  appShellPackageJson: __EXISTING_PKG__,
+  reactChatPackageJson: __EXISTING_PKG__,
+  nodePath: '',
+};
+const legacyDir = __LEGACY_DIR__;
+const actualPaths = utils.jsPartPaths(legacyDir, opts).map((p) => path.basename(p));
+assert.deepEqual(actualPaths, ['migrated.ts', 'a-legacy.js', 'b-legacy.js']);
+
+const ctx = { window: {} };
+utils.runJsPartsInNewContext(legacyDir, ctx, opts);
+assert.deepEqual(Array.from(ctx.__order), ['migrated-ts', 'a-legacy', 'b-legacy']);
+"""
+        .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
+        .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
+        .replace("__MANIFEST__", json.dumps(str(manifest_path)))
+        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
+        .replace("__LEGACY_DIR__", json.dumps(str(legacy_dir)))
+    )
+    node_result = run_node_script(node_path, node_script, rerun_safe=True)
+    assert node_result.returncode == 0, node_result.stderr or node_result.stdout
