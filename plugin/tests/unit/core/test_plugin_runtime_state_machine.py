@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import copy
+import gc
 import threading
 import time
 import weakref
@@ -439,26 +440,80 @@ def test_no_raw_state_table_writes_in_migrated_writers() -> None:
 # ── 3. State sources #3, #4, #5 + snapshot spy + lock-free fork scrub ────────
 
 
-def test_attach_detach_and_clear_all_drive_fork_scrub_weakset(
+def test_attach_detach_and_clear_all_keep_hosts_tracked_until_shutdown_or_gc(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Detaching a host before shutdown must keep it in _PLUGIN_HOSTS for fork credential scrubbing."""
     hosts_ws: weakref.WeakSet[Any] = weakref.WeakSet()
     monkeypatch.setattr(host_module, "_PLUGIN_HOSTS", hosts_ws)
 
+    class _CredentialHost(_WeakHost):
+        def __init__(self, plugin_id: str) -> None:
+            super().__init__(plugin_id)
+            self._model_gateway_token = f"gw-secret-{plugin_id}"
+            self._service_token = f"svc-secret-{plugin_id}"
+            self.scrub_calls: list[bool] = []
+
+        def clear_inherited_credentials(self, *, keep_launch_options: bool = False) -> None:
+            self.scrub_calls.append(keep_launch_options)
+            self._model_gateway_token = ""
+            self._service_token = ""
+
     reg = PluginRuntimeRegistry()
-    h1 = _WeakHost("p1")
-    h2 = _WeakHost("p2")
+    h1 = _CredentialHost("p1")
+    h2 = _CredentialHost("p2")
+    h3 = _CredentialHost("p3")
+    h4 = _CredentialHost("p4")
 
     reg.attach_host("p1", h1)
     assert h1 in hosts_ws
 
+    # Detaching before shutdown MUST keep h1 tracked so a concurrent fork scrubs its tokens.
     reg.detach_host("p1")
-    assert h1 not in hosts_ws
+    assert h1 in hosts_ws
 
     reg.attach_host("p2", h2)
+    reg.unregister_plugin("p2")
     assert h2 in hosts_ws
+
+    reg.attach_host("p3", h3)
+    reg.begin_freeze("p3")
+    reg.commit_freeze("p3", expected_host=h3)
+    assert h3 in hosts_ws
+
+    reg.attach_host("p4", h4)
     reg.clear_all()
-    assert h2 not in hosts_ws
+    assert h4 in hosts_ws
+
+    # Explicit untrack (invoked by PluginHost.shutdown / freeze after token revocation) removes host.
+    reg.untrack_host_instance(h1)
+    assert h1 not in hosts_ws
+
+    # Detached-but-unclosed host still gets credentials scrubbed by the fork child hook.
+    orig_clear = global_state.clear_inherited_plugin_references
+    orig_reg = global_state.runtime_registry
+    monkeypatch.setattr(global_state, "clear_inherited_plugin_references", lambda: None)
+    monkeypatch.setattr(global_state, "runtime_registry", reg)
+    try:
+        host_module._scrub_inherited_host_credentials()
+    finally:
+        monkeypatch.setattr(global_state, "clear_inherited_plugin_references", orig_clear)
+        monkeypatch.setattr(global_state, "runtime_registry", orig_reg)
+
+    assert h2.scrub_calls == [False]
+    assert h2._model_gateway_token == ""
+    assert h2._service_token == ""
+    assert h3.scrub_calls == [False]
+    assert h4.scrub_calls == [False]
+
+    # WeakSet automatically evicts detached hosts on GC when no strong reference remains.
+    h5 = _CredentialHost("p5")
+    reg.attach_host("p5", h5)
+    reg.detach_host("p5")
+    assert h5 in hosts_ws
+    del h5
+    gc.collect()
+    assert len(hosts_ws) == 0
 
     # Non-weakrefable test sentinels must not raise TypeError.
     sentinel = object()
@@ -1484,18 +1539,17 @@ async def test_idle_freeze_enter_state_failure_or_cancel_runs_host_and_registry_
 
     service = LazyActivationService(runtime_registry=clean_global_registry)
     decision = lazy_mod.CanFreezeDecision(allow=True)
-    with pytest.raises(InvalidLifecycleTransitionError):
-        await service._freeze_idle_plugin(
-            pid,
-            expected_host=host,
-            idle_threshold=30,
-            now_monotonic=None,
-            decision=decision,
-        )
+    did_freeze = await service._freeze_idle_plugin(
+        pid,
+        expected_host=host,
+        idle_threshold=30,
+        now_monotonic=None,
+        decision=decision,
+    )
+    assert did_freeze is False
     assert host.abort_calls == 1
     assert host.freezing_gate_open is False
-    assert len(abort_tids) == 1
-    assert abort_tids[0] != loop_tid
+    assert len(abort_tids) == 0
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
 
     # Subcase 2: cancellation lands while _enter_freezing_state_sync completes begin_freeze ->
@@ -1533,8 +1587,8 @@ async def test_idle_freeze_enter_state_failure_or_cancel_runs_host_and_registry_
 
     assert host.abort_calls == 2
     assert host.freezing_gate_open is False
-    assert len(abort_tids) == 2
-    assert abort_tids[1] != loop_tid
+    assert len(abort_tids) == 1
+    assert abort_tids[0] != loop_tid
     assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
     assert clean_global_registry.check_state_consistency() == []
 
@@ -1819,4 +1873,217 @@ async def test_discovery_and_startup_deferral_marks_standby_and_promotes_depende
         lambda meta: {**(meta or {}), "runtime_auto_start": False},
     )
     assert clean_global_registry.get_lifecycle_state("lazy_standby_p") is PluginLifecycleState.REGISTERED
+    assert clean_global_registry.check_state_consistency() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stuck_state", [PluginLifecycleState.FREEZING, PluginLifecycleState.STOPPING])
+async def test_idle_freeze_sweep_skips_stuck_plugin_and_continues_other_candidates(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    stuck_state: PluginLifecycleState,
+) -> None:
+    """A plugin stuck in FREEZING/STOPPING with an attached host must not abort run_sweep_once."""
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    class _IdleFreezeHost(_WeakHost):
+        def __init__(self, plugin_id: str) -> None:
+            super().__init__(plugin_id)
+            self.in_flight_count = 0
+            self.freeze_begun = 0
+            self.freeze_aborted = 0
+            self.freeze_called = 0
+
+        def idle_seconds(self, _now: float | None = None) -> float:
+            return 999.0
+
+        async def can_freeze(self, timeout: float = 5.0) -> dict[str, Any]:
+            _ = timeout
+            return {"allow": True}
+
+        def try_begin_freeze(self) -> bool:
+            self.freeze_begun += 1
+            return True
+
+        def abort_freeze(self) -> None:
+            self.freeze_aborted += 1
+
+        async def freeze(self, timeout: float = 5.0) -> dict[str, Any]:
+            _ = timeout
+            self.freeze_called += 1
+            return {"success": True}
+
+    stuck_pid = f"a_stuck_{stuck_state.value}_p"
+    healthy_pid = f"z_healthy_idle_{stuck_state.value}_p"
+    meta_template = {
+        "runtime_enabled": True,
+        "runtime_auto_start": True,
+        "runtime_activation": "on_demand",
+        "runtime_idle_freeze_seconds": 60,
+        "entries_preview": [
+            {
+                "id": "ping",
+                "name": "Ping",
+                "input_schema": {"type": "object", "properties": {}},
+            }
+        ],
+    }
+    clean_global_registry.register_plugin_meta(stuck_pid, {"id": stuck_pid, **meta_template})
+    clean_global_registry.register_plugin_meta(healthy_pid, {"id": healthy_pid, **meta_template})
+
+    stuck_host = _IdleFreezeHost(stuck_pid)
+    healthy_host = _IdleFreezeHost(healthy_pid)
+    clean_global_registry.attach_host(stuck_pid, stuck_host)
+    clean_global_registry.attach_host(healthy_pid, healthy_host)
+
+    # Simulate a previous timed-out rollback leaving stuck_pid in FREEZING or STOPPING while host remains.
+    if stuck_state is PluginLifecycleState.FREEZING:
+        clean_global_registry.begin_freeze(stuck_pid)
+    else:
+        clean_global_registry.begin_stop(stuck_pid, manual=False, has_active_host=True)
+    assert clean_global_registry.get_lifecycle_state(stuck_pid) is stuck_state
+
+    monkeypatch.setattr(lazy_mod, "is_autostart_approved", lambda _pid: True)
+    monkeypatch.setattr(lazy_mod, "get_autostart_pending_snapshot_status", lambda: (frozenset(), True))
+    monkeypatch.setattr(lazy_mod, "_get_denied_plugin_ids", lambda _pids: frozenset())
+    monkeypatch.setattr(lazy_mod, "_has_registered_llm_tools_sync", lambda _pid: False)
+    monkeypatch.setattr(lazy_mod, "_has_active_runs_for_plugin", lambda _pid: False)
+
+    async def _noop_clear_llm_tools(_pid: str, timeout: float = 2.0) -> dict[str, Any]:
+        _ = timeout
+        return {"ok": True}
+
+    monkeypatch.setattr(lifecycle_service_module, "clear_plugin_llm_tools", _noop_clear_llm_tools)
+
+    svc = LazyActivationService(runtime_registry=clean_global_registry)
+    res = await svc.run_sweep_once(now_epoch=2000.0, now_monotonic=2000.0)
+
+    # Stuck plugin must be skipped gracefully (no uncaught exception), host freeze gate aborted,
+    # freeze veto recorded, stuck state preserved, and healthy_pid frozen in the same sweep.
+    assert stuck_pid not in res["frozen"]
+    assert healthy_pid in res["frozen"]
+    assert stuck_host.freeze_aborted == 1
+    assert stuck_host.freeze_called == 0
+    assert healthy_host.freeze_called == 1
+    assert clean_global_registry.get_lifecycle_state(stuck_pid) is stuck_state
+    assert clean_global_registry.get_lifecycle_state(healthy_pid) is PluginLifecycleState.FROZEN
+    _wake, last_veto, _fc, _wc, _ms = clean_global_registry.get_lazy_telemetry_fields(stuck_pid)
+    assert isinstance(last_veto, dict)
+    assert "lifecycle_transition_unavailable" in str(last_veto.get("reason", ""))
+
+
+@pytest.mark.asyncio
+async def test_idle_freeze_sweep_skips_lock_timeout_plugin_and_continues(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TimeoutError while entering FREEZING for one candidate must not abort the rest of the sweep."""
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    class _IdleFreezeHost(_WeakHost):
+        def __init__(self, plugin_id: str) -> None:
+            super().__init__(plugin_id)
+            self.in_flight_count = 0
+            self.freeze_aborted = 0
+            self.freeze_called = 0
+
+        def idle_seconds(self, _now: float | None = None) -> float:
+            return 999.0
+
+        async def can_freeze(self, timeout: float = 5.0) -> dict[str, Any]:
+            _ = timeout
+            return {"allow": True}
+
+        def try_begin_freeze(self) -> bool:
+            return True
+
+        def abort_freeze(self) -> None:
+            self.freeze_aborted += 1
+
+        async def freeze(self, timeout: float = 5.0) -> dict[str, Any]:
+            _ = timeout
+            self.freeze_called += 1
+            return {"success": True}
+
+    timeout_pid = "a_lock_timeout_p"
+    healthy_pid = "z_lock_healthy_p"
+    meta_template = {
+        "runtime_enabled": True,
+        "runtime_auto_start": True,
+        "runtime_activation": "on_demand",
+        "runtime_idle_freeze_seconds": 60,
+        "entries_preview": [
+            {
+                "id": "ping",
+                "name": "Ping",
+                "input_schema": {"type": "object", "properties": {}},
+            }
+        ],
+    }
+    clean_global_registry.register_plugin_meta(timeout_pid, {"id": timeout_pid, **meta_template})
+    clean_global_registry.register_plugin_meta(healthy_pid, {"id": healthy_pid, **meta_template})
+
+    timeout_host = _IdleFreezeHost(timeout_pid)
+    healthy_host = _IdleFreezeHost(healthy_pid)
+    clean_global_registry.attach_host(timeout_pid, timeout_host)
+    clean_global_registry.attach_host(healthy_pid, healthy_host)
+
+    orig_begin_freeze = clean_global_registry.begin_freeze
+
+    def _flaky_begin_freeze(pid: str, *args: Any, **kwargs: Any):
+        if pid == timeout_pid:
+            raise TimeoutError("simulated lock timeout")
+        return orig_begin_freeze(pid, *args, **kwargs)
+
+    monkeypatch.setattr(clean_global_registry, "begin_freeze", _flaky_begin_freeze)
+    monkeypatch.setattr(lazy_mod, "is_autostart_approved", lambda _pid: True)
+    monkeypatch.setattr(lazy_mod, "get_autostart_pending_snapshot_status", lambda: (frozenset(), True))
+    monkeypatch.setattr(lazy_mod, "_get_denied_plugin_ids", lambda _pids: frozenset())
+    monkeypatch.setattr(lazy_mod, "_has_registered_llm_tools_sync", lambda _pid: False)
+    monkeypatch.setattr(lazy_mod, "_has_active_runs_for_plugin", lambda _pid: False)
+
+    async def _noop_clear_llm_tools(_pid: str, timeout: float = 2.0) -> dict[str, Any]:
+        _ = timeout
+        return {"ok": True}
+
+    monkeypatch.setattr(lifecycle_service_module, "clear_plugin_llm_tools", _noop_clear_llm_tools)
+
+    svc = LazyActivationService(runtime_registry=clean_global_registry)
+    res = await svc.run_sweep_once(now_epoch=2000.0, now_monotonic=2000.0)
+
+    assert timeout_pid not in res["frozen"]
+    assert healthy_pid in res["frozen"]
+    assert timeout_host.freeze_aborted == 1
+    assert healthy_host.freeze_called == 1
+    assert clean_global_registry.get_lifecycle_state(timeout_pid) is PluginLifecycleState.RUNNING
+    assert clean_global_registry.get_lifecycle_state(healthy_pid) is PluginLifecycleState.FROZEN
+
+
+def test_unregister_plugin_preserves_manual_stop_for_restored_builtin_unless_reset(
+    clean_global_registry: PluginRuntimeRegistry,
+) -> None:
+    """Uninstalling a user override that restores a builtin preserves manual-stop intent by default."""
+    pid = "restored_builtin_p"
+    clean_global_registry.register_plugin_meta(pid, {"id": pid, "runtime_activation": "on_demand"})
+    clean_global_registry.begin_stop(pid, manual=True)
+    assert clean_global_registry.is_manually_stopped(pid) is True
+    stop_gen_before = clean_global_registry.get_record(pid).stop_generation  # type: ignore[union-attr]
+
+    # Uninstall transaction removes runtime metadata via _default_remove_runtime_metadata -> unregister_plugin.
+    transaction_module._default_remove_runtime_metadata(pid)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.UNLOADED
+    assert clean_global_registry.is_manually_stopped(pid) is True
+    rec_after_unreg = clean_global_registry.get_record(pid)
+    assert rec_after_unreg is not None
+    assert rec_after_unreg.stop_generation > stop_gen_before
+
+    # Registry refresh discovers the restored builtin copy; auto-wake MUST stay blocked.
+    clean_global_registry.register_plugin_meta(pid, {"id": pid, "runtime_activation": "on_demand"})
+    assert clean_global_registry.is_manually_stopped(pid) is True
+    with pytest.raises(LifecycleGenerationConflictError):
+        clean_global_registry.begin_start(pid, expected_stop_generation=rec_after_unreg.stop_generation)
+
+    # Explicit reset_manual_stop=True clears the manual-stop flag when desired.
+    clean_global_registry.unregister_plugin(pid, reset_manual_stop=True)
+    assert clean_global_registry.is_manually_stopped(pid) is False
     assert clean_global_registry.check_state_consistency() == []

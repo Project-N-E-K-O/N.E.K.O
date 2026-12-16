@@ -25,6 +25,7 @@ from typing import Any
 
 from plugin._types.events import STANDARD_EVENT_TYPES
 from plugin.core.runtime_registry import (
+    LifecycleTransitionError,
     PluginLifecycleState,
     PluginRuntimeRegistry,
     ScheduledWakeRecord,
@@ -1637,13 +1638,21 @@ class LazyActivationService:
                 vetoed.append(pid)
                 continue
 
-            did_freeze = await self._freeze_idle_plugin(
-                pid,
-                expected_host=host,
-                idle_threshold=idle_threshold,
-                now_monotonic=cur_mono,
-                decision=decision,
-            )
+            try:
+                did_freeze = await self._freeze_idle_plugin(
+                    pid,
+                    expected_host=host,
+                    idle_threshold=idle_threshold,
+                    now_monotonic=cur_mono,
+                    decision=decision,
+                )
+            except (LifecycleTransitionError, TimeoutError) as exc:
+                logger.warning(
+                    "Idle freeze skipped for plugin '{}' due to lifecycle/lock error: {}",
+                    pid,
+                    exc,
+                )
+                did_freeze = False
             if did_freeze:
                 frozen.append(pid)
 
@@ -1730,16 +1739,40 @@ class LazyActivationService:
         if callable(try_begin_freeze) and not try_begin_freeze():
             return False
 
+        entered_freezing = False
+
         def _enter_freezing_state_sync() -> None:
+            nonlocal entered_freezing
             self._registry.sync_record_with_tables(plugin_id)
             if self._registry.get_lifecycle_state(plugin_id) is not PluginLifecycleState.RUNNING:
                 self._registry.attach_host(plugin_id, cur_host, invalidate_cache=False)
             self._registry.begin_freeze(plugin_id)
+            entered_freezing = True
 
         freeze_succeeded = False
         freeze_failure_error: str | None = None
         try:
-            await to_thread_through_cancellation(_enter_freezing_state_sync)
+            try:
+                await to_thread_through_cancellation(_enter_freezing_state_sync)
+            except (LifecycleTransitionError, TimeoutError) as exc:
+                freeze_failure_error = str(exc) or type(exc).__name__
+                logger.warning(
+                    "Skipping idle freeze for plugin '{}': lifecycle transition unavailable ({})",
+                    plugin_id,
+                    freeze_failure_error,
+                )
+                try:
+                    self._registry.record_freeze_veto(
+                        plugin_id,
+                        {
+                            "reason": f"lifecycle_transition_unavailable:{freeze_failure_error}",
+                            "at": now_iso(),
+                            "wake_at": None,
+                        },
+                    )
+                except Exception:
+                    pass
+                return False
             # Re-confirm can_freeze after closing trigger admission under the
             # operation lock so work started between pre-probe and lock acquisition
             # can still veto the freeze.
@@ -1788,18 +1821,19 @@ class LazyActivationService:
             if not freeze_succeeded:
                 if callable(abort_freeze):
                     abort_freeze()
-                try:
-                    await to_thread_through_cancellation(
-                        self._registry.abort_freeze,
-                        plugin_id,
-                        error=freeze_failure_error,
-                    )
-                except TimeoutError as rollback_exc:
-                    logger.warning(
-                        "Idle freeze rollback timed out for plugin '{}': {}",
-                        plugin_id,
-                        rollback_exc,
-                    )
+                if entered_freezing:
+                    try:
+                        await to_thread_through_cancellation(
+                            self._registry.abort_freeze,
+                            plugin_id,
+                            error=freeze_failure_error,
+                        )
+                    except TimeoutError as rollback_exc:
+                        logger.warning(
+                            "Idle freeze rollback timed out for plugin '{}': {}",
+                            plugin_id,
+                            rollback_exc,
+                        )
 
         scheduled_wake = (
             _ScheduledWake(

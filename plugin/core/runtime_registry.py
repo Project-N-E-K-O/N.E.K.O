@@ -1584,8 +1584,6 @@ class PluginRuntimeRegistry:
         finally:
             self._plugin_hosts_rwlock.release_write()
 
-        if popped is not None:
-            _untrack_host_for_fork_scrub(popped)
         if invalidate_cache and (popped is not None or committed):
             self._notify_invalidate_snapshot_cache("hosts")
         return popped
@@ -2276,7 +2274,7 @@ class PluginRuntimeRegistry:
         preserve_freezing_state: bool = False,
         invalidate_cache: bool = True,
     ) -> Optional[Any]:
-        """Atomically detach ``plugin_id`` from ``plugin_hosts``, scrub WeakSet, and update state."""
+        """Atomically detach ``plugin_id`` from ``plugin_hosts`` and update lifecycle state."""
         pid = self._normalize_plugin_id(plugin_id)
         popped: Optional[Any] = None
         now = _facade_time().time()
@@ -2333,10 +2331,8 @@ class PluginRuntimeRegistry:
         finally:
             self._plugin_hosts_rwlock.release_write()
 
-        if popped is not None:
-            _untrack_host_for_fork_scrub(popped)
-            if invalidate_cache:
-                self._notify_invalidate_snapshot_cache("hosts")
+        if popped is not None and invalidate_cache:
+            self._notify_invalidate_snapshot_cache("hosts")
         return popped
 
     def bind_execution_handle(
@@ -2580,9 +2576,15 @@ class PluginRuntimeRegistry:
         remove_meta: bool = True,
         remove_host: bool = True,
         remove_handlers: bool = True,
+        reset_manual_stop: bool = False,
         invalidate_cache: bool = True,
     ) -> Dict[str, Any]:
-        """Atomically remove plugin metadata, host, handlers, and reset lifecycle record."""
+        """Atomically remove plugin metadata, host, handlers, and update lifecycle record.
+
+        Preserves ``manually_stopped`` by default (matching metadata removal during
+        registry refresh and pre-refactor uninstall cleanup so uninstalling a user
+        override that restores a builtin plugin does not clear the user's stop intent).
+        """
         pid = self._normalize_plugin_id(plugin_id)
         lock_names: List[str] = []
         if remove_meta:
@@ -2632,7 +2634,8 @@ class PluginRuntimeRegistry:
                         rec.pool_id = None
                     if not has_meta and not has_host:
                         rec.state = PluginLifecycleState.UNLOADED
-                        rec.manually_stopped = False
+                        if reset_manual_stop:
+                            rec.manually_stopped = False
                         rec.stop_generation += 1
                         rec.wake_schedule_generation += 1
                         rec.scheduled_wake = None
@@ -2645,8 +2648,6 @@ class PluginRuntimeRegistry:
                         rec.lifecycle_generation += 1
                         rec.updated_at = now
 
-        if popped_host is not None:
-            _untrack_host_for_fork_scrub(popped_host)
         if invalidate_cache:
             if removed_meta:
                 self._notify_invalidate_snapshot_cache("plugins")
@@ -2695,8 +2696,6 @@ class PluginRuntimeRegistry:
                         rec.lifecycle_generation += 1
                         rec.updated_at = now
 
-        for _pid, host in stale_hosts:
-            _untrack_host_for_fork_scrub(host)
         if invalidate_cache:
             self._notify_invalidate_snapshot_cache(None)
         return stale_hosts
