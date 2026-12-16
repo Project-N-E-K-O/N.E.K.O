@@ -22,11 +22,14 @@ Global lock order (non-nested across sibling services):
 
 from __future__ import annotations
 
+import copy
 import sys
 import threading
 import time as _stdlib_time
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, List, Optional, Set
+from dataclasses import dataclass, replace
+from enum import Enum
+from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
 
 from plugin._types.events import EventHandler
 from plugin.logging_config import get_logger
@@ -34,6 +37,252 @@ from plugin.logging_config import get_logger
 _DEFAULT_LOCK_TIMEOUT = 10.0
 _FALLBACK_LOGGER = get_logger("core.state")
 _LOCK_ORDER: Dict[str, int] = {"plugins": 1, "hosts": 2, "handlers": 3}
+
+
+class PluginLifecycleState(str, Enum):
+    """Canonical runtime lifecycle state for a plugin."""
+
+    UNLOADED = "unloaded"
+    REGISTERED = "registered"
+    STANDBY = "standby"
+    STARTING = "starting"
+    RUNNING = "running"
+    FREEZING = "freezing"
+    FROZEN = "frozen"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    FAILED = "failed"
+
+
+_ALLOWED_LIFECYCLE_TRANSITIONS: Dict[PluginLifecycleState, frozenset[PluginLifecycleState]] = {
+    PluginLifecycleState.UNLOADED: frozenset({
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.STARTING,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.STOPPED,
+    }),
+    PluginLifecycleState.REGISTERED: frozenset({
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.STARTING,
+        PluginLifecycleState.STOPPING,
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.STANDBY: frozenset({
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.STARTING,
+        PluginLifecycleState.STOPPING,
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.STARTING: frozenset({
+        PluginLifecycleState.RUNNING,
+        PluginLifecycleState.STOPPING,
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.FROZEN,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.RUNNING: frozenset({
+        PluginLifecycleState.RUNNING,
+        PluginLifecycleState.FREEZING,
+        PluginLifecycleState.STOPPING,
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.FREEZING: frozenset({
+        PluginLifecycleState.RUNNING,
+        PluginLifecycleState.FROZEN,
+        PluginLifecycleState.STOPPING,
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.FROZEN: frozenset({
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.STARTING,
+        PluginLifecycleState.STOPPING,
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.STOPPING: frozenset({
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.STOPPED: frozenset({
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.STARTING,
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.UNLOADED,
+    }),
+    PluginLifecycleState.FAILED: frozenset({
+        PluginLifecycleState.FAILED,
+        PluginLifecycleState.REGISTERED,
+        PluginLifecycleState.STANDBY,
+        PluginLifecycleState.STARTING,
+        PluginLifecycleState.STOPPED,
+        PluginLifecycleState.UNLOADED,
+    }),
+}
+
+_ACTIVE_LIFECYCLE_STATES = frozenset({
+    PluginLifecycleState.STARTING,
+    PluginLifecycleState.RUNNING,
+    PluginLifecycleState.FREEZING,
+    PluginLifecycleState.STOPPING,
+})
+
+_HOST_COMPATIBLE_STATES = frozenset({
+    PluginLifecycleState.STARTING,
+    PluginLifecycleState.RUNNING,
+    PluginLifecycleState.FREEZING,
+    PluginLifecycleState.STOPPING,
+    PluginLifecycleState.FAILED,
+})
+
+
+class LifecycleTransitionError(RuntimeError):
+    """Base error raised when a plugin lifecycle transition violates state-machine invariants."""
+
+    def __init__(
+        self,
+        plugin_id: str,
+        current_state: PluginLifecycleState,
+        target_state: PluginLifecycleState,
+        reason: str,
+    ) -> None:
+        self.plugin_id = plugin_id
+        self.current_state = current_state
+        self.target_state = target_state
+        self.reason = reason
+        super().__init__(
+            f"Plugin '{plugin_id}' lifecycle transition {current_state.value} -> "
+            f"{target_state.value} rejected: {reason}"
+        )
+
+
+class InvalidLifecycleTransitionError(LifecycleTransitionError):
+    """Raised when ``current_state -> target_state`` is not permitted by the transition table."""
+
+
+class LifecycleGenerationConflictError(LifecycleTransitionError):
+    """Raised when ``expected_generation`` or ``expected_stop_generation`` does not match."""
+
+
+@dataclass(frozen=True)
+class ScheduledWakeRecord:
+    """Host-managed scheduled wake alarm stored on ``PluginRuntimeRecord``."""
+
+    wake_at_epoch: float
+    wake_at_iso: str
+    reason: Optional[str] = None
+    attempts: int = 0
+
+
+@dataclass
+class PluginRuntimeRecord:
+    """Unified per-plugin lifecycle, execution-handle, and lazy-activation state."""
+
+    plugin_id: str
+    state: PluginLifecycleState = PluginLifecycleState.UNLOADED
+    lifecycle_generation: int = 0
+    execution_mode: Optional[str] = None
+    execution_handle: Optional[Any] = None
+    pool_id: Optional[str] = None
+    manually_stopped: bool = False
+    stop_generation: int = 0
+    wake_schedule_generation: int = 0
+    scheduled_wake: Optional[ScheduledWakeRecord] = None
+    last_freeze_veto: Optional[Dict[str, Any]] = None
+    wake_inflight: Optional[Tuple[Any, Any, int]] = None
+    idle_freeze_count: int = 0
+    wake_count: int = 0
+    last_error: Optional[str] = None
+    updated_at: float = 0.0
+
+    def snapshot(self) -> "PluginRuntimeRecord":
+        """Return a shallow defensive copy suitable for callers outside locks."""
+        return replace(
+            self,
+            scheduled_wake=(
+                replace(self.scheduled_wake) if self.scheduled_wake is not None else None
+            ),
+            last_freeze_veto=(
+                copy.deepcopy(self.last_freeze_veto)
+                if self.last_freeze_veto is not None
+                else None
+            ),
+        )
+
+
+def _host_module() -> Any | None:
+    return sys.modules.get("plugin.core.host")
+
+
+def _track_host_for_fork_scrub(host: Any) -> None:
+    """Best-effort register ``host`` in ``plugin.core.host._PLUGIN_HOSTS`` without circular import."""
+    if host is None:
+        return
+    mod = _host_module()
+    if mod is None:
+        return
+    helper = getattr(mod, "_track_host_weakref", None)
+    if callable(helper):
+        helper(host)
+        return
+    hosts_ws = getattr(mod, "_PLUGIN_HOSTS", None)
+    hosts_lock = getattr(mod, "_PLUGIN_HOSTS_LOCK", None)
+    if hosts_ws is None:
+        return
+    try:
+        if hosts_lock is not None:
+            with hosts_lock:
+                hosts_ws.add(host)
+        else:
+            hosts_ws.add(host)
+    except TypeError:
+        # Non-weakrefable test sentinels (e.g. bare object()) cannot enter WeakSet.
+        pass
+
+
+def _untrack_host_for_fork_scrub(host: Any) -> None:
+    """Best-effort remove ``host`` from ``plugin.core.host._PLUGIN_HOSTS``."""
+    if host is None:
+        return
+    mod = _host_module()
+    if mod is None:
+        return
+    helper = getattr(mod, "_untrack_host_weakref", None)
+    if callable(helper):
+        helper(host)
+        return
+    hosts_ws = getattr(mod, "_PLUGIN_HOSTS", None)
+    hosts_lock = getattr(mod, "_PLUGIN_HOSTS_LOCK", None)
+    if hosts_ws is None:
+        return
+    try:
+        if hosts_lock is not None:
+            with hosts_lock:
+                hosts_ws.discard(host)
+        else:
+            hosts_ws.discard(host)
+    except TypeError:
+        pass
 
 
 def _state_module() -> Any | None:
@@ -186,7 +435,7 @@ def timed_lock(
 
 
 class PluginRuntimeRegistry:
-    """Owns plugin metadata/host/handler tables, frozen state, RWLocks, and snapshot cache."""
+    """Owns plugin metadata/host/handler tables, lifecycle records, frozen state, RWLocks, and snapshot cache."""
 
     def __init__(
         self,
@@ -195,19 +444,23 @@ class PluginRuntimeRegistry:
     ) -> None:
         self._on_invalidate_snapshot_cache = on_invalidate_snapshot_cache
 
+        # Unified lifecycle state-machine records (lock level 5).
+        self._lifecycle_lock = threading.RLock()
+        self._records: Dict[str, PluginRuntimeRecord] = {}
+
         # In-memory freeze storage.
         self._frozen_states: Dict[str, bytes] = {}
         self._frozen_states_lock = threading.Lock()
 
-        # Track frozen plugins.
+        # Track manually frozen plugins.
         self._frozen_plugins: Set[str] = set()
         self._frozen_plugins_lock = threading.Lock()
 
-        self.plugins: Dict[str, Dict[str, Any]] = {}
+        self._plugins: Dict[str, Dict[str, Any]] = {}
         self.plugin_instances: Dict[str, Any] = {}
         self.event_handlers: Dict[str, EventHandler] = {}
         self.plugin_status: Dict[str, Dict[str, Any]] = {}
-        self.plugin_hosts: Dict[str, Any] = {}
+        self._plugin_hosts: Dict[str, Any] = {}
         self.plugin_status_lock = threading.Lock()
 
         # Reader/writer locks for concurrent reads.
@@ -228,6 +481,40 @@ class PluginRuntimeRegistry:
         self._snapshot_cache_gen: Dict[str, int] = {
             key: 0 for key in self._snapshot_cache
         }
+
+    def _prune_orphaned_records_locked(self) -> None:
+        """Drop stale records when test harnesses rebind ``plugins`` / ``plugin_hosts`` to ``{}``."""
+        plugins_obj = self._plugins
+        hosts_obj = self._plugin_hosts
+        has_plugins_dict = isinstance(plugins_obj, dict)
+        has_hosts_dict = isinstance(hosts_obj, dict)
+        for pid in list(self._records.keys()):
+            in_plugins = has_plugins_dict and pid in plugins_obj
+            in_hosts = has_hosts_dict and pid in hosts_obj
+            if not in_plugins and not in_hosts:
+                self._records.pop(pid, None)
+
+    @property
+    def plugins(self) -> Dict[str, Dict[str, Any]]:
+        return self._plugins
+
+    @plugins.setter
+    def plugins(self, value: Dict[str, Dict[str, Any]]) -> None:
+        self._plugins = value
+        if isinstance(value, dict) and not value:
+            with self._lifecycle_lock:
+                self._prune_orphaned_records_locked()
+
+    @property
+    def plugin_hosts(self) -> Dict[str, Any]:
+        return self._plugin_hosts
+
+    @plugin_hosts.setter
+    def plugin_hosts(self, value: Dict[str, Any]) -> None:
+        self._plugin_hosts = value
+        if isinstance(value, dict) and not value:
+            with self._lifecycle_lock:
+                self._prune_orphaned_records_locked()
 
     # RWLock write contexts for mutations.
     @contextmanager
@@ -502,31 +789,42 @@ class PluginRuntimeRegistry:
         else:
             self.invalidate_snapshot_cache(cache_type)
 
-    def register_event_handler(self, plugin_id: str, handler: EventHandler) -> None:
-        """Register an event handler for ``plugin_id`` and invalidate handlers cache."""
+    def register_event_handler(
+        self,
+        plugin_id: str,
+        handler: EventHandler,
+        *,
+        entry_id: Optional[str] = None,
+        event_type: Optional[str] = None,
+        invalidate_cache: bool = True,
+    ) -> None:
+        """Register an event handler for ``plugin_id`` and optionally invalidate handlers cache."""
         meta = getattr(handler, "meta", None)
-        event_type = getattr(meta, "event_type", None) or "plugin_entry"
-        entry_id = getattr(meta, "id", None)
+        resolved_event_type = event_type or getattr(meta, "event_type", None) or "plugin_entry"
+        resolved_entry_id = entry_id if entry_id is not None else getattr(meta, "id", None)
         if not isinstance(plugin_id, str) or not plugin_id:
             raise ValueError("plugin_id is required")
-        if not isinstance(entry_id, str) or not entry_id:
+        if not isinstance(resolved_entry_id, str) or not resolved_entry_id:
             raise ValueError("handler.meta.id is required")
 
         with self.acquire_event_handlers_write_lock():
-            if event_type == "plugin_entry":
-                self.event_handlers[f"{plugin_id}.{entry_id}"] = handler
-                self.event_handlers[f"{plugin_id}:plugin_entry:{entry_id}"] = handler
+            if resolved_event_type == "plugin_entry":
+                self.event_handlers[f"{plugin_id}.{resolved_entry_id}"] = handler
+                self.event_handlers[f"{plugin_id}:plugin_entry:{resolved_entry_id}"] = handler
             else:
-                self.event_handlers[f"{plugin_id}:{event_type}:{entry_id}"] = handler
-        self._notify_invalidate_snapshot_cache("handlers")
+                self.event_handlers[f"{plugin_id}:{resolved_event_type}:{resolved_entry_id}"] = handler
+        if invalidate_cache:
+            self._notify_invalidate_snapshot_cache("handlers")
 
     def unregister_event_handler(
         self,
         plugin_id: str,
         entry_id: str,
         event_type: str = "plugin_entry",
+        *,
+        invalidate_cache: bool = True,
     ) -> None:
-        """Unregister an event handler for ``plugin_id`` and invalidate handlers cache."""
+        """Unregister an event handler for ``plugin_id`` and optionally invalidate handlers cache."""
         if not isinstance(plugin_id, str) or not plugin_id:
             raise ValueError("plugin_id is required")
         if not isinstance(entry_id, str) or not entry_id:
@@ -538,7 +836,33 @@ class PluginRuntimeRegistry:
                 self.event_handlers.pop(f"{plugin_id}:plugin_entry:{entry_id}", None)
             else:
                 self.event_handlers.pop(f"{plugin_id}:{event_type}:{entry_id}", None)
-        self._notify_invalidate_snapshot_cache("handlers")
+        if invalidate_cache:
+            self._notify_invalidate_snapshot_cache("handlers")
+
+    def unregister_plugin_event_handlers(
+        self,
+        plugin_id: str,
+        *,
+        invalidate_cache: bool = True,
+    ) -> int:
+        """Remove all registered event handlers belonging to ``plugin_id``."""
+        if not isinstance(plugin_id, str) or not plugin_id:
+            return 0
+        prefix_dot = f"{plugin_id}."
+        prefix_colon = f"{plugin_id}:"
+        removed = 0
+        with self.acquire_event_handlers_write_lock():
+            keys_to_remove = [
+                key
+                for key in list(self.event_handlers.keys())
+                if key.startswith(prefix_dot) or key.startswith(prefix_colon)
+            ]
+            for key in keys_to_remove:
+                del self.event_handlers[key]
+                removed += 1
+        if removed > 0 and invalidate_cache:
+            self._notify_invalidate_snapshot_cache("handlers")
+        return removed
 
     @contextmanager
     def acquire_locks_in_order(self, *lock_names: str, timeout: Optional[float] = None):
@@ -602,7 +926,21 @@ class PluginRuntimeRegistry:
 
     def clear_inherited_host_references(self) -> None:
         """Drop parent-only host references without acquiring inherited locks after fork."""
-        self.plugin_hosts.clear()
+        self._lifecycle_lock = threading.RLock()
+        if isinstance(self._plugin_hosts, dict):
+            self._plugin_hosts.clear()
+        plugins_dict = self._plugins if isinstance(self._plugins, dict) else {}
+        for rec in list(self._records.values()):
+            rec.execution_handle = None
+            rec.execution_mode = None
+            rec.pool_id = None
+            rec.wake_inflight = None
+            if rec.state in _ACTIVE_LIFECYCLE_STATES:
+                rec.state = (
+                    PluginLifecycleState.REGISTERED
+                    if rec.plugin_id in plugins_dict
+                    else PluginLifecycleState.UNLOADED
+                )
 
     def save_frozen_state_memory(self, plugin_id: str, state_data: bytes) -> None:
         """Store plugin frozen state in memory."""
@@ -625,21 +963,1435 @@ class PluginRuntimeRegistry:
             return plugin_id in self._frozen_states
 
     def mark_plugin_frozen(self, plugin_id: str) -> None:
-        """Mark plugin as frozen."""
-        with self._frozen_plugins_lock:
-            self._frozen_plugins.add(plugin_id)
+        """Mark plugin as manually frozen and synchronize its runtime record."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return
+        now = _facade_time().time()
+        with self._lifecycle_lock:
+            with self._frozen_plugins_lock:
+                self._frozen_plugins.add(pid)
+            rec = self._ensure_record_locked(pid)
+            if rec.state is not PluginLifecycleState.FROZEN:
+                rec.state = PluginLifecycleState.FROZEN
+                rec.lifecycle_generation += 1
+            rec.updated_at = now
 
     def unmark_plugin_frozen(self, plugin_id: str) -> None:
-        """Unmark plugin as frozen."""
-        with self._frozen_plugins_lock:
-            self._frozen_plugins.discard(plugin_id)
+        """Clear manual-freeze marker and transition a ``FROZEN`` record back to non-frozen."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return
+        in_plugins: Optional[bool] = None
+        if self._plugins_rwlock.acquire_read(timeout=0):
+            try:
+                in_plugins = isinstance(self._plugins, dict) and pid in self._plugins
+            finally:
+                self._plugins_rwlock.release_read()
+        now = _facade_time().time()
+        with self._lifecycle_lock:
+            with self._frozen_plugins_lock:
+                self._frozen_plugins.discard(pid)
+            rec = self._records.get(pid)
+            if rec is not None and rec.state is PluginLifecycleState.FROZEN:
+                if in_plugins is True:
+                    rec.state = PluginLifecycleState.REGISTERED
+                elif in_plugins is False:
+                    rec.state = PluginLifecycleState.UNLOADED
+                else:
+                    rec.state = PluginLifecycleState.STOPPED
+                rec.lifecycle_generation += 1
+                rec.updated_at = now
 
     def is_plugin_frozen(self, plugin_id: str) -> bool:
-        """Check whether a plugin is frozen."""
+        """Check whether a plugin is manually frozen."""
         with self._frozen_plugins_lock:
             return plugin_id in self._frozen_plugins
 
     def get_frozen_plugins(self) -> List[str]:
-        """List all frozen plugin IDs."""
+        """List all manually frozen plugin IDs."""
         with self._frozen_plugins_lock:
             return list(self._frozen_plugins)
+
+    # ── Unified lifecycle state machine & transactional registry API ────────
+
+    @staticmethod
+    def _normalize_plugin_id(plugin_id: str) -> str:
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            raise ValueError("plugin_id must be a non-empty string")
+        return pid
+
+    def _ensure_record_locked(self, plugin_id: str) -> PluginRuntimeRecord:
+        rec = self._records.get(plugin_id)
+        if rec is None:
+            rec = PluginRuntimeRecord(plugin_id=plugin_id)
+            self._records[plugin_id] = rec
+        return rec
+
+    def _apply_meta_state_locked(
+        self,
+        plugin_id: str,
+        meta: Dict[str, Any],
+        *,
+        target_state: Optional[PluginLifecycleState] = None,
+        error: Optional[str] = None,
+    ) -> PluginRuntimeRecord:
+        rec = self._ensure_record_locked(plugin_id)
+        now = _facade_time().time()
+        prev_state = rec.state
+        if target_state is not None:
+            rec.state = target_state
+        elif rec.state in _ACTIVE_LIFECYCLE_STATES:
+            # Metadata refresh for an active plugin never downgrades its running state.
+            pass
+        elif meta.get("runtime_load_state") == "failed":
+            rec.state = PluginLifecycleState.FAILED
+        elif rec.state in (PluginLifecycleState.UNLOADED, PluginLifecycleState.FAILED):
+            rec.state = PluginLifecycleState.REGISTERED
+        if error is not None:
+            rec.last_error = error
+        elif meta.get("runtime_load_state") == "failed":
+            msg = meta.get("runtime_load_error_message")
+            if isinstance(msg, str) and msg:
+                rec.last_error = msg
+        elif rec.state in (
+            PluginLifecycleState.REGISTERED,
+            PluginLifecycleState.STANDBY,
+            PluginLifecycleState.RUNNING,
+        ):
+            rec.last_error = None
+        if rec.state is not prev_state:
+            rec.lifecycle_generation += 1
+        rec.updated_at = now
+        return rec
+
+    def get_lifecycle_state(self, plugin_id: str) -> PluginLifecycleState:
+        """Return the current lifecycle state for ``plugin_id`` (``UNLOADED`` if unknown)."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return PluginLifecycleState.UNLOADED
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return rec.state if rec is not None else PluginLifecycleState.UNLOADED
+
+    def get_record(self, plugin_id: str) -> Optional[PluginRuntimeRecord]:
+        """Return a defensive copy of ``plugin_id``'s runtime record, or ``None``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return rec.snapshot() if rec is not None else None
+
+    def list_records(self) -> Dict[str, PluginRuntimeRecord]:
+        """Return defensive copies of all tracked ``PluginRuntimeRecord`` instances."""
+        with self._lifecycle_lock:
+            return {pid: rec.snapshot() for pid, rec in self._records.items()}
+
+    def get_lifecycle_generation(self, plugin_id: str) -> int:
+        """Return the monotonic lifecycle generation counter for ``plugin_id``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return 0
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return rec.lifecycle_generation if rec is not None else 0
+
+    def get_stop_generation(self, plugin_id: str) -> int:
+        """Return the monotonic manual-stop generation counter for ``plugin_id``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return 0
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return rec.stop_generation if rec is not None else 0
+
+    def is_manually_stopped(self, plugin_id: str) -> bool:
+        """Return True when ``plugin_id`` was explicitly stopped by the user."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return False
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return bool(rec.manually_stopped) if rec is not None else False
+
+    def sync_record_with_tables(self, plugin_id: str) -> Optional[PluginRuntimeRecord]:
+        """Reconcile a plugin's lifecycle record if test harnesses mutated tables in-place.
+
+        Follows strict global lock order (1 -> 2 -> 5) and never modifies ``plugins`` or
+        ``plugin_hosts`` or clears ``manually_stopped`` / ``stop_generation``.
+        """
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None
+        now = _facade_time().time()
+        with self.acquire_plugins_read_lock():
+            with self.acquire_plugin_hosts_read_lock():
+                with self._lifecycle_lock:
+                    plugins_map = self._plugins if isinstance(self._plugins, dict) else {}
+                    hosts_map = self._plugin_hosts if isinstance(self._plugin_hosts, dict) else {}
+                    live_host = hosts_map.get(pid)
+                    has_meta = pid in plugins_map
+                    rec = self._records.get(pid)
+                    if live_host is not None:
+                        rec = self._ensure_record_locked(pid)
+                        if rec.state not in _HOST_COMPATIBLE_STATES:
+                            rec.state = PluginLifecycleState.RUNNING
+                            rec.execution_handle = live_host
+                            rec.execution_mode = (
+                                getattr(live_host, "isolation_mode", None) or "isolated"
+                            )
+                            pool_id = getattr(live_host, "pool_id", None)
+                            rec.pool_id = str(pool_id) if pool_id else None
+                            rec.lifecycle_generation += 1
+                            rec.updated_at = now
+                        return rec.snapshot()
+                    if rec is None:
+                        return None
+                    if rec.state in (
+                        PluginLifecycleState.RUNNING,
+                        PluginLifecycleState.FREEZING,
+                        PluginLifecycleState.STOPPING,
+                    ):
+                        rec.execution_handle = None
+                        rec.execution_mode = None
+                        rec.pool_id = None
+                        rec.state = (
+                            PluginLifecycleState.REGISTERED
+                            if has_meta
+                            else PluginLifecycleState.UNLOADED
+                        )
+                        rec.lifecycle_generation += 1
+                        rec.updated_at = now
+                    return rec.snapshot()
+
+    def check_state_consistency(self) -> List[str]:
+        """Verify runtime tables and lifecycle state-machine records remain mutually consistent."""
+        violations: List[str] = []
+        with self.acquire_plugins_read_lock():
+            with self.acquire_plugin_hosts_read_lock():
+                with self._lifecycle_lock:
+                    with self._frozen_plugins_lock:
+                        frozen_ids = set(self._frozen_plugins)
+                    plugins_map = self._plugins if isinstance(self._plugins, dict) else {}
+                    hosts_map = self._plugin_hosts if isinstance(self._plugin_hosts, dict) else {}
+
+                    for pid in sorted(plugins_map):
+                        rec = self._records.get(pid)
+                        if rec is None:
+                            violations.append(
+                                f"plugin '{pid}' is in state.plugins without a PluginRuntimeRecord"
+                            )
+                        elif rec.state is PluginLifecycleState.UNLOADED:
+                            violations.append(
+                                f"plugin '{pid}' is in state.plugins while lifecycle state is UNLOADED"
+                            )
+
+                    for pid, host in sorted(hosts_map.items()):
+                        rec = self._records.get(pid)
+                        if rec is None:
+                            violations.append(
+                                f"plugin '{pid}' is in state.plugin_hosts without a PluginRuntimeRecord"
+                            )
+                            continue
+                        if rec.state not in _HOST_COMPATIBLE_STATES:
+                            violations.append(
+                                f"plugin '{pid}' is in state.plugin_hosts with incompatible state {rec.state.value}"
+                            )
+                        if rec.state is PluginLifecycleState.RUNNING and rec.execution_handle is not host:
+                            violations.append(
+                                f"plugin '{pid}' RUNNING execution_handle diverges from state.plugin_hosts"
+                            )
+
+                    for pid, rec in sorted(self._records.items()):
+                        if rec.state is PluginLifecycleState.RUNNING:
+                            if pid not in hosts_map:
+                                violations.append(
+                                    f"plugin '{pid}' lifecycle state is RUNNING but absent from state.plugin_hosts"
+                                )
+                            elif rec.execution_handle is not hosts_map[pid]:
+                                violations.append(
+                                    f"plugin '{pid}' RUNNING execution_handle does not match state.plugin_hosts"
+                                )
+                        elif rec.state is PluginLifecycleState.UNLOADED:
+                            if pid in plugins_map:
+                                violations.append(
+                                    f"plugin '{pid}' lifecycle state is UNLOADED but still present in state.plugins"
+                                )
+                            if pid in hosts_map:
+                                violations.append(
+                                    f"plugin '{pid}' lifecycle state is UNLOADED but still present in state.plugin_hosts"
+                                )
+                            if rec.execution_handle is not None:
+                                violations.append(
+                                    f"plugin '{pid}' lifecycle state is UNLOADED with dangling execution_handle"
+                                )
+
+                    for pid in sorted(frozen_ids):
+                        rec = self._records.get(pid)
+                        if rec is None or rec.state is not PluginLifecycleState.FROZEN:
+                            actual = rec.state.value if rec is not None else "missing"
+                            violations.append(
+                                f"plugin '{pid}' is in _frozen_plugins but lifecycle state is {actual}"
+                            )
+        return violations
+
+    def transition(
+        self,
+        plugin_id: str,
+        target_state: PluginLifecycleState,
+        *,
+        expected_generation: Optional[int] = None,
+        expected_stop_generation: Optional[int] = None,
+        expected_states: Optional[Collection[PluginLifecycleState]] = None,
+        manual: bool = False,
+        clear_manual_stop: bool = False,
+        error: Optional[str] = None,
+        allow_same_state: bool = False,
+    ) -> PluginRuntimeRecord:
+        """Atomically validate and apply a plugin lifecycle state transition."""
+        pid = self._normalize_plugin_id(plugin_id)
+        now = _facade_time().time()
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            if expected_generation is not None and rec.lifecycle_generation != int(expected_generation):
+                raise LifecycleGenerationConflictError(
+                    pid,
+                    rec.state,
+                    target_state,
+                    f"expected lifecycle_generation={expected_generation}, actual={rec.lifecycle_generation}",
+                )
+            if expected_stop_generation is not None:
+                if rec.manually_stopped or rec.stop_generation != int(expected_stop_generation):
+                    raise LifecycleGenerationConflictError(
+                        pid,
+                        rec.state,
+                        target_state,
+                        (
+                            f"stale stop_generation (expected={expected_stop_generation}, "
+                            f"actual={rec.stop_generation}, manually_stopped={rec.manually_stopped})"
+                        ),
+                    )
+            if expected_states is not None and rec.state not in expected_states:
+                raise InvalidLifecycleTransitionError(
+                    pid,
+                    rec.state,
+                    target_state,
+                    f"current state {rec.state.value} not in allowed source states",
+                )
+            if not (allow_same_state and rec.state is target_state):
+                allowed = _ALLOWED_LIFECYCLE_TRANSITIONS.get(rec.state, frozenset())
+                if target_state not in allowed:
+                    raise InvalidLifecycleTransitionError(
+                        pid,
+                        rec.state,
+                        target_state,
+                        f"transition {rec.state.value} -> {target_state.value} is not allowed",
+                    )
+
+            rec.state = target_state
+            rec.lifecycle_generation += 1
+            rec.updated_at = now
+            if error is not None:
+                rec.last_error = error
+            elif target_state in (
+                PluginLifecycleState.RUNNING,
+                PluginLifecycleState.REGISTERED,
+                PluginLifecycleState.STANDBY,
+            ):
+                rec.last_error = None
+            if manual and target_state in (
+                PluginLifecycleState.STOPPING,
+                PluginLifecycleState.STOPPED,
+            ):
+                rec.manually_stopped = True
+                rec.stop_generation += 1
+                rec.wake_schedule_generation += 1
+                rec.scheduled_wake = None
+                rec.last_freeze_veto = None
+            if clear_manual_stop:
+                rec.manually_stopped = False
+            return rec.snapshot()
+
+    def begin_start(
+        self,
+        plugin_id: str,
+        *,
+        expected_generation: Optional[int] = None,
+        expected_stop_generation: Optional[int] = None,
+        allow_from_frozen: bool = False,
+    ) -> PluginRuntimeRecord:
+        """Transition ``plugin_id`` into ``STARTING`` (callers hold operation_lock)."""
+        pid = self._normalize_plugin_id(plugin_id)
+        with self._lifecycle_lock:
+            if not allow_from_frozen:
+                with self._frozen_plugins_lock:
+                    manually_frozen = pid in self._frozen_plugins
+                if manually_frozen:
+                    cur = self._ensure_record_locked(pid).state
+                    raise InvalidLifecycleTransitionError(
+                        pid,
+                        cur,
+                        PluginLifecycleState.STARTING,
+                        "plugin is manually frozen; restore_state is required",
+                    )
+            return self.transition(
+                pid,
+                PluginLifecycleState.STARTING,
+                expected_generation=expected_generation,
+                expected_stop_generation=expected_stop_generation,
+            )
+
+    def begin_stop(
+        self,
+        plugin_id: str,
+        *,
+        manual: bool = False,
+        expected_generation: Optional[int] = None,
+        has_active_host: bool = False,
+    ) -> PluginRuntimeRecord:
+        """Transition into ``STOPPING`` (if active) or ``STOPPED`` (if idle).
+
+        When ``manual=True``, increments ``stop_generation`` and sets
+        ``manually_stopped=True`` atomically so any in-flight automatic wake is
+        invalidated immediately.
+        """
+        pid = self._normalize_plugin_id(plugin_id)
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            is_active = has_active_host or rec.state in (
+                PluginLifecycleState.STARTING,
+                PluginLifecycleState.RUNNING,
+                PluginLifecycleState.FREEZING,
+            )
+            target = PluginLifecycleState.STOPPING if is_active else PluginLifecycleState.STOPPED
+            if expected_generation is not None and rec.lifecycle_generation != int(expected_generation):
+                raise LifecycleGenerationConflictError(
+                    pid,
+                    rec.state,
+                    target,
+                    f"expected lifecycle_generation={expected_generation}, actual={rec.lifecycle_generation}",
+                )
+            if has_active_host and rec.state is PluginLifecycleState.UNLOADED:
+                rec.state = PluginLifecycleState.RUNNING
+            return self.transition(
+                pid,
+                target,
+                expected_generation=expected_generation,
+                manual=manual,
+                allow_same_state=True,
+            )
+
+    def abort_stop(
+        self,
+        plugin_id: str,
+        *,
+        restore_manual_stop: Optional[bool] = None,
+    ) -> PluginRuntimeRecord:
+        """Revert ``STOPPING`` back to ``RUNNING`` when host shutdown fails and process stays alive."""
+        pid = self._normalize_plugin_id(plugin_id)
+        now = _facade_time().time()
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            if rec.state is PluginLifecycleState.STOPPING:
+                rec.state = PluginLifecycleState.RUNNING
+                rec.lifecycle_generation += 1
+                rec.updated_at = now
+                if restore_manual_stop is not None:
+                    rec.manually_stopped = bool(restore_manual_stop)
+            return rec.snapshot()
+
+    def begin_freeze(
+        self,
+        plugin_id: str,
+        *,
+        expected_generation: Optional[int] = None,
+    ) -> PluginRuntimeRecord:
+        """Transition a ``RUNNING`` plugin into ``FREEZING``."""
+        return self.transition(
+            plugin_id,
+            PluginLifecycleState.FREEZING,
+            expected_generation=expected_generation,
+            expected_states=(PluginLifecycleState.RUNNING,),
+        )
+
+    def abort_freeze(self, plugin_id: str) -> PluginRuntimeRecord:
+        """Return a vetoed or failed ``FREEZING`` plugin back to ``RUNNING``."""
+        pid = self._normalize_plugin_id(plugin_id)
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            if rec.state is PluginLifecycleState.FREEZING:
+                return self.transition(
+                    pid,
+                    PluginLifecycleState.RUNNING,
+                    expected_states=(PluginLifecycleState.FREEZING,),
+                )
+            return rec.snapshot()
+
+    def commit_freeze(
+        self,
+        plugin_id: str,
+        *,
+        expected_host: Optional[Any] = None,
+        scheduled_wake: Optional[ScheduledWakeRecord] = None,
+        clear_manual_stop: bool = True,
+        increment_idle_freeze_count: bool = True,
+        invalidate_cache: bool = True,
+    ) -> Optional[Any]:
+        """Atomically detach host and transition a ``FREEZING``/``RUNNING`` plugin to ``FROZEN``."""
+        pid = self._normalize_plugin_id(plugin_id)
+        now = _facade_time().time()
+        popped: Optional[Any] = None
+        if not self._plugin_hosts_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
+            raise TimeoutError("Failed to acquire plugin_hosts_write lock during commit_freeze")
+        try:
+            existing = self._plugin_hosts.get(pid)
+            if expected_host is None or existing is expected_host:
+                popped = self._plugin_hosts.pop(pid, None)
+            with self._lifecycle_lock:
+                rec = self._ensure_record_locked(pid)
+                if expected_host is None or rec.execution_handle is expected_host or popped is not None:
+                    rec.execution_handle = None
+                    rec.execution_mode = None
+                    rec.pool_id = None
+                    rec.state = PluginLifecycleState.FROZEN
+                    rec.lifecycle_generation += 1
+                    rec.updated_at = now
+                    if clear_manual_stop:
+                        rec.manually_stopped = False
+                    rec.last_freeze_veto = None
+                    if increment_idle_freeze_count:
+                        rec.idle_freeze_count += 1
+                    if scheduled_wake is not None:
+                        rec.wake_schedule_generation += 1
+                        rec.scheduled_wake = replace(scheduled_wake)
+            if popped is not None:
+                self._mark_snapshot_cache_invalidated("hosts")
+        finally:
+            self._plugin_hosts_rwlock.release_write()
+
+        if popped is not None:
+            _untrack_host_for_fork_scrub(popped)
+            if invalidate_cache:
+                self._notify_invalidate_snapshot_cache("hosts")
+        return popped
+
+    def mark_failed(
+        self,
+        plugin_id: str,
+        *,
+        error: Optional[str] = None,
+    ) -> PluginRuntimeRecord:
+        """Transition ``plugin_id`` into ``FAILED`` (preserving manual-freeze state if set)."""
+        pid = self._normalize_plugin_id(plugin_id)
+        with self._lifecycle_lock:
+            with self._frozen_plugins_lock:
+                manually_frozen = pid in self._frozen_plugins
+            if manually_frozen:
+                rec = self._ensure_record_locked(pid)
+                rec.state = PluginLifecycleState.FROZEN
+                rec.last_error = error
+                rec.lifecycle_generation += 1
+                rec.updated_at = _facade_time().time()
+                return rec.snapshot()
+            return self.transition(
+                pid,
+                PluginLifecycleState.FAILED,
+                error=error,
+                allow_same_state=True,
+            )
+
+    # ── Lazy-activation & wake-coordination record operations (lock level 5) ──
+
+    def mark_manually_stopped(self, plugin_id: str) -> Optional[PluginRuntimeRecord]:
+        """Mark ``plugin_id`` manually stopped, bumping ``stop_generation`` and clearing alarms."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None
+        return self.begin_stop(pid, manual=True)
+
+    def clear_manually_stopped(self, plugin_id: str) -> Optional[PluginRuntimeRecord]:
+        """Clear manual-stop flag on ``plugin_id`` without changing active state."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            if rec is None:
+                return None
+            rec.manually_stopped = False
+            rec.updated_at = _facade_time().time()
+            return rec.snapshot()
+
+    def schedule_wake(
+        self,
+        plugin_id: str,
+        wake_at_epoch: float,
+        wake_at_iso: str,
+        *,
+        reason: Optional[str] = None,
+        attempts: int = 0,
+    ) -> Optional[PluginRuntimeRecord]:
+        """Register a host-managed wake alarm on ``plugin_id``'s runtime record."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            rec.wake_schedule_generation += 1
+            rec.scheduled_wake = ScheduledWakeRecord(
+                wake_at_epoch=float(wake_at_epoch),
+                wake_at_iso=str(wake_at_iso),
+                reason=reason,
+                attempts=int(attempts),
+            )
+            rec.updated_at = _facade_time().time()
+            return rec.snapshot()
+
+    def cancel_scheduled_wake(self, plugin_id: str) -> None:
+        """Cancel any pending wake alarm for ``plugin_id`` and bump wake generation."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            rec.wake_schedule_generation += 1
+            rec.scheduled_wake = None
+            rec.updated_at = _facade_time().time()
+
+    def get_next_wake_at(self, plugin_id: str) -> Optional[str]:
+        """Return ISO timestamp of the pending wake alarm for ``plugin_id`` if any."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            if rec is None or rec.scheduled_wake is None:
+                return None
+            return rec.scheduled_wake.wake_at_iso
+
+    def pop_due_scheduled_wakes(
+        self, now_epoch: float
+    ) -> List[Tuple[str, ScheduledWakeRecord, int, int]]:
+        """Atomically pop all scheduled wake alarms due at or before ``now_epoch``."""
+        due: List[Tuple[str, ScheduledWakeRecord, int, int]] = []
+        with self._lifecycle_lock:
+            for pid, rec in list(self._records.items()):
+                wake = rec.scheduled_wake
+                if wake is not None and wake.wake_at_epoch <= now_epoch:
+                    due.append(
+                        (
+                            pid,
+                            wake,
+                            rec.stop_generation,
+                            rec.wake_schedule_generation,
+                        )
+                    )
+                    rec.scheduled_wake = None
+        return due
+
+    def is_wake_stale(
+        self,
+        plugin_id: str,
+        *,
+        expected_stop_generation: int,
+        expected_wake_generation: Optional[int] = None,
+    ) -> bool:
+        """Return True if a pending wake has been superseded by manual stop or alarm update."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return True
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            if rec is None:
+                return expected_stop_generation != 0 or (
+                    expected_wake_generation is not None and expected_wake_generation != 0
+                )
+            if rec.manually_stopped or rec.stop_generation != int(expected_stop_generation):
+                return True
+            if (
+                expected_wake_generation is not None
+                and rec.wake_schedule_generation != int(expected_wake_generation)
+            ):
+                return True
+            return False
+
+    def reschedule_wake_if_unchanged(
+        self,
+        plugin_id: str,
+        wake: ScheduledWakeRecord,
+        *,
+        expected_stop_generation: int,
+        expected_wake_generation: int,
+    ) -> bool:
+        """Store retry ``wake`` only if neither stop nor wake generation changed and no alarm exists."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return False
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            if (
+                rec.manually_stopped
+                or rec.stop_generation != int(expected_stop_generation)
+                or rec.wake_schedule_generation != int(expected_wake_generation)
+                or rec.scheduled_wake is not None
+            ):
+                return False
+            rec.scheduled_wake = replace(wake)
+            rec.updated_at = _facade_time().time()
+            return True
+
+    def record_freeze_veto(self, plugin_id: str, veto: Dict[str, Any]) -> None:
+        """Record the latest idle-freeze veto diagnostics for ``plugin_id``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            rec.last_freeze_veto = dict(veto)
+            rec.updated_at = _facade_time().time()
+
+    def record_standby_wake_completed(self, plugin_id: str) -> None:
+        """Increment standby wake counter and clear alarm/veto without touching ``manually_stopped``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            rec.scheduled_wake = None
+            rec.last_freeze_veto = None
+            rec.wake_count += 1
+            rec.updated_at = _facade_time().time()
+
+    def get_lazy_telemetry_fields(
+        self, plugin_id: str
+    ) -> Tuple[Optional[ScheduledWakeRecord], Optional[Dict[str, Any]], int, int, bool]:
+        """Return ``(scheduled_wake, last_freeze_veto, idle_freeze_count, wake_count, manually_stopped)``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None, None, 0, 0, False
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            if rec is None:
+                return None, None, 0, 0, False
+            wake_copy = replace(rec.scheduled_wake) if rec.scheduled_wake is not None else None
+            veto_copy = dict(rec.last_freeze_veto) if rec.last_freeze_veto is not None else None
+            return (
+                wake_copy,
+                veto_copy,
+                rec.idle_freeze_count,
+                rec.wake_count,
+                rec.manually_stopped,
+            )
+
+    def reset_lazy_state(self, *, include_counts_and_inflight: bool = False) -> None:
+        """Clear transient lazy-activation fields across all runtime records."""
+        with self._lifecycle_lock:
+            for rec in self._records.values():
+                rec.manually_stopped = False
+                rec.stop_generation = 0
+                rec.wake_schedule_generation = 0
+                rec.scheduled_wake = None
+                rec.last_freeze_veto = None
+                if include_counts_and_inflight:
+                    rec.idle_freeze_count = 0
+                    rec.wake_count = 0
+                    rec.wake_inflight = None
+
+    def get_manually_stopped_ids(self) -> Set[str]:
+        with self._lifecycle_lock:
+            return {pid for pid, rec in self._records.items() if rec.manually_stopped}
+
+    def get_stop_generations_snapshot(self) -> Dict[str, int]:
+        with self._lifecycle_lock:
+            return {
+                pid: rec.stop_generation
+                for pid, rec in self._records.items()
+                if rec.stop_generation != 0
+            }
+
+    def get_wake_schedule_generations_snapshot(self) -> Dict[str, int]:
+        with self._lifecycle_lock:
+            return {
+                pid: rec.wake_schedule_generation
+                for pid, rec in self._records.items()
+                if rec.wake_schedule_generation != 0
+            }
+
+    def get_scheduled_wakes_snapshot(self) -> Dict[str, ScheduledWakeRecord]:
+        with self._lifecycle_lock:
+            return {
+                pid: rec.scheduled_wake
+                for pid, rec in self._records.items()
+                if rec.scheduled_wake is not None
+            }
+
+    def get_last_freeze_vetos_snapshot(self) -> Dict[str, Dict[str, Any]]:
+        with self._lifecycle_lock:
+            return {
+                pid: dict(rec.last_freeze_veto)
+                for pid, rec in self._records.items()
+                if rec.last_freeze_veto is not None
+            }
+
+    def get_idle_freeze_counts_snapshot(self) -> Dict[str, int]:
+        with self._lifecycle_lock:
+            return {
+                pid: rec.idle_freeze_count
+                for pid, rec in self._records.items()
+                if rec.idle_freeze_count != 0
+            }
+
+    def get_wake_counts_snapshot(self) -> Dict[str, int]:
+        with self._lifecycle_lock:
+            return {
+                pid: rec.wake_count
+                for pid, rec in self._records.items()
+                if rec.wake_count != 0
+            }
+
+    def get_wake_inflight_snapshot(self) -> Dict[str, Tuple[Any, Any, int]]:
+        with self._lifecycle_lock:
+            return {
+                pid: rec.wake_inflight
+                for pid, rec in self._records.items()
+                if rec.wake_inflight is not None
+            }
+
+    def get_wake_inflight(self, plugin_id: str) -> Optional[Tuple[Any, Any, int]]:
+        """Return the in-flight wake entry ``(loop, task, stop_gen)`` for ``plugin_id``."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return None
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return rec.wake_inflight if rec is not None else None
+
+    def set_wake_inflight(self, plugin_id: str, entry: Tuple[Any, Any, int]) -> None:
+        """Store an in-flight wake entry ``(loop, task, stop_gen)`` on ``plugin_id``."""
+        pid = self._normalize_plugin_id(plugin_id)
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            rec.wake_inflight = entry
+            rec.updated_at = _facade_time().time()
+
+    def clear_wake_inflight(
+        self,
+        plugin_id: str,
+        *,
+        expected_task: Optional[Any] = None,
+    ) -> bool:
+        """Clear ``wake_inflight`` for ``plugin_id`` if present (and matching ``expected_task``)."""
+        pid = str(plugin_id or "").strip()
+        if not pid:
+            return False
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            if rec is None or rec.wake_inflight is None:
+                return False
+            if expected_task is not None and rec.wake_inflight[1] is not expected_task:
+                return False
+            rec.wake_inflight = None
+            return True
+
+    def prune_stale_wake_inflight(
+        self,
+        is_stale: Callable[[Tuple[Any, Any, int]], bool],
+    ) -> List[Tuple[str, Any]]:
+        """Remove stale ``wake_inflight`` entries and return ``[(plugin_id, task), ...]``."""
+        removed: List[Tuple[str, Any]] = []
+        with self._lifecycle_lock:
+            for pid, rec in list(self._records.items()):
+                entry = rec.wake_inflight
+                if entry is not None and is_stale(entry):
+                    rec.wake_inflight = None
+                    removed.append((pid, entry[1]))
+        return removed
+
+    # ── Transactional metadata / host / execution-handle / cleanup methods ──
+
+    def register_plugin_meta(
+        self,
+        plugin_id: str,
+        meta: Dict[str, Any],
+        *,
+        target_state: Optional[PluginLifecycleState] = None,
+        error: Optional[str] = None,
+        invalidate_cache: bool = True,
+    ) -> PluginRuntimeRecord:
+        """Atomically write ``plugins[plugin_id]`` and synchronize its lifecycle record."""
+        pid = self._normalize_plugin_id(plugin_id)
+        if not self._plugins_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
+            raise TimeoutError("Failed to acquire plugins_write lock during register_plugin_meta")
+        try:
+            self._plugins[pid] = meta
+            with self._lifecycle_lock:
+                rec = self._apply_meta_state_locked(
+                    pid,
+                    meta,
+                    target_state=target_state,
+                    error=error,
+                )
+                snapshot = rec.snapshot()
+            self._mark_snapshot_cache_invalidated("plugins")
+        finally:
+            self._plugins_rwlock.release_write()
+        if invalidate_cache:
+            self._notify_invalidate_snapshot_cache("plugins")
+        return snapshot
+
+    def update_plugin_meta(
+        self,
+        plugin_id: str,
+        updater: Callable[[Optional[Dict[str, Any]]], Optional[Dict[str, Any]]],
+        *,
+        target_state: Optional[PluginLifecycleState] = None,
+        error: Optional[str] = None,
+        remove_if_none: bool = False,
+        invalidate_cache: bool = True,
+        always_invalidate: bool = False,
+    ) -> Tuple[bool, Optional[PluginRuntimeRecord]]:
+        """Atomically read-modify-write ``plugins[plugin_id]`` and sync lifecycle state.
+
+        Uses explicit ``acquire_write``/``release_write`` rather than a generator
+        context manager so frozen-dataclass exceptions (e.g. ``ServerDomainError``)
+        propagate cleanly without Python generator ``throw()`` issues.
+        """
+        pid = self._normalize_plugin_id(plugin_id)
+        changed = False
+        snapshot: Optional[PluginRuntimeRecord] = None
+        if not self._plugins_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
+            raise TimeoutError("Failed to acquire plugins_write lock during update_plugin_meta")
+        try:
+            current = self._plugins.get(pid)
+            current_dict = current if isinstance(current, dict) else None
+            updated = updater(current_dict)
+            if updated is None:
+                if remove_if_none and pid in self._plugins:
+                    self._plugins.pop(pid, None)
+                    changed = True
+                    with self._lifecycle_lock:
+                        rec = self._records.get(pid)
+                        if rec is not None and rec.execution_handle is None:
+                            rec.state = PluginLifecycleState.UNLOADED
+                            rec.scheduled_wake = None
+                            rec.last_freeze_veto = None
+                            rec.lifecycle_generation += 1
+                            rec.updated_at = _facade_time().time()
+                            snapshot = rec.snapshot()
+            else:
+                self._plugins[pid] = updated
+                changed = True
+                with self._lifecycle_lock:
+                    rec = self._apply_meta_state_locked(
+                        pid,
+                        updated,
+                        target_state=target_state,
+                        error=error,
+                    )
+                    snapshot = rec.snapshot()
+            if changed or always_invalidate:
+                self._mark_snapshot_cache_invalidated("plugins")
+        finally:
+            self._plugins_rwlock.release_write()
+        if invalidate_cache and (changed or always_invalidate):
+            self._notify_invalidate_snapshot_cache("plugins")
+        return changed, snapshot
+
+    def pop_plugin_meta_locked(self, plugin_id: str) -> Optional[Dict[str, Any]]:
+        """Remove ``plugin_id`` from ``plugins`` and update its lifecycle record.
+
+        Caller MUST already hold ``acquire_plugins_write_lock()``.
+        """
+        pid = self._normalize_plugin_id(plugin_id)
+        popped = self._plugins.pop(pid, None)
+        if popped is not None:
+            now = _facade_time().time()
+            with self._lifecycle_lock:
+                rec = self._records.get(pid)
+                if rec is not None and rec.execution_handle is None:
+                    rec.state = PluginLifecycleState.UNLOADED
+                    rec.scheduled_wake = None
+                    rec.last_freeze_veto = None
+                    rec.lifecycle_generation += 1
+                    rec.updated_at = now
+        return popped
+
+    def update_plugins_batch(
+        self,
+        mutator: Callable[[Dict[str, Dict[str, Any]]], Tuple[Collection[str], Collection[str]]],
+        *,
+        invalidate_cache: bool = True,
+        always_invalidate: bool = False,
+    ) -> Tuple[List[str], List[str]]:
+        """Atomically apply a batch mutation to ``plugins`` and sync lifecycle records.
+
+        ``mutator(plugins_dict)`` mutates ``plugins_dict`` in place and returns
+        ``(updated_ids, removed_ids)``.
+        """
+        if not self._plugins_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
+            raise TimeoutError("Failed to acquire plugins_write lock during update_plugins_batch")
+        updated_ids: List[str] = []
+        removed_ids: List[str] = []
+        try:
+            raw_updated, raw_removed = mutator(self._plugins)
+            updated_ids = list(raw_updated)
+            removed_ids = list(raw_removed)
+            if updated_ids or removed_ids:
+                now = _facade_time().time()
+                with self._lifecycle_lock:
+                    for pid in updated_ids:
+                        meta = self._plugins.get(pid)
+                        if isinstance(meta, dict):
+                            self._apply_meta_state_locked(pid, meta)
+                    for pid in removed_ids:
+                        if pid in self._plugins:
+                            continue
+                        rec = self._records.get(pid)
+                        if rec is not None and rec.execution_handle is None:
+                            rec.state = PluginLifecycleState.UNLOADED
+                            rec.scheduled_wake = None
+                            rec.last_freeze_veto = None
+                            rec.lifecycle_generation += 1
+                            rec.updated_at = now
+            if updated_ids or removed_ids or always_invalidate:
+                self._mark_snapshot_cache_invalidated("plugins")
+        finally:
+            self._plugins_rwlock.release_write()
+        if invalidate_cache and (updated_ids or removed_ids or always_invalidate):
+            self._notify_invalidate_snapshot_cache("plugins")
+        return updated_ids, removed_ids
+
+    def track_host_instance(self, host: Any) -> None:
+        """Register an in-flight or active host in the fork credential-scrub WeakSet."""
+        _track_host_for_fork_scrub(host)
+
+    def untrack_host_instance(self, host: Any) -> None:
+        """Remove a host from the fork credential-scrub WeakSet."""
+        _untrack_host_for_fork_scrub(host)
+
+    def attach_host(
+        self,
+        plugin_id: str,
+        host: Any,
+        *,
+        mode: Optional[str] = None,
+        pool_id: Optional[str] = None,
+        precheck: Optional[Callable[[Optional[Any]], bool]] = None,
+        clear_manual_stop: bool = False,
+        invalidate_cache: bool = True,
+    ) -> Tuple[bool, int, Optional[Any]]:
+        """Atomically attach ``host`` into ``plugin_hosts`` and transition to ``RUNNING``.
+
+        Returns ``(attached, host_count, previous_host)``. When ``precheck(existing_host)``
+        returns False, no mutation occurs and ``(False, host_count, existing_host)`` is returned.
+        """
+        pid = self._normalize_plugin_id(plugin_id)
+        resolved_mode = mode or getattr(host, "isolation_mode", None) or "isolated"
+        resolved_pool = pool_id if pool_id is not None else getattr(host, "pool_id", None)
+        attached = False
+        host_count = 0
+        previous_host: Optional[Any] = None
+        now = _facade_time().time()
+
+        if not self._plugin_hosts_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
+            raise TimeoutError("Failed to acquire plugin_hosts_write lock during attach_host")
+        try:
+            previous_host = self._plugin_hosts.get(pid)
+            if precheck is not None and not precheck(previous_host):
+                host_count = len(self._plugin_hosts)
+            else:
+                with self._lifecycle_lock:
+                    rec = self._ensure_record_locked(pid)
+                    if rec.state not in (
+                        PluginLifecycleState.STARTING,
+                        PluginLifecycleState.RUNNING,
+                    ):
+                        if PluginLifecycleState.STARTING not in _ALLOWED_LIFECYCLE_TRANSITIONS.get(
+                            rec.state, frozenset()
+                        ):
+                            raise InvalidLifecycleTransitionError(
+                                pid,
+                                rec.state,
+                                PluginLifecycleState.RUNNING,
+                                f"cannot attach host while in state {rec.state.value}",
+                            )
+                    self._plugin_hosts[pid] = host
+                    host_count = len(self._plugin_hosts)
+                    with self._frozen_plugins_lock:
+                        self._frozen_plugins.discard(pid)
+                    rec.execution_handle = host
+                    rec.execution_mode = str(resolved_mode)
+                    rec.pool_id = str(resolved_pool) if resolved_pool else None
+                    rec.state = PluginLifecycleState.RUNNING
+                    rec.lifecycle_generation += 1
+                    rec.last_error = None
+                    rec.updated_at = now
+                    if clear_manual_stop:
+                        rec.manually_stopped = False
+                        rec.scheduled_wake = None
+                        rec.last_freeze_veto = None
+                    attached = True
+                self._mark_snapshot_cache_invalidated("hosts")
+        finally:
+            self._plugin_hosts_rwlock.release_write()
+
+        if attached:
+            _track_host_for_fork_scrub(host)
+            if invalidate_cache:
+                self._notify_invalidate_snapshot_cache("hosts")
+        return attached, host_count, previous_host
+
+    def detach_host(
+        self,
+        plugin_id: str,
+        *,
+        expected_host: Optional[Any] = None,
+        target_state: Optional[PluginLifecycleState] = None,
+        manual: bool = False,
+        error: Optional[str] = None,
+        invalidate_cache: bool = True,
+    ) -> Optional[Any]:
+        """Atomically detach ``plugin_id`` from ``plugin_hosts``, scrub WeakSet, and update state."""
+        pid = self._normalize_plugin_id(plugin_id)
+        popped: Optional[Any] = None
+        now = _facade_time().time()
+        if not self._plugin_hosts_rwlock.acquire_write(timeout=_resolve_lock_timeout(None)):
+            raise TimeoutError("Failed to acquire plugin_hosts_write lock during detach_host")
+        try:
+            existing = self._plugin_hosts.get(pid)
+            if expected_host is not None and existing is not expected_host:
+                with self._lifecycle_lock:
+                    rec = self._records.get(pid)
+                    if rec is not None and rec.execution_handle is expected_host and existing is None:
+                        rec.execution_handle = None
+                        rec.execution_mode = None
+                        rec.pool_id = None
+                        if target_state is not None:
+                            rec.state = target_state
+                            rec.lifecycle_generation += 1
+                        rec.updated_at = now
+            else:
+                popped = self._plugin_hosts.pop(pid, None)
+                with self._lifecycle_lock:
+                    rec = self._records.get(pid)
+                    if rec is not None or popped is not None or manual or target_state is not None:
+                        rec = self._ensure_record_locked(pid)
+                        rec.execution_handle = None
+                        rec.execution_mode = None
+                        rec.pool_id = None
+                        if target_state is not None:
+                            next_state = target_state
+                        elif manual:
+                            next_state = PluginLifecycleState.STOPPED
+                        elif rec.state in _ACTIVE_LIFECYCLE_STATES:
+                            next_state = PluginLifecycleState.STOPPED
+                        else:
+                            next_state = rec.state
+                        if rec.state is not next_state or popped is not None or manual:
+                            rec.state = next_state
+                            rec.lifecycle_generation += 1
+                        if error is not None:
+                            rec.last_error = error
+                        if manual:
+                            rec.manually_stopped = True
+                            rec.stop_generation += 1
+                            rec.wake_schedule_generation += 1
+                            rec.scheduled_wake = None
+                            rec.last_freeze_veto = None
+                        rec.updated_at = now
+                if popped is not None:
+                    self._mark_snapshot_cache_invalidated("hosts")
+        finally:
+            self._plugin_hosts_rwlock.release_write()
+
+        if popped is not None:
+            _untrack_host_for_fork_scrub(popped)
+            if invalidate_cache:
+                self._notify_invalidate_snapshot_cache("hosts")
+        return popped
+
+    def bind_execution_handle(
+        self,
+        plugin_id: str,
+        handle: Optional[Any],
+        *,
+        mode: str = "isolated",
+        pool_id: Optional[str] = None,
+        expected_handle: Optional[Any] = None,
+        target_state: Optional[PluginLifecycleState] = None,
+        error: Optional[str] = None,
+    ) -> PluginRuntimeRecord:
+        """Bind or unbind a plugin execution handle (shared worker tenant or isolated host).
+
+        Updates ``PluginRuntimeRecord`` under ``_lifecycle_lock`` (lock level 5) without
+        mutating ``plugin_hosts`` directly, preserving crash-recovery host-instance checks.
+        """
+        pid = self._normalize_plugin_id(plugin_id)
+        now = _facade_time().time()
+        with self._lifecycle_lock:
+            rec = self._ensure_record_locked(pid)
+            if handle is not None:
+                rec.execution_handle = handle
+                rec.execution_mode = str(mode)
+                rec.pool_id = str(pool_id) if pool_id else None
+                if target_state is not None:
+                    rec.state = target_state
+                    rec.lifecycle_generation += 1
+                elif rec.state not in (
+                    PluginLifecycleState.STARTING,
+                    PluginLifecycleState.RUNNING,
+                ):
+                    rec.state = PluginLifecycleState.STARTING
+                    rec.lifecycle_generation += 1
+                if error is not None:
+                    rec.last_error = error
+                rec.updated_at = now
+                snap = rec.snapshot()
+            else:
+                if expected_handle is None or rec.execution_handle is expected_handle:
+                    rec.execution_handle = None
+                    if pool_id is None:
+                        rec.pool_id = None
+                    if target_state is not None:
+                        rec.state = target_state
+                        rec.lifecycle_generation += 1
+                    elif rec.state is PluginLifecycleState.RUNNING:
+                        rec.state = PluginLifecycleState.STOPPED
+                        rec.lifecycle_generation += 1
+                    if error is not None:
+                        rec.last_error = error
+                    rec.updated_at = now
+                snap = rec.snapshot()
+        if handle is not None:
+            _track_host_for_fork_scrub(handle)
+        return snap
+
+    def migrate_plugin_id(
+        self,
+        old_pid: str,
+        new_pid: str,
+        *,
+        fallback_host: Optional[Any] = None,
+        invalidate_cache: bool = True,
+    ) -> Tuple[str, Optional[Any]]:
+        """Atomically migrate host, event handlers, and lifecycle record from ``old_pid`` to ``new_pid``.
+
+        Returns ``(host_status, host_obj)`` where ``host_status`` is one of
+        ``"moved"``, ``"fallback"``, or ``"missing"``.
+        """
+        old_id = self._normalize_plugin_id(old_pid)
+        new_id = self._normalize_plugin_id(new_pid)
+        host_status = "missing"
+        migrated_host: Optional[Any] = None
+        handlers_migrated = False
+        now = _facade_time().time()
+
+        with self.acquire_locks_in_order("hosts", "handlers"):
+            if old_id in self._plugin_hosts:
+                migrated_host = self._plugin_hosts.pop(old_id)
+                self._plugin_hosts[new_id] = migrated_host
+                if hasattr(migrated_host, "plugin_id"):
+                    migrated_host.plugin_id = new_id
+                host_status = "moved"
+            elif fallback_host is not None:
+                migrated_host = fallback_host
+                self._plugin_hosts[new_id] = migrated_host
+                if hasattr(migrated_host, "plugin_id"):
+                    migrated_host.plugin_id = new_id
+                host_status = "fallback"
+
+            prefix_dot = f"{old_id}."
+            prefix_colon = f"{old_id}:"
+            keys_to_migrate = [
+                key
+                for key in list(self.event_handlers.keys())
+                if key.startswith(prefix_dot) or key.startswith(prefix_colon)
+            ]
+            for old_key in keys_to_migrate:
+                if old_key.startswith(prefix_dot):
+                    new_key = old_key.replace(prefix_dot, f"{new_id}.", 1)
+                else:
+                    new_key = old_key.replace(prefix_colon, f"{new_id}:", 1)
+                self.event_handlers[new_key] = self.event_handlers.pop(old_key)
+                handlers_migrated = True
+
+            with self._lifecycle_lock:
+                old_rec = self._records.pop(old_id, None)
+                new_rec = self._records.get(new_id)
+                if old_rec is not None:
+                    old_rec.plugin_id = new_id
+                    if new_rec is not None:
+                        # Preserve any metadata-derived state already recorded on new_id while
+                        # carrying over live host & stop-generation counters from old_rec.
+                        new_rec.stop_generation = max(new_rec.stop_generation, old_rec.stop_generation)
+                        new_rec.wake_schedule_generation = max(
+                            new_rec.wake_schedule_generation,
+                            old_rec.wake_schedule_generation,
+                        )
+                        new_rec.idle_freeze_count += old_rec.idle_freeze_count
+                        new_rec.wake_count += old_rec.wake_count
+                        if migrated_host is not None:
+                            new_rec.execution_handle = migrated_host
+                            new_rec.execution_mode = (
+                                old_rec.execution_mode
+                                or getattr(migrated_host, "isolation_mode", None)
+                                or "isolated"
+                            )
+                            new_rec.pool_id = old_rec.pool_id or getattr(migrated_host, "pool_id", None)
+                            new_rec.state = PluginLifecycleState.RUNNING
+                            new_rec.lifecycle_generation += 1
+                            new_rec.updated_at = now
+                    else:
+                        if migrated_host is not None:
+                            old_rec.execution_handle = migrated_host
+                            old_rec.state = PluginLifecycleState.RUNNING
+                        old_rec.lifecycle_generation += 1
+                        old_rec.updated_at = now
+                        self._records[new_id] = old_rec
+                elif migrated_host is not None:
+                    rec = self._ensure_record_locked(new_id)
+                    rec.execution_handle = migrated_host
+                    rec.execution_mode = getattr(migrated_host, "isolation_mode", None) or "isolated"
+                    rec.pool_id = getattr(migrated_host, "pool_id", None)
+                    rec.state = PluginLifecycleState.RUNNING
+                    rec.lifecycle_generation += 1
+                    rec.updated_at = now
+
+        if migrated_host is not None:
+            _track_host_for_fork_scrub(migrated_host)
+        if invalidate_cache:
+            if host_status != "missing":
+                self._notify_invalidate_snapshot_cache("hosts")
+            if handlers_migrated:
+                self._notify_invalidate_snapshot_cache("handlers")
+        return host_status, migrated_host
+
+    def unregister_plugin(
+        self,
+        plugin_id: str,
+        *,
+        remove_meta: bool = True,
+        remove_host: bool = True,
+        remove_handlers: bool = True,
+        invalidate_cache: bool = True,
+    ) -> Dict[str, Any]:
+        """Atomically remove plugin metadata, host, handlers, and reset lifecycle record."""
+        pid = self._normalize_plugin_id(plugin_id)
+        lock_names: List[str] = []
+        if remove_meta:
+            lock_names.append("plugins")
+        if remove_host:
+            lock_names.append("hosts")
+        if remove_handlers:
+            lock_names.append("handlers")
+
+        removed_meta = False
+        popped_host: Optional[Any] = None
+        removed_handlers = 0
+        now = _facade_time().time()
+
+        with self.acquire_locks_in_order(*lock_names):
+            if remove_meta and pid in self._plugins:
+                self._plugins.pop(pid, None)
+                removed_meta = True
+            if remove_host:
+                popped_host = self._plugin_hosts.pop(pid, None)
+            if remove_handlers:
+                prefix_dot = f"{pid}."
+                prefix_colon = f"{pid}:"
+                keys_to_remove = [
+                    key
+                    for key in list(self.event_handlers.keys())
+                    if key.startswith(prefix_dot) or key.startswith(prefix_colon)
+                ]
+                for key in keys_to_remove:
+                    del self.event_handlers[key]
+                    removed_handlers += 1
+
+            has_meta = pid in self._plugins
+            has_host = pid in self._plugin_hosts
+            with self._lifecycle_lock:
+                with self._frozen_plugins_lock:
+                    if remove_meta and remove_host:
+                        self._frozen_plugins.discard(pid)
+                with self._frozen_states_lock:
+                    if remove_meta and remove_host:
+                        self._frozen_states.pop(pid, None)
+                rec = self._records.get(pid)
+                if rec is not None:
+                    if not has_host:
+                        rec.execution_handle = None
+                        rec.execution_mode = None
+                        rec.pool_id = None
+                    if not has_meta and not has_host:
+                        rec.state = PluginLifecycleState.UNLOADED
+                        rec.manually_stopped = False
+                        rec.stop_generation += 1
+                        rec.wake_schedule_generation += 1
+                        rec.scheduled_wake = None
+                        rec.last_freeze_veto = None
+                        rec.last_error = None
+                        rec.lifecycle_generation += 1
+                        rec.updated_at = now
+                    elif not has_host and rec.state in _ACTIVE_LIFECYCLE_STATES:
+                        rec.state = PluginLifecycleState.STOPPED
+                        rec.lifecycle_generation += 1
+                        rec.updated_at = now
+
+        if popped_host is not None:
+            _untrack_host_for_fork_scrub(popped_host)
+        if invalidate_cache:
+            if removed_meta:
+                self._notify_invalidate_snapshot_cache("plugins")
+            if popped_host is not None:
+                self._notify_invalidate_snapshot_cache("hosts")
+            if removed_handlers > 0:
+                self._notify_invalidate_snapshot_cache("handlers")
+        return {
+            "removed_meta": removed_meta,
+            "removed_host": popped_host,
+            "removed_handlers": removed_handlers,
+        }
+
+    def clear_all(
+        self,
+        *,
+        clear_lazy_state: bool = False,
+        invalidate_cache: bool = True,
+    ) -> List[Tuple[str, Any]]:
+        """Atomically clear plugins, hosts, handlers, frozen state, and lifecycle records.
+
+        Returns the list of ``(plugin_id, host)`` pairs that were detached so callers
+        can terminate stale processes outside registry locks.
+        """
+        stale_hosts: List[Tuple[str, Any]] = []
+        now = _facade_time().time()
+        with self.acquire_locks_in_order("plugins", "hosts", "handlers"):
+            stale_hosts = list(self._plugin_hosts.items())
+            self._plugin_hosts.clear()
+            self._plugins.clear()
+            self.event_handlers.clear()
+            with self._lifecycle_lock:
+                with self._frozen_plugins_lock:
+                    self._frozen_plugins.clear()
+                with self._frozen_states_lock:
+                    self._frozen_states.clear()
+                if clear_lazy_state:
+                    self._records.clear()
+                else:
+                    for rec in self._records.values():
+                        rec.state = PluginLifecycleState.UNLOADED
+                        rec.execution_handle = None
+                        rec.execution_mode = None
+                        rec.pool_id = None
+                        rec.last_error = None
+                        rec.lifecycle_generation += 1
+                        rec.updated_at = now
+
+        for _pid, host in stale_hosts:
+            _untrack_host_for_fork_scrub(host)
+        if invalidate_cache:
+            self._notify_invalidate_snapshot_cache(None)
+        return stale_hosts
