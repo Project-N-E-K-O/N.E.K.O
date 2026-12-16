@@ -1,5 +1,6 @@
 """A real typed turn may elect a comparison. Only the local model replies are synthetic."""
 
+import asyncio
 import json
 import re
 from collections import namedtuple
@@ -33,6 +34,72 @@ def _work(owner):
     owner.attach("life", SimpleNamespace(work=work, writing=False, pending_seconds=lambda: 0))
     owner.attach("work", SimpleNamespace(mode="work", quiet=False, timer=SimpleNamespace(interval=lambda: interval)))
     return budget
+
+
+@pytest.mark.parametrize("reload", [False, True])
+@pytest.mark.parametrize("source", ["read", "pending", "specialist"])
+async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload, source):
+    from main_logic.role_runtime import expression, stage_proposal
+    from tests.unit.test_role_supervisor import say
+
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def slow(prompt, facts):
+        entered.set()
+        await finish.wait()
+        return reply(prompt, facts)
+
+    reasoner = AsyncMock(side_effect=slow)
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    monkeypatch.setattr(settings, "configured_reasoner", lambda: reasoner)
+    monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    manager = SimpleNamespace(lanlan_name="A", session=object(), user_language="zh-CN", _reload_generation=2,
+                              lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}})
+    owner = runtime.get_runtime(manager)
+    host = owner.component("reviews")
+    try:
+        _work(owner)
+        if source == "specialist":
+            original = host.observe_stage(source="specialist")
+        else:
+            runtime.interrupt(manager)
+            turn = expression.Turn(owner, WORRY, "text", owner.input_revision)
+            stage_proposal.prepare(host, turn).proposal.submit()
+            original = host.last
+        assert original is not None
+        await asyncio.wait_for(entered.wait(), 1)
+        if source == "read":
+            finish.set()
+            await collect(host)
+            assert host.read(original)["suggestion"] == "Wait"
+        if reload:
+            # No reader observes the transient reload flag.
+            manager._reload_pending = True
+            manager._reload_generation += 1
+            manager._reload_pending = False
+        finish.set()
+        await collect(host)
+        assert runtime.get_runtime(manager) is owner
+        if source == "specialist":
+            say(owner, "这件作品的阶段目标来得及吗？")
+        follow = say(owner, "刚才的建议呢？")
+        if not reload:
+            assert host.last is original
+            assert json.loads(follow())["advice"]["suggestion"] == "Wait"
+            reasoner.assert_awaited_once()
+            return
+        assert host.last is not original and host.read(original) is None
+        assert follow is None or "advice" not in json.loads(follow())
+        fresh = host.observe_stage(source="brainstem")
+        assert fresh is not None and fresh is not original
+        await collect(host)
+        assert host.read(fresh)["suggestion"] == "Wait" and reasoner.await_count == 2
+    finally:
+        finish.set()
+        await owner.aclose()
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
@@ -141,6 +208,8 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
             if case == "refusal":
                 assert "declined_analysis" in prompt and "上次结算" not in prompt
                 assert host.observe_stage(source="brainstem") is None
+                assert host.observe_stage(source="specialist") is None
+                manager._reload_generation = getattr(manager, "_reload_generation", 0) + 1
                 assert host.observe_stage(source="specialist") is None
             return
         item = host.last

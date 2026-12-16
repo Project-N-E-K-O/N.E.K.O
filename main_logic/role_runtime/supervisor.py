@@ -25,6 +25,7 @@ class Review:
     domain: SessionHandle
     reasoning: SessionHandle
     sources: set[str]
+    reload_generation: int = field(kw_only=True)
     proposed: bool = False
     status: str = "pending"
     request_id: str = ""
@@ -66,9 +67,14 @@ class Reviews:
         item = self._reviews.get(request.purpose)
         return item is not None and item.serial == request.intent_revision and self.valid(item)
 
+    @property
+    def _reload_generation(self) -> int:
+        return getattr(self.owner.manager, "_reload_generation", 0)
+
     def valid(self, item: Review) -> bool:
         return (
             not self._closed and self.owner.current() and settings.deliberation_enabled()
+            and item.reload_generation == self._reload_generation
             and (not item.proposed or settings.proposals_enabled())
             and self._reviews.get(item.issue.purpose) is item and _current(item.issue)
             and self.kernel.can_read(self.owner.root, item.domain, revision=1)
@@ -91,7 +97,9 @@ class Reviews:
         del self._reviews[item.issue.purpose]
         if item is self.last:
             self.last = None
-        self._withdrawn.append((item.issue.purpose, item.issue.key))
+        # Reload alone must not suppress a fresh review of the same facts.
+        if item.reload_generation == self._reload_generation:
+            self._withdrawn.append((item.issue.purpose, item.issue.key))
         if item.timer is not None:
             item.timer.cancel()
         for signal, callback in item.watchers:
@@ -149,7 +157,10 @@ class Reviews:
             )
         except SessionError:
             return None
-        item = Review(issue, next(self._serial), domain, reasoning, {source}, proposed)
+        item = Review(
+            issue, next(self._serial), domain, reasoning, {source}, proposed,
+            reload_generation=self._reload_generation,
+        )
         self._reviews[issue.purpose] = item
         try:
             self._watch(item, domain, 1)
