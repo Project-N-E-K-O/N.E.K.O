@@ -2118,17 +2118,19 @@
                 }
                 I.state.chatSurfaceMode = normalizedChatSurfaceMode;
             }
+            if (
+                coercedRequestedMode !== 'minimized'
+                && normalizedChatSurfaceMode !== 'minimized'
+                && I.isMinimizeTransitioning
+                && !(I.shellStateMachine && typeof I.shellStateMachine.isAuthoritativeSnapshotDriven === 'function' && I.shellStateMachine.isAuthoritativeSnapshotDriven())
+                && typeof I.applyMinimizedShellState === 'function'
+            ) {
+                I.applyMinimizedShellState(false);
+            }
             if (surfaceModeChanged) {
                 // 同 setChatSurfaceMode：mode 经此公开入口变更时取消挂起的延时折叠，防 full→compact
                 // hop 内陈旧折叠回调误折叠刚恢复的表面（Codex P2）。timer 已=0 时为 no-op。
                 I.clearCompactMinimizePressTimer();
-                if (
-                    normalizedChatSurfaceMode !== 'minimized'
-                    && I.isMinimizeTransitioning
-                    && typeof I.applyMinimizedShellState === 'function'
-                ) {
-                    I.applyMinimizedShellState(false);
-                }
                 // setViewProps is a public entry point (exposed + the
                 // `set-view-props` event), so it can land a real surface change —
                 // e.g. an external `{chatSurfaceMode:'full'}`. Mirror

@@ -2481,6 +2481,22 @@ test('setViewProps expanded mode cancels in-flight full collapse started via set
   assert.equal(page.shell.classList.contains('is-minimized'), false, 'cancelled full collapse must not overwrite compact/input');
   assert.equal(host.getChatSurfaceMode(), 'compact');
   assert.equal(page.props.compactChatState, 'input');
+
+  // Same-mode full -> minimized -> full within 420ms must also cancel the in-flight collapse even though surfaceModeChanged is false.
+  host.setViewProps({ chatSurfaceMode: 'full' });
+  assert.equal(host.getChatSurfaceMode(), 'full');
+  host.setViewProps({ chatSurfaceMode: 'minimized' });
+  assert.equal(page.parts.isMinimizeTransitioning, true, 'setViewProps(minimized) on full must start collapse without self-cancelling');
+  assert.equal(page.shell.classList.contains('is-collapsing'), true);
+
+  host.setViewProps({ chatSurfaceMode: 'full' });
+  assert.equal(page.parts.isMinimizeTransitioning, false);
+  assert.equal(page.shell.classList.contains('is-collapsing'), false);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+
+  await page.clock.advance(1000);
+  assert.equal(page.shell.classList.contains('is-minimized'), false, 'same-mode full request must cancel pending collapse');
+  assert.equal(host.getChatSurfaceMode(), 'full');
 });
 
 test('closing a window that became visible during initial boot keeps bootPhase ready so late auto is ignored', async (t) => {
