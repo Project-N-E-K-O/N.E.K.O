@@ -18,6 +18,7 @@ from services.pngtuber.downloads import DownloadBusy, PNGTuberDownloads
 from .pngtuber_importers import PNGTuberImportError, import_pngtuber_package
 from .shared_state import get_config_manager
 from .system_router import _validate_local_mutation_request
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.logger_config import get_module_logger
 
 router = APIRouter(prefix="/api/model/pngtuber", tags=["pngtuber"])
@@ -241,8 +242,8 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
 
     temp_dir = config_mgr.pngtuber_dir / f".{model_dir_name}.uploading"
     if temp_dir.exists():
-        await asyncio.to_thread(shutil.rmtree, temp_dir)
-    temp_dir.mkdir(parents=True, exist_ok=True)
+        await to_thread_through_cancellation(shutil.rmtree, temp_dir)
+    await to_thread_through_cancellation(temp_dir.mkdir, parents=True, exist_ok=True)
 
     total_size = 0
     try:
@@ -254,8 +255,18 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
                 target_file.relative_to(resolved_temp)
             except ValueError:
                 raise ValueError(f"上传路径越界: {file.filename}")
-            target_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(target_file, "xb") as out:
+            await to_thread_through_cancellation(target_file.parent.mkdir, parents=True, exist_ok=True)
+            file_size = 0
+            out = None
+            opened_holder: list = []
+
+            def _open_exclusive(path=target_file, holder=opened_holder):
+                fh = open(path, "xb")
+                holder.append(fh)
+                return fh
+
+            try:
+                out = await to_thread_through_cancellation(_open_exclusive)
                 while True:
                     chunk = await file.read(CHUNK_SIZE)
                     if not chunk:
@@ -263,13 +274,18 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
                     total_size += len(chunk)
                     if total_size > MAX_PACKAGE_SIZE:
                         raise ValueError(f"模型包过大，最大允许 {MAX_PACKAGE_SIZE // (1024 * 1024)}MB")
-                    if target_file.stat().st_size + len(chunk) > MAX_FILE_SIZE:
+                    file_size += len(chunk)
+                    if file_size > MAX_FILE_SIZE:
                         raise ValueError(f"单个文件过大，最大允许 {MAX_FILE_SIZE // (1024 * 1024)}MB")
-                    out.write(chunk)
+                    await to_thread_through_cancellation(out.write, chunk)
+            finally:
+                fh = out if out is not None else (opened_holder[0] if opened_holder else None)
+                if fh is not None:
+                    await to_thread_through_cancellation(fh.close)
 
-        import_result = import_pngtuber_package(temp_dir, model_dir_name)
+        import_result = await to_thread_through_cancellation(import_pngtuber_package, temp_dir, model_dir_name)
         model_json = import_result.model_json
-        ok, error = _validate_model_package(temp_dir, model_json)
+        ok, error = await to_thread_through_cancellation(_validate_model_package, temp_dir, model_json)
         if not ok:
             return JSONResponse(status_code=400, content={"success": False, "error": error})
 
@@ -282,10 +298,13 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
         model_json["model_type"] = "pngtuber"
         model_json["pngtuber"] = normalized_config
         model_json["source_format"] = import_result.source_format
-        with open(temp_dir / "model.json", "w", encoding="utf-8") as f:
-            json.dump(model_json, f, ensure_ascii=False, indent=2)
 
-        temp_dir.rename(target_dir)
+        def _finalize_pngtuber_model() -> None:
+            with open(temp_dir / "model.json", "w", encoding="utf-8") as f:
+                json.dump(model_json, f, ensure_ascii=False, indent=2)
+            temp_dir.rename(target_dir)
+
+        await to_thread_through_cancellation(_finalize_pngtuber_model)
         logger.info("PNGTuber模型上传成功: %s", target_dir)
         return JSONResponse(content={
             "success": True,
@@ -322,7 +341,7 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
             except Exception:
                 pass
         if temp_dir.exists():
-            await asyncio.to_thread(shutil.rmtree, temp_dir, ignore_errors=True)
+            await to_thread_through_cancellation(shutil.rmtree, temp_dir, ignore_errors=True)
 
 
 @router.get("/models")

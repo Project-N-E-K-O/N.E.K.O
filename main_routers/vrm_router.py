@@ -43,6 +43,7 @@ from .mmd_router import _file_check
 from .shared_state import get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from .workshop_router import get_subscribed_workshop_items
+from utils.asyncio_executor import to_thread_through_cancellation
 from utils.file_utils import atomic_write_json_async, read_json_async
 from utils.config_manager import get_steam_workshop_library_roots, get_steam_workshop_path
 from utils.frontend_utils import _resolve_workshop_search_dir
@@ -167,9 +168,18 @@ async def _handle_vrm_file_upload(
         
         # Stream reads into writes without loading the entire file into memory.
         total_size = 0
+        opened_file = None
+        opened_holder: list = []
+
+        def _open_exclusive():
+            fh = open(target_file_path, 'xb')
+            opened_holder.append(fh)
+            return fh
+
         try:
-            # 'xb' creation is atomic and raises FileExistsError if the file exists.
-            with open(target_file_path, 'xb') as f:
+            try:
+                # 'xb' creation is atomic and raises FileExistsError if the file exists.
+                opened_file = await to_thread_through_cancellation(_open_exclusive)
                 while True:
                     chunk = await file.read(CHUNK_SIZE)
                     if not chunk:
@@ -177,7 +187,11 @@ async def _handle_vrm_file_upload(
                     total_size += len(chunk)
                     if total_size > MAX_FILE_SIZE:
                         raise ValueError("FILE_TOO_LARGE")
-                    f.write(chunk)
+                    await to_thread_through_cancellation(opened_file.write, chunk)
+            finally:
+                fh = opened_file if opened_file is not None else (opened_holder[0] if opened_holder else None)
+                if fh is not None:
+                    await to_thread_through_cancellation(fh.close)
         except FileExistsError:
             error_msg = f"{file_type_name} {filename} 已存在"
             if not subdir:  # Add this notice only for the main model.
@@ -189,7 +203,7 @@ async def _handle_vrm_file_upload(
         except ValueError as ve:
             if str(ve) == "FILE_TOO_LARGE":
                 try:
-                    target_file_path.unlink(missing_ok=True)
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
                 except Exception:
                     pass
                 logger.warning(f"文件过大: {filename} ({total_size / (1024*1024):.2f}MB > {MAX_FILE_SIZE / (1024*1024)}MB)")
@@ -197,17 +211,30 @@ async def _handle_vrm_file_upload(
                     "success": False,
                     "error": f"文件过大，最大允许 {MAX_FILE_SIZE // (1024*1024)}MB"
                 })
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
             raise
         except Exception as e:
             logger.error(f"读取或写入上传文件失败: {e}")
-            try:
-                target_file_path.unlink(missing_ok=True)
-            except Exception:
-                pass
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
             return JSONResponse(status_code=500, content={
                 "success": False,
                 "error": f"保存文件失败: {str(e)}"
             })
+        except BaseException:
+            if opened_holder:
+                try:
+                    await to_thread_through_cancellation(target_file_path.unlink, missing_ok=True)
+                except Exception:
+                    pass
+            raise
         finally:
             try:
                 await file.close()
