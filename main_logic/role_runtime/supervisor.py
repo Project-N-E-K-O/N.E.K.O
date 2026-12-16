@@ -71,6 +71,15 @@ def _current(issue: Issue) -> bool:
         return False
 
 
+@dataclass(slots=True, eq=False, repr=False)
+class _Handoff:
+    """One local resolution shared by an early validity check and the reader."""
+
+    turn: expression.Turn | None = None
+    match: Issue | Question | None = None
+    binding: _Binding | None = None
+
+
 class Reviews:
     """The host owns deadlines and branches. The model sees no handles or role ID."""
 
@@ -87,6 +96,7 @@ class Reviews:
         )
         self.resolvers: dict[str, _Binding] = {}
         self.last: Review | None = None
+        self._local_question: Callable[[], Issue | None] | None = None
         self._closed = False
         self._interrupt_marker = None
 
@@ -98,20 +108,48 @@ class Reviews:
             return item
         return None
 
-    def _pending_follow_up(self):
+    def _resolve(self, turn):
+        handoff = self._interrupt_marker
+        if handoff is None:
+            return self._match(turn)
+        if handoff.turn is not turn:
+            handoff.turn = turn
+            handoff.match, handoff.binding = self._match(turn)
+        if handoff.binding is not None and handoff.binding not in self.resolvers.values():
+            return None, None
+        return handoff.match, handoff.binding
+
+    def _match(self, turn):
+        previous = self._follow_up(turn)
+        if previous is not None:
+            return previous.issue, None
+        for binding in tuple(self.resolvers.values()):
+            with suppress(Exception):
+                match = binding.resolve(turn)
+                if isinstance(match, (Issue, Question)):
+                    return match, binding
+        return None, None
+
+    def _pending_voice(self):
         adapter = self.owner.component("expression")
         turn = adapter.pending_voice if adapter is not None else None
-        if turn is not None and turn.current():
-            return self._follow_up(turn)
-        return None
+        return turn if turn is not None and turn.current() and settings.deliberation_enabled() else None
 
     def _valid_request(self, request: DeliberationRequest) -> bool:
         item = self._reviews.get(request.purpose)
-        if item is None or item.serial != request.intent_revision:
+        if item is None or item.serial != request.intent_revision or not self.valid(item):
             return False
-        if self._interrupt_marker is not None:
-            return self._pending_follow_up() is item
-        return self.valid(item)
+        if self._interrupt_marker is None:
+            return True
+        # A queued job may run before the transcript's deferred prepare. Match
+        # locally without offering a job or running any expression readers.
+        turn = self._pending_voice()
+        if turn is None:
+            return False
+        match, _ = self._resolve(turn)
+        # Facts-only questions can keep this job, but never promote it.
+        issue = match.issue if isinstance(match, Question) else match
+        return isinstance(issue, Issue) and item.issue.matches(issue) and _current(issue) and turn.current()
 
     def valid(self, item: Review) -> bool:
         return (
@@ -139,7 +177,7 @@ class Reviews:
         del self._reviews[item.issue.purpose]
         if item is self.last:
             self.last = None
-        # Removing a binding or reloading a role is not a refusal of the issue.
+        # This cache limits automatic retries. It does not record user preferences.
         if withdraw and item.reload_generation == self.owner.reload_generation:
             self._withdrawn.append((item.issue.purpose, item.issue.key))
         if item.timer is not None:
@@ -158,6 +196,8 @@ class Reviews:
             return
         delay = item.issue.remaining()
         if delay <= 0:
+            # Match expiry discovered by read/offer. A long work interval must not
+            # trigger another judgment every TTL. An explicit question may retry.
             self._drop(item)
         else:
             item.timer = asyncio.get_running_loop().call_later(delay, self._expire, item)
@@ -176,13 +216,16 @@ class Reviews:
         if existing is not None and issue.key == existing.issue.key:
             if not existing.issue.matches(issue):
                 return None
-            existing.sources.add(source)
-            if explicit:
-                existing.proposed = False
-                self._service.prioritize_pending(existing.request_id)
-            if source == "expression":
-                self.last = existing
-            return existing
+            # Busy means no inference started. Only a direct request may replace
+            # it via the ordinary submission path below, with fresh admission.
+            if not (explicit and existing.status == "busy"):
+                existing.sources.add(source)
+                if explicit:
+                    existing.proposed = False
+                    self._service.prioritize_pending(existing.request_id)
+                if source == "expression":
+                    self.last = existing
+                return existing
         if not explicit and (issue.purpose, issue.key) in self._withdrawn:
             return None
         if existing is not None:
@@ -300,6 +343,58 @@ class Reviews:
 
         return replace(issue, current=current)
 
+    def last_question(self, purpose: str) -> Issue | None:
+        """A domain can resolve a short follow-up even if only facts were requested."""
+        if self._local_question is not None:
+            issue = self._local_question()
+            if issue is not None:
+                return issue if issue.purpose == purpose else None
+            self._local_question = None
+        item = self.last
+        if item is not None and item.issue.purpose == purpose and self.valid(item):
+            return item.issue
+        return None
+
+    def _facts_reader(self, turn, issue, binding):
+        from .review_input import render
+        from .runtime import SessionScope
+
+        if (binding is None or binding not in self.resolvers.values()
+                or not issue.well_formed() or not _current(issue)):
+            self._clear()
+            return None
+        existing = self._reviews.get(issue.purpose)
+        if existing is not None and not (self.valid(existing) and existing.issue.matches(issue)):
+            existing = None
+        self._clear(keep=existing)
+        if existing is not None:
+            existing.bindings.add(binding)
+            self.last = existing
+        else:
+            # Only keep the subject for the next resolver, never the user's turn.
+            revision, generation = turn.revision, self.owner.reload_generation
+            scope = SessionScope(self.owner)
+
+            def subject():
+                now = self.owner.input_revision
+                if (now in (revision, revision + 1) and scope.current(self.owner, now, generation)
+                        and binding in self.resolvers.values() and settings.deliberation_enabled()
+                        and _current(issue)):
+                    return issue
+                return None
+
+            self._local_question = subject
+
+        def read():
+            if not turn.current() or binding not in self.resolvers.values() or not _current(issue):
+                return None
+            current = self.last_question(issue.purpose)
+            if current is None or not current.matches(issue):
+                return None
+            return render(issue, None, binding.policy.project)
+
+        return read
+
     def prepare(self, turn: expression.Turn):
         """Resolve the new input synchronously. Never await a ticket here."""
         from .review_input import render
@@ -308,31 +403,21 @@ class Reviews:
         # still retires unclaimed work, without opening a fresh judgment here.
         if not turn.can_read_advice or not turn.current() or not settings.deliberation_enabled():
             return None
-        bindings = tuple(self.resolvers.values())
         if turn.source == "text":
-            for binding in bindings:
+            for binding in tuple(self.resolvers.values()):
                 if binding.policy.prepare:
                     reader = binding.policy.prepare(self, turn)
                     if reader is not None:
                         return reader
-        previous = self._follow_up(turn)
-        match = None
-        resolved_by = None
-        if previous is not None:
-            match = previous.issue
-        else:
-            for binding in bindings:
-                with suppress(Exception):
-                    match = binding.resolve(turn)
-                if isinstance(match, (Issue, Question)):
-                    resolved_by = binding
-                    break
+        match, resolved_by = self._resolve(turn)
         if not turn.current():
             return None
         issue = match.issue if isinstance(match, Question) else match
         if not isinstance(issue, Issue):
             self._clear()
             return None
+        if isinstance(match, Question) and not match.advice:
+            return self._facts_reader(turn, issue, resolved_by)
         self._interrupt_marker = None
         item = self.offer(issue, source="expression")
         self._clear(keep=item)
@@ -344,26 +429,26 @@ class Reviews:
         def read():
             if not turn.current() or not self.valid(item):
                 return None
-            advice = None if isinstance(match, Question) and not match.advice else self.read(item)
-            return render(item.issue, advice, item.policy.project)
+            return render(item.issue, self.read(item), item.policy.project)
 
         return read
 
     def _clear(self, keep=None):
+        self._local_question = None
         self._interrupt_marker = None
         for item in tuple(self._reviews.values()):
             if item is not keep:
                 self._drop(item)
 
     def interrupt(self):
-        # Typed input claims its subject synchronously. An independent transcript
-        # identifies its live follow-up now, but prepares its reader on the loop.
-        if not self._reviews:
+        # A readable transcript claims its subject in the deferred prepare.
+        # A bare interrupt or a native observation has no such opportunity.
+        if not self._reviews and self._local_question is None:
             return
-        token = self._interrupt_marker = object()
+        token = self._interrupt_marker = _Handoff()
 
         def retire_unclaimed():
-            if self._interrupt_marker is token and self._pending_follow_up() is None:
+            if self._interrupt_marker is token and self._pending_voice() is None:
                 self._clear()
 
         asyncio.get_running_loop().call_soon(retire_unclaimed)

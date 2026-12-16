@@ -5,7 +5,7 @@ import json
 import re
 from collections import namedtuple
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -35,6 +35,62 @@ def _work(owner):
     owner.attach("life", SimpleNamespace(work=work, writing=False, pending_seconds=lambda: 0))
     owner.attach("work", SimpleNamespace(mode="work", quiet=False, timer=SimpleNamespace(interval=lambda: interval)))
     return budget
+
+
+@pytest.fixture
+def funded_stage(create):
+    owner, host, reasoner = create()
+    _work(owner).remaining_s = 1200
+    return owner, host, reasoner
+
+
+@pytest.mark.parametrize("phase", [None, "focus", "rest"])
+async def test_explicit_stage_time_with_enough_budget_is_still_readable(funded_stage, phase):
+    from tests.unit.test_role_supervisor import say
+
+    owner, host, reasoner = funded_stage
+    interval = SimpleNamespace(phase=phase, revision=1, deadline=1500, remaining_s=1000) if phase else None
+    owner.component("work").timer.interval = lambda: interval
+    assert host.observe("stage_time", source="brainstem") is None
+    read = say(owner, "这件作品的阶段目标来得及吗？")
+    assert read is not None
+    answer = json.loads(read())["role_observation"]["answer"]
+    assert "还需15分钟" in answer and "剩20分钟" in answer and "本阶段预算够" in answer
+    assert ("工时上限" in answer) == (phase == "focus")
+    assert ("休息不计工时" in answer) == (phase == "rest")
+    await collect(host)
+    reasoner.assert_not_called()
+
+
+async def test_focus_cap_refreshes_without_another_automatic_review(funded_stage):
+    from tests.unit.test_role_supervisor import say
+
+    owner, host, reasoner = funded_stage
+    interval = SimpleNamespace(phase="focus", revision=1, deadline=1500, remaining_s=800)
+    owner.component("work").timer.interval = lambda: interval
+    unposted = 0
+    owner.component("life").pending_seconds = lambda: unposted
+    review = host.observe("stage_time", source="brainstem")
+    assert review is not None
+    await collect(host)
+    ask = "这件作品的阶段目标来得及吗？"
+    read = say(owner, ask)
+    initial = read()
+    assert "800秒" in initial and "还差100秒" in initial
+
+    interval.remaining_s = 780
+    unposted = 20
+    assert host.observe("stage_time", source="specialist") is review
+    assert read() == initial
+    unposted = 0
+    assert not review.issue.current() and "800秒" not in (read() or "")
+    refreshed = say(owner, ask)()
+    assert "上限13分钟" in refreshed and "还差2分钟" in refreshed
+    for remaining in (779, 778):
+        interval.remaining_s = remaining
+        assert host.observe("stage_time", source="brainstem") is None
+    await collect(host)
+    reasoner.assert_awaited_once()
 
 
 @pytest.mark.parametrize("reload", [False, True])
@@ -137,6 +193,67 @@ async def test_deferred_stage_proposal_expires_with_its_registration(create, mon
     await collect(host)
     reasoner.assert_awaited_once()
     assert host.read(host.last)["suggestion"] == "Wait"
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("case", [
+    "thought", "marked_thought", "marked_reply", "marker_only", "wrong", "duplicate", "repeated", "trailing",
+])
+async def test_proposal_empty_response_retry(monkeypatch, provider, case):
+    from main_logic.omni_offline_client import TurnContext
+    from main_logic.omni_offline_client._expression_proposal import ExpressionProposal
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    marker = "\ue001"
+    submit = Mock()
+    proposal = ExpressionProposal(marker=marker, read=lambda: "Compare " + marker, submit=submit, topic="work")
+    context = TurnContext(read_advice=lambda: "work", proposal=proposal)
+    client = _client(provider, handler=_handler())
+    first = []
+    if case in {"thought", "marked_thought", "marked_reply"}:
+        thought = "Thinking" + (marker if case != "thought" else "")
+        chunk = _text_step(provider, thought)[0]
+        if provider == "gemini":
+            chunk.candidates[0].content.parts[0].thought = True
+        else:
+            chunk.reasoning_content = thought
+            chunk.content = ""
+        first.append(chunk)
+    replies = {
+        "marked_reply": ["First" + marker],
+        "marker_only": [marker],
+        "wrong": ["\ue002"],
+        "duplicate": [marker * 2],
+        "repeated": [marker, marker],
+        "trailing": [marker, " "],
+    }
+    for chunk in replies.get(case, []):
+        first.append(_text_step(provider, chunk)[0])
+    if provider == "gemini":
+        first[-1].candidates[0].finish_reason = "STOP"
+    else:
+        first.extend(_text_step(provider, "")[-1:])
+    client.script = [first, _text_step(provider, "Retry")]
+
+    await client.stream_text(WORRY, turn_context=context)
+
+    def prompt(request):
+        return "\n".join(body for _, body, _ in _view(request, provider))
+
+    assert marker in prompt(client.requests[0])
+    assert not PRIVATE.search(_saved(client)) and "Thinking" not in _saved(client)
+    submit.assert_not_called()
+    if case in {"thought", "marked_thought", "marker_only"}:
+        assert len(client.requests) == 2
+        assert marker not in prompt(client.requests[1])
+        assert "Retry" in _saved(client)
+    else:
+        assert len(client.requests) == 1
+        assert ("First" in _saved(client)) == (case == "marked_reply")
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])

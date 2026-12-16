@@ -267,6 +267,50 @@ async def test_work_timer_uses_one_settlement_through_read_and_correction(create
     assert reason.await_count == 1
 
 
+async def test_game_countdown_never_pairs_fresh_seconds_with_an_old_suggestion(create, monkeypatch):
+    elapsed = 0.0
+    monkeypatch.setattr(game_issue, "time", SimpleNamespace(monotonic=lambda: elapsed))
+
+    def suggest(question, facts):
+        assert facts["appointment_in_s"] == "300"
+        answer = json.loads(reply(question, facts))
+        answer["suggestion"] = "Take a 295-second break"
+        return json.dumps(answer)
+
+    owner, host, reason = create(reasoner=suggest)
+    read = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    await collect(host)
+    elapsed = 0.2
+    assert json.loads(read())["advice"]["suggestion"] == "Take a 295-second break"
+
+    elapsed = 20.0
+    delayed = json.loads(read())
+    later = say(owner, "刚才的建议呢？")
+    for result in (delayed, json.loads(later())):
+        assert result["role_observation"]["appointment_in_s"] == "280"
+        assert result["role_observation"]["estimated_overrun_s"] == "440"
+        assert "advice" not in result
+    elapsed = 300.0
+    assert later() is None
+    reason.assert_awaited_once()
+
+
+async def test_numeric_projection_keeps_advice_when_only_the_representation_changes(create):
+    from main_logic.role_runtime.issues import Issue
+
+    owner, host, reason = create(domains=())
+    issue = Issue(
+        "hobby", "playlist", ("track", 1), "Which track?",
+        (("tracks", 1, "2"), ("duration_s", 1, "90")), current=lambda: True,
+    )
+    policy = supervisor.Policy(project=lambda issue, facts: {"tracks": 2, "duration_s": 90.0})
+    supervisor.register(owner, "playlist", lambda turn: issue, policy=policy)
+    read = say(owner, "Which track?")
+    await collect(host)
+    assert json.loads(read())["advice"]["suggestion"] == "Wait"
+    reason.assert_awaited_once()
+
+
 async def test_explicit_appointment_user_has_no_side_effect_from_unrelated_text(create):
     owner, _, reason = create()
     for text in ["我还有5分钟就得走", "还有5分钟要走，一局要12分钟，还来得及吗？别分析",
@@ -377,10 +421,8 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, me
         assert user["role"] == "user"
         return SimpleNamespace(content=await answer(system["content"], user["content"]), **metadata)
 
+    factory = Mock(side_effect=lambda: None if mode == "declined" else MessageReasoner(answer))
     if mode in {"off", "offline", "declined", "host"}:
-        def factory():
-            assert mode not in {"off", "offline"}
-            return None if mode == "declined" else MessageReasoner(answer)
         settings.configure_reasoner_factory(factory)
     session = SimpleNamespace(model="synthetic", llm=SimpleNamespace(ainvoke=AsyncMock(side_effect=invoke)))
     manager = SimpleNamespace(
@@ -389,6 +431,10 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, me
     )
     owner = runtime.get_runtime(manager)
     try:
+        if mode in {"off", "offline"}:
+            factory.assert_not_called()
+        elif mode in {"host", "declined"}:
+            factory.assert_called_once_with()
         host = owner.component("reviews")
         pool = resources.inference_budget
         if expected is not None:
@@ -413,3 +459,92 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, me
             assert tuple(row[key] for key in keys) == (expected or (0, 0, 0, 0))
     finally:
         await owner.aclose()
+
+
+@pytest.mark.parametrize("first", ["timer", "read", "observe", "decline"])
+async def test_same_facts_need_an_explicit_request_after_expiry(create, monkeypatch, first):
+    from collections import namedtuple
+    from dataclasses import replace
+
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    owner, host, reason = create()
+    owner.manager.user_language = "zh-CN"
+    goal = namedtuple("Goal", "work_id selection version stage target pending")("draft", 3, 2, 1, 2, True)
+    budget = SimpleNamespace(goal=goal, revision="r1", needed_s=900, remaining_s=600)
+    work = SimpleNamespace(id="draft", kind="journal", selection=3, stage=1, goal=goal,
+                           next_stage_seconds=900, budget=budget)
+    interval = SimpleNamespace(phase="focus", revision=1, deadline=2800, remaining_s=1500)
+    owner.attach("life", SimpleNamespace(work=work, writing=False, pending_seconds=lambda: 0))
+    owner.attach("work", SimpleNamespace(
+        mode="work", quiet=False, timer=SimpleNamespace(interval=lambda: interval),
+    ))
+    old = host.observe("stage_time", source="brainstem")
+    assert old is not None
+    await collect(host)
+    assert host.read(old)["suggestion"] == "Wait"
+    fresh = replace(old.issue)
+    if first == "decline":
+        say(owner, "我有点担心这件作品的阶段工时不够。别帮我分析")
+    else:
+        # Expire only this review. New observations still have a full lifetime.
+        remaining = supervisor.Issue.remaining
+        monkeypatch.setattr(supervisor.Issue, "remaining", lambda issue: 0 if issue is old.issue else remaining(issue))
+        if first == "timer":
+            host._expire(old)
+        elif first == "read":
+            assert host.read(old) is None
+
+    assert host.observe("stage_time", source="brainstem") is None
+    assert host.observe("stage_time", source="specialist") is None
+    assert host.consider(fresh, declined=False) is None
+    assert supervisor.propose(owner, fresh) is None
+    assert host.read(old) is None
+    await collect(host)
+    reason.assert_awaited_once()
+
+    retry = host.offer(fresh, source="expression")
+    assert retry is not None and retry is not old
+    await collect(host)
+    assert reason.await_count == 2
+    assert host.read(retry)["suggestion"] == "Wait"
+
+
+async def test_only_explicit_request_can_retry_busy_review(create, monkeypatch):
+    from functools import partial
+
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    release = asyncio.Event()
+    entered = [asyncio.Event(), asyncio.Event()]
+
+    async def hold(index, question, facts):
+        entered[index].set()
+        await release.wait()
+        return reply(question, facts)
+
+    blockers = [create(str(i), reasoner=partial(hold, i))[1] for i in range(2)]
+    owner, host, reason = create()
+    issue = game()
+    try:
+        for i, blocker in enumerate(blockers):
+            blocker.offer(game(), source="expression")
+            await asyncio.wait_for(entered[i].wait(), 1)
+        old = host.offer(issue, source="brainstem")
+        await collect(host)
+        assert old.status == "busy"
+        reason.assert_not_called()
+    finally:
+        release.set()
+        for blocker in blockers:
+            await collect(blocker)
+
+    host.offer(issue, source="specialist")
+    supervisor.propose(owner, issue)
+    await collect(host)
+    reason.assert_not_called()
+    retry = host.offer(issue, source="expression")
+    assert retry is not None and retry is not old
+    assert host.offer(issue, source="expression") is retry
+    await collect(host)
+    assert host.read(retry)["suggestion"] == "Wait"
+    assert host.offer(issue, source="expression") is retry
+    reason.assert_awaited_once()

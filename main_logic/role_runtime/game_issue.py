@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from .conflicts import GameConflict
@@ -50,7 +50,7 @@ class RelativeWindow:
     """One submission owns a duration. Separate submissions can share a clock tick."""
 
     seconds: float
-    start: float = field(default_factory=lambda: time.monotonic())
+    start: float
 
     def remaining(self) -> float:
         return self.seconds - (time.monotonic() - self.start)
@@ -163,7 +163,7 @@ def _question(turn):
         return None
     start = datetime.now(timezone.utc)
     if isinstance(value.limit, timedelta):
-        deadline = RelativeWindow(value.limit.total_seconds())
+        deadline = RelativeWindow(value.limit.total_seconds(), start=time.monotonic())
     elif (window := value.window(start, start)) is not None:
         deadline = window[0]
     else:

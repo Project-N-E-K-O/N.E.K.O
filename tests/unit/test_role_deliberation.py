@@ -123,6 +123,21 @@ async def test_reject_invalid_request_and_unbounded_input(change):
     await service.aclose()
 
 
+@pytest.mark.parametrize("label, newline", [("json", "\n"), ("", "\r\n")])
+async def test_single_fenced_advice_preserves_the_whole_object(label, newline):
+    raw = newline.join([f"```{label}", RAW, "```"])
+    reason = AsyncMock(return_value=f" \t{raw}\n")
+    service = make(reason)
+    try:
+        result = await service.submit(REQ).wait()
+        assert result.status == "ready"
+        expected = SAMPLE["advice"]
+        assert result.advice == Advice(**(expected | {"depends_on": tuple(expected["depends_on"])}))
+        reason.assert_awaited_once()
+    finally:
+        await service.aclose()
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -133,6 +148,15 @@ async def test_reject_invalid_request_and_unbounded_input(change):
         RAW * 50,
         RAW + "more",
         '{"judgment":"x",' + RAW[1:],
+        f"```json\n{RAW}",
+        f"{RAW}\n```",
+        f"```json\n{RAW}\n```\n```\n{RAW}\n```",
+        f"note\n```json\n{RAW}\n```",
+        f"```json\n{RAW}\n```\nmore",
+        f"```python\n{RAW}\n```",
+        f"```json\n{RAW.ljust(8192)}\n```",
+        '```json\n{"judgment":"x",' + RAW[1:] + "\n```",
+        "```\n" + json.dumps(SAMPLE["advice"] | {"depends_on": ["other"]}) + "\n```",
         *(
             json.dumps(SAMPLE["advice"] | change)
             for change in [
@@ -246,6 +270,33 @@ async def test_reader_timeout_and_cancellation_are_local():
     release.set()
     assert (await owner.wait()).status == "ready"
     await service.aclose()
+
+
+@pytest.mark.parametrize(
+    "response, status",
+    [(RuntimeError(), "unavailable"), ("{}", "invalid_advice"), (RAW, "ready")],
+    ids=["unavailable", "invalid_advice", "ready"],
+)
+async def test_completed_result_expires_for_short_merged_reader_only(monkeypatch, response, status):
+    reason = AsyncMock(side_effect=[response])
+    service = make(reason)
+    try:
+        owner = service.submit(REQ)
+        result = await owner.wait()
+        assert result.status == status
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        with monkeypatch.context() as clock:
+            clock.setattr(loop, "time", lambda: now)
+            short = service.submit(replace(REQ, ttl=1))
+            assert short.merged and short.request_id == owner.request_id
+            assert await short.wait() == result
+            now += 1
+            assert (await short.wait()).status == "expired"
+            assert await owner.wait() == result
+        reason.assert_awaited_once()
+    finally:
+        await service.aclose()
 
 
 async def test_sliding_window_and_completed_result_expiry():

@@ -1,5 +1,6 @@
 """Local hobby evidence goes through the same role kernel as the built-in domains."""
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -49,6 +50,75 @@ async def test_installed_observer_shares_one_review_with_the_explicit_question(c
     assert json.loads(read())["advice"]["suggestion"] == "Wait"
     remove()
     assert read() is None and host.observe(issue.purpose, source="specialist") is None
+    reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("ready", [True, False])
+async def test_transcript_claims_matching_domain_review_once(create, ready):
+    owner, host, reason = create()
+    issue = _choice()
+    resolved = []
+
+    def resolve(turn):
+        resolved.append(turn.text)
+        return issue if turn.text == QUESTION else None
+
+    supervisor.register(owner, "playlist", resolve)
+    item = supervisor.offer(owner, issue, source="specialist")
+    assert item is not None and host.last is None
+    if ready:
+        await collect(host)
+        assert item.status == "ready"
+
+    readers = []
+    expression.observe_voice(owner.manager, QUESTION, on_role_advice=readers.append)
+    read, = readers
+    assert read() is None and resolved == []
+    await asyncio.sleep(0)
+    assert host.last is item and item.sources == {"specialist", "expression"}
+    assert resolved == [QUESTION]
+    await collect(host)
+    assert json.loads(read())["advice"]["suggestion"] == "Wait"
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
+    reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("input_kind", ["bare", "native", "unrelated"])
+async def test_unclaimed_domain_review_never_starts_after_other_input(create, input_kind):
+    owner, host, reason = create()
+    issue = _choice()
+    supervisor.register(owner, "playlist", lambda turn: issue if turn.text == QUESTION else None)
+    item = supervisor.offer(owner, issue, source="specialist")
+    assert item is not None
+
+    readers = []
+    if input_kind == "bare":
+        runtime.interrupt(owner.manager)
+    elif input_kind == "native":
+        expression.observe_voice(owner.manager, QUESTION)
+    else:
+        expression.observe_voice(owner.manager, "换个话题吧", on_role_advice=readers.append)
+    await asyncio.sleep(0)
+    assert host.last is None and host.read(item) is None
+    assert all(read() is None for read in readers)
+    await collect(host)
+    reason.assert_not_called()
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 0
+
+
+async def test_facts_transcript_keeps_the_queued_domain_review_without_promoting_it(create):
+    owner, host, reason = create()
+    issue = _choice()
+    supervisor.register(owner, "playlist", lambda turn: supervisor.Question(issue, advice=False))
+    item = supervisor.offer(owner, issue, source="specialist")
+    readers = []
+    expression.observe_voice(owner.manager, "歌单里有什么？", on_role_advice=readers.append)
+    await asyncio.sleep(0)
+    await collect(host)
+    assert host.last is item and item.sources == {"specialist"}
+    assert host.read(item)["suggestion"] == "Wait"
+    read, = readers
+    assert "advice" not in json.loads(read())
     reason.assert_awaited_once()
 
 
@@ -227,3 +297,93 @@ async def test_unregister_does_not_decline_the_issue_or_remove_another_registrat
     new_remove()
     assert host.read(current) is None
     assert reason.await_count == 2
+
+
+@pytest.mark.parametrize("prior", ["none", "pending", "ready"])
+async def test_facts_only_question_never_starts_a_review_but_keeps_the_subject(create, prior):
+    owner, host, reason = create(domains=())
+    issue = replace(_choice(), facts=(("minutes", 1, "10"),))
+
+    def resolve(turn):
+        if turn.text == "还剩几分钟？":
+            return supervisor.Question(issue, advice=False)
+        if turn.text == "那具体怎么安排？":
+            return host.last_question(issue.purpose)
+        return None
+
+    supervisor.register(owner, issue.purpose, resolve)
+    existing = None
+    if prior != "none":
+        existing = host.offer(issue, source="specialist")
+        if prior == "ready":
+            await collect(host)
+
+    read = say(owner, "还剩几分钟？")
+    await collect(host)
+    assert host.last is existing
+    assert reason.await_count == int(existing is not None)
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == reason.await_count
+    assert host.last_question(issue.purpose) is issue
+    assert host.last_question("unrelated") is None
+    assert json.loads(read())["role_observation"] == {"minutes": "10"}
+    assert "advice" not in json.loads(read())
+    strategy = say(owner, "那具体怎么安排？")
+    await collect(host)
+    reason.assert_awaited_once()
+    assert json.loads(strategy())["advice"]["suggestion"] == "Wait"
+    assert json.loads(say(owner, FOLLOW)())["advice"]["suggestion"] == "Wait"
+
+
+@pytest.mark.parametrize("change", ["registration", "version", "topic", "reload", "session"])
+async def test_facts_only_subject_expires_without_a_review(create, change):
+    owner, host, reason = create(domains=())
+    live = True
+    owner.manager.session = object()
+    issue = replace(_choice(), current=lambda: live)
+
+    def resolve(turn):
+        if turn.text == QUESTION:
+            return supervisor.Question(issue, advice=False)
+        return None
+
+    remove = supervisor.register(owner, issue.purpose, resolve)
+    read = say(owner, QUESTION)
+    assert read() and host.last is None
+    if change == "registration":
+        remove()
+        supervisor.register(owner, issue.purpose, resolve)
+    elif change == "version":
+        live = False
+    elif change == "topic":
+        assert say(owner, "换个话题吧") is None
+    elif change == "reload":
+        owner.manager._reload_generation = owner.reload_generation + 1
+    else:
+        owner.manager.session = object()
+    assert read() is None and host.last_question(issue.purpose) is None
+    await collect(host)
+    reason.assert_not_called()
+
+
+async def test_expired_review_does_not_block_fresh_facts_for_the_same_key(create, monkeypatch):
+    owner, host, reason = create(domains=())
+    old = _choice()
+    now = old._start
+    monkeypatch.setattr("main_logic.role_runtime.issues.monotonic", lambda: now)
+    previous = host.offer(old, source="specialist")
+    await collect(host)
+    reason.assert_awaited_once()
+
+    now += old.ttl + 1
+    assert not host.valid(previous)
+    fresh = replace(old, _start=now, facts=(("minutes", 1, "8"),))
+    supervisor.register(owner, fresh.purpose, lambda _: supervisor.Question(fresh, advice=False))
+    read = say(owner, "还剩几分钟？")
+    await collect(host)
+    assert json.loads(read())["role_observation"] == {"minutes": "8"}
+    assert host.last_question(fresh.purpose) is fresh
+    assert host.last is None
+    now += fresh.ttl + 1
+    assert read() is None and host.last_question(fresh.purpose) is None
+    reason.assert_awaited_once()
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1

@@ -59,9 +59,15 @@ _FORBIDDEN = re.compile(
 )
 
 
+# Only a complete, standalone fence is presentation. Never extract an embedded object.
+_ADVICE_FENCE = re.compile(r"```(?:json)?[ \t]*\r?\n([^`]*)\n[ \t]*```", re.I)
+
+
 def parse_advice(raw: str, known: set[str]) -> Advice:
     if type(raw) is not str or len(raw) > 8192:
         raise ValueError("invalid response size")
+    if fence := _ADVICE_FENCE.fullmatch(raw.strip(" \t\r\n")):
+        raw = fence[1]
     data = json.loads(raw, object_pairs_hook=_unique)
     if type(data) is not dict or data.keys() != Advice.__dataclass_fields__.keys():
         raise ValueError("unexpected advice fields")

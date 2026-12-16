@@ -280,10 +280,11 @@ class DeliberationService:
                 return DeliberationResult("expired")
             if self._closed:
                 return DeliberationResult("closed")
+            # An already-set event returns immediately, even after this reader's deadline.
+            if asyncio.get_running_loop().time() >= min(expires, job.expires):
+                return DeliberationResult("expired")
             assert job.result is not None
             if job.result.status == "ready":
-                if asyncio.get_running_loop().time() >= min(expires, job.expires):
-                    return DeliberationResult("expired")
                 if not self._current(job.request):
                     self._retire_judgment(job, "stale")
                     return DeliberationResult("stale")

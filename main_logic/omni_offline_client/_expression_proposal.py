@@ -100,7 +100,10 @@ class ExpressionProposal:
 
     def thought(self, text: str) -> None:
         combined = self._thought_tail + text
-        self.private(combined)
+        # A thought can void the proposal without removing any visible reply.
+        # Keep the ordinary empty-reply retry available in that case.
+        if _PRIVATE.search(combined):
+            self.invalidate()
         self._thought_tail = combined[-12:]
 
     def _separate_instruction(self, text: str, *, final=False) -> str:
@@ -166,6 +169,11 @@ class ExpressionProposal:
         self._finished = True
         if str(reason).lower() != "stop" or block:
             self.invalidate()
+        elif self._offered and self._seen and not self._invalid and not self._body:
+            # Only a normally completed, lone offered marker counts as an
+            # empty reply. Retire it before the ordinary retry without a proposal.
+            self.invalidate()
+            self.redacted = False
         tail, self._tail = self._tail, ""
         if len(tail) > 1:
             self.invalidate()

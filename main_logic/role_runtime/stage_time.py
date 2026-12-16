@@ -105,42 +105,46 @@ def _snapshot(owner):
     interval = desk.timer.interval()
     if not interval and budget.remaining_s is None:
         return None
+    # Count unposted work once. The cap can stay constant as the clock ticks,
+    # or shrink if the studio has not earned that time.
+    maximum = 0
+    if interval and interval.phase == "focus":
+        unposted = life.pending_seconds()
+        if unposted is None or not math.isfinite(unposted) or unposted < 0:
+            return None
+        maximum = math.ceil(unposted + interval.remaining_s)
     key = (work.kind, goal, budget.revision, budget.needed_s, budget.remaining_s, _language(owner),
            (interval.revision, interval.phase, interval.deadline) if interval else None)
-    return key, interval
+    return key, interval, maximum
 
 
-def issue(owner):
+def issue(owner, *, require_shortfall=True):
     snapshot = _snapshot(owner)
     if not snapshot:
         return None
-    key, interval = snapshot
+    key, interval, maximum = snapshot
     kind, goal, _, needed, left, language, _ = key
     facts = [
         ("project", goal.version, f"{kind} stage {goal.stage}, adopted target {goal.target}"),
         ("needed_s_since_settlement", goal.version, str(needed)),
     ]
     if interval:
-        # The timer and the work ledger need not settle on the same tick.
-        # Count unposted work once, rather than inventing a growing shortfall.
-        maximum = 0
-        if interval.phase == "focus":
-            unposted = owner.component("life").pending_seconds()
-            if unposted is None or not math.isfinite(unposted) or unposted < 0:
-                return None
-            maximum = math.ceil(unposted + interval.remaining_s)
         facts += [
             ("phase", interval.revision, interval.phase),
             ("max_credit_s_since_settlement", interval.revision, str(maximum)),
         ]
     if left is not None:
         facts.append(("budget_s_since_settlement", goal.version, str(left)))
-    if (left is None or left >= needed) and (not interval or maximum >= needed):
-        return None
+    if require_shortfall:
+        settled = stage_settlement({name: value for name, _, value in facts})
+        if not settled or not (settled.get("stage_shortfall_s") or settled.get("interval_shortfall_s")):
+            return None
 
     def current():
+        # Changing credit invalidates the facts, not the interval's deduplication
+        # key. A clock tick alone must never buy a new background review.
         now = _snapshot(owner)
-        return now is not None and now[0] == key and (
+        return now is not None and now[0] == key and now[2] == maximum and (
             not interval or now[1].remaining_s <= interval.remaining_s
         )
 
@@ -223,13 +227,12 @@ def install(host):
 
     def resolve(turn):
         phrase = _phrase(turn.text)
-        prior = host.last
-        if prior and turn.source == "text" and prior.issue.purpose == "stage_time":
-            short = stage_followup(phrase)
-            if short and host.valid(prior):
-                return Question(prior.issue, advice=short == "strategy")
+        if turn.source == "text" and (short := stage_followup(phrase)):
+            prior = host.last_question("stage_time")
+            if prior:
+                return Question(prior, advice=short == "strategy")
         if phrase.removeprefix("¿") in _QUESTIONS:
-            candidate = issue(turn.owner)
+            candidate = issue(turn.owner, require_shortfall=False)
             if candidate:
                 return Question(candidate, advice=False)
         return None
