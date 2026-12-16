@@ -22,6 +22,7 @@ from main_logic.core.tts_records import (
     notify_generation_signal_threadsafe,
     register_signal_loop,
 )
+import main_logic.core.tts_runtime as tts_runtime_module
 from main_logic.core.tts_runtime import TtsRuntimeMixin
 from main_logic.session_state import (
     SessionStateMachine,
@@ -1108,4 +1109,68 @@ async def test_cross_mode_desynced_stub_and_non_future_extra_tasks_are_safe():
         ),
         timeout=0.3,
     )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_preload_game_speech_audio_cleans_up_when_thread_start_fails(monkeypatch):
+    """Failed thread.start() must clean up registered response queue, worker, and batch count."""
+    GAME_SPEECH_AUDIO_CACHE.clear()
+    mgr = _FullCoreHarness()
+    mgr.game_speech_audio_cache_identity = lambda text, **_kwargs: (
+        f"fail-start:{text}",
+        "fail-start-sig",
+    )
+    mgr.current_game_speech_audio_runtime_signature = lambda: "fail-start-sig"
+
+    def ok_worker(req_q, resp_q, _api_key, _voice_id):
+        resp_q.put(("__ready__", True))
+        while True:
+            sid, _text = req_q.get()
+            if sid == "__shutdown__":
+                return
+            if sid is not None:
+                resp_q.put(("__audio__", sid, b"\x01\x02"))
+                resp_q.put(("__audio_done__", sid))
+
+    mgr._resolve_tts_worker_spec = lambda: (ok_worker, "", "voice", None, False, {})
+    join_called = False
+
+    class _FailingThread:
+        def __init__(self, target=None, daemon=None):
+            self._target = target
+            self.daemon = daemon
+
+        def start(self):
+            raise RuntimeError("cannot start thread")
+
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            nonlocal join_called
+            join_called = True
+            raise AssertionError("must not join unstarted thread")
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(tts_runtime_module, "Thread", _FailingThread)
+            with pytest.raises(RuntimeError, match="cannot start thread"):
+                await mgr.preload_game_speech_audio(["line-a"])
+
+        assert join_called is False
+        assert mgr._game_speech_preload_response_queues == set()
+        assert mgr._game_speech_preload_active_workers == {}
+        assert mgr._game_speech_preload_pending_batches == 0
+
+        # Subsequent preload after a failed thread start must succeed cleanly.
+        res = await asyncio.wait_for(
+            mgr.preload_game_speech_audio(["line-a"]), timeout=2.0
+        )
+        assert res["ok"] is True
+        assert res["loaded"] == 1
+        assert mgr._game_speech_preload_response_queues == set()
+        assert mgr._game_speech_preload_active_workers == {}
+    finally:
+        GAME_SPEECH_AUDIO_CACHE.clear()
 

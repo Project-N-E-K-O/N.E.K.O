@@ -1044,9 +1044,6 @@ class TtsRuntimeMixin:
                     target=_run_preload_worker,
                     daemon=True,
                 )
-                self._game_speech_preload_active_workers[thread] = request_queue
-                self._game_speech_preload_response_queues.add(response_queue)
-                thread.start()
 
                 async def next_response(response_deadline: float):
                     async with asyncio.timeout_at(response_deadline):
@@ -1067,7 +1064,12 @@ class TtsRuntimeMixin:
                                 raise TimeoutError
                             await response_queue.wait_change(gen)
 
+                thread_started = False
                 try:
+                    self._game_speech_preload_active_workers[thread] = request_queue
+                    self._game_speech_preload_response_queues.add(response_queue)
+                    thread.start()
+                    thread_started = True
                     ready = False
                     ready_deadline = loop.time() + ready_timeout_seconds
                     try:
@@ -1234,13 +1236,14 @@ class TtsRuntimeMixin:
                 finally:
                     self._game_speech_preload_response_queues.discard(response_queue)
                     try:
-                        request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
-                    except Exception:
-                        pass
-                    try:
-                        await asyncio.to_thread(thread.join, 2.0)
+                        if thread_started:
+                            try:
+                                request_queue.put((TTS_SHUTDOWN_SENTINEL, None))
+                            except Exception:
+                                pass
+                            await asyncio.to_thread(thread.join, 2.0)
                     finally:
-                        if not thread.is_alive():
+                        if not thread_started or not thread.is_alive():
                             self._game_speech_preload_active_workers.pop(thread, None)
                         GAME_SPEECH_AUDIO_CACHE.discard_owner(capture_owner)
 
