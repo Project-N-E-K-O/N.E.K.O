@@ -294,7 +294,7 @@ const EXPR_PREFIX_PUNCTS_FOR_BRACE = new Set([
 ]);
 const EXPR_PREFIX_KEYWORDS_FOR_BRACE = new Set([
     'return', 'throw', 'case', 'yield', 'await', 'typeof', 'void', 'delete',
-    'in', 'instanceof', 'of', 'new', 'default',
+    'in', 'instanceof', 'of', 'new', 'default', 'extends',
 ]);
 const ASI_EXPR_PREFIX_KEYWORDS = new Set(['return', 'throw', 'yield']);
 const COMPACT_TIGHT_FOLLOW_CHARS = new Set([',', ';', ')', ']', '.']);
@@ -353,13 +353,37 @@ function tokenizeJsForEsm(source) {
     const templateBraceDepths = [];
     const frameStack = [{ open: 'root', kind: 'block', isExpr: false, ternaryDepth: 0 }];
     let pendingFunctionExpr = null;
-    let pendingClassExpr = null;
+    const pendingClassExprStack = [];
     let braceDepth = 0;
     let line = 1;
     let i = 0;
 
     function topFrame() {
         return frameStack[frameStack.length - 1];
+    }
+
+    function clearPendingAtOrAboveDepth(depth) {
+        if (pendingFunctionExpr && pendingFunctionExpr.depth >= depth) {
+            pendingFunctionExpr = null;
+        }
+        while (
+            pendingClassExprStack.length > 0
+            && pendingClassExprStack[pendingClassExprStack.length - 1].depth >= depth
+        ) {
+            pendingClassExprStack.pop();
+        }
+    }
+
+    function clearPendingAboveDepth(depth) {
+        if (pendingFunctionExpr && pendingFunctionExpr.depth > depth) {
+            pendingFunctionExpr = null;
+        }
+        while (
+            pendingClassExprStack.length > 0
+            && pendingClassExprStack[pendingClassExprStack.length - 1].depth > depth
+        ) {
+            pendingClassExprStack.pop();
+        }
     }
 
     function scanTemplateChunk(startIdx, isHead) {
@@ -535,6 +559,7 @@ function tokenizeJsForEsm(source) {
             templateBraceDepths.pop();
             if (frameStack.length > 1 && topFrame().open === '${') {
                 frameStack.pop();
+                clearPendingAboveDepth(frameStack.length);
             }
             braceDepth -= 1;
             i = scanTemplateChunk(i, false);
@@ -655,10 +680,10 @@ function tokenizeJsForEsm(source) {
                     depth: frameStack.length,
                 };
             } else if (!isPropertyAccess && !isObjectPropertyKey && val === 'class') {
-                pendingClassExpr = {
+                pendingClassExprStack.push({
                     isExpr: isExprStartBefore(prevSig, line, true),
                     depth: frameStack.length,
-                };
+                });
             }
             tokens.push({
                 type: 'ident',
@@ -702,25 +727,17 @@ function tokenizeJsForEsm(source) {
             } else if (current.open === '{' && current.kind === 'object') {
                 isExprColon = true;
             }
-            if (pendingFunctionExpr && frameStack.length <= pendingFunctionExpr.depth) {
-                pendingFunctionExpr = null;
-            }
-            if (pendingClassExpr && frameStack.length <= pendingClassExpr.depth) {
-                pendingClassExpr = null;
-            }
-        } else if (punct === ';' || punct === ',') {
-            if (pendingFunctionExpr && frameStack.length <= pendingFunctionExpr.depth) {
-                pendingFunctionExpr = null;
-            }
-            if (pendingClassExpr && frameStack.length <= pendingClassExpr.depth) {
-                pendingClassExpr = null;
-            }
+            clearPendingAtOrAboveDepth(frameStack.length);
+        } else if (punct === ';' || punct === ',' || punct === '=') {
+            clearPendingAtOrAboveDepth(frameStack.length);
         } else if (punct === '{') {
             let kind = 'block';
             let isExpr = false;
-            if (pendingClassExpr && frameStack.length === pendingClassExpr.depth) {
-                isExpr = pendingClassExpr.isExpr;
-                pendingClassExpr = null;
+            if (
+                pendingClassExprStack.length > 0
+                && pendingClassExprStack[pendingClassExprStack.length - 1].depth === frameStack.length
+            ) {
+                isExpr = pendingClassExprStack.pop().isExpr;
             } else if (prevTok && prevTok.type === 'punct' && prevTok.value === ')' && prevTok.afterFunctionExprParen) {
                 isExpr = true;
             } else if (isExprStartBefore(prevTok, startLine, false)) {
@@ -737,19 +754,24 @@ function tokenizeJsForEsm(source) {
                 const closed = frameStack.pop();
                 isExprBraceClose = Boolean(closed.isExpr);
             }
-            if (pendingFunctionExpr && frameStack.length < pendingFunctionExpr.depth) {
-                pendingFunctionExpr = null;
-            }
-            if (pendingClassExpr && frameStack.length < pendingClassExpr.depth) {
-                pendingClassExpr = null;
-            }
+            clearPendingAboveDepth(frameStack.length);
             braceDepth = Math.max(0, braceDepth - 1);
         } else if (punct === '(') {
+            const prevPrevTok = tokens.length >= 2 ? tokens[tokens.length - 2] : null;
             const isStatementParen = Boolean(
                 prevTok
                 && prevTok.type === 'ident'
                 && !prevTok.isPropertyAccess
-                && REGEX_PAREN_STATEMENT_KEYWORDS.has(prevTok.value)
+                && (
+                    REGEX_PAREN_STATEMENT_KEYWORDS.has(prevTok.value)
+                    || (
+                        prevTok.value === 'await'
+                        && prevPrevTok
+                        && prevPrevTok.type === 'ident'
+                        && !prevPrevTok.isPropertyAccess
+                        && prevPrevTok.value === 'for'
+                    )
+                )
             );
             let isFunctionExpr = false;
             if (pendingFunctionExpr && frameStack.length === pendingFunctionExpr.depth) {
@@ -769,12 +791,14 @@ function tokenizeJsForEsm(source) {
                 const closed = frameStack.pop();
                 afterStatementParen = Boolean(closed.afterStatementParen);
                 afterFunctionExprParen = Boolean(closed.isFunctionExpr);
+                clearPendingAboveDepth(frameStack.length);
             }
         } else if (punct === '[') {
             frameStack.push({ open: '[', kind: 'block', isExpr: false, ternaryDepth: 0 });
         } else if (punct === ']') {
             if (frameStack.length > 1 && topFrame().open === '[') {
                 frameStack.pop();
+                clearPendingAboveDepth(frameStack.length);
             }
         }
         i += punct.length;
@@ -1519,8 +1543,56 @@ function compactErasedTypeSpans(original, stripped) {
 }
 
 
-function transpileTsWithNodeBuiltin(source, filename, { format, loader, esbuildError }) {
-    if (loader === 'tsx' || typeof nodeModule.stripTypeScriptTypes !== 'function') {
+const NODE_TS_TRANSFORM_SUPPORT_CACHE = new WeakMap();
+
+
+function parseNodeMajorVersion(versionString) {
+    const match = /^v?(\d+)/.exec(String(versionString || ''));
+    return match ? Number(match[1]) : null;
+}
+
+
+function supportsNodeTypeScriptTransform(options = {}) {
+    const stripFn = options.stripTypeScriptTypes !== undefined
+        ? options.stripTypeScriptTypes
+        : nodeModule.stripTypeScriptTypes;
+    if (typeof stripFn !== 'function') {
+        return false;
+    }
+    const versionSource = options.nodeVersion !== undefined
+        ? options.nodeVersion
+        : process.versions.node;
+    const major = parseNodeMajorVersion(versionSource);
+    // Node 26 removed `mode: 'transform'` from `module.stripTypeScriptTypes`
+    // while keeping `mode: 'strip'` for erasable TypeScript. Avoid calling the
+    // removed transform mode altogether on Node >= 26.
+    if (major !== null && major >= 26) {
+        return false;
+    }
+    const useCache = options.nodeVersion === undefined;
+    if (useCache && NODE_TS_TRANSFORM_SUPPORT_CACHE.has(stripFn)) {
+        return NODE_TS_TRANSFORM_SUPPORT_CACHE.get(stripFn);
+    }
+    let supported = false;
+    try {
+        const out = stripFn('enum __NekoTsTransformProbe { A = 1 }', { mode: 'transform' });
+        supported = typeof out === 'string' && out.length > 0;
+    } catch (_) {
+        supported = false;
+    }
+    if (useCache) {
+        NODE_TS_TRANSFORM_SUPPORT_CACHE.set(stripFn, supported);
+    }
+    return supported;
+}
+
+
+function transpileTsWithNodeBuiltin(source, filename, options = {}) {
+    const { format, loader, esbuildError } = options;
+    const stripFn = options.stripTypeScriptTypes !== undefined
+        ? options.stripTypeScriptTypes
+        : nodeModule.stripTypeScriptTypes;
+    if (loader === 'tsx' || typeof stripFn !== 'function') {
         throw esbuildError;
     }
     let stripped;
@@ -1529,13 +1601,30 @@ function transpileTsWithNodeBuiltin(source, filename, { format, loader, esbuildE
         // structure remain identical for both runtime execution and static regex tests.
         stripped = compactErasedTypeSpans(
             source,
-            nodeModule.stripTypeScriptTypes(source, { mode: 'strip' })
+            stripFn(source, { mode: 'strip' })
         );
     } catch (err) {
         if (err && err.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX') {
-            // Fall back to transform mode for non-erasable TS (enum, namespace,
-            // constructor parameter properties).
-            stripped = nodeModule.stripTypeScriptTypes(source, { mode: 'transform' });
+            // Fall back to transform mode only on Node runtimes that still support it
+            // (Node 22.13-25.x). Node 26+ removed `mode: 'transform'` while keeping
+            // `mode: 'strip'` for erasable TypeScript.
+            if (!supportsNodeTypeScriptTransform({
+                stripTypeScriptTypes: stripFn,
+                nodeVersion: options.nodeVersion,
+            })) {
+                const nodeVer = options.nodeVersion !== undefined
+                    ? String(options.nodeVersion)
+                    : process.versions.node;
+                const esbuildDetail = esbuildError && esbuildError.message
+                    ? ` (${esbuildError.message})`
+                    : '';
+                throw new Error(
+                    `Non-erasable TypeScript syntax in ${filename} cannot be transpiled without "esbuild" `
+                    + `on Node ${nodeVer} because module.stripTypeScriptTypes does not support mode "transform"`
+                    + `${esbuildDetail}`
+                );
+            }
+            stripped = stripFn(source, { mode: 'transform' });
         } else {
             throw err;
         }
@@ -1572,7 +1661,13 @@ function transpileTsSource(source, filename, options = {}) {
         });
         return result.code;
     }
-    return transpileTsWithNodeBuiltin(source, filename, { format, loader, esbuildError });
+    return transpileTsWithNodeBuiltin(source, filename, {
+        format,
+        loader,
+        esbuildError,
+        stripTypeScriptTypes: options.stripTypeScriptTypes,
+        nodeVersion: options.nodeVersion,
+    });
 }
 
 
@@ -1934,6 +2029,7 @@ module.exports = {
     runJsPartsInNewContext,
     loadDomainSourcesManifest,
     resolveEsbuild,
+    supportsNodeTypeScriptTransform,
     transpileTsSource,
     resolveMigratedPartPath,
     readMigratedPartSource,

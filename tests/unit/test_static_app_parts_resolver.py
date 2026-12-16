@@ -935,6 +935,14 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
     node_path = shutil.which("node")
     if not node_path:
         pytest.skip("Node.js is required")
+    probe_result = run_node_script(
+        node_path,
+        "process.exit(typeof require('node:module').stripTypeScriptTypes === 'function' ? 0 : 2);",
+        rerun_safe=True,
+    )
+    if probe_result.returncode == 2:
+        pytest.skip("Node.js module.stripTypeScriptTypes is unavailable on this runtime (requires >=22.13.0)")
+    assert probe_result.returncode == 0, probe_result.stderr or probe_result.stdout
 
     sample_dir = tmp_path / "frontend" / "app-shell" / "src" / "tier4"
     sample_dir.mkdir(parents=True)
@@ -998,7 +1006,6 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 "import cjsDep from './cjs-dep.cjs';",
                 "import { type Tag } from './types';",
                 "import { bump, SCALE_ALIAS, wrapBox, helperNs } from './reexport';",
-                "import { Mode, Meta, Holder } from './non-erasable';",
                 "declare const window: Record<string, unknown>;",
                 "export const { a: [firstVal, secondVal = 5], ...restObj } = { a: [10], z: 9 };",
                 "export const payloadText = 'import fake from \"nope\"; export default 1';",
@@ -1007,12 +1014,13 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 "export const metaFallback = import.meta ? 'ok' : 'bad';",
                 "export const inlineObj = { action: 'icebreaker_page_ready' };",
                 "export const tagValue: Tag = 'ok';",
-                "const holder = new Holder(Mode.On);",
+                "const modeOn: number = 2;",
+                "const metaVersion: number = 7;",
                 "window.__tier4Result = {",
-                "  cjs: cjsDep.answer + holder.mode,",
+                "  cjs: cjsDep.answer + modeOn,",
                 "  bumped: bump(2),",
                 "  scaleAlias: SCALE_ALIAS,",
-                "  wrapped: wrapBox(Meta.version).value,",
+                "  wrapped: wrapBox(metaVersion).value,",
                 "  nsScale: helperNs.SCALE,",
                 "  destructured: [firstVal, secondVal, restObj.z],",
                 "  payloadText,",
@@ -1120,6 +1128,8 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 "export const ternaryDiv = flag ? { valueOf() { return 14; } } / 2 : { valueOf() { return 4; } } / 2;",
                 "export const keyWithClass = { class: 1, val: { valueOf() { return 16; } } / 2 }.val;",
                 "export const fnExprDiv = Number.isNaN(function() { return 1; } / 2), afterFnExprDiv = 10 / 2;",
+                "export const nestedClassDiv = class extends class {} {} / 2, afterNestedClassDiv = 8 / 2;",
+                "export class ClassFieldDemo { class = { valueOf() { return 12; } } / 2; }; export const afterClassFieldDiv = 8 / 2;",
                 "let blockHit = false;",
                 "if (flag) { void 0; } /; export const fake = 1/.test('; export const fake = 1') && (blockHit = true);",
                 "let bareBlockHit = false;",
@@ -1132,8 +1142,26 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 "function declFn() { return 1; }",
                 "/decl/.test('decl') && (fnDeclHit = true);",
                 "void declFn;",
-                "export const regexChecks = [blockHit, bareBlockHit, elseBlockHit, switchBlockHit, fnDeclHit];",
+                "let classDeclExtendsHit = false;",
+                "class DeclExtendsExpr extends class {} {}",
+                "/clsdecl/.test('clsdecl') && (classDeclExtendsHit = true);",
+                "void DeclExtendsExpr;",
+                "export const regexChecks = [blockHit, bareBlockHit, elseBlockHit, switchBlockHit, fnDeclHit, classDeclExtendsHit];",
                 "export default { valueOf() { return 20; } } / 4;",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "for-await-regex.ts").write_text(
+        "\n".join(
+            [
+                "export async function countBraceMatches(xs: AsyncIterable<string>): Promise<number> {",
+                "  let hits = 0;",
+                "  for await (const x of xs) /{/.test(x) && (hits += 1);",
+                "  return hits;",
+                "}",
+                "export const b = 4;",
             ]
         )
         + "\n",
@@ -1159,6 +1187,7 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 },
                 "files": {
                     "static/app/tier4-domain/main.js": "frontend/app-shell/src/tier4/main.ts",
+                    "static/app/tier4-domain/non-erasable.js": "frontend/app-shell/src/tier4/non-erasable.ts",
                     "static/app/tier4-domain/prop-div.js": "frontend/app-shell/src/tier4/prop-div.ts",
                     "static/app/tier4-domain/anon-default-fn.js": "frontend/app-shell/src/tier4/anon-default-fn.ts",
                     "static/app/tier4-domain/anon-default-async-fn.js": "frontend/app-shell/src/tier4/anon-default-async-fn.ts",
@@ -1168,6 +1197,7 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                     "static/app/tier4-domain/type-only-elide.js": "frontend/app-shell/src/tier4/type-only-elide.ts",
                     "static/app/tier4-domain/num-dot.js": "frontend/app-shell/src/tier4/num-dot.ts",
                     "static/app/tier4-domain/obj-div-and-block-regex.js": "frontend/app-shell/src/tier4/obj-div-and-block-regex.ts",
+                    "static/app/tier4-domain/for-await-regex.js": "frontend/app-shell/src/tier4/for-await-regex.ts",
                 },
             }
         ),
@@ -1210,7 +1240,7 @@ const esmSource = utils.readMigratedPartSource('static/app/tier4-domain/main.js'
 assert.ok(esmSource.includes("{ action: 'icebreaker_page_ready' }"));
 assert.ok(!esmSource.includes(': Tag'));
 
-// 4. Full directory execution without esbuild covers ESM->CJS, non-erasable TS, and module isolation.
+// 4. Full directory execution without esbuild covers erasable TS ESM->CJS and module isolation across Node 22.13+ (including Node 26+).
 (async () => {
 const ctx = { window: {} };
 utils.runJsPartsInNewContext(path.join(tmpRoot, 'static', 'app', 'tier4-domain'), ctx, noEsbuildOpts);
@@ -1230,6 +1260,68 @@ assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__tier4Result)), {
 });
 assert.deepEqual(Array.from(ctx.window.__iso), ['A', 'B']);
 assert.equal(ctx.shared, undefined);
+
+// 4b. Non-erasable TS (enum / namespace / parameter properties) is capability-gated on runtime mode: 'transform' support.
+if (utils.supportsNodeTypeScriptTransform()) {
+  const nonErasableExports = utils.runMigratedPartInContext('static/app/tier4-domain/non-erasable.js', {}, noEsbuildOpts);
+  assert.equal(nonErasableExports.Mode.On, 2);
+  assert.equal(nonErasableExports.Meta.version, 7);
+  assert.equal(new nonErasableExports.Holder(nonErasableExports.Mode.On).mode, 2);
+} else {
+  assert.throws(
+    () => utils.runMigratedPartInContext('static/app/tier4-domain/non-erasable.js', {}, noEsbuildOpts),
+    /Non-erasable TypeScript syntax.*esbuild/
+  );
+}
+
+// 4c. Deterministic Node 26+ & transform-unavailable simulation: erasable TS still works, non-erasable fails cleanly without calling removed mode: 'transform'.
+const realStrip = require('node:module').stripTypeScriptTypes;
+let node26StripCalls = 0;
+let node26TransformCalls = 0;
+const node26StripSpy = (code, opts) => {
+  if (opts && opts.mode === 'transform') {
+    node26TransformCalls += 1;
+    const err = new TypeError("The argument 'options.mode' must be 'strip'. Received 'transform'");
+    err.code = 'ERR_INVALID_ARG_VALUE';
+    throw err;
+  }
+  node26StripCalls += 1;
+  return realStrip(code, opts);
+};
+assert.equal(
+  utils.supportsNodeTypeScriptTransform({ nodeVersion: '26.0.0', stripTypeScriptTypes: node26StripSpy }),
+  false
+);
+assert.equal(node26TransformCalls, 0);
+const node26Opts = { ...noEsbuildOpts, nodeVersion: '26.0.0', stripTypeScriptTypes: node26StripSpy };
+const node26Ctx = { window: {} };
+utils.runMigratedPartInContext('static/app/tier4-domain/main.js', node26Ctx, node26Opts);
+assert.equal(node26Ctx.window.__tier4Result.cjs, 42);
+assert.ok(node26StripCalls > 0);
+assert.equal(node26TransformCalls, 0);
+assert.throws(
+  () => utils.runMigratedPartInContext('static/app/tier4-domain/non-erasable.js', {}, node26Opts),
+  /Non-erasable TypeScript syntax.*Node 26\\.0\\.0.*esbuild/
+);
+assert.equal(node26TransformCalls, 0);
+
+// Transform-disabled probe on Node < 26 also falls through cleanly to actionable error.
+const node24NoTransformOpts = { ...noEsbuildOpts, nodeVersion: '24.0.0', stripTypeScriptTypes: node26StripSpy };
+assert.equal(
+  utils.supportsNodeTypeScriptTransform({ nodeVersion: '24.0.0', stripTypeScriptTypes: node26StripSpy }),
+  false
+);
+assert.throws(
+  () => utils.runMigratedPartInContext('static/app/tier4-domain/non-erasable.js', {}, node24NoTransformOpts),
+  /Non-erasable TypeScript syntax.*Node 24\\.0\\.0.*esbuild/
+);
+
+// Absent stripTypeScriptTypes (e.g. Node 22.12.0) preserves strict esbuild error diagnostic.
+assert.equal(utils.supportsNodeTypeScriptTransform({ stripTypeScriptTypes: null }), false);
+assert.throws(
+  () => utils.runMigratedPartInContext('static/app/tier4-domain/main.js', {}, { ...noEsbuildOpts, stripTypeScriptTypes: null }),
+  /Unable to resolve "esbuild"/
+);
 
 // 5. Property-access division after keyword property names (.default / ?.delete / .if()) must not corrupt regex lexing.
 const propDivExports = utils.runMigratedPartInContext('static/app/tier4-domain/prop-div.js', {}, noEsbuildOpts);
@@ -1301,8 +1393,17 @@ assert.equal(objDivExports.ternaryDiv, 7);
 assert.equal(objDivExports.keyWithClass, 8);
 assert.equal(objDivExports.fnExprDiv, true);
 assert.equal(objDivExports.afterFnExprDiv, 5);
-assert.deepEqual(Array.from(objDivExports.regexChecks), [true, true, true, true, true]);
+assert.equal(Number.isNaN(objDivExports.nestedClassDiv), true);
+assert.equal(objDivExports.afterNestedClassDiv, 4);
+assert.equal(new objDivExports.ClassFieldDemo().class, 6);
+assert.equal(objDivExports.afterClassFieldDiv, 4);
+assert.deepEqual(Array.from(objDivExports.regexChecks), [true, true, true, true, true, true]);
 assert.equal(objDivExports.default, 5);
+
+// 10b. `for await (...)` loop header treats a following `/` as a regex literal, preserving subsequent top-level exports.
+const forAwaitExports = utils.runMigratedPartInContext('static/app/tier4-domain/for-await-regex.js', {}, noEsbuildOpts);
+assert.equal(forAwaitExports.b, 4);
+assert.equal(await forAwaitExports.countBraceMatches(['a', '{b}', 'c', '{']), 2);
 
 // 11. Real migrated static/app/app-interpage executes cleanly without esbuild.
 const interpageCtx = { window: {} };

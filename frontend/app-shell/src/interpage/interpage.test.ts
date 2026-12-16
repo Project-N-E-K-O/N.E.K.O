@@ -974,6 +974,85 @@ describe('interpage app-shell domain contract', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(clicksD).toBe(1);
+
+    // Subcase E: button mounted while disabled (e.g. CompactToolHangers before open) must not click or mark completed,
+    // then clicks once after async openWindow resolves and enables the button (and ignores aria-disabled="true" too).
+    let clicksE = 0;
+    let resolveOpenE!: (val: unknown) => void;
+    const btnE = {
+      disabled: true,
+      ariaDisabled: 'true' as string | null,
+      getAttribute(name: string) {
+        if (name === 'aria-disabled') return this.ariaDisabled;
+        return null;
+      },
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksE += 1;
+      },
+    };
+    const envE = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenE = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return btnE;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [btnE];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envE.context);
+    envE.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envE.context);
+
+    const disabledCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-disabled-e',
+      reason: 'wait-until-enabled',
+      timestamp: 889401,
+    };
+    envE.bus.emitIncoming('interpage', disabledCmd);
+    expect(clicksE).toBe(0);
+
+    // Once openWindow resolves and enables the button, the deferred click executes once.
+    btnE.disabled = false;
+    btnE.ariaDisabled = null;
+    resolveOpenE({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(1);
+
+    // Completed after enabled click -> subsequent duplicate ignored.
+    (envE.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: disabledCmd,
+    });
+    expect(clicksE).toBe(1);
+
+    // Also confirm aria-disabled="true" alone blocks synchronous click without marking completed.
+    btnE.disabled = false;
+    btnE.ariaDisabled = 'true';
+    const ariaDisabledCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-disabled-e',
+      reason: 'aria-disabled-check',
+      timestamp: 889402,
+    };
+    envE.bus.emitIncoming('interpage', ariaDisabledCmd);
+    expect(clicksE).toBe(1);
+    btnE.ariaDisabled = null;
+    resolveOpenE({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(2);
   });
 
   it('replays buffered tutorial chat messages to late-opened /chat_full on yui_guide_chat_ready with zero localStorage writes', () => {

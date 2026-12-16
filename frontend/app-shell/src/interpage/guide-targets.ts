@@ -225,6 +225,22 @@ export function initGuideTargets(rt: InterpageRuntime): void {
         return [];
     }
 
+    function isYuiGuideButtonDisabled(button: HTMLElement): boolean {
+        if ((button as HTMLButtonElement).disabled === true) {
+            return true;
+        }
+        if (typeof button.getAttribute === 'function') {
+            if (button.getAttribute('aria-disabled') === 'true') {
+                return true;
+            }
+            const disabledAttr = button.getAttribute('disabled');
+            if (disabledAttr !== null && disabledAttr !== undefined) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     function clickYuiGuideAvatarToolButton(_reason?: string): boolean {
         const target = getYuiGuideChatSpotlightTarget('avatar-tools');
         let button: HTMLElement | null = null;
@@ -241,7 +257,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
                 || document.querySelector('#react-chat-window-root .compact-input-tool-item-avatar button')
             ) as HTMLElement | null;
         }
-        if (!button || typeof button.click !== 'function') {
+        if (!button || typeof button.click !== 'function' || isYuiGuideButtonDisabled(button)) {
             return false;
         }
         button.click();
