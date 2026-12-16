@@ -273,10 +273,58 @@ def _oauth_status_records_key(snapshot: dict | None, auth: dict) -> str:
 def _status_snapshot_matches(current: dict | None, expected: dict) -> bool:
     if current is None:
         return False
-    return all(
-        current.get(field) == expected.get(field)
-        for field in ("base_url", "access_token", "refresh_token", "local_user_id")
+    return (
+        all(
+            current.get(field) == expected.get(field)
+            for field in ("base_url", "access_token", "refresh_token", "local_user_id")
+        )
+        and str(current.get("login_epoch") or "").strip()
+        == str(expected.get("login_epoch") or "").strip()
     )
+
+
+def _social_record_matches_expected(social: dict | None, expected: dict) -> bool:
+    """Confirm the primary social_session.json record belongs to ``expected`` and is live."""
+    if not isinstance(social, dict) or social.get("session_invalidated") is True:
+        return False
+    social_token = str(social.get("token") or "").strip()
+    expected_token = str(expected.get("access_token") or "").strip()
+    if not social_token or social_token != expected_token:
+        return False
+    social_refresh = str(social.get("refresh_token") or "").strip()
+    expected_refresh = str(expected.get("refresh_token") or "").strip()
+    if social_refresh != expected_refresh:
+        return False
+    social_base = str(social.get("baseUrl") or C._social_base_url()).strip().rstrip("/")
+    expected_base = str(expected.get("base_url") or C._social_base_url()).strip().rstrip("/")
+    if social_base != expected_base:
+        return False
+    social_user = C._normalize_local_user_id(social.get("local_user_id"))
+    expected_user = C._normalize_local_user_id(expected.get("local_user_id"))
+    if social_user != expected_user:
+        return False
+    social_epoch = str(social.get("login_epoch") or "").strip()
+    expected_epoch = str(expected.get("login_epoch") or "").strip()
+    return social_epoch == expected_epoch
+
+
+async def _run_to_thread_uninterruptible(func, /, *args):
+    """Run blocking persistence/cleanup in a worker thread and finish before propagating cancellation."""
+    worker = asyncio.create_task(asyncio.to_thread(func, *args))
+    cancelled = False
+    while not worker.done():
+        try:
+            result = await asyncio.shield(worker)
+            if cancelled:
+                raise asyncio.CancelledError
+            return result
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        if not worker.cancelled():
+            worker.exception()
+        raise asyncio.CancelledError
+    return worker.result()
 
 
 def _persist_refreshed_oauth_tokens(
@@ -292,7 +340,10 @@ def _persist_refreshed_oauth_tokens(
         with C._social_session_lock(social_path):
             social = C._read_json_dict(social_path)
             current = C._desktop_session_snapshot()
-            if not social or not _status_snapshot_matches(current, expected):
+            if (
+                not _social_record_matches_expected(social, expected)
+                or not _status_snapshot_matches(current, expected)
+            ):
                 return False
             generation = int(social.get("session_generation") or 0) + 1
             next_social = {
@@ -554,10 +605,24 @@ async def _resolve_saved_oauth_status(
                     current, current_auth = await asyncio.to_thread(
                         _load_oauth_status_records
                     )
+                    primary_social = await asyncio.to_thread(
+                        C._read_json_dict, social_path
+                    )
                     if not current or not current.get("access_token"):
                         refresh_result = {
                             "logged_in": False,
                             "snapshot": None,
+                            "auth": current_auth,
+                        }
+                    elif (
+                        isinstance(primary_social, dict)
+                        and primary_social.get("session_invalidated") is True
+                    ):
+                        # Never submit a mirror refresh grant when the primary
+                        # social_session.json is explicitly invalidated.
+                        refresh_result = {
+                            "logged_in": False,
+                            "snapshot": current,
                             "auth": current_auth,
                         }
                     elif not _status_snapshot_matches(current, snapshot):
@@ -581,7 +646,7 @@ async def _resolve_saved_oauth_status(
                             str(payload.get("refresh_token") or "").strip()
                             or refresh_token
                         )
-                        saved = await asyncio.to_thread(
+                        saved = await _run_to_thread_uninterruptible(
                             _persist_refreshed_oauth_tokens,
                             snapshot,
                             access_token,
@@ -639,7 +704,7 @@ async def _resolve_saved_oauth_status(
                         # Clear rejected credentials while still holding the refresh
                         # lock so a waiting sibling process observes the cleared state
                         # instead of replaying the same rejected refresh token.
-                        cleared_outcome = await asyncio.to_thread(
+                        cleared_outcome = await _run_to_thread_uninterruptible(
                             _clear_rejected_oauth_snapshot, snapshot
                         )
                         cleared_in_lock = True

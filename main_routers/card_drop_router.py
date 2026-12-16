@@ -51,7 +51,7 @@ _SOCIAL_SESSION_REFRESH_LOCK_SUFFIX = ".refresh.lock"
 _SOCIAL_SESSION_REFRESH_LOCK_STALE_SEC = 35.0
 _SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC = 35.0
 _SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC = 0.05
-_SOCIAL_SESSION_REFRESH_LOCK_RECLAIM_VERIFY_SEC = 0.1
+_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC = 0.1
 _SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC = 10.0
 _SOCIAL_SESSION_SCHEMA_VERSION = 2
 _BIND_OWNERSHIP_CONFLICT = "client_already_bound_to_other_user"
@@ -59,7 +59,7 @@ _PLATFORM_TOKEN_SYNC_FORBIDDEN = "platform_token_native_sync_forbidden"
 _SYNC_TICKET_TTL_SEC = 5 * 60
 _SYNC_TICKET_MAX_ACTIVE = 16
 _NATIVE_DELEGATE_TTL_SEC = 4 * 60 * 60
-_NATIVE_DELEGATE_MAX_ACTIVE = 8
+_NATIVE_DELEGATE_MAX_ACTIVE = 32
 _NATIVE_DELEGATE_SCOPES = frozenset(
     {"facts:read"}
 )
@@ -248,7 +248,13 @@ def _desktop_session_fingerprint(snapshot: dict | None) -> str:
 
 
 def _delegate_account_fingerprint(snapshot: dict | None) -> str:
-    """Bind a delegate to the signed-in login epoch and community origin across token refreshes."""
+    """Bind a delegate to the signed-in login epoch and community origin across token refreshes.
+
+    Requires a non-empty ``login_epoch``; epochless snapshots (such as legacy
+    0.9.1 files or external writes without an epoch) return ``""`` so
+    ``_scoped_native_auth`` falls back to the exact token-bound
+    ``session_fingerprint``.
+    """
     if not isinstance(snapshot, dict):
         return ""
     local_user_id = _normalize_local_user_id(snapshot.get("local_user_id"))
@@ -256,7 +262,13 @@ def _delegate_account_fingerprint(snapshot: dict | None) -> str:
     access_token = str(snapshot.get("access_token") or "").strip()
     base_url = str(snapshot.get("base_url") or "").strip().rstrip("/")
     login_epoch = str(snapshot.get("login_epoch") or "").strip()
-    if not local_user_id or not auth_source or not access_token or not base_url:
+    if (
+        not local_user_id
+        or not auth_source
+        or not access_token
+        or not base_url
+        or not login_epoch
+    ):
         return ""
     serialized = json.dumps(
         {
@@ -720,46 +732,77 @@ def _write_private_json(path: Path, data: dict) -> None:
             pass
 
 
+def _read_file_lock_token(lock_path: Path) -> str | None:
+    try:
+        current = json.loads(lock_path.read_text(encoding="utf-8"))
+        if isinstance(current, dict):
+            token = current.get("token")
+            if isinstance(token, str) and token:
+                return token
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _write_all_fd(fd: int, payload: bytes) -> None:
+    view = memoryview(payload)
+    total = 0
+    while total < len(payload):
+        written = os.write(fd, view[total:])
+        if written <= 0:
+            raise OSError("short write to lockfile")
+        total += written
+
+
 def _try_acquire_file_lock(
     lock_path: Path, token: str, stale_sec: float
-) -> tuple[bool, bool]:
-    """Atomically create a lockfile once, returning ``(acquired, reclaimed)``."""
+) -> bool:
+    """Atomically create a lockfile once.
+
+    When reclaiming a stale lockfile, confirms the file is still stale after
+    reading its token and re-reads the token immediately before ``unlink()`` so
+    a peer's freshly created lock is not removed on an outdated ``stat()``.
+    """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    reclaimed = False
     for _ in range(2):
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
             try:
-                stale = (time.time() - lock_path.stat().st_mtime) > stale_sec
-                if stale:
-                    lock_path.unlink(missing_ok=True)
-                    reclaimed = True
-                    continue
+                if (time.time() - lock_path.stat().st_mtime) <= stale_sec:
+                    return False
+                observed_token = _read_file_lock_token(lock_path)
+                if (time.time() - lock_path.stat().st_mtime) <= stale_sec:
+                    return False
+                if observed_token is not None:
+                    if _read_file_lock_token(lock_path) != observed_token:
+                        return False
+                else:
+                    if _read_file_lock_token(lock_path) is not None:
+                        return False
+                    if (time.time() - lock_path.stat().st_mtime) <= stale_sec:
+                        return False
+                lock_path.unlink(missing_ok=True)
+                continue
             except FileNotFoundError:
                 continue
-            return False, False
+        payload = json.dumps({"token": token, "created_at": time.time()}).encode("utf-8")
         try:
-            os.write(
-                fd,
-                json.dumps({"token": token, "created_at": time.time()}).encode("utf-8"),
-            )
+            _write_all_fd(fd, payload)
         except OSError:
-            os.close(fd)
-            lock_path.unlink(missing_ok=True)
+            try:
+                os.close(fd)
+            finally:
+                lock_path.unlink(missing_ok=True)
             raise
         else:
             os.close(fd)
-            return True, reclaimed
-    return False, False
+            return True
+    return False
 
 
 def _lock_owned_by(lock_path: Path, token: str) -> bool:
-    try:
-        current = json.loads(lock_path.read_text(encoding="utf-8"))
-        return isinstance(current, dict) and current.get("token") == token
-    except (OSError, ValueError):
-        return False
+    return _read_file_lock_token(lock_path) == token
 
 
 def _touch_file_lock_if_owned(lock_path: Path, token: str) -> bool:
@@ -786,10 +829,20 @@ async def _social_session_refresh_lock(path: Path):
 
     Uses ``<social_session_path>.refresh.lock`` (distinct from ``.lock`` so
     login/logout CAS writes are never blocked while a token request is in flight).
-    After reclaiming a stale lock, waits ``_SOCIAL_SESSION_REFRESH_LOCK_RECLAIM_VERIFY_SEC``
-    and verifies ownership before entering the critical section (matching NEKO-PC's
-    ``confirmReclaimedRefreshLock``). Renews lock mtime periodically while held so slow
-    refreshes cannot be mistaken for crashed holders.
+    Pure Node.js/Electron has no built-in OS advisory lock without native
+    dependencies, so both sides share this hardened lockfile protocol:
+    - Live locks never expire: Python runs a 10s ownership-checked heartbeat
+      with a 25s total refresh timeout (< 35s stale TTL), and NEKO-PC caps
+      refresh requests at 10s (< 35s stale TTL).
+    - Stale-lock reclamation re-checks the lock token immediately before
+      ``unlink()``, and every acquire waits ``_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC``
+      before verifying ownership (matching NEKO-PC's ``confirmReclaimedRefreshLock``).
+    - Known residual TOCTOU window: only during crash-stale recovery, if a
+      process pauses for longer than ``_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC``
+      strictly between its final pre-unlink token read and ``unlink()``, it
+      could displace a replacement lock; ``neko-auth-platform``'s 30s
+      ``rotation_grace_period`` acts as defense-in-depth against token-reuse
+      revocation.
     """
     lock_path = Path(f"{path}{_SOCIAL_SESSION_REFRESH_LOCK_SUFFIX}")
     token = f"{os.getpid()}:{secrets.token_hex(16)}"
@@ -804,19 +857,19 @@ async def _social_session_refresh_lock(path: Path):
             )
         )
         try:
-            acquired, reclaimed = await asyncio.shield(acquire_task)
+            acquired = await asyncio.shield(acquire_task)
         except asyncio.CancelledError:
             try:
-                worker_acquired, _ = await acquire_task
+                worker_acquired = await acquire_task
             except Exception:
                 worker_acquired = False
             if worker_acquired:
                 _release_file_lock(lock_path, token)
             raise
         if acquired:
-            if reclaimed and _SOCIAL_SESSION_REFRESH_LOCK_RECLAIM_VERIFY_SEC > 0:
+            if _SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC > 0:
                 try:
-                    await asyncio.sleep(_SOCIAL_SESSION_REFRESH_LOCK_RECLAIM_VERIFY_SEC)
+                    await asyncio.sleep(_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC)
                     still_owned = await asyncio.to_thread(_lock_owned_by, lock_path, token)
                 except asyncio.CancelledError:
                     _release_file_lock(lock_path, token)
@@ -1368,8 +1421,13 @@ def _persist_session_identity_metadata(
                 ) != (expected_access, expected_refresh):
                     return False
                 if not _save_social_session_unlocked(
-                    paths[0], expected_base, expected_access, expected_refresh or None,
-                    local_user_id=normalized_user_id, auth_source=normalized_source,
+                    paths[0],
+                    expected_base,
+                    expected_access,
+                    expected_refresh or None,
+                    local_user_id=normalized_user_id,
+                    auth_source=normalized_source,
+                    login_epoch=str(auth.get("login_epoch") or ""),
                 ):
                     return False
 

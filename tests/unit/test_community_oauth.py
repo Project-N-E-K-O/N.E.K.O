@@ -2424,7 +2424,7 @@ async def test_refresh_lock_reclaim_yields_when_competing_reclaimer_replaces_loc
     stale_time = time.time() - 60
     os.utime(lock_path, (stale_time, stale_time))
 
-    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_RECLAIM_VERIFY_SEC", 0.05)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.05)
     monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC", 0.01)
     monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC", 0.2)
 
@@ -2453,17 +2453,122 @@ async def test_refresh_lock_reclaim_yields_when_competing_reclaimer_replaces_loc
 
 
 @pytest.mark.unit
+async def test_refresh_lock_normal_acquire_yields_when_replaced_during_verify(
+    tmp_path, monkeypatch,
+):
+    """Even on a non-reclaim acquire, ownership verification yields if a peer replaced the lock."""
+    social = tmp_path / "social_session.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.05)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC", 0.01)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC", 0.2)
+
+    replaced = asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def inject_peer_during_verify(delay):
+        await real_sleep(delay)
+        if not replaced.is_set() and delay == 0.05:
+            lock_path.write_text(
+                json.dumps({"token": "peer:77", "created_at": time.time()}),
+                encoding="utf-8",
+            )
+            replaced.set()
+
+    monkeypatch.setattr(C.asyncio, "sleep", inject_peer_during_verify)
+
+    with pytest.raises(TimeoutError):
+        async with C._social_session_refresh_lock(social):
+            raise AssertionError("displaced holder must not enter critical section")
+
+    assert replaced.is_set()
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["token"] == "peer:77"
+
+
+@pytest.mark.unit
+def test_refresh_lock_stale_reclaim_aborts_if_token_changes_before_unlink(
+    tmp_path, monkeypatch,
+):
+    """If a peer replaces a stale lock before unlink(), the reclaimer aborts without removing the peer's lock."""
+    lock_path = tmp_path / "social_session.json.refresh.lock"
+    lock_path.write_text(json.dumps({"token": "crashed:1", "created_at": 1}), encoding="utf-8")
+    stale_time = time.time() - 60
+    os.utime(lock_path, (stale_time, stale_time))
+
+    real_read_token = C._read_file_lock_token
+    calls = {"n": 0}
+
+    def racing_read_token(path):
+        calls["n"] += 1
+        token = real_read_token(path)
+        if calls["n"] == 1:
+            # Peer replaces the stale lock after initial read and before pre-unlink re-read.
+            path.write_text(
+                json.dumps({"token": "live-peer:2", "created_at": time.time()}),
+                encoding="utf-8",
+            )
+            # Keep an old mtime artificially to prove the token comparison itself fences unlink().
+            os.utime(path, (stale_time, stale_time))
+        return token
+
+    monkeypatch.setattr(C, "_read_file_lock_token", racing_read_token)
+
+    assert C._try_acquire_file_lock(lock_path, "reclaimer:3", stale_sec=35.0) is False
+    assert calls["n"] == 2
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["token"] == "live-peer:2"
+
+
+@pytest.mark.unit
+def test_try_acquire_file_lock_handles_partial_writes_and_cleans_up_short_write(
+    tmp_path, monkeypatch,
+):
+    """Partial os.write() loops until complete, while zero-byte/failed write unlinks the incomplete lockfile."""
+    lock_path = tmp_path / "partial.refresh.lock"
+    real_write = os.write
+    chunks = {"count": 0}
+
+    def partial_write(fd, data):
+        chunks["count"] += 1
+        return real_write(fd, bytes(data)[:8])
+
+    monkeypatch.setattr(C.os, "write", partial_write)
+    assert C._try_acquire_file_lock(lock_path, "owner:1", stale_sec=35.0) is True
+    assert chunks["count"] > 1
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["token"] == "owner:1"
+
+    failed_lock = tmp_path / "short_fail.refresh.lock"
+    monkeypatch.setattr(C.os, "write", lambda _fd, _data: 0)
+    with pytest.raises(OSError, match="short write"):
+        C._try_acquire_file_lock(failed_lock, "owner:2", stale_sec=35.0)
+    assert not failed_lock.exists()
+
+
+@pytest.mark.unit
 async def test_refresh_lock_heartbeat_renews_mtime_while_held(tmp_path, monkeypatch):
     """Heartbeat periodically updates .refresh.lock mtime while held."""
     social = tmp_path / "social_session.json"
     lock_path = Path(f"{social}.refresh.lock")
-    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC", 0.03)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC", 0.02)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.0)
+
+    loop = asyncio.get_running_loop()
+    touched = asyncio.Event()
+    real_touch = C._touch_file_lock_if_owned
+
+    def tracked_touch(path, token):
+        ok = real_touch(path, token)
+        if ok:
+            loop.call_soon_threadsafe(touched.set)
+        return ok
+
+    monkeypatch.setattr(C, "_touch_file_lock_if_owned", tracked_touch)
 
     async with C._social_session_refresh_lock(social):
         old_time = time.time() - 20
         os.utime(lock_path, (old_time, old_time))
         before = lock_path.stat().st_mtime
-        await asyncio.sleep(0.08)
+        touched.clear()
+        await asyncio.wait_for(touched.wait(), timeout=2.0)
         after = lock_path.stat().st_mtime
         assert after > before + 10
 
@@ -2500,3 +2605,164 @@ async def test_refresh_lock_cancellation_during_acquire_releases_worker_lock(
         await task
 
     assert not lock_path.exists()
+
+
+@pytest.mark.unit
+async def test_refresh_refuses_to_write_into_invalidated_primary_social_session(
+    tmp_path, monkeypatch,
+):
+    """When primary social_session.json is invalidated, refresh must neither call Hydra nor corrupt primary."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.0)
+
+    invalidated_primary = {
+        "schema_version": 2,
+        "baseUrl": "https://community.example",
+        "token": "",
+        "access_token": "",
+        "refresh_token": "",
+        "session_generation": 3,
+        "session_invalidated": True,
+    }
+    social.write_text(json.dumps(invalidated_primary), encoding="utf-8")
+    auth.write_text(
+        json.dumps(
+            {
+                "access_token": "mirror-expired-access",
+                "refresh_token": "mirror-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "login_epoch": "epoch-a",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    mirror_snapshot = C._desktop_session_snapshot()
+    assert mirror_snapshot is not None
+    assert mirror_snapshot["access_token"] == "mirror-expired-access"
+
+    # Direct persistence must refuse to overwrite an invalidated primary record.
+    assert (
+        O._persist_refreshed_oauth_tokens(
+            mirror_snapshot, "new-access", "new-refresh"
+        )
+        is False
+    )
+    assert json.loads(social.read_text(encoding="utf-8")) == invalidated_primary
+
+    # Full status resolution must abort before calling Hydra when primary is invalidated.
+    refresh_calls = 0
+
+    async def rejected_identity(_base, _access):
+        return C._CloudIdentityLookup(None, 401, "rejected")
+
+    async def unexpected_refresh(**_kwargs):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return "ok", {"access_token": "new-access", "refresh_token": "new-refresh"}
+
+    monkeypatch.setattr(C, "_lookup_cloud_identity", rejected_identity)
+    monkeypatch.setattr(O, "_refresh_oauth_token", unexpected_refresh)
+
+    status = await O._resolve_saved_oauth_status()
+    assert status["logged_in"] is False
+    assert refresh_calls == 0
+    assert json.loads(social.read_text(encoding="utf-8")) == invalidated_primary
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("refresh_outcome", ["ok", "rejected"])
+async def test_refresh_lock_held_until_persist_and_cleanup_threads_finish_on_cancel(
+    tmp_path, monkeypatch, refresh_outcome,
+):
+    """Cancelling _resolve_saved_oauth_status during save or cleanup keeps .refresh.lock held until the worker finishes."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.0)
+
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "old-access",
+                "access_token": "old-access",
+                "refresh_token": "old-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "login_epoch": "epoch-1",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    async def rejected_identity(_base, _access):
+        return C._CloudIdentityLookup(None, 401, "rejected")
+
+    async def fake_refresh(**_kwargs):
+        if refresh_outcome == "ok":
+            return "ok", {"access_token": "new-access", "refresh_token": "new-refresh"}
+        return "rejected", {"error": "invalid_grant"}
+
+    monkeypatch.setattr(C, "_lookup_cloud_identity", rejected_identity)
+    monkeypatch.setattr(O, "_refresh_oauth_token", fake_refresh)
+
+    worker_started = threading.Event()
+    allow_worker_finish = threading.Event()
+    lock_present_at_worker_end = {"present": False}
+
+    if refresh_outcome == "ok":
+        real_fn = O._persist_refreshed_oauth_tokens
+
+        def slow_persist(*args, **kwargs):
+            worker_started.set()
+            assert allow_worker_finish.wait(timeout=5)
+            lock_present_at_worker_end["present"] = lock_path.exists()
+            return real_fn(*args, **kwargs)
+
+        monkeypatch.setattr(O, "_persist_refreshed_oauth_tokens", slow_persist)
+    else:
+        real_fn = O._clear_rejected_oauth_snapshot
+
+        def slow_clear(*args, **kwargs):
+            worker_started.set()
+            assert allow_worker_finish.wait(timeout=5)
+            lock_present_at_worker_end["present"] = lock_path.exists()
+            return real_fn(*args, **kwargs)
+
+        monkeypatch.setattr(O, "_clear_rejected_oauth_snapshot", slow_clear)
+
+    task = asyncio.create_task(O._resolve_saved_oauth_status())
+    assert await asyncio.to_thread(worker_started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.02)
+    # Lock must remain held while worker thread is still executing.
+    assert lock_path.exists()
+    assert not task.done()
+
+    allow_worker_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert lock_present_at_worker_end["present"] is True
+    assert not lock_path.exists()
+    saved = json.loads(social.read_text(encoding="utf-8"))
+    if refresh_outcome == "ok":
+        assert saved["token"] == "new-access"
+    else:
+        assert saved["session_invalidated"] is True
