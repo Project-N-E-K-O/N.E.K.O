@@ -1,0 +1,422 @@
+"""Installed roles use real local originals; only the clock and chat display are synthetic."""
+
+import asyncio
+import base64
+import json
+from datetime import date, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from main_logic import hobby_preview
+from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import expression, install_life, install_work
+from tests.unit.test_installed_work import _role, _say
+
+
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    from utils import preferences
+
+    settings = {"companionHobbies": True}
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value=settings))
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.delenv("NEKO_HOBBIES", raising=False)
+    monkeypatch.delenv("NEKO_FOCUS_TIMER", raising=False)
+    now = [0.0]
+    day = [date(2026, 12, 14)]
+    original = install_work.WorkDesk
+    monkeypatch.setattr(install_work, "WorkDesk", lambda owner: original(owner, clock=lambda: now[0]))
+
+    def open_role(key="a"):
+        owner = _role(key)
+        owner.manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+        owner.manager.render_chat_blocks = AsyncMock(return_value=True)
+        install_life.install(owner)
+        life = owner.component("life")
+        life.today = lambda: day[0]
+        return owner, life
+
+    return open_role, settings, now, day
+
+
+@pytest.mark.asyncio
+async def test_autonomous_resume_and_show_original(desk):
+    open_role, settings, now, day = desk
+    a, life = open_role()
+    b, idle = open_role("b")
+    _say(a, "一起工作吧")
+    await life.settle()
+    first = life.work
+    assert first and first.stage == 1 and idle.work is None
+    assert not HobbyLedger(*idle.identity, create=False).path.exists()
+    now[0] = 900
+    _say(a, "/neko leisure")
+    await life.settle()
+    assert life.work.id == first.id and life.work.stage == 2
+    assert life.pending_seconds() == 0
+    await a.aclose()
+    now[0] += 72000
+    day[0] += timedelta(days=1)
+    other, fresh = open_role()
+    _say(other, "/neko work")
+    await fresh.settle()
+    assert fresh.work == life.work
+    now[0] += 1800
+    await other.aclose()
+    assert fresh.work.id == first.id and fresh.work.complete
+    user, last = open_role()
+    _say(user, "/neko show " + first.kind)
+    await last.settle()
+    shown = user.manager.render_chat_blocks
+    shown.assert_awaited_once()
+    card, = shown.await_args.args[0]
+    assert shown.await_args.kwargs["source"] == "system"
+    assert card["type"] == ("text" if first.kind == "journal" else "image")
+    assert last.work.content == fresh.work.content
+    if first.kind == "journal":
+        assert card["text"] == last.work.content and card["plain_text"]
+    else:
+        assert base64.b64decode(card["url"].split(",")[1]).decode() == last.work.content
+    _say(user, "/neko show book")
+    await last.settle()
+    assert first.title in shown.await_args.args[0][0]["text"]
+    current = _say(user, "/neko book")
+    await last.settle()
+    assert json.loads(current())["book"][first.kind]["completed"] == 1
+    assert last.work.id == first.id and not idle.writing
+    await b.aclose()
+    await user.aclose()
+
+
+@pytest.mark.asyncio
+async def test_feedback_is_per_original_and_next_cover_only(desk):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+
+    async def act(text):
+        read = _say(owner, text)
+        await studio.settle()
+        return json.loads(read()) if read else None
+
+    async def transcript(text):
+        readers = []
+        expression.observe_voice(owner.manager, text, on_role_advice=readers.append)
+        read, = readers
+        assert read() is None
+        await asyncio.sleep(0)
+        assert studio.writing
+        assert "completed_works" not in json.loads(read() or "{}")
+        # Only the test waits for the existing local reader.
+        await studio.settle()
+        return read
+
+    await act("/neko work")
+    await act("/neko cover")
+    await act("/neko prefer palette orange")
+    now[0] += 2700
+    await act("/neko leisure")
+    first = studio.work
+    assert first.kind == "cover" and first.complete
+    compare = "你最近画完的两张歌单封面配色一样吗？"
+    assert (await act(compare))["completed_works"] == {"status": "insufficient_completed_works"}
+    single = await transcript(compare)
+    assert json.loads(single())["completed_works"] == {"status": "insufficient_completed_works"}
+    await act("/neko show cover")
+    assert single() is None
+    ack = await act("这次标题很好下次用蓝色")
+    assert ack["studio"] == "ready"
+    assert (await act("/neko preferences"))["preferences"] == {
+        "palette": "orange", "next_palette": "blue",
+    }
+    await owner.aclose()
+
+    owner, studio = open_role()
+    day[0] += timedelta(days=1)
+    await act("/neko work")
+    await act("/neko cover")
+    now[0] += 2700
+    await act("/neko leisure")
+    assert studio.work.id != first.id and "#142342" in studio.work.content
+    assert (await act("/neko preferences"))["preferences"] == {"palette": "orange"}
+    second = studio.work
+    await owner.aclose()
+
+    # After restart, only the two original editions are relevant, even if the
+    # standing preference for future covers is different from both of them.
+    owner, studio = open_role()
+    recalled = (await act(compare))["completed_works"]
+    assert recalled == {
+        "status": "ready", "completed_kind": "cover", "same_palette": False,
+        "previous": {"title": first.title, "palette": "orange"},
+        "latest": {"title": second.title, "palette": "blue"},
+    }
+    pair = await transcript(compare)
+    assert json.loads(pair())["completed_works"] == recalled
+    await act("以后的歌单封面用薄荷绿吧")
+    assert pair() is None
+    assert (await act("/neko preferences"))["preferences"] == {"palette": "mint"}
+    assert (await act(compare))["completed_works"] == recalled
+    titles = await act("你最近画完的两张歌单封面分别叫什么名字？")
+    assert titles["completed_works"]["previous"] == {"title": first.title}
+    assert titles["completed_works"]["latest"] == {"title": second.title}
+    await act("/neko show cover")
+    names = await transcript("你最近画完的两张歌单封面分别叫什么名字？")
+    assert json.loads(names())["completed_works"] == titles["completed_works"]
+    # Comparing two titles breaks the reference to the previously shown cover.
+    await act("这次标题很好下次用蓝色")
+    assert (await act("/neko preferences"))["preferences"] == {"palette": "mint"}
+    other, unrelated = open_role("b")
+    read = _say(other, compare)
+    await unrelated.settle()
+    assert json.loads(read())["completed_works"] == {"status": "insufficient_completed_works"}
+    assert not HobbyLedger(*unrelated.identity, create=False).path.exists()
+    await other.aclose()
+    assert HobbyLedger(*studio.identity, create=False).read(first.id).content == first.content
+    assert hobby_preview.read_book(studio.identity, require_existing=True)["skills"]["cover"]["completed"] == 2
+    await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_observation_and_spoken_commands_do_not_start_studio_jobs(desk):
+    open_role, *_ = desk
+    owner, studio = open_role()
+    expression.observe_voice(owner.manager, "你最近画完的两张歌单封面配色一样吗？")
+    await asyncio.sleep(0)
+    assert not studio.writing
+
+    for text in ("/neko journal", "/neko show cover", "以后的歌单封面用薄荷绿吧"):
+        readers = []
+        expression.observe_voice(owner.manager, text, on_role_advice=readers.append)
+        await asyncio.sleep(0)
+        assert not studio.writing and readers[0]() is None
+    assert studio.work is None
+    owner.manager.render_chat_blocks.assert_not_awaited()
+    assert not HobbyLedger(*studio.identity, create=False).path.exists()
+    await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_rest_and_timer_stop_resume_one_draft_without_stopping_another_role(desk):
+    open_role, _, now, _ = desk
+    a, first = open_role()
+    b, second = open_role("b")
+    try:
+        _say(a, "/neko work")
+        _say(b, "/neko work")
+        await asyncio.gather(first.settle(), second.settle())
+        draft = first.work
+        assert draft.id != second.work.id
+        assert not first.desk.timer.timer_in_use()
+
+        now[0] = 900
+        _say(a, "/neko rest")
+        await first.desk._pending
+        await first.settle()
+        now[0] += 120
+        status = _say(a, "/neko desk")
+        await first.settle()
+        assert json.loads(status())["stage"] == 2
+        assert first.work.seconds == 900 and first.pending_seconds() == 0
+        assert second.pending_seconds() == 1020
+
+        _say(a, "/neko timer stop")
+        await first.settle()
+        assert first.desk.mode == "work" and not first.desk.timer.timer_in_use()
+        assert first.work.id == draft.id
+        now[0] += 1680
+        _say(b, "/neko leisure")
+        _say(a, "/neko leisure")
+        await asyncio.gather(first.settle(), second.settle())
+        assert second.work.complete and first.work.seconds == 2580
+        _say(a, "/neko work")
+        await first.settle()
+        now[0] += 120
+        _say(a, "/neko leisure")
+        await first.settle()
+        assert first.work.complete and first.work.id == draft.id
+        book = _say(a, "/neko book")
+        await first.settle()
+        assert json.loads(book())["book"][draft.kind]["completed"] == 1
+    finally:
+        await asyncio.gather(a.aclose(), b.aclose())
+
+
+@pytest.mark.asyncio
+async def test_disabled_no_creation_and_late_timer_credits_focus_only(desk):
+    open_role, settings, now, _ = desk
+    settings["companionHobbies"] = False
+    owner, studio = open_role()
+    _say(owner, "/neko work")
+    now[0] = 90
+    _say(owner, "/neko leisure")
+    await studio.settle()
+    assert studio.work is None and not HobbyLedger(*studio.identity, create=False).path.exists()
+    settings["companionHobbies"] = True
+    _say(owner, "/neko focus")
+    work = owner.component("work")
+    await work._pending
+    await studio.settle()
+    now[0] += 2000
+    work._elapsed()
+    await studio.settle()
+    assert studio.work.seconds == 1500 and work.read()["work"]["phase"] == "rest"
+    now[0] += 300
+    await owner.aclose()
+    assert studio.work.seconds == 1500 and not studio.writing
+
+
+@pytest.mark.asyncio
+async def test_switch_on_last_credit_keeps_the_new_artwork_running(desk):
+    open_role, _, now, _ = desk
+    owner, life = open_role()
+    _say(owner, "/neko work")
+    _say(owner, "/neko cover")
+    await life.settle()
+    first = life.work
+    now[0] += 2700
+    _say(owner, "/neko journal")
+    await life.settle()
+    assert life.work.kind == "journal" and life.work.seconds == 0
+    assert life._timer is not None and not life._timer.cancelled()
+    now[0] += 90
+    life._timer._run()
+    await life.settle()
+    assert life.work.seconds == 90
+    old = HobbyLedger(*life.identity, create=False).read(first.id)
+    assert old.complete and old.seconds == 2700
+    await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stage_edits_follow_the_same_writer_and_recheck_the_target(desk):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    _say(owner, "/neko work")
+    await studio.settle()
+    draft = studio.work
+
+    def adopt(book, current):
+        return book.change_stage_goal(current.goal, cancel=False)
+
+    def allocate(book, current):
+        return book.change_stage_budget(current.budget, minutes=10)
+
+    assert await studio.update_stage(draft, adopt)
+    adopted = studio.work
+    assert adopted.goal.pending and adopted.budget.minutes is None
+    assert not await studio.update_stage(draft, adopt)
+    now[0] += 40
+    _say(owner, "/neko leisure")
+    assert await studio.update_stage(adopted, allocate)
+    assert studio.work.seconds == 40 and studio.work.budget.baseline_s == 40
+    assert studio.work.budget.minutes == 10
+    assert not await studio.update_stage(adopted, allocate)
+    first = studio.work
+    _say(owner, "/neko cover" if first.kind == "journal" else "/neko journal")
+    assert not await studio.update_stage(first, allocate)
+    assert studio.work.id != first.id and studio.work.budget is None
+    await owner.aclose()
+    assert not await studio.update_stage(studio.work, adopt)
+    assert HobbyLedger(*studio.identity, create=False).read().id == studio.work.id
+
+
+@pytest.mark.asyncio
+async def test_local_original_requests_claim_once_and_leave_questions_alone(desk):
+    from main_logic.role_runtime import runtime
+
+    open_role, settings, _, _ = desk
+    owner, studio = open_role()
+    card = owner.manager.render_chat_blocks
+    for line in ("/neko show journal and explain", "你的兴趣册怎么样了", "/neko book", "/neko work"):
+        runtime.interrupt(owner.manager)
+        assert not await install_life.try_local_read(owner, line)
+    assert not studio.writing and not card.await_count
+
+    for line, expected in (
+        ("给我看看你的兴趣册", "她的兴趣册"),
+        ("/neko show journal", "她还没写完第一篇短篇。"),
+        ("/neko show cover pair", "同类成品还不足两件。"),
+    ):
+        runtime.interrupt(owner.manager)
+        assert await install_life.try_local_read(owner, line)
+        assert await install_life.try_local_read(owner, line)
+        await studio.settle()
+        assert expected in card.await_args.args[0][0]["text"]
+    assert card.await_count == 3
+    assert not HobbyLedger(*studio.identity, create=False).path.exists()
+
+    settings["companionHobbies"] = False
+    runtime.interrupt(owner.manager)
+    assert not await install_life.try_local_read(owner, "/neko show")
+    assert card.await_count == 3
+    await owner.aclose()
+    assert not await install_life.try_local_read(owner, "/neko show")
+
+
+@pytest.mark.asyncio
+async def test_studio_without_timer_still_creates_and_shows_a_local_original(desk, monkeypatch):
+    from main_logic.role_runtime import runtime
+
+    monkeypatch.setenv("NEKO_FOCUS_TIMER", "0")
+    open_role, settings, now, _ = desk
+    settings["companionHobbies"] = True
+    owner, studio = open_role()
+    _say(owner, "/neko work")
+    await studio.settle()
+    timer_request = _say(owner, "/neko focus")
+    await studio.desk._pending
+    assert json.loads(timer_request())["timer_request"] == "not_started"
+    now[0] += 2700
+    _say(owner, "/neko leisure")
+    await studio.settle()
+    assert studio.work.complete
+    runtime.interrupt(owner.manager)
+    assert await studio.try_local_read("/neko show " + studio.work.kind)
+    await studio.settle()
+    owner.manager.render_chat_blocks.assert_awaited_once()
+    await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_finished_card_is_not_rendered_in_a_replacement_session(desk, monkeypatch):
+    import asyncio
+
+    from main_logic.role_runtime import runtime
+
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    owner.manager.session = object()
+    _say(owner, "/neko work")
+    _say(owner, "/neko journal")
+    await studio.settle()
+    now[0] += 2700
+    _say(owner, "/neko leisure")
+    await studio.settle()
+    assert studio.work.complete
+    read = studio._card
+    loop = asyncio.get_running_loop()
+    replacement = object()
+
+    def switch_before_return(command):
+        result = read(command)
+        # Enqueue the replacement on the owner loop before this worker returns.
+        loop.call_soon_threadsafe(setattr, owner.manager, "session", replacement)
+        return result
+
+    monkeypatch.setattr(studio, "_card", switch_before_return)
+    runtime.interrupt(owner.manager)
+    revision = owner.input_revision
+    assert await install_life.try_local_read(owner, "/neko show journal")
+    await studio.settle()
+    assert owner.manager.session is replacement and owner.input_revision == revision
+    owner.manager.render_chat_blocks.assert_not_awaited()
+
+    monkeypatch.setattr(studio, "_card", read)
+    runtime.interrupt(owner.manager)
+    assert await install_life.try_local_read(owner, "/neko show journal")
+    await studio.settle()
+    owner.manager.render_chat_blocks.assert_awaited_once()
+    assert owner.manager.render_chat_blocks.await_args.args[0][0]["text"] == studio.work.content
+    await owner.aclose()

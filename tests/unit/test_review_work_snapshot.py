@@ -1,0 +1,66 @@
+"""PR05 + PR10 + PR11. Seeded ledger, real callbacks, isolated clock and model."""
+
+import asyncio
+import json
+from datetime import date
+from unittest.mock import AsyncMock
+from types import SimpleNamespace
+
+import pytest
+
+from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import install_life, install_work, resources
+from tests.unit.test_role_supervisor import collect, create as create, say
+
+
+@pytest.mark.asyncio
+async def test_stage_judgment_from_an_existing_work_allocation(create, tmp_path, monkeypatch):
+    owner, host, reason = create()
+    day = date(2026, 12, 16)
+    ledger = HobbyLedger(tmp_path / "companion", owner.kernel.role_id)
+    draft = ledger.visit(day, choice="journal")
+    assert ledger.change_stage_goal(draft.goal, cancel=False)
+    budget = ledger.snapshot()[0].budget
+    assert ledger.change_stage_budget(budget, minutes=10)
+    before = ledger.snapshot()[0].budget
+
+    monkeypatch.setattr(install_work, "selected", AsyncMock(return_value=True))
+    now = [500.0]
+    original = install_work.WorkDesk
+    monkeypatch.setattr(install_work, "WorkDesk", lambda role: original(role, clock=lambda: now[0]))
+    owner.manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+    install_work.install(owner)
+    install_life.install(owner)
+    life, desk = owner.component("life"), owner.component("work")
+    life.today = lambda: day
+    say(owner, "一起工作吧")
+    await life.settle()
+    await collect(host)
+    assert life.work.budget == before
+    reason.assert_not_called()
+    now[0] += 1
+    say(owner, "休息5分钟，到点提醒我")
+    await desk._pending
+    await life.settle()
+    assert desk.timer.interval().phase == "rest"
+    first = say(owner, "这件作品的阶段目标来得及吗？")
+    item = host.last
+    assert item is not None and item.issue.purpose == "stage_time"
+    assert item.sources == {"brainstem", "specialist"}
+    first_answer = json.loads(first())
+    assert "advice" not in first_answer
+    reading = first_answer["role_observation"]
+    assert all(n in reading["answer"] for n in ["899", "599", "5"])
+    await collect(host)
+    numbers = say(owner, "这段时间还够吗？")
+    next_answer = json.loads(numbers())
+    assert next_answer["role_observation"] == reading and "advice" not in next_answer
+    assert host.last is item and item.sources == {"brainstem", "specialist"}
+    strategy = say(owner, "那具体怎么安排？")
+    assert host.last is item and item.sources == {"brainstem", "specialist", "expression"}
+    assert json.loads(strategy())["advice"]["conditions"] == "Same deadline"
+    after = ledger.snapshot()[0].budget
+    assert after.revision == before.revision and after.minutes == 10
+    assert after.credited_s == 1
+    assert reason.await_count == 1
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1

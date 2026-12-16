@@ -18,7 +18,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 @pytest.fixture
-def desk(monkeypatch, tmp_path):
+async def desk(monkeypatch, tmp_path):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_HOBBIES", "0")
     monkeypatch.delenv("NEKO_FOCUS_TIMER", raising=False)
@@ -44,6 +44,7 @@ def desk(monkeypatch, tmp_path):
     original = install_work.WorkDesk
     monkeypatch.setattr(install_work, "WorkDesk", lambda owner: original(owner, clock=lambda: now[0]))
     owner = runtime.get_runtime(manager)
+    # The composed studio arms its work clock on entry, inside the role loop.
     owner.component("work").select("work")
     return owner, now
 

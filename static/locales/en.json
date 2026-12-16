@@ -22,6 +22,23 @@
         "unavailable": "Bookmark unavailable. Use work mode on the local controller with the focus timer feature enabled."
     },
     "companionSession": {
+        "album": {
+            "title": "Her sketchbook",
+            "localCopy": "Local copy",
+            "cover": "Playlist cover",
+            "story": "Short story",
+            "draft": "In progress",
+            "finished": "Finished",
+            "enlarge": "Enlarge",
+            "collapse": "Collapse",
+            "pair": "Latest two (older → newer)",
+            "needPair": "I haven’t finished two works of this kind yet.",
+            "practice": "Completions include revisits.",
+            "revisit": "Revisiting edition {edition}",
+            "canAddTracks": "I can add a track list to the back cover now.",
+            "canAddEnding": "I can write an alternate ending for a story now.",
+            "anotherEnding": "Another ending"
+        },
         "workTimer": {
             "focusDone": "Focus time is up. Take a stretch.",
             "restDone": "Break’s over. Ease back in when you’re ready."
@@ -860,6 +877,9 @@
         }
     },
     "chat": {
+        "noCompletedJournal": "She hasn’t finished a story yet.",
+        "noCompletedCover": "She hasn’t finished a playlist cover yet.",
+        "workReadUnavailable": "Couldn’t open the work. Please try again shortly.",
         "audioMessageRecord": "Record a voice message",
         "audioMessageStop": "Stop and send",
         "audioHistoryMessage": "Voice message",

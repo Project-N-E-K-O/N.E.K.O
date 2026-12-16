@@ -799,6 +799,81 @@ def _fsync_tree(root, beat=None):
         _fsync_directory(directory)
 
 
+def _fresh_launcher_state(manager) -> bool:
+    """Phase 0 may already have seeded an empty local storage layout."""
+    state = json.loads(manager.root_state_path.read_bytes())
+    initial = manager.build_default_root_state()
+    initial["last_migration_result"] = "no_legacy_root_found"
+    if any(state.get(k) != v for k, v in initial.items()):
+        return False
+    markers = manager.character_tombstones_state_path
+    bootstrap_files = {manager.root_state_path, manager.cloudsave_local_state_path, markers,
+                       manager.local_state_dir / "cloud_apply.lock"}
+    if any(entry not in bootstrap_files for entry in manager.local_state_dir.iterdir()):
+        return False
+    if json.loads(markers.read_bytes()) != manager.build_default_character_tombstones_state():
+        return False
+    manifest = json.loads(manager.cloudsave_manifest_path.read_bytes())
+    if (manifest.get("files") != {} or manifest.get("sequence_number") != 0
+            or manifest.get("exported_at_utc") != "" or manifest.get("fingerprint") != ""
+            or manifest.get("snapshot_kind") != ""):
+        return False
+    return not any(
+        entry != manager.cloudsave_manifest_path and not entry.is_dir()
+        for entry in manager.cloudsave_dir.rglob("*")
+    )
+
+
+def _first_work_profile(manager) -> bool:
+    """Only a fresh local template install can choose an initial work setting."""
+    from config.session_settings import role_runtime_enabled
+
+    if not role_runtime_enabled() or os.getenv("NEKO_HOBBIES", "1") != "1":
+        return False
+    try:
+        root = manager.app_docs_dir
+        if (manager.config_dir != root / "config" or any(manager.config_dir.iterdir())
+                or root != manager.anchor_root or root != manager.committed_selected_root
+                or manager.recovery_committed_root_unavailable or manager._readable_docs_dir is not None):
+            return False
+        if any((manager.project_config_dir / name).exists() for name in CONFIG_FILES):
+            return False
+        if manager.project_memory_dir.exists() and any(
+            entry.name != ".gitkeep" for entry in manager.project_memory_dir.iterdir()
+        ):
+            return False
+        if any(path.exists() and any(path.iterdir()) for path in manager.get_legacy_app_root_candidates()):
+            return False
+
+        bootstrapped = manager.root_state_path.exists()
+        if bootstrapped and not _fresh_launcher_state(manager):
+            return False
+        for entry in root.iterdir():
+            if entry.name == "logs" or (entry.name in {"state", "cloudsave"} and bootstrapped):
+                continue
+            if not entry.is_dir() or any(entry.iterdir()):
+                return False
+        return True
+    except (AttributeError, OSError, ValueError, TypeError):
+        return False
+
+
+def _seed_first_work(directory: Path) -> None:
+    """Initialize the ordinary preference without replacing a concurrent choice."""
+    from utils.conversation_settings_constants import WORK_COMPANION_KEYS
+    from utils.preferences_sanitize import GLOBAL_CONVERSATION_KEY
+
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as staged:
+        source = Path(staged.name)
+    try:
+        source.write_text(json.dumps([{
+            "model_path": GLOBAL_CONVERSATION_KEY, WORK_COMPANION_KEYS["hobbies"]: True,
+        }]), encoding="utf-8")
+        publish_without_replacing(source, directory / "user_preferences.json")
+    finally:
+        source.unlink(missing_ok=True)
+
+
 class MigrationsMixin:
     """One-shot startup migrations into the runtime root."""
 
@@ -905,6 +980,8 @@ class MigrationsMixin:
         self._log(f"[ConfigManager] Project config directory: {self.project_config_dir}")
         self._log(f"[ConfigManager] User config directory: {self.config_dir}")
         
+        fresh = _first_work_profile(self)
+        created_default = False
         # Migrate each configuration file.
         for filename in CONFIG_FILES:
             docs_config_path = self.config_dir / filename
@@ -921,12 +998,21 @@ class MigrationsMixin:
                 if lang_source:
                     try:
                         shutil.copy2(lang_source, docs_config_path)
+                        created_default = fresh
                         self._log(f"[ConfigManager] ✓ Migrated localized config: {lang_source.name} -> {docs_config_path}")
                         continue
                     except Exception as e:
                         self._log(f"Warning: Failed to migrate localized {lang_source.name}: {e}")
                         # Continue default copy behavior.
             
+            if filename == "user_preferences.json" and created_default and not project_config_path.exists():
+                try:
+                    _seed_first_work(self.config_dir)
+                except OSError:
+                    # An existing preference wins. Never retry on a later boot.
+                    pass
+                continue
+
             # Copy files present in project config.
             if project_config_path.exists():
                 try:

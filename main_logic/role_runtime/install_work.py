@@ -24,7 +24,8 @@ async def selected(feature: str) -> bool:
     """Read committed settings off the foreground path. A stored false wins."""
     from utils.conversation_settings_constants import WORK_COMPANION_KEYS
     switch = {"focus": "NEKO_FOCUS_TIMER", "hobbies": "NEKO_HOBBIES"}[feature]
-    if os.getenv(switch, "1") != "1":
+    choice = os.getenv(switch)
+    if choice not in (None, "1"):
         return False
     try:
         from utils.preferences import aload_global_conversation_settings
@@ -32,7 +33,10 @@ async def selected(feature: str) -> bool:
         choices = await aload_global_conversation_settings(strict=True)
     except Exception:
         return False
-    return choices.get(WORK_COMPANION_KEYS[feature], True) is True
+    # A fresh profile was seeded at installation. Absence on an older one
+    # keeps creation off unless the process explicitly opted in.
+    default = feature == "focus" or choice == "1"
+    return choices.get(WORK_COMPANION_KEYS[feature], default) is True
 
 
 def _notice(manager, phase):
@@ -43,6 +47,12 @@ def _notice(manager, phase):
         f"companionSession.workTimer.{phase}Done",
         "Focus time is up." if phase == "focus" else "Break’s over.",
     )
+
+
+def observe_stage(owner, source: str) -> None:
+    observe = getattr(owner.component("reviews"), "observe", None)
+    if observe is not None:
+        observe("stage_time", source=source)
 
 
 class WorkDesk:
@@ -142,6 +152,7 @@ class WorkDesk:
         if life is not None:
             life.transition(until, working, state.deadline)
         self.revision += 1
+        observe_stage(self.owner, "brainstem")
 
     def _elapsed(self) -> None:
         if self._closed:
@@ -218,7 +229,7 @@ class WorkDesk:
         if not await selected("focus") or self._closed or not self.owner.current():
             return
         self._pending = None
-        self.select("work")
+        self.mode, self.invited = "work", False
         self.timer.start(phase, remind=True)
         self._change()
 

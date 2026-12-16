@@ -22,6 +22,23 @@
         "unavailable": "当前无法使用思路书签。请在本机主控的工作模式下开启专注计时功能。"
     },
     "companionSession": {
+        "album": {
+            "title": "她的兴趣册",
+            "localCopy": "本地副本",
+            "cover": "歌单封面",
+            "story": "短篇手账",
+            "draft": "创作中",
+            "finished": "已完成",
+            "enlarge": "放大",
+            "collapse": "收起",
+            "pair": "最近两件（旧→新）",
+            "needPair": "同类成品还不足两件。",
+            "practice": "完成次数包含重访旧作。",
+            "revisit": "重访第 {edition} 期",
+            "canAddTracks": "我能在封面背面排曲目表了。",
+            "canAddEnding": "我能给短篇再写一种结尾了。",
+            "anotherEnding": "另一种结尾"
+        },
         "workTimer": {
             "focusDone": "这轮专注结束啦，伸个懒腰吧。",
             "restDone": "休息时间到啦，按你的节奏来吧。"
@@ -860,6 +877,9 @@
         }
     },
     "chat": {
+        "noCompletedJournal": "她还没写完第一篇短篇。",
+        "noCompletedCover": "她还没做好第一张歌单封面。",
+        "workReadUnavailable": "暂时打不开作品，请稍后再试。",
         "audioMessageRecord": "录制语音消息",
         "audioMessageStop": "停止并发送",
         "audioHistoryMessage": "语音消息",

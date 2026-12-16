@@ -1,0 +1,219 @@
+"""Explicit text → real local writer → role supervisor. Only model and wall clock are synthetic."""
+import json
+from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import (
+    composition, expression, install_life, install_stage, install_work, resources, settings,
+)
+from main_logic.role_runtime.stage_time import stage_settlement
+from tests.unit.test_installed_work import _say
+from tests.unit.test_role_expression import _owner
+from tests.unit.test_role_supervisor import collect, reply
+
+
+ADOPT = "把这件作品的下一阶段定为目标"
+CANCEL = "撤销这件作品的阶段目标"
+BUDGET = "把这件作品的阶段工时预算设为十分钟"
+READ = "这件作品的阶段工时预算还剩多久？"
+CLEAR = "清除这件作品的阶段工时预算"
+
+
+@pytest.fixture
+def work_clock(monkeypatch):
+    # The real composition root installs the desk inside get_runtime(). Set
+    # its clock before constructing either the manager or its role runtime.
+    now = SimpleNamespace(seconds=0.0)
+    original = install_work.WorkDesk
+    monkeypatch.setattr(install_work, "WorkDesk", lambda owner: original(owner, clock=lambda: now.seconds))
+    return now
+
+
+@pytest.fixture
+async def project(tmp_path, monkeypatch, work_clock):
+    from utils import preferences
+    from tests.unit.test_core_game_route_memory_contract import (
+        _make_callback_media_manager, _make_offline_session_for_callback_media,
+    )
+
+    monkeypatch.setenv("NEKO_HOBBIES", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_LIMIT", "12")
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())
+    reason = AsyncMock(side_effect=reply)
+    monkeypatch.setattr(settings, "configured_reasoner", lambda: reason)
+    manager = _make_callback_media_manager(_make_offline_session_for_callback_media())
+    manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+    manager.user_language = "zh-CN"
+    owner = _owner(monkeypatch, manager)
+    expression.install(owner)
+    composition.install_reviews(owner)
+    install_work.install(owner)
+    install_life.install(owner)
+    install_stage.install(owner)
+    life = owner.component("life")
+    assert life and owner.component("stage")
+    assert life.desk is owner.component("work")
+    assert life.desk.clock() == work_clock.seconds == 0.0
+    try:
+        yield owner, life, reason
+    finally:
+        await owner.aclose()
+
+
+async def _settle(owner):
+    await owner.component("stage").settle()
+    await owner.component("life").settle()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_stage_through_real_typed_entry(project, monkeypatch):
+    from main_logic import core, public_knowledge
+    from tests.unit.test_turn_context_providers import tc, _memory_payload, _knowledge_payload
+
+    owner, life, reason = project
+    manager = owner.manager
+    manager.session_start_time = None
+    manager.memory_server_port = 1
+
+    async def synthetic(url, payload, *, deadline):
+        return _memory_payload() if "memory" in url else _knowledge_payload()
+
+    monkeypatch.setattr(tc, "_post_json", synthetic)
+    monkeypatch.setattr(public_knowledge, "tool_available", lambda: True)
+    monkeypatch.setattr(core, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *args: None)
+
+    async def ask(text):
+        send = manager.session.stream_text = AsyncMock()
+        await core.LLMSessionManager._process_stream_data_internal(
+            manager, {"input_type": "text", "data": text},
+        )
+        assert send.await_count == 1
+        await _settle(owner)
+        context = send.await_args.kwargs["turn_context"]
+        return context
+
+    await ask("一起工作吧")
+    assert life.work and not life.work.goal.pending
+    adopt = await ask(ADOPT)
+    assert json.loads(adopt.read_advice())["role_observation"]["project_request"] == "applied"
+    allocated = await ask(BUDGET)
+    assert json.loads(allocated.read_advice())["role_observation"]["remaining_s"] == 600
+    book = HobbyLedger(*life.identity, create=False)
+    assert book.saved_stage_goal().pending
+    assert book.saved_stage_budget().needed_s == 900
+    assert book.saved_stage_budget().remaining_s == 600
+    first = await ask("这件作品的阶段目标来得及吗？")
+    host = owner.component("reviews")
+    await collect(host)
+    question = host.last_question("stage_time")
+    assert question is not None and host.last is None
+    facts = {key: value for key, _, value in question.facts}
+    assert facts["needed_s_since_settlement"] == "900"
+    assert facts["budget_s_since_settlement"] == "600"
+    assert stage_settlement(facts)["stage_shortfall_s"] == 300
+    line = json.loads(first.read_advice())["role_observation"]["answer"]
+    assert "15" in line and "10" in line and "5" in line
+    assert line in first.request_ephemeral().content
+    same = await ask("这段时间还够吗？")
+    assert json.loads(same.read_advice())["role_observation"]["answer"] == line
+    await collect(host)
+    reason.assert_not_called()
+    strategy = await ask("那具体怎么安排？")
+    await collect(host)
+    reason.assert_awaited_once()
+    assert host.last.issue.matches(question)
+    assert json.loads(strategy.read_advice())["advice"]["suggestion"] == "Wait"
+    changed = await ask("把这件作品的阶段工时预算改为20分钟")
+    assert same.read_advice() is None and host.last is None
+    assert strategy.read_advice() is None and host.last_question("stage_time") is None
+    assert json.loads(changed.read_advice())["role_observation"]["remaining_s"] == 1200
+    assert book.saved_stage_budget().remaining_s == 1200
+    await ask(CLEAR)
+    assert book.saved_stage_budget().minutes is None
+    await ask(CANCEL)
+    assert not book.saved_stage_goal().pending and book.saved_stage_budget() is None
+
+
+@pytest.mark.asyncio
+async def test_questions_quotes_and_voice_never_write(project):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    before = book.saved_stage_goal()
+    for phrase in (
+        "现在是什么模式？", "今天画什么？", "这件作品的阶段目标是什么？",
+        "采纳这一步，把这件作品推进到下一阶段", "“" + ADOPT + "”", ADOPT + "？", BUDGET, READ,
+    ):
+        _say(owner, phrase)
+        await _settle(owner)
+        assert book.saved_stage_goal() == before
+    _say(owner, ADOPT, "voice")
+    await _settle(owner)
+    assert book.saved_stage_goal() == before
+    _say(owner, ADOPT)
+    await _settle(owner)
+    _say(owner, BUDGET)
+    await _settle(owner)
+    before = book.saved_stage_budget()
+    read = _say(owner, READ)
+    assert json.loads(read())["role_observation"]["remaining_s"] == 600
+    _say(owner, "撤销这件作品的阶段工时预算？")
+    assert not life.writing and book.saved_stage_budget() == before
+    _say(owner, "/neko leisure")
+    await _settle(owner)
+    _say(owner, CANCEL)
+    await _settle(owner)
+    assert book.saved_stage_budget() == before
+
+
+@pytest.mark.asyncio
+async def test_new_turn_before_commit_invalidates_pending_edit(project):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    pending = _say(owner, ADOPT)
+    assert json.loads(pending())["role_observation"]["project_request"] == "pending"
+    _say(owner, "先算了")
+    await _settle(owner)
+    assert pending() is None and not life.work.goal.pending
+    assert not HobbyLedger(*life.identity, create=False).saved_stage_goal().pending
+
+
+@pytest.mark.asyncio
+async def test_leaving_work_credits_only_elapsed_time(project, work_clock):
+    owner, life, _ = project
+    for command in ("/neko work", ADOPT, BUDGET):
+        _say(owner, command)
+        await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    before = book.saved_stage_budget()
+    assert before.credited_s == 0.0
+    work_clock.seconds = 0.031
+    assert life.desk.clock() == 0.031
+    _say(owner, "/neko leisure")
+    await _settle(owner)
+    assert book.saved_stage_budget() == replace(before, credited_s=0.031)
+
+
+@pytest.mark.asyncio
+async def test_disabled_runtime_ignores_explicit_stage_input(project, monkeypatch):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+    before = book.saved_stage_goal()
+    stage = owner.component("stage")
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    assert _say(owner, ADOPT) is None
+    assert owner.component("stage") is None
+    await stage.settle()
+    await life.settle()
+    assert book.saved_stage_goal() == before

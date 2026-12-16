@@ -1,0 +1,1780 @@
+"""Local hobby drafts and finished artifacts. Call off the voice event loop.
+
+The host supplies a per-user directory, a stable character ID and *earned*
+activity deltas. There are no background timers or implicit wall-clock gains.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing, contextmanager
+from dataclasses import astuple, dataclass, field, replace
+from datetime import date
+from html import escape
+from pathlib import Path
+from threading import Event, Lock
+from time import time
+from uuid import uuid4
+from weakref import WeakValueDictionary
+
+from . import hobby_chapters, hobby_neighbours, hobby_titles
+
+_KINDS = ("cover", "journal")
+_INCLINATIONS = {"restful": "journal", "playful": "cover"}
+# The host may pass one already authorised utils.music_mood category. Keep
+# only a many-to-one visual detail, never a reference to the listening event.
+_MOTIFS = {
+    "joyful": "bars",
+    "intense": "bars",
+    "calm": "waves",
+    "tender": "waves",
+    "sad": "waves",
+    "unknown": None,
+}
+_ORNAMENTS = {
+    "bars": "M525 29V39 M539 22V46 M553 26V42 M567 16V52 M581 23V45 M595 28V40 M609 19V49 M623 25V43 M637 30V38",
+    "waves": "M521 28q10-12 20 0t20 0t20 0t20 0t20 0t20 0 M521 40q10-12 20 0t20 0t20 0t20 0t20 0t20 0",
+}
+_PALETTES = {
+    "blue": ("#142342", "#3067a1", "#a8dbee", "#ffc85e"),
+    "orange": ("#40223b", "#b8503f", "#f4a270", "#ffe194"),
+    "mint": ("#163943", "#32796a", "#a4dac5", "#ffb989"),
+}
+_CHOICES = {
+    "favorite": _KINDS,
+    "palette": tuple(_PALETTES),
+    "next_palette": tuple(_PALETTES),
+    "style": ("gentle", "playful"),
+    "cover_style": ("gentle", "playful"),
+    "cover_title": ("gentle", "playful"),
+    "journal_style": ("gentle", "playful"),
+}
+_STEP = 900
+_FINISH = _STEP * 3
+_UNLOCK = 2
+FIRST_EXPANDED_EDITION = _UNLOCK + 1
+
+
+def _stage_at(seconds: float) -> int:
+    return 1 + int(seconds // _STEP)
+
+
+def _needed_s(stage: int, seconds: float) -> int:
+    """Round the work remaining at the last settlement up to whole seconds."""
+    return math.ceil(stage * _STEP - seconds)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkInfo:
+    id: str
+    kind: str
+    title: str
+    seconds: float
+    created: date
+
+    @property
+    def stage(self) -> int:
+        return _stage_at(self.seconds)
+
+    @property
+    def next_stage_seconds(self) -> int | None:
+        """Whole seconds of credited work still needed, rounded up."""
+        if type(self.seconds) not in (float, int) or not 0 <= self.seconds < _FINISH:
+            return None
+        return _needed_s(self.stage, self.seconds)
+
+    @property
+    def complete(self) -> bool:
+        return self.seconds >= _FINISH
+
+    @property
+    def extension(self) -> str:
+        return ".svg" if self.kind == "cover" else ".md"
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class CoverSample:
+    """Local preconditions for one explicit reuse. Never store the SVG or emit these fields."""
+
+    source: str
+    digest: str
+    palette: str
+    draft: str | None
+    previous: str | None
+    ticket: object = field(default_factory=object, compare=False)
+    requested: str | None = field(default=None, kw_only=True)
+    previous_title: str | None = field(default=None, kw_only=True)
+    requested_title: str | None = field(default=None, kw_only=True)
+
+    @property
+    def chosen(self) -> str:
+        return self.palette if self.requested is None else self.requested
+
+    def next_color(self, color: str, title: str | None = None) -> CoverSample | None:
+        # Never reinterpret "next time" as recolouring a draft already begun.
+        if self.draft is not None or color not in _PALETTES or not valid_preference("cover_title", title):
+            return None
+        return replace(self, requested=color, requested_title=title, ticket=object())
+
+    @classmethod
+    def capture(cls, work_id, title, content, edition, draft, previous, *, previous_title=None):
+        palette = _match("cover", title, content, 4, edition, displayed=True)
+        if palette not in _PALETTES or not valid_preference("next_palette", previous):
+            return None
+        return cls(work_id, _digest(content), palette, draft, previous, previous_title=previous_title)
+
+    def current(self, db: sqlite3.Connection) -> bool:
+        if self.requested is not None and self.draft is not None:
+            return False
+        prefs = _preferences(db)
+        if self.draft != _cover_draft(db) or prefs.get("next_palette") != self.previous:
+            return False
+        if self.requested_title is not None and (
+            self.requested is None or not valid_preference("cover_title", self.requested_title)
+            or prefs.get("cover_title") != self.previous_title
+        ):
+            return False
+        source = db.execute(
+            "SELECT * FROM works WHERE kind='cover' AND seconds>=? ORDER BY rowid DESC LIMIT 1",
+            (_FINISH,),
+        ).fetchone()
+        return bool(
+            source and source["id"] == self.source and source["seconds"] == _FINISH
+            and type(source["content"]) is str and 0 < len(source["content"]) <= 32_768
+            and _match("cover", source["title"], source["content"], 4, source["edition"]) == self.palette
+            and _display_digest(db, source) == self.digest
+        )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PaletteEcho:
+    """Only two original covers can establish this relationship, never a preference alone."""
+
+    title: str
+    target: str
+    ticket: object
+
+    @classmethod
+    def check(cls, db, sample: CoverSample, shown, row, palette):
+        if (shown != (sample.source, sample.digest) or sample.palette != palette
+                or row["id"] == sample.source or sample.draft not in (None, row["id"])):
+            return None
+        previous = db.execute(
+            "SELECT * FROM works WHERE id=? AND kind='cover' AND seconds=? AND length(content)<=32768",
+            (sample.source, _FINISH),
+        ).fetchone()
+        if (previous and previous["edition"] + 1 == row["edition"] and previous["title"] != row["title"]
+                and _display_digest(db, previous) == sample.digest
+                and _match("cover", previous["title"], previous["content"], 4, previous["edition"]) == palette
+                and _match("cover", row["title"], row["content"], 4, row["edition"]) == palette):
+            return cls(previous["title"], row["id"], sample.ticket)
+        return None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class StageGoal:
+    work_id: str
+    selection: int
+    stage: int
+    version: int
+    target: int | None
+
+    @property
+    def pending(self) -> bool:
+        return self.target is not None and self.stage < self.target
+
+    def changed(self, *, cancel: bool) -> StageGoal:
+        if self.pending != cancel or self.stage not in (1, 2, 3):
+            raise ValueError("invalid milestone transition")
+        return StageGoal(
+            self.work_id, self.selection, self.stage, self.version + 1,
+            None if cancel else self.stage + 1,
+        )
+
+
+def _goal(db, row, selection: int) -> StageGoal | None:
+    # Version-one books need no migration. A cancelled goal keeps its version
+    # so a late writer cannot undo a second adoption of the same milestone.
+    stage = _stage_at(row["seconds"])
+    version, target = 0, None
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_goals'").fetchone():
+        entry = db.execute(
+            "SELECT version, target FROM stage_goals WHERE work_id=?", (row["id"],)
+        ).fetchone()
+        if entry:
+            version, target = entry
+            if (type(version) is not int or not 0 < version < 2**63 - 1
+                    or target is not None and (type(target) is not int or not 2 <= target <= min(stage + 1, 4))):
+                return None
+    return StageGoal(row["id"], selection, stage, version, target)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class StageBudget:
+    """A local optimistic snapshot. Only earned seconds spend this allowance."""
+
+    goal: StageGoal
+    revision: str | None
+    minutes: int | None
+    baseline_s: float
+    credited_s: float
+    _scope: str
+
+    @property
+    def needed_s(self) -> int:
+        """Only a pending adopted stage can own a StageBudget."""
+        return _needed_s(self.goal.stage, self.credited_s)
+
+    @property
+    def to_finish_s(self) -> int:
+        """Credited work to finish the entire draft, beyond the next milestone."""
+        return math.ceil(_FINISH - self.credited_s)
+
+    @property
+    def remaining_s(self) -> int | None:
+        if self.minutes is None:
+            return None
+        return max(0, math.floor(round(self.minutes * 60 - (self.credited_s - self.baseline_s), 6)))
+
+
+def _budget_table(db) -> bool | None:
+    """An absent side table is normal. Never touch an unknown replacement."""
+    row = db.execute("SELECT type FROM sqlite_master WHERE name='stage_budgets' COLLATE NOCASE").fetchone()
+    if row is None:
+        return False
+    if row[0] != "table":
+        return None
+    shape = [tuple(col)[1:] for col in db.execute("PRAGMA table_xinfo(stage_budgets)")]
+    if shape != [
+        ("work_id", "TEXT", 0, None, 1, 0),
+        ("goal_version", "INTEGER", 1, None, 0, 0),
+        ("baseline_s", "REAL", 0, None, 0, 0),
+        ("minutes", "INTEGER", 0, None, 0, 0),
+        ("revision", "TEXT", 1, None, 0, 0),
+    ]:
+        return None
+    return True
+
+
+def _revision(value) -> bool:
+    return type(value) is str and len(value) == 32 and all(c in "0123456789abcdef" for c in value)
+
+
+def _budget(db, goal: StageGoal | None, seconds: float) -> StageBudget | None:
+    if goal is None or not goal.pending or not math.isfinite(seconds):
+        return None
+    # A byte-for-byte copy in another profile cannot use an old caller's CAS.
+    # Neither a filesystem path nor its fingerprint is saved in the book.
+    scope = _digest(db.execute("PRAGMA database_list").fetchone()[2])
+    revision, minutes, baseline = None, None, seconds
+    exists = _budget_table(db)
+    if exists is None:
+        return None
+    if exists:
+        try:
+            rows = db.execute(
+                "SELECT goal_version,baseline_s,minutes,revision FROM stage_budgets WHERE work_id=? LIMIT 2",
+                (goal.work_id,),
+            ).fetchall()
+        except sqlite3.Error:
+            return None
+        if rows:
+            if len(rows) != 1:
+                return None
+            version, start, value, token = rows[0]
+            if type(version) is not int or not 0 < version <= goal.version:
+                return None
+            if version == goal.version:
+                if not _revision(token):
+                    return None
+                revision = token
+                if value is not None:
+                    if (type(value) is not int or not 1 <= value <= 1440
+                            or type(start) not in (int, float)
+                            or not (goal.stage - 1) * _STEP <= start <= seconds):
+                        return None
+                    minutes, baseline = value, start
+                elif start is not None:
+                    return None
+    return StageBudget(goal, revision, minutes, baseline, seconds, scope)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Milestone:
+    work_id: str
+    kind: str
+    goal_version: int
+    target: int
+    revision: str
+
+    def precedes(self, work: Work) -> bool:
+        """Only the boundary immediately before an unadopted next step."""
+        return bool(
+            work.goal and self.work_id == work.id and self.kind == work.kind
+            and self.goal_version == work.goal.version
+            and self.target == work.goal.target == work.stage < 4
+        )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class StageResult(_Milestone):
+    """Last earned milestone with an explicit allowance, not a productivity judgement."""
+
+    minutes: int
+    baseline_s: float
+
+    @property
+    def actual_s(self) -> float:
+        return round((self.target - 1) * _STEP - self.baseline_s, 6)
+
+    @property
+    def delta_s(self) -> float:
+        return round(self.actual_s - self.minutes * 60, 6)
+
+
+# A single optional slot. Older readers ignore it. Never replace an unknown schema.
+_RESULT_SQL = """CREATE TABLE stage_results (
+    slot INTEGER PRIMARY KEY CHECK(slot=1),
+    work_id TEXT NOT NULL, kind TEXT NOT NULL, goal_version INTEGER NOT NULL,
+    target INTEGER NOT NULL, revision TEXT NOT NULL, minutes INTEGER NOT NULL, baseline_s REAL NOT NULL
+)"""
+
+
+def _result_schema(db):
+    return db.execute("SELECT sql FROM sqlite_master WHERE name='stage_results' COLLATE NOCASE").fetchone()
+
+
+def _result_entry(db: sqlite3.Connection) -> StageResult | None:
+    """Validate the slot in the caller's transaction. Each caller also verifies the source work."""
+    try:
+        schema = _result_schema(db)
+        if schema is None or schema[0] != _RESULT_SQL:
+            return None
+        entry = db.execute("SELECT * FROM stage_results WHERE slot=1").fetchone()
+        if entry is None:
+            return None
+        result = StageResult(*tuple(entry)[1:])
+        if (not _revision(result.work_id) or result.kind not in _KINDS
+                or type(result.goal_version) is not int or result.goal_version <= 0
+                or type(result.target) is not int or not 2 <= result.target <= 4
+                or not _revision(result.revision) or type(result.minutes) is not int
+                or not 1 <= result.minutes <= 1440 or type(result.baseline_s) is not float
+                or not (result.target - 2) * _STEP <= result.baseline_s < (result.target - 1) * _STEP
+                or result.baseline_s != round(result.baseline_s, 6)):
+            return None
+        return result
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+# Finalized stage work can inform this same draft for one week. The separate
+# role-wide "last completed" result is historical and never expires here.
+_BOUNDARY_SECONDS = 7 * 86400
+_BOUNDARY_SQL = """CREATE TABLE stage_boundaries (
+    work_id TEXT PRIMARY KEY, kind TEXT UNIQUE NOT NULL, goal_version INTEGER NOT NULL,
+    target INTEGER NOT NULL, revision TEXT NOT NULL, difference_us INTEGER NOT NULL,
+    settled INTEGER NOT NULL, proof TEXT NOT NULL
+) WITHOUT ROWID"""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class StageBoundary(_Milestone):
+    difference_us: int
+    settled: int
+
+    @property
+    def delta_s(self) -> float:
+        return self.difference_us / 1_000_000
+
+    def current(self) -> bool:
+        return self.settled <= time() < self.settled + _BOUNDARY_SECONDS
+
+
+def _boundary_schema(db):
+    return db.execute("SELECT sql FROM sqlite_master WHERE name='stage_boundaries' COLLATE NOCASE").fetchone()
+
+
+def _proof(owner, latest: StageResult, boundary: StageBoundary) -> str:
+    # Binds this derived value to the book and the last global slot we observed.
+    return _digest(repr((owner, astuple(latest), astuple(boundary))))
+
+
+def _roll_boundaries(db, work_id, *, result: StageResult | None = None, stage=None):
+    """Same write transaction. Retire an old allocation before any new version is visible."""
+    schema = _boundary_schema(db)
+    keep = result is not None and result.target == stage and stage < 4
+    if schema is None:
+        if not keep:
+            return
+        db.execute(_BOUNDARY_SQL)
+    elif schema[0] != _BOUNDARY_SQL:
+        return
+    now = math.floor(time())
+    # An older writer can replace just one goal without touching stage_results.
+    # Retire any such row before validating or rebinding the surviving proofs.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_goals'").fetchone():
+        db.execute("DELETE FROM stage_boundaries")
+        return
+    db.execute(
+        """DELETE FROM stage_boundaries AS b
+           WHERE b.work_id=? OR b.settled<=? OR b.settled>? OR NOT EXISTS (
+               SELECT 1 FROM works w JOIN stage_goals g ON g.work_id=w.id
+               WHERE w.id=b.work_id AND w.kind=b.kind AND g.version=b.goal_version AND g.target=b.target
+                 AND w.seconds >= (b.target-1)*? AND w.seconds < b.target*?
+           )""",
+        (work_id, now - _BOUNDARY_SECONDS, now, _STEP, _STEP),
+    )
+    previous = _result_entry(db)
+    owner = db.execute("SELECT owner FROM book").fetchone()[0]
+    for kind in _KINDS:
+        row = db.execute("SELECT * FROM stage_boundaries WHERE kind=?", (kind,)).fetchone()
+        if row is None:
+            continue
+        saved = StageBoundary(*tuple(row)[:-1])
+        if previous is None or row["proof"] != _proof(owner, previous, saved):
+            db.execute("DELETE FROM stage_boundaries WHERE kind=?", (kind,))
+        elif result is not None:
+            db.execute("UPDATE stage_boundaries SET proof=? WHERE kind=?", (_proof(owner, result, saved), kind))
+    if keep:
+        # There is at most one unfinished work of each kind (the draft index).
+        boundary = StageBoundary(result.work_id, result.kind, result.goal_version, result.target,
+                                 result.revision, round(result.delta_s * 1_000_000), now)
+        db.execute("INSERT OR REPLACE INTO stage_boundaries VALUES (?,?,?,?,?,?,?,?)",
+                   (*astuple(boundary), _proof(owner, result, boundary)))
+
+
+def _boundary_entry(db, work: Work) -> StageBoundary | None:
+    """A global completion never substitutes for missing per-work evidence."""
+    try:
+        schema = _boundary_schema(db)
+        if schema is None or schema[0] != _BOUNDARY_SQL:
+            return None
+        latest = _result_entry(db)
+        if latest is None:
+            return None
+        row = db.execute("SELECT * FROM stage_boundaries WHERE work_id=?", (work.id,)).fetchone()
+        if row is None:
+            return None
+        prior = StageBoundary(*tuple(row)[:-1])
+        owner = db.execute("SELECT owner FROM book").fetchone()[0]
+        if (row["proof"] != _proof(owner, latest, prior) or not prior.precedes(work)
+                or not _revision(work.id) or not _revision(prior.revision)
+                or type(prior.difference_us) is not int
+                or not -86400 <= prior.delta_s <= _STEP - 60
+                or type(prior.settled) is not int or not prior.current()):
+            return None
+        return prior
+    except (sqlite3.Error, ValueError, TypeError):
+        return None
+
+
+def _record_stage_result(db, row, stage) -> None:
+    # The pre-credit row still identifies the pending goal even on a multi-stage jump.
+    budget = _budget(db, _goal(db, row, row["selection"]), row["seconds"])
+    if budget is None or budget.minutes is None:
+        _roll_boundaries(db, row["id"])
+        return
+    schema = _result_schema(db)
+    if schema is None:
+        db.execute(_RESULT_SQL)
+    elif schema[0] != _RESULT_SQL:
+        return
+    result = StageResult(row["id"], row["kind"], budget.goal.version, budget.goal.target,
+                         budget.revision, budget.minutes, budget.baseline_s)
+    _roll_boundaries(db, row["id"], result=result, stage=stage)
+    db.execute(
+        "INSERT OR REPLACE INTO stage_results VALUES (1,?,?,?,?,?,?,?)",
+        astuple(result),
+    )
+
+
+def _drop_budget(db, work_id: str) -> None:
+    if _budget_table(db):
+        db.execute("DELETE FROM stage_budgets WHERE work_id=?", (work_id,))
+
+
+@dataclass(frozen=True, slots=True)
+class Work(WorkInfo):
+    content: str
+    selection: int
+    goal: StageGoal | None = field(default=None, compare=False, repr=False, kw_only=True)
+    budget: StageBudget | None = field(default=None, compare=False, repr=False, kw_only=True)
+    other_stage: tuple[str, StageGoal | StageBudget] | None = field(
+        default=None, compare=False, repr=False, kw_only=True,
+    )
+    prior_stage: StageBoundary | None = field(default=None, compare=False, repr=False, kw_only=True)
+    # Only the settling writer suppresses the optional opening. Never stored.
+    skip_offer: bool = field(default=False, compare=False, repr=False, kw_only=True)
+    # Populated only by the read-only completed-cover lookup.
+    sample: CoverSample | None = field(default=None, compare=False, repr=False, kw_only=True)
+
+
+@dataclass(frozen=True, slots=True)
+class Skill:
+    level: int
+    completed: int
+    progress: float
+
+
+def valid_preference(key, value) -> bool:
+    return isinstance(key, str) and key in _CHOICES and (value is None or value in _CHOICES[key])
+
+
+def _digest(text: str) -> str:
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("expected a stable identifier")
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _info(row: sqlite3.Row) -> WorkInfo:
+    return WorkInfo(
+        row["id"],
+        row["kind"],
+        row["title"],
+        row["seconds"],
+        date.fromisoformat(row["created"]),
+    )
+
+
+def _work(db: sqlite3.Connection, row: sqlite3.Row, *, selection: int | None = None) -> Work:
+    # A joined historical row has NULL here. Zero is a valid active selection.
+    if selection is None:
+        selection = row["selection"]
+    goal = _goal(db, row, selection) if selection is not None else None
+    return Work(
+        row["id"],
+        row["kind"],
+        row["title"],
+        row["seconds"],
+        date.fromisoformat(row["created"]),
+        _display_content(db, row),
+        selection if selection is not None else 0,
+        goal=goal, budget=_budget(db, goal, row["seconds"]),
+    )
+
+
+def _skill_level(completed: int) -> int:
+    return 1 + int(completed >= _UNLOCK)
+
+
+def _skills(db: sqlite3.Connection | None) -> dict[str, Skill]:
+    # Each completed row is the settlement record. No replay can credit it twice.
+    counts = {} if db is None else dict(
+        db.execute(
+            "SELECT kind, count(*) FROM works WHERE seconds >= ? GROUP BY kind",
+            (_FINISH,),
+        )
+    )
+    return {
+        kind: Skill(_skill_level(n), n, min(1.0, n / _UNLOCK))
+        for kind in _KINDS
+        for n in (counts.get(kind, 0),)
+    }
+
+
+def book_view(skills: dict, next_palette: str | None = None) -> dict:
+    """Never forward a cached row or the internal skill progress field."""
+    counts = {}
+    for kind in _KINDS:
+        row = skills.get(kind)
+        if type(row) is not dict:
+            raise ValueError
+        completed, level = row.get("completed"), row.get("level")
+        if (type(completed) is not int or not 0 <= completed <= 999_999
+                or type(level) is not int or level != _skill_level(completed)):
+            raise ValueError
+        counts[kind] = {"level": level, "completed": completed}
+    return {"status": "ready", "skills": counts, "next_palette": next_palette}
+
+
+def _preferences(db: sqlite3.Connection) -> dict[str, str]:
+    # Only the optional extension can authorize a new title. Never accept
+    # an unknown v1 key as a preference when upgrading a book.
+    old = dict(db.execute("SELECT key, value FROM preferences WHERE key <> 'cover_title'"))
+    return old | hobby_titles.preference(db)
+
+
+def _cover_draft(db: sqlite3.Connection) -> str | None:
+    # The unique partial index permits one draft per hobby, including
+    # a cover put aside while the character works on a story.
+    row = db.execute(
+        "SELECT id FROM works WHERE kind='cover' AND seconds < ?", (_FINISH,)
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def _active(db: sqlite3.Connection) -> sqlite3.Row | None:
+    return db.execute(
+        "SELECT works.*, book.selection FROM works JOIN book ON works.id = book.active"
+    ).fetchone()
+
+
+def _matches_interval(
+    row: sqlite3.Row, work_id: str, selection: int | None, previous_seconds: float | None,
+) -> bool:
+    """Credit the original clock position. A redraw alone does not move it."""
+    return (
+        row["id"] == work_id
+        and (selection is None or row["selection"] == selection)
+        and (previous_seconds is None or row["seconds"] == previous_seconds)
+    )
+
+
+def _add_motif(db: sqlite3.Connection, work_id: str, motif: str) -> None:
+    # Keep the v1 tables and positional INSERTs compatible on rollback.
+    db.execute("""CREATE TABLE IF NOT EXISTS cover_motifs (
+        work_id TEXT PRIMARY KEY,
+        shape TEXT NOT NULL CHECK (shape IN ('bars', 'waves'))
+    ) WITHOUT ROWID""")
+    db.execute(
+        "INSERT OR IGNORE INTO cover_motifs VALUES (?, ?)", (work_id, motif)
+    )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _InsertSource:
+    story: str
+    selection: int
+    album: str
+    edition: int
+    template: _Composition
+    shown: tuple[str, str]
+    track: int | None = None
+
+    def check(self, db, content: str) -> int | None:
+        """Check one exact template in the writer transaction, never fetch an old image."""
+        number = _track_number(self.album, content)
+        if number is None:
+            return None
+        work_id, digest = self.shown
+        cycle = _prior_cycle("cover", self.album, self.edition)
+        _, svg = _cover(
+            self.edition, 4, self.template.playful, self.template.key, self.template.motif, cycle=cycle,
+        )
+        if _digest(display_cover(db, work_id, self.album, svg, 4, self.edition)) != digest:
+            return None
+        exists = db.execute(
+            "SELECT 1 FROM works WHERE id=? AND kind='cover' AND seconds=? "
+            "AND edition=? AND title=? AND content=?",
+            (work_id, _FINISH, self.edition, self.album, svg),
+        ).fetchone()
+        return number if exists else None
+
+
+# Same-process readers keep the event alive only while a judgment references it.
+# It can invalidate a verified snapshot, never certify a new one.
+_stage_changes: WeakValueDictionary[Path, Event] = WeakValueDictionary()
+_stage_lock = Lock()
+
+
+class HobbyLedger:
+    """One SQLite file per role, with transactional drafts and portable originals."""
+
+    def __init__(self, root: Path, role: str, *, create: bool = True):
+        self._owner = _digest(role)
+        # A fresh, unadorned draft has one opportunity at first colouring.
+        # A resumed file cannot reconstruct this writer-local permission.
+        self._blank_cover: tuple[str, int, object] | None = None
+        self._insert_source: _InsertSource | None = None
+        self._reuse: tuple[CoverSample, int] | None = None
+        self.palette_echo: PaletteEcho | None = None
+        self.path = Path(root) / "hobbies" / (self._owner + ".sqlite3")
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self._db(write=True, create=True):
+                pass
+
+    @contextmanager
+    def _db(self, *, write=False, create=False, read_only=False):
+        # Only initialization may create a file. An old viewer or queued
+        # preference must never recreate a book removed by its owner.
+        mode = "ro" if read_only else ("rwc" if create else "rw")
+        uri = self.path.absolute().as_uri() + "?mode=" + mode
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.25 if read_only else 5)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA secure_delete=ON")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if (
+                version == 0
+                and create
+                and not db.execute("SELECT 1 FROM sqlite_master").fetchone()
+            ):
+                db.execute(
+                    "CREATE TABLE book (owner TEXT PRIMARY KEY, active TEXT, visited TEXT, selection INTEGER NOT NULL DEFAULT 0)"
+                )
+                db.execute("INSERT INTO book (owner) VALUES (?)", (self._owner,))
+                db.execute("""CREATE TABLE works (
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, created TEXT NOT NULL,
+                    seconds REAL NOT NULL, edition INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL
+                )""")
+                db.execute(
+                    f"CREATE UNIQUE INDEX draft ON works(kind) WHERE seconds < {_FINISH}"
+                )
+                db.execute(
+                    "CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+                )
+                db.execute(
+                    "CREATE TABLE receipts (digest TEXT PRIMARY KEY) WITHOUT ROWID"
+                )
+                db.execute("PRAGMA user_version=1")
+            elif version != 1:
+                raise ValueError("unsupported hobby ledger")
+            if [r[0] for r in db.execute("SELECT owner FROM book LIMIT 2")] != [
+                self._owner
+            ]:
+                raise ValueError("wrong hobby ledger owner")
+            yield db
+
+    def read(self, work_id: str | None = None) -> Work | None:
+        with self._db() as db:
+            row = (
+                _active(db)
+                if work_id is None
+                else db.execute(
+                    "SELECT works.*, book.selection FROM works LEFT JOIN book ON works.id=book.active "
+                    "WHERE works.id=?", (work_id,),
+                ).fetchone()
+            )
+            return _work(db, row) if row else None
+
+    def shelf(self, *, limit: int = 20, offset: int = 0) -> tuple[WorkInfo, ...]:
+        if not 1 <= limit <= 100 or offset < 0:
+            raise ValueError("invalid shelf page")
+        with self._db() as db:
+            return tuple(
+                _info(row)
+                for row in db.execute(
+                    "SELECT id, kind, title, seconds, created FROM works ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                    (limit, offset),
+                )
+            )
+
+    def skills(self) -> dict[str, Skill]:
+        with self._db() as db:
+            return _skills(db)
+
+    def preferences(self) -> dict[str, str]:
+        with self._db() as db:
+            return _preferences(db)
+
+    def snapshot(
+        self, *, include_stage_result=False, include_draft=False,
+    ) -> tuple[Work | None, dict[str, Skill], dict[str, str], str | None]:
+        """Observe active work, shelf counts and draft identity in one read transaction."""
+        with self._db() as db:
+            row = _active(db)
+            work = _work(db, row) if row else None
+            if include_draft and work and work.goal and work.kind in _KINDS:
+                kind = "journal" if work.kind == "cover" else "cover"
+                stage = self._draft_stage(db, kind, work.selection)
+                if stage is not None:
+                    work = replace(work, other_stage=(kind, stage))
+            if (include_stage_result and work and work.goal and work.goal.target == work.stage < 4):
+                prior = _boundary_entry(db, work)
+                if prior is not None:
+                    work = replace(work, prior_stage=prior)
+            return work, _skills(db), _preferences(db), _cover_draft(db)
+
+    def latest_stage_result(self) -> StageResult | None:
+        """Read the last budgeted achievement without opening a body or changing selection."""
+        try:
+            with self._db(read_only=True) as db:
+                result = _result_entry(db)
+                if result is None:
+                    return None
+                row = db.execute(
+                    "SELECT id, seconds FROM works WHERE id=? AND kind=?", (result.work_id, result.kind),
+                ).fetchone()
+                if (not row or type(row["seconds"]) not in (int, float)
+                        or not (result.target - 1) * _STEP <= row["seconds"] <= _FINISH):
+                    return None
+                # A later adoption can replace stage_goals, never this result's identity.
+                goal = _goal(db, row, 0)
+                if goal is None or goal.version < result.goal_version:
+                    return None
+                if goal.version == result.goal_version and goal.target != result.target:
+                    return None
+                return result
+        except (sqlite3.Error, ValueError):
+            return None
+
+    @staticmethod
+    def _selected_stage_row(db):
+        row = db.execute(
+            "SELECT w.id,w.kind,w.title,w.seconds,b.selection FROM book b JOIN works w ON w.id=b.active "
+            "WHERE length(w.title)<=128"
+        ).fetchone()
+        if (row is None or not _revision(row["id"]) or not known_title(row["kind"], row["title"])
+                or type(row["seconds"]) not in (int, float) or not 0 <= row["seconds"] <= _FINISH
+                or type(row["selection"]) is not int or row["selection"] < 0):
+            return None
+        return row
+
+    def saved_stage_goal(self) -> StageGoal | None:
+        """Only the last selected work. Never open its body or change the selection."""
+        with self._db(read_only=True) as db:
+            row = self._selected_stage_row(db)
+            return _goal(db, row, row["selection"]) if row else None
+
+    def saved_stage_budget(self) -> StageBudget | None:
+        """Read the active goal, posted effort and budget in one snapshot."""
+        with self._db(read_only=True) as db:
+            row = self._selected_stage_row(db)
+            return _budget(db, _goal(db, row, row["selection"]), row["seconds"]) if row else None
+
+    @staticmethod
+    def _draft_goal(db, kind: str, selection: int) -> tuple[StageGoal, float] | None:
+        # The v1 partial index is unique per kind. Use its exact predicate
+        # and fail closed if a replacement file no longer has this index.
+        rows = db.execute(
+            f"SELECT id,seconds FROM works INDEXED BY draft WHERE kind=? AND seconds < {_FINISH} LIMIT 2",
+            (kind,),
+        ).fetchall()
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        seconds = row["seconds"]
+        if not _revision(row["id"]) or type(seconds) not in (float, int) or not 0 <= seconds < _FINISH:
+            return None
+        goal = _goal(db, row, selection)
+        return (goal, seconds) if goal is not None else None
+
+    def _draft_stage(self, db, kind: str, selection: int) -> StageGoal | StageBudget | None:
+        """The other draft is optional, even on books without a usable draft index."""
+        try:
+            record = self._draft_goal(db, kind, selection)
+            if record is None:
+                return None
+            goal, seconds = record
+            if not goal.version:
+                return None
+            return _budget(db, goal, seconds) if goal.pending else goal
+        except (sqlite3.Error, ValueError, TypeError, OverflowError):
+            return None
+
+    def adopted_drafts(
+        self, active: StageBudget | StageGoal, *, include_reached=False,
+    ) -> tuple[StageBudget | StageGoal, StageBudget | StageGoal] | None:
+        """Only a named pair can include a reached target on an unfinished draft."""
+        if isinstance(active, StageGoal) and not include_reached:
+            return None
+        anchor = active if isinstance(active, StageGoal) else active.goal
+        with self._db(read_only=True) as db:
+            selected, selection = db.execute("SELECT active, selection FROM book").fetchone()
+            if selected != anchor.work_id or selection != anchor.selection:
+                return None
+            pair = []
+            for kind in ("journal", "cover"):
+                record = self._draft_goal(db, kind, selection)
+                if record is None:
+                    return None
+                goal, seconds = record
+                if goal.target is None:
+                    return None
+                if include_reached and goal.stage == goal.target:
+                    # Its allowance retired at the boundary. Do not present a
+                    # remaining budget or infer a commitment to the next step.
+                    if _budget_table(db) and db.execute(
+                        "SELECT 1 FROM stage_budgets WHERE work_id=?", (goal.work_id,),
+                    ).fetchone():
+                        return None
+                    pair.append(goal)
+                else:
+                    budget = _budget(db, goal, seconds)
+                    if budget is None or goal.target != goal.stage + 1:
+                        return None
+                    pair.append(budget)
+            if active not in pair or not any(isinstance(item, StageBudget) for item in pair):
+                return None
+            if len({item.work_id if isinstance(item, StageGoal) else item.goal.work_id for item in pair}) != 2:
+                return None
+            return pair[0], pair[1]
+
+    def change_stage_goal(self, expected: StageGoal, *, cancel: bool, authorized=None) -> bool:
+        """Compare the durable selection, stage and goal revision inside the write."""
+        with self._db(write=True) as db:
+            row = db.execute(
+                "SELECT w.id, w.seconds, b.selection FROM book b JOIN works w ON b.active=w.id"
+            ).fetchone()
+            if row is None or expected != _goal(db, row, row["selection"]):
+                return False
+            if authorized is not None and authorized() is not True:
+                return False
+            new = expected.changed(cancel=cancel)
+            _drop_budget(db, new.work_id)
+            _roll_boundaries(db, new.work_id)
+            db.execute("""CREATE TABLE IF NOT EXISTS stage_goals (
+                work_id TEXT PRIMARY KEY, version INTEGER NOT NULL, target INTEGER
+            )""")
+            db.execute(
+                "INSERT OR REPLACE INTO stage_goals(work_id,version,target) VALUES (?,?,?)",
+                (new.work_id, new.version, new.target),
+            )
+        self._stage_changed()
+        return True
+
+    def _stage_changed(self) -> None:
+        # The goal owns the allocation. Notify only after either edit commits.
+        with _stage_lock:
+            changed = _stage_changes.pop(self.path, None)
+            if changed is not None:
+                changed.set()
+
+    def watch_stage_budget(self) -> Callable[[], bool]:
+        """Observe the next goal or allocation edit, including a withdrawal or clear."""
+        with _stage_lock:
+            return _stage_changes.setdefault(self.path, Event()).is_set
+
+    def change_stage_budget(
+        self, expected: StageBudget, *, minutes: int | None, revision: str | None = None, authorized=None,
+    ) -> bool:
+        """Compare work, adoption, effective progress and prior allocation in the same transaction."""
+        if not isinstance(expected, StageBudget) or not expected.goal.pending:
+            return False
+        if minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 1440):
+            return False
+        token = uuid4().hex if revision is None else revision
+        if not _revision(token) or token == expected.revision:
+            return False
+        with self._db(write=True) as db:
+            row = _active(db)
+            if row is None or _work(db, row).budget != expected:
+                return False
+            # Recheck only after acquiring the writer lock. A controller
+            # revocation while waiting for another writer must win.
+            if authorized is not None and authorized() is not True:
+                return False
+            db.execute("""CREATE TABLE IF NOT EXISTS stage_budgets (
+                work_id TEXT PRIMARY KEY, goal_version INTEGER NOT NULL,
+                baseline_s REAL, minutes INTEGER, revision TEXT NOT NULL
+            )""")
+            # A cleared allocation keeps only its revision, preventing ABA
+            # until the parent goal is withdrawn or reaches its stage.
+            db.execute(
+                "INSERT OR REPLACE INTO stage_budgets(work_id,goal_version,baseline_s,minutes,revision)"
+                " VALUES(?,?,?,?,?)",
+                (expected.goal.work_id, expected.goal.version,
+                 expected.credited_s if minutes is not None else None, minutes, token),
+            )
+        self._stage_changed()
+        return True
+
+    def prefer(
+        self, key: str, value: str | None, *, cover_target: str | CoverSample | None = None,
+        proposed_for: Work | None = None,
+    ) -> bool:
+        """Check proposal or one-use colour preconditions under the same writer lock."""
+        if not valid_preference(key, value):
+            raise ValueError("unsupported hobby preference")
+        if isinstance(cover_target, CoverSample):
+            if key != "next_palette" or value != cover_target.chosen:
+                raise ValueError("invalid sample")
+        elif cover_target is not None and (
+            key != "next_palette" or type(cover_target) is not str or not cover_target
+        ):
+            raise ValueError("invalid cover target")
+        reuse = None
+        with self._db(write=True) as db:
+            if proposed_for is not None:
+                # A displayed suggestion about this work can fill an empty
+                # setting. It cannot replace another host's explicit correction.
+                row = _active(db)
+                if (row is None or key != proposed_for.kind + "_style" or value is None
+                        or db.execute("SELECT 1 FROM preferences WHERE key IN (?, 'style')", (key,)).fetchone()):
+                    return False
+                latest = _work(db, row)
+                if (latest != proposed_for or latest.goal != proposed_for.goal
+                        or latest.budget != proposed_for.budget):
+                    return False
+            if key == "cover_title":
+                hobby_titles.prefer(db, value)
+                return True
+            if isinstance(cover_target, CoverSample):
+                if not cover_target.current(db):
+                    return False
+                if cover_target.requested_title is not None:
+                    # Both edits refer to the same original. Commit or roll back together.
+                    hobby_titles.prefer(db, cover_target.requested_title)
+            elif cover_target is not None and _cover_draft(db) != cover_target:
+                return False
+            if key == "next_palette":
+                self._reuse = self.palette_echo = None
+            if value is None:
+                removed = db.execute("DELETE FROM preferences WHERE key=?", (key,)).rowcount
+                if not removed:
+                    # Repeating a clear must not rerender a later, independently composed draft.
+                    return True
+            elif isinstance(cover_target, CoverSample) and cover_target.requested is None:
+                # One writer-local check against a clear followed by the same colour.
+                # Legacy writers REPLACE without a rowid. Do not recover this marker
+                # from disk or count on VACUUM preserving it.
+                marker = -(1 << 61) - (uuid4().int & ((1 << 61) - 1))
+                # A collision with an unrelated setting must roll back, not replace it.
+                db.execute("DELETE FROM preferences WHERE key='next_palette'")
+                db.execute(
+                    "INSERT INTO preferences(rowid, key, value) VALUES (?, ?, ?)",
+                    (marker, key, value),
+                )
+                reuse = (cover_target, marker)
+            else:
+                db.execute(
+                    "INSERT OR REPLACE INTO preferences VALUES (?, ?)", (key, value)
+                )
+            if key != "favorite":
+                prefs = _preferences(db)
+                for row in db.execute(
+                    "SELECT * FROM works WHERE seconds < ?", (_FINISH,)
+                ).fetchall():
+                    if (
+                        (key == "style" and row["kind"] + "_style" not in prefs)
+                        or key == row["kind"] + "_style"
+                        or (
+                            key in {"palette", "next_palette"}
+                            and row["kind"] == "cover"
+                        )
+                    ):
+                        # A colour edit keeps the composition. Setting or
+                        # clearing style starts from the user's new choice.
+                        prior = _draft_template(row, _info(row).stage)
+                        variant = prior.playful if prior and key in {"palette", "next_palette"} else None
+                        keep_paint = key not in {"palette", "next_palette"} and _info(row).stage >= 2
+                        _render(db, row, prefs, variant, prior.album if prior else None, prior, keep_paint)
+        if reuse is not None:
+            self._reuse = reuse
+        return True
+
+    @staticmethod
+    def _can_rest(db, active, day: date) -> bool:
+        # Only the latest two starts count. A gap (including yesterday off)
+        # ends the run. Don't infer anything from how the user responded.
+        recent = db.execute("SELECT id, created, seconds FROM works ORDER BY rowid DESC LIMIT 2").fetchall()
+        if len(recent) != 2 or recent[0]["id"] != active["id"] or day.toordinal() <= 2:
+            return False
+        return all(
+            row["seconds"] == _FINISH and row["created"] == date.fromordinal(day.toordinal() - offset).isoformat()
+            for offset, row in enumerate(recent, 1)
+        )
+
+    def visit(
+        self,
+        day: date,
+        *,
+        choice: str | None = None,
+        disposition: str | None = None,
+        music: str | None = None,
+        seat: object | None = None,
+        shown: tuple[str, str] | None = None,
+    ) -> Work:
+        """Resume the requested draft or follow the character's own interests."""
+        if type(day) is not date or (choice is not None and choice not in _KINDS):
+            raise ValueError("invalid day or hobby")
+        if disposition is not None and (
+            type(disposition) is not str or disposition not in _INCLINATIONS
+        ):
+            raise ValueError("invalid hobby disposition")
+        if music is not None and (type(music) is not str or music not in _MOTIFS):
+            raise ValueError("invalid music category")
+        with self._db(write=True) as db:
+            active = _active(db)
+            today = day.isoformat()
+            last = db.execute("SELECT visited FROM book").fetchone()[0]
+            # Repeated visits never spawn more gifts. An explicit request can.
+            if (
+                active
+                and choice is None
+                and (active["seconds"] < _FINISH or today <= last)
+            ):
+                row = active
+            else:
+                row = db.execute(
+                    "SELECT * FROM works WHERE seconds < ? AND (? IS NULL OR kind=?) ORDER BY rowid DESC LIMIT 1",
+                    (_FINISH, choice, choice),
+                ).fetchone()
+            new_blank = False
+            paired = None
+            if row is None:
+                prefs = _preferences(db)
+                # Only a live seat can supply a current self-report. Leave
+                # yesterday's original selected and reuse the usual visited
+                # date below, without storing a mood or inventing a new work.
+                if (active and seat is not None and disposition == "restful" and choice is None
+                        and not prefs.get("favorite") and not prefs.get("next_palette")
+                        and self._can_rest(db, active, day)):
+                    row = active
+            if row is None:
+                skills = _skills(db)
+                # A one-use colour is a concrete idea for the next free
+                # project. A standing palette alone never directs her day.
+                requested = "cover" if prefs.get("next_palette") in _PALETTES else None
+                kind = choice or prefs.get("favorite") or requested or self._choose(db, day, disposition)
+                edition = skills[kind].completed + 1
+                work_id = uuid4().hex
+                db.execute(
+                    "INSERT INTO works VALUES (?, ?, ?, 0, ?, '', '')",
+                    (work_id, kind, today, edition),
+                )
+                motif = _MOTIFS.get(music) if kind == "cover" else None
+                if motif:
+                    _add_motif(db, work_id, motif)
+                elif kind == "cover":
+                    new_blank = True
+                row = db.execute(
+                    "SELECT * FROM works WHERE id=?", (work_id,)
+                ).fetchone()
+                variant = None if disposition is None else disposition == "playful"
+                # An autonomous sequel can borrow a scene from the last finished
+                # cover. A requested project, resumed draft or same-day switch cannot.
+                album = None
+                if kind == "journal" and edition > len(_STORIES) and choice is None and last and today > last:
+                    source = _finished_album(active)
+                    album = active["title"] if source else None
+                    # Reuse only the row already verified for this new insert.
+                    # A title can repeat. Neither the title nor the edition proves delivery.
+                    if (album and shown and active["edition"] >= FIRST_EXPANDED_EDITION
+                            and shown == (active["id"], _display_digest(db, active))):
+                        paired = source
+                row = _render(db, row, prefs, variant, album)
+            changed = active is None or active["id"] != row["id"]
+            db.execute(
+                "UPDATE book SET active=?, visited=?, selection=selection+?",
+                (row["id"], max(today, last or today), changed),
+            )
+            # A switch increments the selection after we fetched the draft.
+            selection = db.execute("SELECT selection FROM book").fetchone()[0] if changed else active["selection"]
+            work = _work(db, row, selection=selection)
+        if changed:
+            self._insert_source = (
+                _InsertSource(work.id, work.selection, album, active["edition"], paired, shown) if paired else None
+            )
+        if new_blank and seat is not None:
+            self._blank_cover = (work.id, work.selection, seat)
+        elif changed or (self._blank_cover and self._blank_cover[2] is not seat):
+            self._blank_cover = None
+        return work
+
+    def insert_track(self, work: Work, album: str, shown: tuple[str, str]) -> int | None:
+        """Only after journal_insert verified the finished template. No archive lookup."""
+        source = self._insert_source
+        if (source and source.story == work.id and source.selection == work.selection
+                and source.album == album and source.shown is shown):
+            return source.track
+        return None
+
+    def _choose(self, db: sqlite3.Connection, day: date, disposition: str | None) -> str:
+        # Free starts only. Resting drafts and explicit picks take precedence.
+        # Alternate after two recent starts of one kind. Lifetime completions
+        # determine skill, never a debt to repay after clearing a preference.
+        recent = db.execute("SELECT kind FROM works ORDER BY rowid DESC LIMIT 2").fetchall()
+        if len(recent) == 2 and recent[0]["kind"] == recent[1]["kind"] in _KINDS:
+            return _KINDS[1 - _KINDS.index(recent[0]["kind"])]
+        seed = _digest(f"{self._owner}/{day.isoformat()}")
+        usual = int(self._owner[:2], 16) % len(_KINDS)
+        if disposition:
+            usual = _KINDS.index(_INCLINATIONS[disposition])
+        other = 1 - usual
+        return _KINDS[other if int(seed[:2], 16) < 64 else usual]
+
+    def save_interval(self, expected: Work, seconds: float, *, authorized) -> tuple[Work, dict[str, str]]:
+        """Credit within a stage and return the current art and preferences together."""
+        total = round(expected.seconds + seconds, 6)
+        if not expected.seconds < total < expected.stage * _STEP or expected.complete:
+            raise ValueError("invalid intermediate progress")
+        with self._db(write=True) as db:
+            row = _active(db)
+            matches = row is not None and _matches_interval(
+                row, expected.id, expected.selection, expected.seconds,
+            )
+            if (not matches or authorized() is not True):
+                raise ValueError("inactive interval")
+            db.execute("UPDATE works SET seconds=? WHERE id=?", (total, expected.id))
+            return _work(db, _active(db)), _preferences(db)
+
+    def advance(
+        self,
+        work_id: str,
+        *,
+        seconds: float,
+        event_id: str,
+        selection: int | None = None,
+    ) -> Work | None:
+        """Credit one host interval. Ignore stale selections and duplicate reports."""
+        work, _ = self.advance_interval(work_id, seconds=seconds, event_id=event_id, selection=selection)
+        return work
+
+    def advance_interval(
+        self,
+        work_id: str,
+        *,
+        seconds: float,
+        event_id: str,
+        selection: int | None = None,
+        previous_seconds: float | None = None,
+        seat: object | None = None,
+        music: str | None = None,
+        credit_day: date | None = None,
+        shown: tuple[str, str] | None = None,
+    ) -> tuple[Work | None, float]:
+        """Return credit with the work from the same transaction. Replays earn zero."""
+        if type(seconds) not in (float, int) or not 0 < seconds <= 86_400:
+            raise ValueError("expected positive finite seconds")
+        if credit_day is not None and type(credit_day) is not date:
+            raise ValueError("invalid work date")
+        receipt = _digest(event_id)
+        with self._db(write=True) as db:
+            row = _active(db)
+            if row is None:
+                return None, 0.0
+            if (
+                row["id"] != work_id
+                and not db.execute(
+                    "SELECT 1 FROM works WHERE id=?", (work_id,)
+                ).fetchone()
+            ):
+                return None, 0.0
+            if row["seconds"] >= _FINISH and row["id"] == work_id:
+                return _work(db, row), 0.0
+            fresh = db.execute(
+                "INSERT OR IGNORE INTO receipts VALUES (?)", (receipt,)
+            ).rowcount
+            if not _matches_interval(row, work_id, selection, previous_seconds):
+                return None, 0.0
+            if not fresh:
+                return _work(db, row), 0.0
+            total = min(_FINISH, round(row["seconds"] + seconds, 6))
+            db.execute("UPDATE works SET seconds=? WHERE id=?", (total, work_id))
+            previous = _info(row)
+            before = row
+            row = _active(db)
+            stage = _info(row).stage
+            if previous.stage != stage:
+                _record_stage_result(db, before, stage)
+                _drop_budget(db, work_id)
+                if (
+                    previous.kind == "cover" and previous.stage == 1 and stage == 2
+                    and self._blank_cover is not None
+                    and self._blank_cover[:2] == (work_id, selection)
+                    and self._blank_cover[2] is seat
+                ):
+                    motif = _MOTIFS.get(music) if type(music) is str else None
+                    if motif:
+                        _add_motif(db, work_id, motif)
+                prior = _draft_template(row, previous.stage)
+                prefs = _preferences(db)
+                keep_paint = previous.stage >= 2
+                row = _render(
+                    db, row, prefs, prior.playful if prior else None, prior.album if prior else None, prior, keep_paint,
+                )
+                if total >= _FINISH and credit_day is not None:
+                    # A cross-midnight completion belongs to the day it was
+                    # earned. Re-entering work that day must retain the original.
+                    db.execute("UPDATE book SET visited=max(visited, ?)", (credit_day.isoformat(),))
+                if row["kind"] == "cover" and total >= _FINISH:
+                    reuse, self._reuse, self.palette_echo = self._reuse, None, None
+                    if reuse is not None and shown is not None:
+                        sample, marker = reuse
+                        try:
+                            if db.execute(
+                                "SELECT 1 FROM preferences WHERE key='next_palette' AND rowid=?", (marker,)
+                            ).fetchone():
+                                self.palette_echo = PaletteEcho.check(db, sample, shown, row, prefs.get("next_palette"))
+                        except Exception:
+                            pass  # Optional evidence cannot hold up the finished cover.
+                    db.execute("DELETE FROM preferences WHERE key='next_palette'")
+            source = self._insert_source
+            if total == _FINISH and source and source.story == work_id:
+                self._insert_source = None
+                if source.selection == selection and source.shown is shown:
+                    try:
+                        track = source.check(db, row["content"])
+                        if track:
+                            self._insert_source = replace(source, track=track)
+                    except Exception:
+                        pass  # An optional echo must never prevent settlement.
+            work = _work(db, row, selection=before["selection"])
+            if total == _FINISH:
+                try:
+                    # Only writers build this accelerator. Read-only v1 books
+                    # without it use the same exact comparison.
+                    db.execute("CREATE INDEX IF NOT EXISTS work_editions ON works(kind, title, seconds)")
+                    skip = _reprint(db, row) is not None
+                except (ValueError, sqlite3.Error):
+                    skip = True  # A failed optional check cannot invalidate earned progress.
+                if skip:
+                    work = replace(work, skip_offer=True)
+            return work, total - previous.seconds
+
+
+# Original local compositions. No chat, task, or inferred personal data enters
+# a work. Published originals stay in SQLite even if future templates change.
+_STORIES = (
+    (
+        ("月亮的零钱", "今晚月薪到账"),
+        "猫在回家的路上捡到半枚月亮，塞进外套口袋，口袋立刻变成一扇小窗。",
+        "她试着在窗里栽了一棵薄荷。傍晚，整条街的影子都闻起来凉凉的。",
+        (
+            "夜里她没拉窗帘。那点光刚好够楼下的小蜗牛看清门牌。",
+            "蜗牛来交房租，递上半片生菜。猫说，下个月请直接打到碗里。",
+        ),
+        "另一半月亮也找到了。在外套另一边，给一只怕黑的手暖了整整一冬。",
+    ),
+    (
+        ("雨的图书馆", "逾期的乌云"),
+        "星期四的图书馆借出了一场雨。借书卡上留着三颗湿漉漉的爪印。",
+        "猫撑伞去催还。巷尾有个孩子，正拿一只掉了漆的铁盒，接住最后几个音符。",
+        (
+            "她把还书日改成蝉鸣响起的那天，轻轻合上了伞。",
+            "铁盒问能不能续借。猫翻了翻规定，给它办了一张家庭卡。",
+        ),
+        "猫把雨声录进一枚贝壳。后来每个睡不着的夜里，枕边都多了一小片屋檐。",
+    ),
+    (
+        ("末班车的花", "乘客请勿发芽"),
+        "开往山顶的末班车上，靠窗的座位长出了一朵蒲公英。",
+        "猫把票夹交给它。经过隧道时，整节车厢都听见种子在小声商量各自的去处。",
+        (
+            "天亮时，每扇半开的车窗都停了一朵小小的云。",
+            "列车员数了三遍，还是把这一车毛茸茸的逃票者全算在猫头上。",
+        ),
+        "它们约好来年春天一起回站台。猫备了一把长椅，还特意把坐垫晒得暖暖的。",
+    ),
+)
+
+
+_JOURNALS = _STORIES + hobby_chapters.STORIES + hobby_neighbours.STORIES
+
+
+def _chapter(edition: int, legacy: bool, cycle: int) -> int | None:
+    index = (edition - 1) % cycle
+    return None if legacy or index < 3 else index - 3
+
+
+def _earlier_editions(db, row, prefix: str, number_format: str, suffix: str):
+    """Compare only matching completed titles, newest first, across the entire shelf."""
+    return db.execute("""
+        SELECT id, edition FROM works
+        WHERE kind=? AND title=? AND seconds=? AND id<>? AND typeof(edition)='integer'
+        AND edition > 0 AND edition < ? AND content COLLATE BINARY = ? || printf(?, edition) || ?
+        ORDER BY rowid DESC
+    """, (row["kind"], row["title"], _FINISH, row["id"], row["edition"], prefix, number_format, suffix))
+
+
+def _cover_reprint(db: sqlite3.Connection, row: sqlite3.Row) -> tuple[str, int] | None:
+    edition = row["edition"]
+    cycle = _prior_cycle("cover", row["title"], edition) or _COVER_CYCLE
+    if edition <= cycle:
+        return None
+    # Only the printed issue number varies freely. Keep all SVG bytes,
+    # including the reverse, palette, and any musical ornament.
+    label = "WINDOW SEAT  /  "
+    front, number, rest = row["content"].partition(f"{label}{edition:03d}</text>")
+    if not number:
+        raise ValueError("Missing cover issue number")
+    matches = _earlier_editions(db, row, front + label, "%03d", "</text>" + rest)
+    chapter = _chapter(edition, False, cycle)
+    if chapter is None:
+        match = matches.fetchone()  # These first three drawings have fixed faces.
+        return (match[0], match[1]) if match else None
+    # Only exact v1 matches need an expression check. Rebuild the known
+    # numbered string, never load or redraw the rest of the shelf.
+    default = row["title"] == hobby_chapters.ALBUMS[chapter][0][1]
+    current = hobby_titles.expression(db, row["id"], row["content"])
+    for work_id, prior in matches:
+        base = f"{front}{label}{prior:03d}</text>{rest}"
+        earlier = hobby_titles.expression(db, work_id, base)
+        if (default if current is None else current) == (default if earlier is None else earlier):
+            return work_id, prior
+    return None
+
+
+def _reprint(db: sqlite3.Connection, row: sqlite3.Row) -> tuple[str, int] | None:
+    """An earlier matching edition, not a judgement about views or preferences."""
+    if row["kind"] == "cover":
+        return _cover_reprint(db, row)
+    edition = row["edition"]
+    cycle = _prior_cycle("journal", row["title"], edition) or len(_JOURNALS)
+    if edition <= cycle:
+        return None
+    # Strip only the exact edition token we just rendered. An added ending,
+    # different insert, or even one different byte is not the same original.
+    prefix = _heading(row["title"])
+    header = prefix + f"{edition:02d}"
+    if not row["content"].startswith(header + "*"):
+        raise ValueError("Missing journal issue number")
+    suffix = row["content"][len(header):]
+    match = _earlier_editions(db, row, prefix, "%02d", suffix).fetchone()
+    return (match[0], match[1]) if match else None
+
+
+def _heading(title: str) -> str:
+    return f"# {title}\n\n*窗边短篇 · "
+
+
+def _journal(
+    edition: int, stage: int, playful: bool, *, legacy=False, album: str | None = None, cycle=None,
+) -> tuple[str, str]:
+    chapter = _chapter(edition, legacy, cycle or len(_JOURNALS))
+    if chapter is None:
+        scene = (edition - 1) % len(_STORIES)
+        titles, start, middle, endings, alternate = _STORIES[scene]
+        bookmark = (
+            "夹页上，薄荷叶还带一点月光。",
+            "借书卡背面有一朵小小的乌云。",
+            "车票背面，一粒种子等待发车。",
+        )[scene]
+    else:
+        titles, start, middle, endings, alternate, bookmark = _JOURNALS[len(_STORIES) + chapter]
+    title = titles[playful]
+    parts = [
+        f"{_heading(title)}{edition:02d}*",
+        start,
+        middle,
+        endings[playful],
+    ]
+    if album is not None:
+        parts[0] += f"\n*《{album}》唱片夹页*"
+    if stage == 4:
+        parts.append(f"*{bookmark}*")
+    if edition >= FIRST_EXPANDED_EDITION and stage == 4:
+        parts.extend(["---", "## 另一种结尾", alternate])
+    if stage == 4 and album is not None:
+        parts.extend(["---", _INSERTS[album][playful]])
+    return title, "\n\n".join(parts[: stage + 1] if stage < 4 else parts) + "\n"
+
+
+_ALBUMS = (
+    (("月台以南", "猫爪星球来电"), ("擦亮月亮", "失重那一秒", "寄往南极的晚安")),
+    (
+        ("窗外的小节", "楼上装修队不插电现场"),
+        ("瓦片练习曲", "四拍一滴", "周末八点的返场"),
+    ),
+    (("远方邮船", "打捞一条咸鱼"), ("橘子汽水", "风把船票吹走了", "灯塔值夜班")),
+)
+
+
+_COVER_CYCLE = len(_ALBUMS) + len(hobby_chapters.ALBUMS)
+
+
+_INSERTS = {
+    title: pair
+    for (titles, _), pair in zip(_ALBUMS + hobby_chapters.ALBUMS, hobby_chapters.INSERTS, strict=True)
+    for title in titles
+}
+
+
+def _track_number(album: str, content: str) -> int | None:
+    # Match a single complete track title in the insert itself. Similar
+    # imagery, short common words, and the story's own prose do not count.
+    insert = next((s for s in _INSERTS[album] if content.endswith("\n\n" + s + "\n")), None)
+    if insert:
+        for titles, tracks in _ALBUMS + hobby_chapters.ALBUMS:
+            if album in titles:
+                hits = [n for n, name in enumerate(tracks, 1) if len(name) >= 3 and name in insert]
+                return hits[0] if len(hits) == 1 else None
+    return None
+
+
+def _finished_album(row: sqlite3.Row | None) -> _Composition | None:
+    if row is None or row["kind"] != "cover" or row["seconds"] != _FINISH:
+        return None
+    return _template("cover", row["title"], row["content"], 4, row["edition"])
+
+
+def _prior_cycle(kind: str, title: str, edition: int) -> int | None:
+    # Earlier books do not store a renderer version. Only consider the exact
+    # slot a previous cycle used. Acceptance still requires matching the full
+    # original, including its edition number, at the stored stage.
+    if not title:
+        return None
+    originals = _STORIES if kind == "journal" else _ALBUMS
+    if title in originals[(edition - 1) % len(originals)][0]:
+        return len(originals)
+    chapters = hobby_chapters.STORIES if kind == "journal" else hobby_chapters.ALBUMS
+    slot = (edition - 1) % 12 - len(originals)
+    if slot >= 0 and title in chapters[slot][0]:
+        return 12
+    if kind == "journal" and edition > 24 and title in _JOURNALS[(edition - 1) % 24][0]:
+        return 24
+    return None
+
+
+def matches_template(kind: str, title: str, content: str, stage: int, edition: int, *, displayed=False) -> bool:
+    return _match(kind, title, content, stage, edition, displayed=displayed) is not None
+
+
+def _match(kind: str, title: str, content: str, stage: int, edition: int, *, displayed=False) -> str | None:
+    matched = _template(kind, title, content, stage, edition, displayed=displayed)
+    return matched.key if matched else None
+
+
+@dataclass(frozen=True, slots=True)
+class _Composition:
+    key: str
+    playful: bool
+    album: str | None = None
+    motif: str | None = None
+
+
+def _template(kind: str, title: str, content: str, stage: int, edition: int, *, displayed=False) -> _Composition | None:
+    # A finished original can predate every current preference and the
+    # optional motif table. Compare both fields, never regenerate the output.
+    if (
+        kind not in _KINDS or type(edition) is not int or not 1 <= edition <= 999_999
+        or type(content) is not str or not 0 < len(content) <= 32_768
+    ):
+        return None
+    cycle = _prior_cycle(kind, title, edition)
+    saved = title, content
+    for playful in (False, True):
+        if kind == "journal":
+            if saved == _journal(edition, stage, playful, cycle=cycle):
+                return _Composition("journal", playful)
+            if edition > len(_STORIES):
+                for album in _INSERTS:
+                    if saved == _journal(edition, stage, playful, cycle=cycle, album=album):
+                        return _Composition("journal", playful, album)
+        else:
+            for palette in _PALETTES:
+                for motif in (None, *_ORNAMENTS):
+                    candidate = _cover(edition, stage, playful, palette, motif, cycle=cycle)
+                    if saved == candidate:
+                        return _Composition(palette, playful, motif=motif)
+                    if displayed and title == candidate[0] and saved == _cover(
+                        edition, stage, playful, palette, motif, cycle=cycle, expression=not playful,
+                    ):
+                        return _Composition(palette, not playful, motif=motif)
+    return None
+
+
+def journal_insert(work: Work, edition: int) -> str | None:
+    """Return only the cover title printed on this exact, finished story."""
+    if work.kind != "journal" or work.seconds != _FINISH or edition <= len(_STORIES):
+        return None
+    composition = _template("journal", work.title, work.content, 4, edition)
+    return composition.album if composition is not None else None
+
+
+def known_title(kind: str, title: object) -> bool:
+    """Only locally authored template titles may enter a conversational reply."""
+    choices = {
+        "journal": _JOURNALS,
+        "cover": _ALBUMS + hobby_chapters.ALBUMS,
+    }.get(kind, ())
+    return type(title) is str and any(title in entry[0] for entry in choices)
+
+
+def _cover(
+    edition: int, stage: int, playful: bool, palette: str, motif: str | None = None, *,
+    legacy=False, cycle=None, expression=None,
+) -> tuple[str, str]:
+    scene = (edition - 1) % len(_ALBUMS)
+    chapter = _chapter(edition, legacy, cycle or _COVER_CYCLE)
+    titles, tracks = _ALBUMS[scene] if chapter is None else hobby_chapters.ALBUMS[chapter]
+    title = titles[playful]
+    ink, mid, sky, sun = (
+        _PALETTES[palette]
+        if stage >= 2
+        else ("#504943", "#928980", "#dbd5c8", "#eeebe0")
+    )
+    paper = "#fff6e3"
+    back = edition >= FIRST_EXPANDED_EDITION and stage == 4
+    width = 1376 if back else 680
+    # Hand-cut paper shapes, a different background per theme, then the
+    # character, typography and print details on successive stages.
+    pieces = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 680" width="{width}" height="680">',
+        f"<title>{escape(title)}</title>",
+        f'<rect width="{width}" height="680" fill="{paper}"/>',
+        f'<g font-family="Microsoft YaHei, PingFang SC, sans-serif" fill="{ink}">',
+        '<rect x="32" y="65" width="616" height="436" rx="20"/>',
+        f'<g fill="{sky}"><circle cx="505" cy="196" r="102"/></g>',
+    ]
+    if chapter is not None:
+        pieces.append(hobby_chapters.backdrop(chapter, ink, mid, sky, sun, paper))
+    elif scene == 0:
+        pieces.append(
+            f'<ellipse cx="505" cy="196" rx="138" ry="27" transform="rotate(-22 505 196)" fill="none" stroke="{sun}" stroke-width="10"/>'
+        )
+        for x, y in (
+            (93, 144),
+            (260, 157),
+            (338, 101),
+            (586, 371),
+            (511, 306),
+            (105, 367),
+        ):
+            pieces.append(
+                f'<path fill="{sun}" d="M{x} {y}l5 15 15 5-15 5-5 15-5-15-15-5 15-5Z"/>'
+            )
+    elif scene == 1:
+        for x in range(80, 604, 52):
+            for y in (116, 192, 268):
+                pieces.append(
+                    f'<path d="M{x} {y + x % 31}l-12 30" stroke="{mid}" stroke-width="5" stroke-linecap="round"/>'
+                )
+        pieces.append(
+            f'<path fill="{mid}" d="M40 456V356l70-70 72 70v-72l87-64 87 64v70l84-64 77 64v-30l70-65 53 53v144Z"/>'
+        )
+    else:
+        pieces.append(
+            f'<path fill="{mid}" d="M42 388Q124 338 189 388T334 388T494 388T638 388V471H42Z"/>'
+        )
+        pieces.append(
+            f'<path fill="{paper}" d="M438 335l27-165h41l28 165zM452 149l33-36 36 36z"/>'
+        )
+        pieces.append(f'<path fill="{sun}" d="M429 215h110v33H429Zm0 69h110v32H429Z"/>')
+    pieces.extend(
+        [
+            f'<g stroke="{ink}" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">',
+            f'<path fill="{paper}" d="M145 322L132 185l107 61q36-11 78 0l89-70-2 147q50 150-126 150T145 322Z"/>',
+            f'<path fill="{sun}" d="M160 268l-4-45 48 33zm188-13 36-36-1 53Z" stroke="none"/>',
+            ('<path fill="none" d="M204 343q19 24 36 0m53 0q18 24 36 0m-79 33q7 14 17 1 11 13 20-1"/>'
+             if chapter is None else hobby_chapters.expression(chapter, playful if expression is None else expression, ink, paper, sun)),
+            f'<path stroke="none" fill="{mid}" d="M170 363h42v12h-42zm155 0h42v12h-42z"/>',
+            f'<path fill="none" stroke="{sun}" stroke-width="14" d="M126 330C79 92 453 90 420 330"/>',
+            f'<rect x="103" y="302" width="54" height="105" rx="21" fill="{sun}"/>',
+            f'<rect x="389" y="302" width="54" height="105" rx="21" fill="{sun}"/></g>',
+            f'<text x="39" y="46" font-size="16" letter-spacing="4">WINDOW SEAT  /  {edition:03d}</text>',
+        ]
+    )
+    if motif in _ORNAMENTS:
+        pieces.append(
+            f'<path fill="none" stroke="{ink}" stroke-width="4" stroke-linecap="round" d="{_ORNAMENTS[motif]}"/>'
+        )
+    if scene == 1 and stage >= 2:
+        pieces.extend(
+            [
+                f'<path fill="{sun}" stroke="{ink}" stroke-width="7" d="M157 286a115 100 0 0 1 230 0Z"/>',
+                f'<rect x="139" y="277" width="268" height="20" rx="10" fill="{sun}" stroke="{ink}" stroke-width="7"/>',
+                f'<path stroke="{ink}" stroke-width="7" fill="none" d="M255 194v65m34-65v65"/>',
+            ]
+        )
+    if stage >= 3:
+        if chapter is not None:
+            pieces.append(hobby_chapters.print_detail(chapter, ink, sun, paper))
+        pieces.append(
+            f'<text x="36" y="577" font-size="44" font-weight="bold">{escape(title)}</text>'
+        )
+    if stage == 4:
+        pieces.extend(
+            [
+                f'<path d="M36 602H644" stroke="{ink}" stroke-width="2"/>',
+                '<text x="37" y="642" font-size="16" letter-spacing="5">A   /   33 ⅓ RPM</text>',
+                f'<circle cx="607" cy="550" r="32"/><circle cx="607" cy="550" r="12" fill="{sun}"/>',
+            ]
+        )
+    if back:
+        pieces.append(
+            f'<g transform="translate(696 0)"><rect width="680" height="680" fill="{ink}"/>'
+        )
+        for radius in range(236, 44, -14):
+            pieces.append(
+                f'<circle cx="482" cy="208" r="{radius}" fill="none" stroke="{mid}" stroke-width="2"/>'
+            )
+        pieces.append(
+            f'<circle cx="482" cy="208" r="47" fill="{sun}"/><circle cx="482" cy="208" r="5"/>'
+        )
+        pieces.append(
+            f'<g fill="{paper}"><text x="40" y="72" font-size="20" letter-spacing="5">B  /  TRACKS</text>'
+        )
+        for index, name in enumerate(tracks, start=1):
+            pieces.append(
+                f'<text x="40" y="{366 + 80 * index}" font-size="28">0{index}　{escape(name)}</text>'
+            )
+        pieces.append("</g></g>")
+    pieces.append("</g></svg>")
+    return title, "\n".join(pieces)
+
+
+def display_cover(db, work_id, title, base, stage, edition):
+    """Keep a complete v1 print. Apply only a verified local expression to it."""
+    expression = hobby_titles.expression(db, work_id, base)
+    if expression is None:
+        return base
+    template = _template("cover", title, base, stage, edition)
+    if template is None or template.playful == expression:
+        return base
+    return _cover(
+        edition, stage, template.playful, template.key, template.motif,
+        cycle=_prior_cycle("cover", title, edition), expression=expression,
+    )[1]
+
+
+def _display_content(db, row):
+    if row["kind"] != "cover":
+        return row["content"]
+    return display_cover(db, row["id"], row["title"], row["content"], _info(row).stage, row["edition"])
+
+
+def _display_digest(db, row):
+    return _digest(_display_content(db, row))
+
+
+def _draft_template(row: sqlite3.Row, stage: int) -> _Composition | None:
+    # Recover a composition only from the exact previous local template.
+    # A matching title alone cannot select a style.
+    return _template(row["kind"], row["title"], row["content"], stage, row["edition"])
+
+
+def _render(
+    db: sqlite3.Connection, row: sqlite3.Row, prefs: dict[str, str], variant: bool | None = None,
+    album: str | None = None, prior: _Composition | None = None, keep_paint: bool = False,
+) -> sqlite3.Row:
+    work = _info(row)
+    edition = row["edition"]
+    cycle = _prior_cycle(work.kind, row["title"], edition)
+    # Store the composition itself, never a mood, its origin or a preference.
+    style = prefs.get(work.kind + "_style", prefs.get("style"))
+    if style is not None:
+        playful = style == "playful"
+    elif variant is not None:
+        playful = variant
+    else:
+        # Opening a cover and clearing an override use the same default.
+        # The first three designs have fixed faces, including legacy drafts.
+        playful = bool(edition % 2)
+        if (work.kind == "cover" and (edition - 1) // _COVER_CYCLE % 2
+                and _chapter(edition, False, cycle or _COVER_CYCLE) is not None):
+            playful = not playful
+    if work.kind == "journal":
+        title, content = _journal(edition, work.stage, playful, cycle=cycle, album=album)
+    else:
+        # A 24-cover cycle would otherwise line up with all three
+        # palettes forever. Preserve actual paint on older, resumed drafts.
+        series = (edition - 1) // _COVER_CYCLE
+        default = (prior.key if prior and keep_paint
+                   else tuple(_PALETTES)[(edition - 1 + series) % len(_PALETTES)])
+        palette = prefs.get("next_palette", prefs.get("palette", default))
+        motif = None
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cover_motifs'"
+        ).fetchone():
+            saved = db.execute(
+                "SELECT shape FROM cover_motifs WHERE work_id=?", (work.id,)
+            ).fetchone()
+            if saved:
+                motif = saved[0]
+        # Fix the title when this draft is first opened. The drawing may
+        # later be recolored or restyled without revisiting a future request.
+        lettering = None
+        if not row["title"]:
+            if "cover_title" in prefs:
+                lettering = prefs["cover_title"] == "playful"
+        elif prior is not None:
+            bound = hobby_titles.expression(db, work.id, row["content"])
+            if bound is not None:
+                if style is None and variant is not None:
+                    playful = bound
+                lettering = prior.playful
+        title, content = _cover(
+            edition, work.stage, playful if lettering is None else lettering, palette, motif, cycle=cycle,
+        )
+        if lettering is not None:
+            hobby_titles.bind(db, work.id, content, playful)
+    db.execute(
+        "UPDATE works SET title=?, content=? WHERE id=?", (title, content, work.id)
+    )
+    return db.execute("SELECT * FROM works WHERE id=?", (work.id,)).fetchone()

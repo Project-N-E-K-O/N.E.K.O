@@ -22,6 +22,23 @@
         "unavailable": "메모를 사용할 수 없어요. 로컬 제어 창의 작업 모드에서 집중 타이머 기능을 켜 주세요."
     },
     "companionSession": {
+        "album": {
+            "title": "그녀의 작품집",
+            "localCopy": "로컬 사본",
+            "cover": "플레이리스트 표지",
+            "story": "단편",
+            "draft": "작업 중",
+            "finished": "완성",
+            "enlarge": "확대",
+            "collapse": "접기",
+            "pair": "최근 두 작품 (이전 → 최신)",
+            "needPair": "이 종류의 완성작이 아직 두 개가 안 돼요.",
+            "practice": "완성 횟수에는 이전 작품을 다시 만든 경우도 포함돼요.",
+            "revisit": "제{edition}호 다시 만들기",
+            "canAddTracks": "이제 뒷표지에 곡 목록을 넣을 수 있어요.",
+            "canAddEnding": "이제 짧은 이야기에 또 다른 결말을 쓸 수 있어요.",
+            "anotherEnding": "또 다른 결말"
+        },
         "workTimer": {
             "focusDone": "집중 시간이 끝났어요. 기지개 한번 켜요.",
             "restDone": "휴식이 끝났어요. 천천히 다시 시작해요."
@@ -860,6 +877,9 @@
         }
     },
     "chat": {
+        "noCompletedJournal": "아직 완성된 단편 소설이 없어요.",
+        "noCompletedCover": "아직 완성된 플레이리스트 커버가 없어요.",
+        "workReadUnavailable": "지금은 작품을 열 수 없어요. 잠시 후 다시 시도해 주세요.",
         "audioMessageRecord": "음성 메시지 녹음",
         "audioMessageStop": "중지 후 보내기",
         "audioHistoryMessage": "음성 메시지",

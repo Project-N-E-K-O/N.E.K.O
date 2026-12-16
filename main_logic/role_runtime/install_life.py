@@ -1,0 +1,462 @@
+"""Long-lived originals on disk, one short-lived writer per role."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import sqlite3
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from uuid import uuid4
+
+from main_logic import desk_intent, hobby_preview
+from main_logic.hobby_ledger import CoverSample, HobbyLedger, Work, known_title, valid_preference
+
+from . import expression, install_work
+
+_log = logging.getLogger(__name__)
+_HEARTBEAT = 90.0
+_CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
+_SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
+
+
+@dataclass(frozen=True)
+class _Change:
+    command: str
+    day: date
+    seconds: float = 0
+    turn: expression.Turn | None = None
+    sample: CoverSample | None = None
+    recent: tuple[str, str] | None = None
+    disposition: str | None = None
+    expected: Work | None = None
+    update: Callable[[HobbyLedger, Work], bool] | None = None
+    receipt: asyncio.Future | None = None
+    session: object | None = field(default=None, repr=False)
+
+    def card_current(self) -> bool:
+        # A new chat session can reuse this role and its last input revision.
+        return (self.turn is not None and self.turn.current()
+                and getattr(self.turn.owner.manager, "session", None) is self.session)
+
+
+class Studio:
+    """Capture time on the owner loop. Serialize local work and file reads off it."""
+
+    def __init__(self, owner, desk, root: Path, *, today=date.today):
+        self.owner = owner
+        self.desk = desk
+        self.identity = root, owner.kernel.role_id
+        self.today = today
+        self._queue = deque()
+        self._worker = self._timer = None
+        self._since = self._deadline = None
+        self._pending = 0.0
+        self._ledger = None
+        self._outcome = "pending"
+        self._stage_changed = None
+        self._closed = False
+        self._withdraw = None
+        self._shown = None
+        self._last = self._read_receipt = self._recent = None
+        self.work = self.result = None
+        self._prefs = self._skills = None
+
+    @property
+    def writing(self) -> bool:
+        return self._worker is not None
+
+    def _elapsed(self, now: float) -> float:
+        if self._since is None:
+            return 0
+        if self._deadline is not None:
+            now = min(now, self._deadline)
+        return max(0, now - self._since)
+
+    def pending_seconds(self) -> float:
+        if not self.writing and (self.work is None or self.work.complete):
+            return 0
+        return self._pending + self._elapsed(self.desk.clock())
+
+    def _submit(self, change: _Change):
+        self._queue.append(change)
+        self._pending += change.seconds
+        if self._worker is None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                # An owner can be retired synchronously before aclose drains it.
+                return
+            self._worker = loop.create_task(self._run(), name="role-artwork")
+
+    def _accrue(self, until: float):
+        seconds = round(self._elapsed(until), 6)
+        if seconds > 0 and (self.writing or (self.work and not self.work.complete)):
+            self._submit(_Change("credit", self.today(), seconds))
+        self._since = None
+
+    def transition(self, until: float, working: bool, deadline: float | None):
+        if self._closed or not self.owner.current():
+            return
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        was_working = self._since is not None
+        self._accrue(until)
+        self._deadline = deadline
+        if working:
+            self._since = self.desk.clock()
+            if not was_working:
+                self._submit(_Change("visit", self.today(), disposition=self.desk.disposition()))
+            self._arm()
+
+    def _arm(self):
+        if self._since is None or self._closed or self._timer is not None:
+            return
+        if self._deadline is None or self._since + _HEARTBEAT < self._deadline:
+            self._timer = asyncio.get_running_loop().call_later(_HEARTBEAT, self._save)
+
+    def _save(self):
+        self._timer = None
+        if self._closed or not self.owner.current() or self._since is None:
+            return
+        now = self.desk.clock()
+        self._accrue(now)
+        if self._deadline is None or now < self._deadline:
+            self._since = now
+            self._arm()
+
+    def prepare(self, turn):
+        if self._closed or not turn.current() or not turn.can_read_advice:
+            return None
+        if self._last == turn.revision:
+            return None
+        typed = turn.source == "text"
+        sample = self._shown if typed else None
+        command, scope = desk_intent.decode(turn.text, shown_cover=sample is not None)
+        # A transcript with a reader may only recall verified finished editions.
+        if not typed and not (command == "read" and scope):
+            return None
+        self._last, self._read_receipt = turn.revision, None
+        # A comparison also ends the reference to a single displayed cover.
+        self._shown = None
+        if command not in desk_intent.STUDIO_INTENTS and command not in _SHOW and command != "read":
+            return None
+        if command in _CHOOSE and self._since is not None:
+            now = self.desk.clock()
+            self._accrue(now)
+            self._since = now
+            self._arm()
+        if command in _SHOW:
+            self._read_receipt = asyncio.get_running_loop().create_future()
+        self._recent = None
+        session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
+        self._submit(_Change(command, self.today(), turn=turn, sample=sample,
+                             receipt=self._read_receipt, session=session, recent=scope))
+
+        def read():
+            if not turn.current() or self._closed:
+                return None
+            if scope:
+                if getattr(self.owner.manager, "session", None) is not session:
+                    return None
+                if not typed and self._recent is None:
+                    return None
+                status = "pending" if self.writing else "unavailable"
+                facts = {"completed_works": self._recent or {"status": status}}
+                return json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+            facts = {"studio": self._outcome if not self.writing else "pending"}
+            if self.work and known_title(self.work.kind, self.work.title):
+                facts.update(kind=self.work.kind, title=self.work.title,
+                             stage=self.work.stage, complete=self.work.complete)
+            if command == "hobby_book" and self._skills:
+                facts["book"] = {kind: dict(completed=row.completed, level=row.level)
+                                 for kind, row in self._skills.items()}
+            if command == "hobby_preferences" and self._prefs is not None:
+                facts["preferences"] = {key: value for key, value in self._prefs.items()
+                                        if valid_preference(key, value)}
+            return json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
+
+        return read
+
+    def settled_draft(self) -> Work | None:
+        """Only use a published snapshot while its two adoption records are current."""
+        if self._closed or self.writing or self._stage_changed is None or self._stage_changed():
+            return None
+        return self.work
+
+    async def try_local_read(self, text: str) -> bool:
+        """Let the role's local dispatcher consume explicit reads without a timer."""
+        return await try_local_read(self.owner, text)
+
+    async def update_stage(self, expected: Work, update: Callable[[HobbyLedger, Work], bool]) -> bool:
+        """Run a confirmed change behind accrued work, then publish the committed snapshot."""
+        if self._closed or not self.owner.current() or expected is None or not expected.goal:
+            return False
+        receipt = asyncio.get_running_loop().create_future()
+        self._submit(_Change("stage", self.today(), expected=expected, update=update, receipt=receipt))
+        return await receipt
+
+    def _apply(self, change):
+        """Single writer. Only the ledger chooses, renders and advances the active draft."""
+        command = change.command
+        creating = command in _CHOOSE or command == "visit" or command in desk_intent.PREFERENCE_CONTROLS
+        if self._ledger is None:
+            ledger = HobbyLedger(*self.identity, create=creating)
+            if not creating and not ledger.path.is_file():
+                return None
+            self._ledger = ledger
+        ledger = self._ledger
+        outcome = "ready"
+        if command == "stage":
+            current = ledger.read()
+            prior = change.expected
+            # A settlement in this stage can change seconds, but a different
+            # selection, adoption or budget revision invalidates this request.
+            if (current is None or current.complete or current.goal != prior.goal
+                    or getattr(current.budget, "revision", None) != getattr(prior.budget, "revision", None)
+                    or change.update(ledger, current) is not True):
+                outcome = "not_applied"
+        elif command in _CHOOSE or command == "visit":
+            ledger.visit(change.day, choice=_CHOOSE.get(command), disposition=change.disposition)
+        elif command == "credit":
+            prior = self.work
+            if prior and not prior.complete:
+                advanced, _ = ledger.advance_interval(
+                    prior.id, selection=prior.selection, previous_seconds=prior.seconds,
+                    seconds=min(change.seconds, 2700), credit_day=change.day, event_id=uuid4().hex,
+                )
+                if advanced is None:
+                    return None
+        elif command in desk_intent.PREFERENCE_INTENTS:
+            ledger.prefer(*desk_intent.PREFERENCE_INTENTS[command])
+        elif command == "clear_next_cover" or command.startswith("next_"):
+            color = command.removeprefix("next_")
+            ledger.prefer("next_palette", None if command in ("next_clear", "clear_next_cover") else color)
+        elif command == "reuse_cover" or command in desk_intent.COVER_FEEDBACK:
+            target = change.sample
+            if target and command in desk_intent.COVER_FEEDBACK:
+                target = target.next_color(*desk_intent.COVER_FEEDBACK[command])
+            if not target or not ledger.prefer("next_palette", target.chosen, cover_target=target):
+                outcome = "not_applied"
+        changed = ledger.watch_stage_budget()
+        work, skills, prefs, _ = ledger.snapshot(include_draft=True, include_stage_result=True)
+        return work, skills, prefs, ledger.latest_stage_result(), outcome, changed
+
+    def _card(self, command: str):
+        if command == "show_book":
+            return _album_card(getattr(self.owner.manager, "user_language", None), self.identity, False), None
+        if command in desk_intent.PAIR_WORK:
+            works = hobby_preview.read_completed_pair(self.identity, desk_intent.PAIR_WORK[command])
+        elif command in desk_intent.LATEST_WORK:
+            one = hobby_preview.read_latest_completed(self.identity, desk_intent.LATEST_WORK[command])
+            works = (one,) if one else ()
+        else:
+            works = hobby_preview.read_works(self._ledger.path)
+        sample = None
+        if len(works) == 1 and works[0].kind == "cover" and works[0].complete:
+            latest = hobby_preview.read_latest_completed(self.identity, "cover")
+            if latest and (latest.id, latest.content) == (works[0].id, works[0].content):
+                sample = latest.sample
+        return [block for piece in works for block in blocks(piece.kind, piece.title, piece.content)], sample
+
+    def _unavailable(self, command):
+        from utils.locale_text import get_locale_text
+
+        key = {"latest_cover": "chat.noCompletedCover",
+               "latest_journal": "chat.noCompletedJournal"}.get(command, "chat.workReadUnavailable")
+        if command in desk_intent.PAIR_WORK:
+            key = "companionSession.album.needPair"
+        language = getattr(self.owner.manager, "user_language", None)
+        text = get_locale_text(language, key, "The artwork is unavailable.")
+        return [{"type": "text", "plain_text": True, "text": text}]
+
+    async def _perform(self, change):
+        if not await install_work.selected("hobbies"):
+            self._clear("off")
+            return
+        if change.recent:
+            # Compare actual completed editions. A visible draft, a saved preference
+            # and an unconsumed next colour are not evidence of a past edition.
+            if change.card_current():
+                try:
+                    facts = await asyncio.to_thread(hobby_preview.read_progress, self.identity, recent=change.recent)
+                except ValueError:
+                    facts = {"status": "unavailable"}
+                if change.card_current():
+                    self._recent = facts
+            return
+        local = change.command in _SHOW
+        if local and not change.receipt.done():
+            # The original is now a local job. Never also forward this request
+            # to the primary conversation, even if no matching edition exists.
+            change.receipt.set_result(True)
+        try:
+            state = await asyncio.to_thread(self._apply, change)
+            if state is None:
+                self._clear("unavailable")
+            else:
+                self.work, self._skills, self._prefs, self.result, self._outcome, self._stage_changed = state
+            if not local or self._closed or not change.card_current():
+                return
+            if state is None and change.command != "show_book":
+                parts, sample = [], None
+            else:
+                parts, sample = await asyncio.to_thread(self._card, change.command)
+            if not parts:
+                self._outcome = "no_matching_original"
+                parts = await asyncio.to_thread(self._unavailable, change.command)
+        except (OSError, sqlite3.Error, ValueError):
+            if not local:
+                raise
+            self._clear("unavailable")
+            parts, sample = await asyncio.to_thread(self._unavailable, None), None
+        if change.card_current():
+            sent = await self.owner.manager.render_chat_blocks(
+                parts, request_id="hobby:" + uuid4().hex, source="system", source_name="N.E.K.O.",
+            )
+            if sent and change.card_current():
+                self._shown = sample
+
+    def _clear(self, status):
+        self._outcome = status
+        self.work = self.result = self._skills = self._prefs = self._shown = None
+        self._ledger = self._recent = None
+
+    async def _run(self):
+        refresh = False
+        try:
+            while self._queue:
+                change = self._queue.popleft()
+                updated = False
+                try:
+                    if change.receipt is not None and (change.receipt.cancelled() or self._closed):
+                        continue
+                    await self._perform(change)
+                    refresh |= change.recent is None
+                    updated = self._outcome == "ready"
+                except (OSError, sqlite3.Error, ValueError):
+                    self._clear("unavailable")
+                except Exception:
+                    self._clear("unavailable")
+                    _log.warning("Local artwork unavailable")
+                finally:
+                    self._pending = max(0, self._pending - change.seconds)
+                    if change.receipt is not None and not change.receipt.done():
+                        change.receipt.set_result(updated)
+        finally:
+            self._worker = None
+        # A final credit and a new selection can be in the same queue. The
+        # final draft alone determines whether this desk still needs a timer.
+        if self.work and not self.work.complete:
+            self._arm()
+        elif self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        if refresh and self.work and self.work.goal and self.owner.current():
+            install_work.observe_stage(self.owner, "specialist")
+
+    async def settle(self):
+        while self._worker is not None:
+            await asyncio.shield(self._worker)
+        if self._queue:
+            await self._run()
+
+    def revoke(self):
+        if self._closed:
+            return
+        self._closed = True
+        self._withdraw()
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+        self._accrue(self.desk.clock())
+
+    async def aclose(self):
+        await self.settle()
+
+
+async def try_local_read(owner, text: str) -> bool:
+    """Consume only a whole, explicit typed request for a local system card."""
+    if owner is None or not owner.current() or desk_intent.parse(text) not in _SHOW:
+        return False
+    studio = owner.component("life")
+    if studio is None or studio._closed:
+        return False
+    turn = expression.Turn(owner, text, "text", owner.input_revision)
+    # Retried dispatches for this input observe one job and one acceptance.
+    studio.prepare(turn)
+    receipt = studio._read_receipt
+    return receipt is not None and await asyncio.shield(receipt)
+
+
+def profile(owner) -> tuple[Path, str] | None:
+    config = getattr(owner.manager, "_config_manager", None)
+    root = getattr(config, "app_docs_dir", None)
+    if (not owner.current() or not isinstance(root, Path)
+            or not root.is_absolute() or getattr(config, "recovery_committed_root_unavailable", False)):
+        return None
+    return root / "companion", owner.kernel.role_id
+
+
+def install(owner) -> None:
+    desk = owner.component("work")
+    identity = profile(owner)
+    if not desk or owner.component("life") is not None or not identity:
+        return
+    studio = owner.attach("life", Studio(owner, desk, identity[0]))
+    studio._withdraw = expression.register(owner, "life", studio.prepare, priority=51)
+
+
+def blocks(kind: str, title: str, content: str) -> list[dict]:
+    """Format an original already matched against a locally authored template."""
+    if kind == "journal":
+        return [{"type": "text", "plain_text": True, "text": content}]
+    if kind != "cover":
+        raise ValueError("unknown work type")
+    image = base64.b64encode(content.encode("utf-8")).decode("ascii")
+    return [{"type": "image", "url": "data:image/svg+xml;base64," + image, "alt": title}]
+
+
+def _album_card(language, identity, require_existing) -> list[dict]:
+    """A local summary is not a receipt for having seen a cover or a story."""
+    from main_logic.hobby_preview import read_album
+    from utils.locale_text import get_locale_text
+
+    view = read_album(identity, require_existing=require_existing)
+
+    def label(token):
+        result = get_locale_text(language, "companionSession.album." + token, "")
+        if not result:
+            raise ValueError
+        return result
+
+    kinds = {"cover": label("cover"), "journal": label("story")}
+    lines = [label("title")]
+    current = view.get("current")
+    if current and current["stage"] < 4:
+        lines.append(f'{kinds[current["kind"]]} · {label("draft")} {current["stage"]}/4 · {current["title"]}')
+    if any(view[key][0] > 3 for key in kinds if key in view):
+        lines.append(label("practice"))
+    for key, kind in kinds.items():
+        count, title, level, previous = view.get(key, (0, None, 1, None))
+        line = f'{kind} · {label("finished")} {count}'
+        if title:
+            line += f" · {title}"
+            if current["kind"] == key and current["stage"] == 4:
+                line += " · 4/4"
+        if previous is not None:
+            line += f' · {label("revisit").replace("{edition}", str(previous))}'
+        lines.append(line)
+        # A capability is not a claim about the latest original.
+        if level >= 2:
+            lines.append(label("canAddTracks" if key == "cover" else "canAddEnding"))
+        if count >= 2:
+            lines.append(f'{label("pair")} · /neko show {key} pair')
+    block = {"type": "text", "plain_text": True, "text": "\n".join(lines)}
+    return [block]
