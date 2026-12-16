@@ -576,7 +576,11 @@
      */
     async function handleCatgirlSwitch(newCatgirl, oldCatgirl, options = {}) {
         // Filter another window's target before recording its revision or replacing the chat.
-        if (window.nekoWindowRole && !window.nekoWindowRole.accepts(newCatgirl)) return false;
+        const role = window.nekoWindowRole;
+        const applyRename = options.rename
+            ? role?.prepareRename?.(oldCatgirl, newCatgirl, options.rename.character_uid)
+            : null;
+        if (options.rename ? !applyRename : role && !role.accepts(newCatgirl)) return false;
         const forceReload = !!options.forceReload;
         const recoveryRetry = !!options.recoveryRetry;
         const retryId = typeof options.retryId === 'string' ? options.retryId.trim() : '';
@@ -698,6 +702,7 @@
                     oldCatgirl,
                     switchRevision,
                     forceReload: requiresReload,
+                    ...(options.rename ? { rename: options.rename } : {}),
                     recoveryRetry: queuedRecoveryRetry,
                     retryId: queuedRetryId,
                 };
@@ -852,6 +857,7 @@
                     forceReload: !isChatFollower || !sameCommittedTarget,
                     queuedReason,
                     switchRevision: pending.switchRevision || 0,
+                    ...(pending.rename ? { rename: pending.rename } : {}),
                     recoveryRetry: !!pending.recoveryRetry,
                     retryId: pending.retryId || '',
                     // The first lookup may already have resolved a different model path.
@@ -1122,10 +1128,13 @@
             throwIfStale();
             const catgirlConfig = charactersData['猫娘']?.[newCatgirl];
 
-            if (!catgirlConfig) {
+            // A later replacement can already own the renamed slot. Keep the old
+            // binding unless the fetched target is still the role that was renamed.
+            targetCharacterUid = catgirlConfig?._reserved?.character_uid || '';
+            if (!catgirlConfig || (applyRename && targetCharacterUid !== options.rename.character_uid)) {
                 throw new Error(`未找到角色 ${newCatgirl} 的配置`);
             }
-            targetCharacterUid = catgirlConfig._reserved?.character_uid || '';
+            if (applyRename) applyRename();
 
             const modelType = catgirlConfig.model_type || (catgirlConfig.vrm ? 'vrm' : 'live2d');
 

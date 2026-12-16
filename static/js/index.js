@@ -40,10 +40,25 @@ function explicitPageCharacterName() {
 // Pinning is local to this document and never writes the default character.
 function pageRoleBinding() {
     const pin = roleWindowsEnabled && window.location?.search && new URLSearchParams(window.location.search).get('pin_role') === '1';
-    const pinnedName = pin ? explicitPageCharacterName() : '';
+    let pinnedName = pin ? explicitPageCharacterName() : '';
     return Object.freeze({
-        pinnedName,
+        get pinnedName() { return pinnedName; },
         accepts(name) { return !pinnedName || name === pinnedName; },
+        prepareRename(oldName, newName, uid) {
+            if (!pinnedName || oldName !== pinnedName || !newName || oldName === newName || !uid) return null;
+            const identity = window.appChatAvatarState?.getIdentity?.();
+            if (identity?.name !== pinnedName || identity.uid !== uid) return null;
+            // Wait for both the switch revision and the loaded target UID to match.
+            return () => {
+                const { pathname, search, hash } = window.location;
+                const query = new URLSearchParams(search);
+                query.set('lanlan_name', newName);
+                // Canonicalize a /<role> preview so the old name is gone from the path, too.
+                const page = isReservedPagePath(pathname) ? pathname : '/';
+                window.history.replaceState(window.history.state, '', page + '?' + query + (hash || ''));
+                pinnedName = newName;
+            };
+        },
     });
 }
 window.nekoWindowRole = pageRoleBinding();

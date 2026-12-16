@@ -94,6 +94,7 @@ from utils.character_memory import (
     symlink_chain_reaches_path,
     two_step_samefile_rename,
 )
+from main_logic.role_runtime.settings import enabled as role_runtime_enabled
 from utils.config_manager import (
     ensure_catgirl_character_id,
     assign_new_character_uid,
@@ -2144,6 +2145,15 @@ async def _rename_catgirl_transaction(
         "memory_renamed": True,
         "memory_server_reloaded": memory_server_reloaded,
     }
+    if role_runtime_enabled():
+        # A non-default role has no global switch revision, but its pinned window
+        # still needs the committed rename of this exact character.
+        uid = get_character_uid(characters['猫娘'][new_name])
+        if uid:
+            result["renamed_role"] = {
+                "old_catgirl": old_name, "new_catgirl": new_name,
+                "character_uid": uid, "switch_revision": switch_revision,
+            }
     if not pending_rename_ok:
         result["partial_success"] = True
         result["pending_rename_ok"] = False

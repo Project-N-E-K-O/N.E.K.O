@@ -531,6 +531,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                     body: JSON.stringify({ new_name: normalizedNewName })
                 });
                 const result = await resp.json();
+                _broadcastCommittedRename(result);
                 if (result.success) {
                     if (typeof window.clearConversationLanguagePreference === 'function') {
                         window.clearConversationLanguagePreference(name);
@@ -3319,18 +3320,27 @@ function isCatgirlSwitchRetryable(name) {
 
 _ensureCharaSwitchChannel();
 
-function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0) {
+function _broadcastCommittedRename(result) {
+    const renamed = result?.success && result.renamed_role;
+    if (renamed?.character_uid) {
+        _broadcastCatgirlSwitched(renamed.new_catgirl, renamed.old_catgirl,
+            renamed.switch_revision, renamed.character_uid);
+    }
+}
+
+function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, renamedUid = '') {
     if (!newCatgirl || newCatgirl === oldCatgirl) return;
     if (typeof BroadcastChannel === 'undefined') return;
     try {
         const channel = _ensureCharaSwitchChannel();
         if (!channel) return;
         const message = {
-            action: 'catgirl_switched',
+            action: renamedUid ? 'catgirl_renamed' : 'catgirl_switched',
             new_catgirl: newCatgirl,
             old_catgirl: oldCatgirl,
             timestamp: Date.now()
         };
+        if (renamedUid) message.character_uid = renamedUid;
         if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
             message.switch_revision = switchRevision;
         }

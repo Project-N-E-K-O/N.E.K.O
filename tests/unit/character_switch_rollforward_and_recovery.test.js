@@ -451,6 +451,96 @@ test('window role reopens a named chat without borrowing the new default', async
     assert.equal(reopened.appState._switchAttemptCounter, 0);
 });
 
+
+for (const [pathname, revision, replaced] of [['/', 12], ['/CatA', 0], ['/chat', 0], ['/chat_full', 0], ['/chat', 0, true]]) {
+    const action = replaced ? 'rejects a replacement with the same target name' : 'follows a confirmed rename once and reopens the same role';
+    test('window role ' + action + ' on ' + pathname, async () => {
+        const uid = 'a'.repeat(32);
+        const BroadcastChannel = createFakeBroadcastBus();
+        const h = createSwitchHarness({
+            pathname, initialName: 'CatA', BroadcastChannel, lanlanConfig: { switch_revision: revision ? 1 : 0 },
+            fetchImpl: async () => ({
+                ok: true, json: async () => ({
+                    '猫娘': { CatB: { model_type: 'live2d', _reserved: { character_uid: replaced ? 'c'.repeat(32) : uid } } },
+                    success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' },
+                }),
+            }),
+        });
+        const role = bindLocalWindow(h, pathname === '/CatA' ? '?pin_role=1&layout=custom' : '?pin_role=1&lanlan_name=CatA&layout=custom');
+        h.win.appChatAvatarState.getIdentity = () => ({ name: 'CatA', uid });
+        h.win.location.hash = '#keep';
+        const urls = [];
+        h.win.history = { state: 41, replaceState(state, _, url) { assert.equal(state, 41); urls.push(url); } };
+        h.win.live2dManager = {
+            clearEmotion() {}, setModelVisible() {}, initPIXI: async () => {}, loadUserPreferences: async () => [],
+            getCurrentModel() { return this.currentModel; }, removeModel: async () => {},
+            loadModel: async function () { return this.currentModel = { name: 'CatB' }; },
+            pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+        };
+        const parts = h.win.__appInterpageParts = {
+            isIcebreakerBridgeAction: () => false, shouldBypassYuiGuideMessageDedup: () => false,
+            isDuplicateMessage: () => false, isYuiGuideLifecycleStartAction: () => false,
+            isYuiGuideLifecycleScopedAction: () => false, isYuiGuideMessageForCurrentLifecycle: () => true,
+            isHighVolumeBroadcastChannelAction: () => false, drainPendingYuiGuideChatBridgeQueue() {},
+        };
+        vm.runInContext(GUIDE_RELAY_SOURCE, h.ctx);
+        parts.nekoBroadcastChannel.onmessage = parts.handleNekoBroadcastMessage;
+        const card = vm.createContext({ window: {}, BroadcastChannel, console });
+        const start = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+        vm.runInContext(CARD_FORM_SOURCE.slice(start, CARD_FORM_SOURCE.indexOf('function _broadcastCatgirlRecoveryRetry', start)), card);
+        const renamed_role = { old_catgirl: 'CatA', new_catgirl: 'CatB', character_uid: uid, switch_revision: revision };
+        card._broadcastCommittedRename({ success: false, renamed_role });
+        card._broadcastCommittedRename({ success: true, renamed_role: { ...renamed_role, character_uid: 'b'.repeat(32) } });
+        card._broadcastCatgirlSwitched('CatB', 'CatA', 21);
+        assert.equal(role.pinnedName, 'CatA');
+        assert.equal(h.win.lanlan_config.switch_revision, revision ? 1 : 0);
+        assert.equal(h.appState._switchAttemptCounter, 0);
+        assert.deepEqual(urls, []);
+        card._broadcastCommittedRename({ success: true, renamed_role });
+        card._broadcastCommittedRename({ success: true, renamed_role });
+        if (revision) card._broadcastCatgirlSwitched('CatB', 'CatA', revision);
+        await new Promise(resolve => setImmediate(resolve));
+        if (replaced) {
+            assert.equal(role.pinnedName, 'CatA');
+            assert.equal(h.win.lanlan_config.lanlan_name, 'CatA');
+            assert.deepEqual(h.agentResets, []);
+            assert.deepEqual(urls, []);
+            return;
+        }
+        assert.equal(role.pinnedName, 'CatB');
+        assert.equal(h.win.lanlan_config.lanlan_name, 'CatB');
+        assert.deepEqual(h.agentResets, ['CatB']);
+        assert.equal(h.appState._switchAttemptCounter, 1);
+        assert.equal(urls.length, 1);
+        const reopened = new URL(urls[0], 'https://example.invalid');
+        assert.equal(reopened.pathname, pathname === '/CatA' ? '/' : pathname);
+        assert.equal(reopened.hash, '#keep');
+        assert.equal(reopened.searchParams.get('layout'), 'custom');
+        const again = bindLocalWindow(createSwitchHarness({ pathname: reopened.pathname }), reopened.search);
+        assert.equal(again.pinnedName, 'CatB');
+        assert.equal(again.accepts('CatA'), false);
+    });
+}
+
+test('window role rejects a rename with no verified identity, stale revision, or no pin', async () => {
+    for (const [enabled, query, identity, switchRevision] of [
+        [true, '?pin_role=1&lanlan_name=CatA', null, 6],
+        [true, '?pin_role=1&lanlan_name=CatA', 'CatB', 6],
+        [true, '?pin_role=1&lanlan_name=CatA', 'CatA', 3],
+        [true, '?lanlan_name=CatA', 'CatA', 6],
+        [false, '?pin_role=1&lanlan_name=CatA', 'CatA', 6],
+    ]) {
+        const h = createSwitchHarness({ initialName: 'CatA', lanlanConfig: { switch_revision: 5 } });
+        const role = bindLocalWindow(h, query, enabled);
+        const before = role.pinnedName;
+        const uid = 'a'.repeat(32);
+        h.win.appChatAvatarState.getIdentity = () => identity && { name: identity, uid };
+        assert.equal(await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision, rename: { character_uid: uid } }), false);
+        assert.equal(role.pinnedName, before);
+        assert.equal(h.appState._switchAttemptCounter, 0);
+    }
+});
+
 test('window role ignores explicit pinning when the host is disabled', () => {
     const h = createSwitchHarness({pathname: '/chat_full'});
     const role = bindLocalWindow(h, '?lanlan_name=A&pin_role=1', false);

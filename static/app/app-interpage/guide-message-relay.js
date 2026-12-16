@@ -149,6 +149,7 @@
                     case 'reload_model_parameters':
                         await I.handleReloadModelParametersMessage(event.data);
                         break;
+                    case 'catgirl_renamed':
                     case 'catgirl_switched': {
                         // 兜底：character_card_manager 切角色后用 BroadcastChannel 通知主窗口热切换。
                         // 后端的 catgirl_switched WebSocket 只送到有活跃 session 的连接，
@@ -161,6 +162,7 @@
                         // entry-point name check can discard the very event needed to recover.
                         if (typeof window.handleCatgirlSwitch === 'function') {
                             window.handleCatgirlSwitch(newCatgirl, oldCatgirl, {
+                                ...(message.action === 'catgirl_renamed' ? { rename: message } : {}),
                                 switchRevision: Number.isSafeInteger(event.data.switch_revision)
                                     ? event.data.switch_revision
                                     : 0
