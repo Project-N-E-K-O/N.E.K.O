@@ -3148,9 +3148,9 @@ async def handle_proactive_chat(
     except DispatchSkipped as skipped:
         # Phase 1 has no speech claim. Leave DONE and ID ownership with
         # the existing lifecycle even when this opening has been retired.
-        if lifecycle is None:
-            raise
-        return await lifecycle.finalize(ProactiveChatResult(body=_proactive_pass_body(skipped.reason)))
+        result = ProactiveChatResult(body=_proactive_pass_body(skipped.reason))
+        # A reloading role can decline at capture, before a round exists.
+        return result if lifecycle is None else await lifecycle.finalize(result)
     except asyncio.CancelledError:
         if lifecycle is not None:
             await lifecycle.safe_done()

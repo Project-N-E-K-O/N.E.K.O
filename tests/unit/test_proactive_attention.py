@@ -32,9 +32,11 @@ def pool(monkeypatch):
     return budget
 
 
-def test_disabled_opening_does_not_create_a_role_or_read_work(monkeypatch):
+@pytest.mark.parametrize("pending", [False, True])
+def test_disabled_opening_does_not_create_a_role_or_read_work(monkeypatch, pending):
     monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
     mgr = _manager()
+    mgr._reload_pending = pending
     assert Opportunity.capture(mgr) is None
     assert not hasattr(mgr, "_role_runtime")
 
@@ -413,3 +415,81 @@ async def test_output_guard_rechecks_work_revision_after_preload(pool, monkeypat
             corpus.score_draft.assert_called_once_with("Yui", "Draft")
     finally:
         await owner.aclose()
+
+
+@pytest.fixture
+def reload_role(monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    mgr = _manager()
+    mgr._reload_pending = False
+    mgr._reload_generation = 0
+    return mgr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("already_attached", [False, True])
+async def test_reload_skips_ordinary_opening_without_legacy_fallback(monkeypatch, reload_role, already_attached):
+    mgr = reload_role
+    owner = runtime.get_runtime(mgr) if already_attached else None
+    mgr._reload_pending = True
+    mgr._reload_generation += 1
+    monkeypatch.setattr(service, "_should_fetch_activity_snapshot", lambda *_: False)
+    monkeypatch.setattr(service, "is_music_refusal_cooldown_active", lambda _: False)
+    monkeypatch.setattr(
+        service, "_advance_mini_game_invite_entry",
+        lambda *_a, **_kw: pytest.fail("a reloading role reached the ordinary proactive path"),
+    )
+    result = await service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(lanlan_name="Yui"),
+        config_manager=SimpleNamespace(), session_manager={"Yui": mgr},
+        character_data=("Local", "Yui", None, None, None, {}, None, None, None),
+        game_route_active_for=lambda _name: False,
+        break_config_manager_provider=lambda: SimpleNamespace(),
+        run_mini_game_invite_short_circuit=AsyncMock(),
+        push_mini_game_invite_options=AsyncMock(), push_mini_game_invite_resolved=AsyncMock(),
+    )
+    assert result.body["action"] == "pass"
+    assert result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+    assert mgr.state.phase.value == "idle"
+    assert runtime.get_runtime(mgr) is None
+    mgr._reload_pending = False
+    fresh = Opportunity.capture(mgr)
+    assert fresh.allowed()
+    if owner is not None:
+        assert fresh.owner is owner
+    await runtime.close_all([mgr])
+
+
+@pytest.mark.parametrize("observe", [False, True])
+def test_reload_expires_an_opening_even_without_polling(reload_role, observe):
+    mgr = reload_role
+    before = Opportunity.capture(mgr)
+    assert before.allowed()
+    mgr._reload_pending = True
+    mgr._reload_generation += 1
+    if observe:
+        assert runtime.get_runtime(mgr) is None
+        assert not before.current()
+    mgr._reload_pending = False
+    after = Opportunity.capture(mgr)
+    assert after is not None and after.owner is before.owner and after.allowed()
+    assert not before.current() and not before.allowed()
+
+
+@pytest.mark.parametrize("reason", ["shutdown", "replace", "uid"])
+def test_reload_cannot_revive_an_expired_role(reload_role, reason):
+    mgr = reload_role
+    before = Opportunity.capture(mgr)
+    mgr._reload_pending = True
+    mgr._reload_generation += 1
+    if reason == "shutdown":
+        mgr._manager_shutdown = True
+    elif reason == "replace":
+        runtime.retire(mgr)
+        assert Opportunity.capture(_manager()).owner is not before.owner
+    else:
+        mgr.lanlan_basic_config["Yui"]["_reserved"]["character_uid"] = "c" * 32
+    mgr._reload_pending = False
+    assert not before.current() and runtime.get_runtime(mgr) is None
+    assert before.owner.closed
