@@ -42,9 +42,9 @@ def capture(manager, session, call):
             except (ValueError, TypeError, OverflowError):
                 return unavailable(call)
             slot = Partition("plugin_call", priority=65, ttl=ttl, max_bytes=64, concurrency=4)
+            if not current():
+                return unavailable(call)
             with slot.work(host) as branch:
-                if not current():
-                    return unavailable(call)
                 attempted = True
                 result = await manager.tool_registry.execute(call)
                 if not current():

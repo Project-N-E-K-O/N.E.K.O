@@ -1,7 +1,7 @@
 """Plugin results enter the existing guest call with one short-lived role receipt."""
 
 import asyncio
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -105,6 +105,30 @@ def _register_local(mgr, handler):
         name="score", description="Local score", handler=handler,
         metadata={"source": "plugin:fixture"},
     ))
+
+
+@pytest.mark.parametrize("replace_session", [True, False])
+async def test_local_plugin_checks_the_invoking_session_before_fork(chat, monkeypatch, replace_session):
+    host = get_runtime(chat)
+    fork = Mock(wraps=host.kernel.fork)
+    monkeypatch.setattr(host.kernel, "fork", fork)
+    handler = Mock(return_value={"score": 3})
+    _register_local(chat, handler)
+
+    async def wait(_):
+        if replace_session:
+            chat.session = object()
+
+    chat._push_focus_thinking = wait
+    result = await ask(chat)
+    if replace_session:
+        assert result.is_error and result.output == {"error": "plugin_unavailable", "retry": False}
+        handler.assert_not_called()
+        fork.assert_not_called()
+    else:
+        assert not result.is_error and result.output == {"score": 3}
+        handler.assert_called_once()
+        fork.assert_called_once()
 
 
 async def test_two_roles_can_run_the_same_local_tool_without_sharing_receipts(chat, monkeypatch):
