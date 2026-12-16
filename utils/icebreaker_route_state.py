@@ -76,7 +76,10 @@ def touch_icebreaker_route(state: dict | None) -> None:
         state["last_activity"] = time.time()
         lanlan_name = state.get("lanlan_name")
         if lanlan_name:
-            get_takeover_lease_registry().touch_icebreaker_lease(str(lanlan_name))
+            get_takeover_lease_registry().touch_icebreaker_lease(
+                str(lanlan_name),
+                state=state,
+            )
 
 
 def finalize_icebreaker_route(lanlan_name: str, session_id: str = "", reason: str = "") -> dict | None:

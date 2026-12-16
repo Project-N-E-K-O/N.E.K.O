@@ -19,6 +19,7 @@ import threading
 
 import pytest
 
+from tests.fake_clock import patch_module_clock
 from utils import (
     external_route_registry,
     game_route_state,
@@ -896,6 +897,7 @@ def test_second_exclusive_legacy_route_is_promoted_when_first_ends(
 
 def test_theater_same_claim_id_across_characters_preserves_prior_character_until_ttl(
     clean_global_registry: TakeoverLeaseRegistry,
+    monkeypatch,
 ):
     """Reusing an activity_claim_id for another character keeps the earlier character active until TTL or release."""
     assert theater_activity.mark_theater_activity("Lan", now=1000.0, activity_claim_id="w") is True
@@ -909,7 +911,8 @@ def test_theater_same_claim_id_across_characters_preserves_prior_character_until
     assert theater_activity.is_theater_active("Lan", now=1120.0) is False
     assert theater_activity.is_theater_active("Yui", now=1120.0) is True
 
-    # Explicit release of claim_id "w" clears Yui and records a tombstone blocking reuse.
+    # Pin theater_activity's module-scoped monotonic clock to the same logical timeline.
+    patch_module_clock(monkeypatch, theater_activity, monotonic=lambda: 1120.0)
     theater_activity.clear_theater_activity("", activity_claim_id="w")
     assert theater_activity.is_theater_active("Yui", now=1120.0) is False
     assert theater_activity.mark_theater_activity("Lan", now=1121.0, activity_claim_id="w") is False
@@ -1061,6 +1064,338 @@ def test_release_legacy_game_with_takeover_token_defers_to_draining_until_token_
     assert hooks2 == ["tok2-released"]
     assert game_route_state._game_route_states.get(key) is None
     assert clean_global_registry.is_locked("Lan") is False
+
+
+def test_character_mutation_set_view_non_mutating_set_ops_return_plain_set(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Non-mutating set algebra on _mutating_characters returns plain sets without mutating barriers."""
+    external_route_registry.begin_character_mutation("Lan")
+    view = external_route_registry._mutating_characters
+
+    union = view | {"New"}
+    diff = view - {"Lan"}
+    inter = view & {"Lan", "Other"}
+    xor = view ^ {"Lan", "New"}
+
+    assert type(union) is set and union == {"Lan", "New"}
+    assert type(diff) is set and diff == set()
+    assert type(inter) is set and inter == {"Lan"}
+    assert type(xor) is set and xor == {"New"}
+    # Original registry barriers remain intact; mutating view does not alter derived sets.
+    assert set(view) == {"Lan"}
+    view.add("Yui")
+    assert union == {"Lan", "New"}
+    assert clean_global_registry.has_barrier("Yui") is True
+    view.discard("Yui")
+    assert clean_global_registry.has_barrier("Yui") is False
+
+
+def test_end_character_mutation_does_not_release_explicit_barrier_lease(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Name-based end_character_mutation() must not revoke an explicit CHARACTER_MUTATION lease."""
+    hooks: list[str] = []
+    explicit_barrier = clean_global_registry.acquire(
+        "Lan",
+        TakeoverKind.CHARACTER_MUTATION,
+        owner_id="explicit-crud",
+        on_release=lambda: hooks.append("explicit-barrier-released"),
+    )
+
+    assert external_route_registry.is_external_route_locked("Lan") is True
+    # Simulated CRUD outer finally calling name-based end_character_mutation leaves explicit barrier intact.
+    external_route_registry.end_character_mutation("Lan")
+    assert explicit_barrier.phase is LeasePhase.ACTIVE
+    assert clean_global_registry.has_barrier("Lan") is True
+    assert hooks == []
+
+    assert explicit_barrier.release() is True
+    assert clean_global_registry.has_barrier("Lan") is False
+    assert hooks == ["explicit-barrier-released"]
+
+
+def test_touch_icebreaker_route_ignores_stale_replaced_state_dict(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """touch_icebreaker_route() must only refresh the lease bound to the exact state object."""
+    state_a = icebreaker_route_state.activate_icebreaker_route("Lan", "same-session")
+    state_b = icebreaker_route_state.activate_icebreaker_route("Lan", "same-session")
+    lease_b = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER)
+    assert lease_b is not None
+
+    lease_b.last_refreshed_at = 100.0
+    # Touching replaced state_a (even with same session_id) must NOT touch lease_b.
+    assert clean_global_registry.touch_icebreaker_lease("Lan", state=state_a, now=200.0) is False
+    assert lease_b.last_refreshed_at == 100.0
+
+    icebreaker_route_state.touch_icebreaker_route(state_a)
+    assert lease_b.last_refreshed_at == 100.0
+
+    # Touching the live state_b refreshes lease_b.
+    assert clean_global_registry.touch_icebreaker_lease("Lan", state=state_b, now=250.0) is True
+    assert lease_b.last_refreshed_at == 250.0
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [TakeoverKind.GAME, TakeoverKind.CHARACTER_MUTATION, TakeoverKind.THEATER],
+)
+def test_acquire_reports_conflict_when_reentrant_release_hook_supersedes_new_handle(
+    isolated_registry: TakeoverLeaseRegistry,
+    kind: TakeoverKind,
+):
+    """acquire() must raise TakeoverConflictError (and keep holder C) if a release hook supersedes B."""
+    holder_c: list[TakeoverLease] = []
+
+    def _reentrant_hook() -> None:
+        c = isolated_registry.acquire(
+            "Lan",
+            kind,
+            owner_id="owner-c" if kind is not TakeoverKind.THEATER else "same-claim",
+            now=200.0,
+        )
+        holder_c.append(c)
+
+    lease_a = isolated_registry.acquire(
+        "Lan",
+        kind,
+        owner_id="owner-a" if kind is not TakeoverKind.THEATER else "same-claim",
+        now=100.0,
+        on_release=_reentrant_hook,
+    )
+    assert lease_a.is_live
+
+    with pytest.raises(TakeoverConflictError) as exc_info:
+        isolated_registry.acquire(
+            "Lan",
+            kind,
+            owner_id="owner-b" if kind is not TakeoverKind.THEATER else "same-claim",
+            now=150.0,
+        )
+    assert exc_info.value.blocking_kind is kind
+    assert len(holder_c) == 1
+    assert holder_c[0].phase is LeasePhase.ACTIVE
+
+    if kind is TakeoverKind.CHARACTER_MUTATION:
+        assert isolated_registry.has_barrier("Lan") is True
+        assert isolated_registry._barriers["Lan"] is holder_c[0]
+    elif kind is TakeoverKind.THEATER:
+        assert isolated_registry._theater_claim_leases[("Lan", "same-claim")] is holder_c[0]
+    else:
+        assert isolated_registry.get_exclusive_lease("Lan", kind=kind) is holder_c[0]
+
+
+def test_short_ttl_theater_lease_does_not_prune_global_tombstones_early(
+    clean_global_registry: TakeoverLeaseRegistry,
+    monkeypatch,
+):
+    """Acquiring or releasing a short-TTL THEATER lease must not prune existing global tombstones."""
+    patch_module_clock(monkeypatch, theater_activity, monotonic=lambda: 100.0)
+    theater_activity.clear_theater_activity("Lan", activity_claim_id="released-claim")
+    assert clean_global_registry.note_theater_session_response(
+        {
+            "ok": True,
+            "session": {
+                "story_package_id": "story-1",
+                "session_id": "sess-1",
+                "lifecycle_revision": 2,
+                "status": "ended",
+            },
+            "participants": {"catgirl_name": "Lan"},
+        },
+        now=100.0,
+    ) is True
+
+    # An unrelated 1-second THEATER lease acquired and released at t=106s must not shrink
+    # the 600s retention window of existing tombstones.
+    short_lease = clean_global_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="short-claim",
+        ttl_seconds=1.0,
+        now=106.0,
+    )
+    assert short_lease.release(now=106.5) is True
+
+    # Both the released claim and ended session fences remain active at t=107s.
+    assert theater_activity.mark_theater_activity(
+        "Lan", now=107.0, activity_claim_id="released-claim"
+    ) is False
+    assert clean_global_registry.note_theater_session_response(
+        {
+            "ok": True,
+            "session": {
+                "story_package_id": "story-1",
+                "session_id": "sess-1",
+                "lifecycle_revision": 2,
+                "status": "running",
+            },
+            "participants": {"catgirl_name": "Lan"},
+        },
+        now=107.0,
+    ) is False
+
+
+def test_refresh_rejects_and_expires_already_expired_exclusive_and_theater_leases(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """refresh() must expire overdue EXCLUSIVE and THEATER leases instead of reviving them."""
+    # EXCLUSIVE TTL lease.
+    ex_hooks: list[str] = []
+    ex_lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.GAME,
+        owner_id="g-ttl",
+        ttl_seconds=10.0,
+        now=100.0,
+        on_release=lambda: ex_hooks.append("ex-expired"),
+    )
+    assert ex_lease.refresh(now=109.0) is True
+    assert ex_lease.phase is LeasePhase.ACTIVE
+    assert ex_hooks == []
+
+    # At 119.0 (10s after refresh at 109.0), refresh must expire and run hooks outside the lock.
+    assert ex_lease.refresh(now=119.0) is False
+    assert ex_lease.phase is LeasePhase.EXPIRED
+    assert ex_hooks == ["ex-expired"]
+    assert isolated_registry.get_exclusive_lease("Lan", now=119.0) is None
+
+    # THEATER claim TTL lease (and peer claim with default TTL remains untouched).
+    th_hooks: list[str] = []
+    th_claim = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="c-short",
+        ttl_seconds=10.0,
+        now=100.0,
+        on_release=lambda: th_hooks.append("th-claim-expired"),
+    )
+    th_peer = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="c-default",
+        now=100.0,
+    )
+    assert th_claim.refresh(now=109.0) is True
+    assert th_claim.refresh(now=119.0) is False
+    assert th_claim.phase is LeasePhase.EXPIRED
+    assert th_hooks == ["th-claim-expired"]
+    assert th_peer.phase is LeasePhase.ACTIVE
+    assert isolated_registry.is_theater_active("Lan", now=119.0) is True
+
+    # THEATER legacy (unowned) TTL lease.
+    legacy_hooks: list[str] = []
+    th_legacy = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="",
+        ttl_seconds=10.0,
+        now=100.0,
+        on_release=lambda: legacy_hooks.append("th-legacy-expired"),
+    )
+    assert th_legacy.refresh(now=109.0) is True
+    assert th_legacy.refresh(now=119.0) is False
+    assert th_legacy.phase is LeasePhase.EXPIRED
+    assert legacy_hooks == ["th-legacy-expired"]
+    assert isolated_registry.is_theater_active("Yui", now=119.0) is False
+
+
+def test_has_blocking_activity_checks_coexisting_game_or_visit_when_icebreaker_excluded(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Excluding ICEBREAKER in has_blocking_activity() still reports coexisting active GAME/VISIT."""
+    icebreaker_route_state.activate_icebreaker_route("Lan", "ice-only")
+    ice_lease = clean_global_registry.get_exclusive_lease("Lan")
+    assert ice_lease is not None and ice_lease.kind is TakeoverKind.ICEBREAKER
+
+    assert clean_global_registry.has_blocking_activity(
+        "Lan", include_icebreaker=True, include_theater=False
+    ) is True
+    assert clean_global_registry.has_blocking_activity(
+        "Lan", include_icebreaker=False, include_theater=False
+    ) is False
+
+    # Add a coexisting legacy GAME slot while ICEBREAKER remains the exclusive holder.
+    soccer_key = game_route_state._route_state_key("Lan", "soccer")
+    game_route_state._game_route_states[soccer_key] = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "s-bg",
+        "game_route_active": True,
+    }
+    assert clean_global_registry.has_blocking_activity(
+        "Lan", include_icebreaker=False, include_theater=False
+    ) is True
+    # Checking blocking activity must not replace the current ICEBREAKER holder.
+    assert clean_global_registry.get_exclusive_lease("Lan") is ice_lease
+
+    # Same check for a coexisting legacy VISIT slot.
+    game_route_state._game_route_states.pop(soccer_key)
+    visit_route_state.activate_visit_route("Lan", phase="active", visit_id="v-bg")
+    assert clean_global_registry.has_blocking_activity(
+        "Lan", include_icebreaker=False, include_theater=False
+    ) is True
+    assert clean_global_registry.get_exclusive_lease("Lan") is ice_lease
+
+
+def test_can_retire_cancelled_theater_start_honors_per_lease_ttl(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """can_retire_cancelled_theater_start() uses each lease's own TTL when present."""
+    scope = ("story-ttl", "sess-ttl", 1)
+
+    # Longer explicit claim TTL (240s) keeps blocking retirement at t=221s (> default 120s).
+    isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="claim-long",
+        ttl_seconds=240.0,
+        now=100.0,
+        session_scope=scope,
+    )
+    assert isolated_registry.is_theater_active("Lan", now=221.0) is True
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-ttl", "sess-ttl", 1, "caller-claim", now=221.0
+    ) is False
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-ttl", "sess-ttl", 1, "caller-claim", now=341.0
+    ) is True
+
+    # Shorter explicit claim TTL (10s) allows retirement at t=111s (< default 120s) even before eviction.
+    short_scope = ("story-short", "sess-short", 1)
+    isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="claim-short",
+        ttl_seconds=10.0,
+        now=100.0,
+        session_scope=short_scope,
+    )
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-short", "sess-short", 1, "caller-claim", now=109.0
+    ) is False
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-short", "sess-short", 1, "caller-claim", now=111.0
+    ) is True
+
+    # Same per-lease TTL honoring for legacy (unowned) THEATER leases.
+    legacy_scope = ("story-leg", "sess-leg", 1)
+    isolated_registry.acquire(
+        "Mio",
+        TakeoverKind.THEATER,
+        owner_id="",
+        ttl_seconds=240.0,
+        now=100.0,
+        session_scope=legacy_scope,
+    )
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-leg", "sess-leg", 1, "caller-claim", now=221.0
+    ) is False
+    assert isolated_registry.can_retire_cancelled_theater_start(
+        "story-leg", "sess-leg", 1, "caller-claim", now=341.0
+    ) is True
+
 
 
 
