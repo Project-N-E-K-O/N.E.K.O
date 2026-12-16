@@ -1185,7 +1185,7 @@ function createLive2DAvatarAdapter() {
                 }
             };
             if (spec && spec.prepareOnly === true) {
-                if (mgr && mgr._goodbyeClicked) {
+                if (mgr && (mgr._goodbyeClicked || mgr._isInReturnState)) {
                     return { prepared: true, manager: mgr, skippedGoodbye: true };
                 }
                 showContainer();

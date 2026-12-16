@@ -1212,6 +1212,14 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
 
         // 使用统一的模型配置方法
         await this._configureLoadedModel(model, modelPath, options, loadToken);
+        if (!this._isLoadTokenActive(loadToken)) {
+            if (model && this.currentModel !== model && !model.destroyed) {
+                try { model.destroy && model.destroy({ children: true }); } catch (_) {}
+            }
+            const cancelError = new Error('Live2D load superseded by a newer model request.');
+            cancelError.name = 'LoadSuperseded';
+            throw cancelError;
+        }
 
         return model;
     } catch (error) {
@@ -1273,6 +1281,14 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
 
                 // 使用统一的模型配置方法
                 await this._configureLoadedModel(model, defaultModelPath, options, loadToken);
+                if (!this._isLoadTokenActive(loadToken)) {
+                    if (model && this.currentModel !== model && !model.destroyed) {
+                        try { model.destroy && model.destroy({ children: true }); } catch (_) {}
+                    }
+                    const cancelError = new Error('Live2D fallback load superseded by a newer model request.');
+                    cancelError.name = 'LoadSuperseded';
+                    throw cancelError;
+                }
 
                 console.log('成功回退到默认模型: yui-lolita');
                 return model;

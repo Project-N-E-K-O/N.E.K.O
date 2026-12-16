@@ -2697,3 +2697,157 @@ test('20. Host activate failure/abort rolls back latestRequestedKind (no dual-av
         harness.cleanup();
     }
 });
+
+test('21. Real VRM/MMD prepareOnly respects goodbye/return state, direct live2d.loadModel rejects LoadSuperseded after _configureLoadedModel preemption, host destroy guards all mutators, and rollback excludes failed targetKind', async () => {
+    // Part A (adv-desktop P1 #1): Real VRM & MMD prepareOnly in goodbye/return state must NOT show container, resume rendering, or rebuild buttons.
+    const goodbyeHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+            'static/mmd/mmd-init.js',
+        ],
+    });
+    try {
+        const { win, doc } = goodbyeHarness;
+        const host = win.AvatarRuntimeHost;
+        let vrmResume = 0;
+        let vrmButtons = 0;
+        let mmdResume = 0;
+        let mmdButtons = 0;
+
+        doc.getElementById('vrm-container').style.display = 'none';
+        doc.getElementById('vrm-container').classList.add('hidden');
+        win.vrmManager = {
+            _isDisposed: false,
+            _goodbyeClicked: true,
+            _isInReturnState: true,
+            currentModel: { url: '/user_vrm/a.vrm', vrm: { scene: {} } },
+            resumeRendering() { vrmResume += 1; },
+            setupFloatingButtons() { vrmButtons += 1; },
+        };
+        const vrmPrep = await host.activate({ kind: 'vrm', modelPath: '/user_vrm/a.vrm', prepareOnly: true, forceUnmountOthers: false });
+        assert.equal(vrmPrep.ok, true);
+        assert.equal(vrmPrep.result.skippedGoodbye, true);
+        assert.equal(doc.getElementById('vrm-container').style.display, 'none', 'VRM prepareOnly must keep container hidden during goodbye/return');
+        assert.equal(doc.getElementById('vrm-container').classList.contains('hidden'), true);
+        assert.equal(vrmResume, 0, 'VRM prepareOnly must NOT wake rendering during goodbye/return');
+        assert.equal(vrmButtons, 0, 'VRM prepareOnly must NOT recreate floating buttons during goodbye/return');
+
+        doc.getElementById('mmd-container').style.display = 'none';
+        doc.getElementById('mmd-container').classList.add('hidden');
+        win.mmdManager = {
+            _isDisposed: false,
+            _goodbyeClicked: false,
+            _isInReturnState: true,
+            currentModel: { url: '/user_mmd/a.pmx', mesh: {} },
+            resumeRendering() { mmdResume += 1; },
+            setupFloatingButtons() { mmdButtons += 1; },
+        };
+        const mmdPrep = await host.activate({ kind: 'mmd', modelPath: '/user_mmd/a.pmx', prepareOnly: true, forceUnmountOthers: false });
+        assert.equal(mmdPrep.ok, true);
+        assert.equal(mmdPrep.result.skippedGoodbye, true);
+        assert.equal(doc.getElementById('mmd-container').style.display, 'none', 'MMD prepareOnly must keep container hidden during return state');
+        assert.equal(doc.getElementById('mmd-container').classList.contains('hidden'), true);
+        assert.equal(mmdResume, 0, 'MMD prepareOnly must NOT wake rendering during return state');
+        assert.equal(mmdButtons, 0, 'MMD prepareOnly must NOT recreate floating buttons during return state');
+    } finally {
+        goodbyeHarness.cleanup();
+    }
+
+    // Part B (adv-desktop P1 #2): Direct live2dManager.loadModel() rejects LoadSuperseded when superseded inside _configureLoadedModel (main & fallback paths).
+    const directHarness = createProductionVmHarness({
+        scripts: [
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-model.js',
+        ],
+    });
+    try {
+        const { win, doc, sandbox } = directHarness;
+        const mgr = new win.Live2DManager();
+        mgr.pixi_app = {
+            view: doc.getElementById('live2d-canvas'),
+            stage: { addChild() {}, removeChild() {} },
+            ticker: { started: true, start() {}, stop() {}, remove() {} },
+        };
+        mgr.removeModel = async () => { mgr.currentModel = null; };
+
+        const makeModel = (name) => ({ name, destroyed: false, destroy() { this.destroyed = true; }, internalModel: { settings: { json: {} } } });
+
+        // Main path: superseded during _configureLoadedModel -> must reject LoadSuperseded, not resolve with modelA.
+        const mainCfgReached = createDeferred();
+        const mainGate = createDeferred();
+        mgr._configureLoadedModel = async () => {
+            mainCfgReached.resolve();
+            await mainGate.promise;
+        };
+        sandbox.PIXI.live2d.Live2DModel.from = async () => makeModel('A');
+        const mainPromise = mgr.loadModel('/static/live2d/a/a.model3.json');
+        await mainCfgReached.promise;
+        mgr._activeLoadToken += 1;
+        mgr._isLoadingModel = false;
+        mainGate.resolve();
+        await assert.rejects(() => mainPromise, (err) => err && err.name === 'LoadSuperseded', 'direct loadModel main path must reject LoadSuperseded after _configureLoadedModel preemption');
+
+        // Fallback path: main fails, fallback enters _configureLoadedModel and is superseded -> must also reject LoadSuperseded.
+        const fallbackCfgReached = createDeferred();
+        const fallbackGate = createDeferred();
+        let fromCalls = 0;
+        sandbox.PIXI.live2d.Live2DModel.from = async (p) => {
+            fromCalls += 1;
+            if (fromCalls === 1) throw new Error('primary-broken');
+            return makeModel('fallback-' + p);
+        };
+        mgr._configureLoadedModel = async () => {
+            fallbackCfgReached.resolve();
+            await fallbackGate.promise;
+        };
+        const fallbackPromise = mgr.loadModel('/static/live2d/broken/broken.model3.json');
+        await fallbackCfgReached.promise;
+        mgr._activeLoadToken += 1;
+        mgr._isLoadingModel = false;
+        fallbackGate.resolve();
+        await assert.rejects(() => fallbackPromise, (err) => err && err.name === 'LoadSuperseded', 'direct loadModel fallback path must reject LoadSuperseded after _configureLoadedModel preemption');
+    } finally {
+        directHarness.cleanup();
+    }
+
+    // Part C (adv-desktop P2 #3) & Part D (#776 note #4): destroy() blocks all mutators AND rollback excludes failed targetKind when activeKind === null.
+    const winC = makeEventBusWindow();
+    const docC = makeFakeDocument();
+    const hostC = createAvatarRuntimeHost({ window: winC, document: docC });
+    const rogueL2d = makeValidAdapter('live2d', {
+        mount() {
+            rogueL2d.state.mounted = true; // simulates rogue mounted state even though mount reports aborted
+            return { aborted: true };
+        },
+    });
+    hostC.registerAdapter(rogueL2d);
+    const abortedWithRogue = await hostC.activate({ kind: 'live2d' });
+    assert.equal(abortedWithRogue.aborted, true);
+    assert.equal(hostC.getActiveKind(), null);
+    assert.equal(hostC.getLatestRequestedKind(), null, 'rollback must exclude failed targetKind when activeKind is null');
+    assert.equal(rogueL2d.state.mounted, false, 'rogue mounted targetKind must be cleaned up on rollback');
+
+    const tokenBeforeDestroy = hostC.getSwitchToken();
+    hostC.destroy();
+    const tokenAfterDestroy = hostC.getSwitchToken();
+    assert.ok(tokenAfterDestroy > tokenBeforeDestroy);
+
+    const vrmAfter = makeValidAdapter('vrm');
+    let subCalled = false;
+    const unsubNoop = hostC.subscribe(() => { subCalled = true; });
+    assert.equal(typeof unsubNoop, 'function');
+    const unregNoop = hostC.registerAdapter(vrmAfter);
+    assert.equal(typeof unregNoop, 'function');
+    assert.equal(hostC.hasAdapter('vrm'), false, 'registerAdapter after destroy must be a no-op');
+    assert.equal(subCalled, false, 'subscribe after destroy must not receive events');
+
+    const actAfter = await hostC.activate({ kind: 'vrm' });
+    assert.equal(actAfter.ok, false);
+    assert.equal(actAfter.stale, true);
+    assert.equal(actAfter.reason, 'destroyed');
+    assert.equal(hostC.getSwitchToken(), tokenAfterDestroy, 'activate after destroy must NOT bump switchToken');
+    assert.equal(hostC.getLatestRequestedKind(), null, 'activate after destroy must NOT mutate latestRequestedKind');
+    assert.equal(await hostC.deactivate('vrm'), false, 'deactivate after destroy must return false');
+    assert.deepEqual(hostC.unmountOthers('vrm'), { stale: true }, 'unmountOthers after destroy must return { stale: true }');
+});

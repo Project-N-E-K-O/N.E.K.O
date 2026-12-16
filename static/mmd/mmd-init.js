@@ -1127,9 +1127,12 @@ function createMMDAvatarAdapter() {
             if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                 return { stale: true };
             }
-            showContainer();
             if (spec && spec.prepareOnly === true) {
                 const existingMgr = getManager();
+                if (existingMgr && (existingMgr._goodbyeClicked || existingMgr._isInReturnState)) {
+                    return { prepared: true, manager: existingMgr, skippedGoodbye: true };
+                }
+                showContainer();
                 if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.mesh) {
                     const requestedPath = spec.modelPath
                         ? (window._mmdConvertPath ? window._mmdConvertPath(spec.modelPath) : spec.modelPath)
@@ -1145,6 +1148,7 @@ function createMMDAvatarAdapter() {
                 }
                 return { prepared: true, manager: existingMgr };
             }
+            showContainer();
             return (async () => {
                 let mgr = getManager();
                 if (!mgr || mgr._isDisposed) {

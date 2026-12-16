@@ -168,8 +168,9 @@
             return ordered;
         }
 
-        function resolveMountedKind() {
+        function resolveMountedKind(excludeKind = null) {
             for (const adapter of getOrderedAdapters()) {
+                if (excludeKind && adapter.kind === excludeKind) continue;
                 const mounted = safeCall(() => adapter.isMounted(), `${adapter.kind}.isMounted`);
                 if (mounted) return adapter.kind;
             }
@@ -206,6 +207,9 @@
 
         function registerAdapter(adapter) {
             validateAdapter(adapter);
+            if (isDestroyed) {
+                return function noopUnregister() {};
+            }
             const previousAdapter = adapters.get(adapter.kind);
             adapters.set(adapter.kind, adapter);
             if (previousAdapter && previousAdapter !== adapter) {
@@ -288,6 +292,9 @@
         }
 
         function unmountOthers(targetKind, reason = 'switch', unmountOptions = {}) {
+            if (isDestroyed) {
+                return { stale: true };
+            }
             const normalizedTarget = normalizeAvatarKind(targetKind);
             const forceAllOthers = unmountOptions.forceAllOthers !== false;
             const others = getOrderedAdapters().filter((adapter) => adapter.kind !== normalizedTarget);
@@ -403,6 +410,15 @@
 
         function activate(spec = {}) {
             const targetKind = normalizeAvatarKind(spec.kind || spec.modelType, spec.subType || spec.live3dSubType);
+            if (isDestroyed) {
+                return Promise.resolve({
+                    ok: false,
+                    stale: true,
+                    token: switchToken,
+                    kind: targetKind,
+                    reason: 'destroyed'
+                });
+            }
             if (!targetKind) {
                 return Promise.resolve({
                     ok: false,
@@ -423,7 +439,9 @@
                 if (isDestroyed || switchToken !== token || latestRequestedKind !== targetKind) {
                     return;
                 }
-                latestRequestedKind = activeKind && adapters.has(activeKind) ? activeKind : (getActiveKind() || null);
+                latestRequestedKind = (activeKind && adapters.has(activeKind))
+                    ? activeKind
+                    : resolveMountedKind(targetKind);
                 if (adapter && latestRequestedKind !== targetKind && safeCall(() => adapter.isMounted(), `${targetKind}.isMounted`)) {
                     cleanupStaleWinner(adapter, token, targetKind);
                 }
@@ -683,6 +701,7 @@
         }
 
         async function deactivate(kind, reason = 'deactivate') {
+            if (isDestroyed) return false;
             const targetKind = kind ? normalizeAvatarKind(kind) : getActiveKind();
             if (!targetKind) return false;
             const adapter = adapters.get(targetKind);
@@ -802,6 +821,9 @@
         function subscribe(listener) {
             if (typeof listener !== 'function') {
                 throw new TypeError('[AvatarRuntimeHost] subscribe listener must be a function');
+            }
+            if (isDestroyed) {
+                return function noopUnsubscribe() {};
             }
             listeners.add(listener);
             return function unsubscribe() {

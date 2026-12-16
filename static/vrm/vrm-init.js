@@ -1281,9 +1281,12 @@ function createVRMAvatarAdapter() {
             if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                 return { stale: true };
             }
-            showContainer();
             if (spec && spec.prepareOnly === true) {
                 const existingMgr = getManager();
+                if (existingMgr && (existingMgr._goodbyeClicked || existingMgr._isInReturnState)) {
+                    return { prepared: true, manager: existingMgr, skippedGoodbye: true };
+                }
+                showContainer();
                 if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.vrm) {
                     const requestedPath = spec.modelPath
                         ? encodeLocalVRMAssetPath(window.convertVRMModelPath ? window.convertVRMModelPath(spec.modelPath) : spec.modelPath)
@@ -1299,6 +1302,7 @@ function createVRMAvatarAdapter() {
                 }
                 return { prepared: true, manager: existingMgr };
             }
+            showContainer();
             return (async () => {
                 const ready = await waitForVRMModules(spec.moduleTimeoutMs || 10000);
                 if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
