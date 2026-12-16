@@ -76,6 +76,7 @@
         var started = false;
         var waitingForLanlan = false;
         var readyListenersAttached = false;
+        var attachedPageConfigPromise = null;
         var waitTimeoutId = 0;
         var bootstrapCompleted = false;
         var activeReconcileGeneration = 0;
@@ -414,9 +415,27 @@
                 });
         }
 
+        function attachPageConfigReady() {
+            if (destroyed || bootstrapCompleted) return;
+            try {
+                var readyPromise = targetWindow && targetWindow.pageConfigReady;
+                if (
+                    readyPromise
+                    && typeof readyPromise.then === 'function'
+                    && readyPromise !== attachedPageConfigPromise
+                ) {
+                    attachedPageConfigPromise = readyPromise;
+                    readyPromise.then(onLanlanMaybeReady, onLanlanMaybeReady);
+                }
+            } catch (_) {}
+        }
+
         function onLanlanMaybeReady() {
             if (destroyed || bootstrapCompleted) return;
-            if (!readLanlanName()) return;
+            if (!readLanlanName()) {
+                attachPageConfigReady();
+                return;
+            }
             bootstrapCompleted = true;
             cleanupLanlanWaiters();
             reconcileNow('init');
@@ -463,6 +482,7 @@
             ) {
                 targetDocument.addEventListener('DOMContentLoaded', onLanlanMaybeReady);
             }
+            attachPageConfigReady();
             if (targetWindow && typeof targetWindow.setTimeout === 'function') {
                 waitTimeoutId = targetWindow.setTimeout(function () {
                     waitTimeoutId = 0;
@@ -476,10 +496,13 @@
                         bootstrapCompleted = true;
                         cleanupLanlanWaiters();
                         reconcileNow('init-timeout-fallback');
+                        return;
                     }
                     // If character name is still unavailable past 15s, keep zero timers
-                    // running and retain only passive ready event listeners so late config
-                    // injection still performs one-shot startup reconciliation.
+                    // running and retain passive ready event listeners + pageConfigReady
+                    // subscription so late config loading (e.g. `/` loadPageConfig) still
+                    // performs one-shot startup reconciliation.
+                    attachPageConfigReady();
                 }, initWaitTimeoutMs);
             }
             return true;

@@ -32,7 +32,8 @@
         queueToken: 0, pendingTurn: null, pendingEnd: null, channel: null, hostReadyTimer: 0,
         draftRestore: null, ordinaryDraftRestore: null, composerVisibilityRestore: null,
         chatSurfaceModeRestore: null, windowClaimed: false,
-        theaterLeaseId: '', theaterLeaseCompactState: '', theaterLeaseState: 'idle', theaterLeaseRequestToken: 0,
+        theaterLeaseId: '', theaterLeaseCompactState: '', theaterLeaseState: 'idle',
+        theaterLeaseRequestToken: 0, theaterLeaseRetryAttempt: 0,
         errorMessage: '', tokenUsage: null, endInFlight: null
     };
     var launchRequests = Object.create(null);
@@ -69,7 +70,10 @@
     var speechAllowlistRefreshTimer = 0;
     var speechEventRelays = [];
     var THEATER_LEASE_RENEW_INTERVAL_MS = 15000;
+    var THEATER_LEASE_RETRY_BASE_MS = 5000;
+    var THEATER_LEASE_RETRY_MAX_MS = 30000;
     var theaterLeaseRenewTimer = 0;
+    var theaterLeaseRetryTimer = 0;
 
     function t(key, fallback) {
         if (typeof window.t === 'function') {
@@ -157,6 +161,72 @@
             theaterLeaseRenewTimer = 0;
         }
     }
+    function stopTheaterLeaseRetry() {
+        if (theaterLeaseRetryTimer) {
+            window.clearTimeout(theaterLeaseRetryTimer);
+            theaterLeaseRetryTimer = 0;
+        }
+    }
+    function scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact) {
+        stopTheaterLeaseRetry();
+        if (!state.active) {
+            state.theaterLeaseState = 'idle';
+            state.theaterLeaseId = '';
+            state.theaterLeaseCompactState = '';
+            state.theaterLeaseRetryAttempt = 0;
+            return;
+        }
+        var attempt = state.theaterLeaseRetryAttempt;
+        var delayMs = Math.min(THEATER_LEASE_RETRY_MAX_MS, THEATER_LEASE_RETRY_BASE_MS * Math.pow(2, attempt));
+        state.theaterLeaseRetryAttempt = attempt + 1;
+        state.theaterLeaseId = expectedLeaseId;
+        state.theaterLeaseCompactState = desiredCompact;
+        if (typeof window.setTimeout !== 'function') {
+            state.theaterLeaseState = 'idle';
+            return;
+        }
+        state.theaterLeaseState = 'backoff';
+        var scheduledToken = state.theaterLeaseRequestToken;
+        theaterLeaseRetryTimer = window.setTimeout(function () {
+            theaterLeaseRetryTimer = 0;
+            if (
+                !state.active
+                || scheduledToken !== state.theaterLeaseRequestToken
+                || state.theaterLeaseState !== 'backoff'
+                || state.theaterLeaseId !== expectedLeaseId
+                || state.theaterLeaseCompactState !== desiredCompact
+            ) {
+                return;
+            }
+            state.theaterLeaseState = 'idle';
+            var activeHost = host();
+            if (activeHost && typeof activeHost.acquireLease === 'function') {
+                claimTheaterLease(activeHost, desiredCompact);
+            } else {
+                scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            }
+        }, delayMs);
+    }
+    function recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew) {
+        if (
+            !state.active
+            || tokenAtRenew !== state.theaterLeaseRequestToken
+            || state.theaterLeaseId !== activeLeaseId
+        ) {
+            return;
+        }
+        stopTheaterLeaseRenewal();
+        state.theaterLeaseState = 'idle';
+        state.theaterLeaseId = '';
+        state.theaterLeaseCompactState = '';
+        state.theaterLeaseRetryAttempt = 0;
+        var activeHost = host();
+        if (activeHost && typeof activeHost.acquireLease === 'function') {
+            claimTheaterLease(activeHost, activeCompactState);
+        } else {
+            scheduleTheaterLeaseRetry(activeLeaseId, activeCompactState);
+        }
+    }
     function ensureTheaterLeaseRenewal() {
         if (theaterLeaseRenewTimer || state.theaterLeaseState !== 'active' || !state.theaterLeaseId) return;
         var proto = window.nekoChatSurfaceProtocol;
@@ -177,38 +247,38 @@
                     owner: 'theater',
                     leaseId: activeLeaseId
                 })).then(function (reply) {
-                    if (
-                        !state.active
-                        || tokenAtRenew !== state.theaterLeaseRequestToken
-                        || state.theaterLeaseId !== activeLeaseId
-                    ) {
-                        return;
-                    }
                     if (reply && reply.accepted === false) {
-                        stopTheaterLeaseRenewal();
-                        state.theaterLeaseState = 'idle';
-                        state.theaterLeaseId = '';
-                        state.theaterLeaseCompactState = '';
-                        var activeHost = host();
-                        if (activeHost) {
-                            claimTheaterLease(activeHost, activeCompactState);
-                        }
+                        recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
                     }
-                }).catch(function () {});
-            } catch (_) {}
+                }).catch(function () {
+                    recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+                });
+            } catch (_) {
+                recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+            }
         }, THEATER_LEASE_RENEW_INTERVAL_MS);
     }
     function claimTheaterLease(chatHost, compactState) {
         if (!state.active || !chatHost || typeof chatHost.acquireLease !== 'function') return;
         var desiredCompact = compactState === 'input' ? 'input' : 'default';
         var expectedLeaseId = 'theater:' + String(state.sessionId || runtimeInstanceId);
+        var sameTarget = state.theaterLeaseId === expectedLeaseId
+            && state.theaterLeaseCompactState === desiredCompact;
         if (
-            state.theaterLeaseId === expectedLeaseId
-            && state.theaterLeaseCompactState === desiredCompact
-            && (state.theaterLeaseState === 'active' || state.theaterLeaseState === 'acquiring')
+            sameTarget
+            && (
+                state.theaterLeaseState === 'active'
+                || state.theaterLeaseState === 'acquiring'
+                || state.theaterLeaseState === 'backoff'
+            )
         ) {
             return;
         }
+        if (!sameTarget) {
+            stopTheaterLeaseRetry();
+            state.theaterLeaseRetryAttempt = 0;
+        }
+        stopTheaterLeaseRenewal();
         state.theaterLeaseRequestToken += 1;
         var requestToken = state.theaterLeaseRequestToken;
         var res = null;
@@ -220,51 +290,53 @@
                 desiredCompactState: desiredCompact
             });
         } catch (_) {
+            scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
             return;
         }
         if (res && res.delegatedToHost && res.promise && typeof res.promise.then === 'function') {
+            stopTheaterLeaseRetry();
             state.theaterLeaseId = expectedLeaseId;
             state.theaterLeaseCompactState = desiredCompact;
             state.theaterLeaseState = 'acquiring';
             Promise.resolve(res.promise).then(function (reply) {
                 if (requestToken !== state.theaterLeaseRequestToken || !state.active) return;
                 if (reply && reply.accepted === true) {
+                    state.theaterLeaseRetryAttempt = 0;
+                    stopTheaterLeaseRetry();
                     state.theaterLeaseState = 'active';
                     ensureTheaterLeaseRenewal();
                 } else {
                     stopTheaterLeaseRenewal();
-                    state.theaterLeaseState = 'idle';
-                    state.theaterLeaseId = '';
-                    state.theaterLeaseCompactState = '';
+                    scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
                 }
             }).catch(function () {
                 if (requestToken !== state.theaterLeaseRequestToken) return;
                 stopTheaterLeaseRenewal();
-                state.theaterLeaseState = 'idle';
-                state.theaterLeaseId = '';
-                state.theaterLeaseCompactState = '';
+                scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
             });
             return;
         }
         if (res && res.accepted === false) {
             stopTheaterLeaseRenewal();
-            state.theaterLeaseState = 'idle';
-            state.theaterLeaseId = '';
-            state.theaterLeaseCompactState = '';
+            scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
             return;
         }
+        state.theaterLeaseRetryAttempt = 0;
+        stopTheaterLeaseRetry();
         state.theaterLeaseId = expectedLeaseId;
         state.theaterLeaseCompactState = desiredCompact;
         state.theaterLeaseState = 'active';
         ensureTheaterLeaseRenewal();
     }
     function releaseTheaterLease(chatHost) {
-        stopTheaterLeaseRenewal();
-        state.theaterLeaseRequestToken += 1;
         var leaseId = state.theaterLeaseId;
+        stopTheaterLeaseRenewal();
+        stopTheaterLeaseRetry();
+        state.theaterLeaseRequestToken += 1;
         state.theaterLeaseId = '';
         state.theaterLeaseCompactState = '';
         state.theaterLeaseState = 'idle';
+        state.theaterLeaseRetryAttempt = 0;
         if (!leaseId) return;
         var targetHost = chatHost || host();
         if (!targetHost || typeof targetHost.releaseLease !== 'function') return;

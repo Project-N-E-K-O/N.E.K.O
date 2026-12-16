@@ -102,7 +102,10 @@
             if (!hasElectronChatBridge()) return false;
             var proto = getProtocol();
             if (proto && typeof proto.hasAuthoritativeSnapshot === 'function' && proto.hasAuthoritativeSnapshot()) {
-                return proto.getHostKind() === 'standalone';
+                var hostKind = proto.getHostKind();
+                if (hostKind !== null) {
+                    return hostKind === 'standalone';
+                }
             }
             return !isSameWindowHostedView();
         }

@@ -1262,7 +1262,7 @@ test('reportClientCapabilities dedupes concurrent calls and retries on rejection
   assert.equal(r4.alreadyReported, true);
 });
 
-test('app-theater-runtime confirms async lease acquisition and re-acquires when host rejects renew-lease', async (t) => {
+test('app-theater-runtime uses backoff cooldown on rejected lease (no render storm), recovers during awaiting_player across renew+acquire failures/throws, and cancels retry on clear()', async (t) => {
   const dom = new JSDOM(
     '<!doctype html><body><div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div></body>',
     { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
@@ -1276,6 +1276,7 @@ test('app-theater-runtime confirms async lease acquisition and re-acquires when 
 
   let acquireCount = 0;
   let renewCount = 0;
+  let releaseCount = 0;
   w.nekoTheaterTransport = {
     MESSAGE_SCHEMA: 'theater-v2',
     createId: (prefix) => `${prefix}1`,
@@ -1307,8 +1308,8 @@ test('app-theater-runtime confirms async lease acquisition and re-acquires when 
     dispatchCommand: async (cmd) => {
       if (cmd.kind === 'renew-lease') {
         renewCount += 1;
-        // First renewal rejected by host (e.g. host lost lease) -> must trigger re-acquire.
-        return { accepted: renewCount > 1 };
+        // 1st and 2nd renewals rejected by host to exercise recovery + clear() cancellation.
+        return { accepted: false };
       }
       return { accepted: true };
     },
@@ -1326,14 +1327,26 @@ test('app-theater-runtime confirms async lease acquisition and re-acquires when 
     openWindow: () => {},
     acquireLease: () => {
       acquireCount += 1;
-      // 1st attempt fails on host; 2nd & 3rd succeed.
+      // #1 initial acquire fails -> 5s backoff
+      // #2 retry at +5s succeeds -> active + 15s renew loop
+      // #3 immediate re-acquire after renew-lease rejection fails -> 5s backoff
+      // #4 retry at +5s throws synchronously -> must NOT wedge in 'acquiring', enters 10s backoff
+      // #5 retry at +10s succeeds -> active + 15s renew loop
+      // #6 immediate re-acquire after 2nd renew-lease rejection fails -> enters backoff, then cancelled by clear()
+      if (acquireCount === 4) {
+        throw new Error('bridge_temporarily_unavailable');
+      }
+      const accepted = acquireCount === 2 || acquireCount === 5;
       return {
         accepted: false,
         delegatedToHost: true,
-        promise: Promise.resolve({ accepted: acquireCount >= 2 }),
+        promise: Promise.resolve({ accepted }),
       };
     },
-    releaseLease: () => ({ accepted: true }),
+    releaseLease: () => {
+      releaseCount += 1;
+      return { accepted: true };
+    },
   };
 
   w.sessionStorage.setItem('neko.theater.numeric.v2.capsule-pointer.v1', JSON.stringify({
@@ -1346,22 +1359,252 @@ test('app-theater-runtime confirms async lease acquisition and re-acquires when 
 
   const activeIntervals = () => clock.intervals.filter((item) => !item.cleared);
 
-  // 1st acquire was rejected -> renewal timer must NOT start; next refresh retries acquire and succeeds!
+  // 1st acquire was rejected -> enters 5s backoff, renewal loop NOT started.
   assert.equal(acquireCount, 1);
   assert.equal(activeIntervals().length, 0, 'rejected acquireLease must not start renewal loop');
 
-  w.nekoTheaterRuntime.refresh();
+  // Rapid renders/refreshes during 5s backoff cooldown must NOT trigger command storms.
+  for (let i = 0; i < 5; i += 1) {
+    w.nekoTheaterRuntime.refresh();
+  }
   await flush();
-  assert.equal(acquireCount, 2, 'next refresh must retry rejected acquireLease');
+  assert.equal(acquireCount, 1, 'repeated renders during backoff cooldown must not storm acquire-lease');
+
+  // Even with ZERO renders (awaiting_player), 5s backoff timer automatically retries and succeeds.
+  await clock.advance(5000);
+  assert.equal(acquireCount, 2, 'backoff timer must automatically retry acquireLease');
   assert.equal(activeIntervals().length, 1, 'confirmed acquireLease must start renewal interval');
 
-  // Trigger renewal interval -> host rejects renew-lease -> runtime automatically re-acquires lease.
+  // Trigger renewal -> host rejects -> immediate re-acquire #3 fails -> enters 5s backoff.
   activeIntervals()[0].fn();
   await flush();
   assert.equal(renewCount, 1);
-  assert.equal(acquireCount, 3, 'rejected renew-lease must trigger automatic re-acquire');
-  assert.equal(activeIntervals().length, 1, 're-acquired lease must restart renewal interval');
+  assert.equal(acquireCount, 3, 'rejected renew-lease must attempt immediate re-acquire');
+  assert.equal(activeIntervals().length, 0, 'failed re-acquire must keep renewal stopped while backing off');
+
+  // +5s retry #4 throws synchronously -> must NOT wedge in acquiring, schedules 10s exponential backoff.
+  await clock.advance(5000);
+  assert.equal(acquireCount, 4);
+  assert.equal(activeIntervals().length, 0);
+
+  // +5s (only half of 10s backoff) -> no retry yet.
+  await clock.advance(5000);
+  assert.equal(acquireCount, 4, 'exponential backoff must wait 10s before attempt #5');
+
+  // +5s (full 10s backoff elapsed) -> attempt #5 succeeds and restores renewal loop!
+  await clock.advance(5000);
+  assert.equal(acquireCount, 5, 'retry must continue during awaiting_player until confirmed recovery');
+  assert.equal(activeIntervals().length, 1, 'recovered lease must restart renewal interval');
+
+  // Trigger 2nd renewal failure -> immediate re-acquire #6 fails -> enters backoff; clear() cancels ALL timers.
+  activeIntervals()[0].fn();
+  await flush();
+  assert.equal(renewCount, 2);
+  assert.equal(acquireCount, 6);
+  assert.equal(activeIntervals().length, 0);
 
   w.nekoTheaterRuntime.clear('done');
+  await clock.advance(60000);
+  assert.equal(acquireCount, 6, 'clear() must cancel pending backoff retry timer');
   assert.equal(activeIntervals().length, 0, 'clear() must stop renewal interval');
+  assert.equal(releaseCount, 1, 'clear() from backoff must still send idempotent releaseLease so no prior host lease leaks');
+});
+
+test('app-theater-runtime sends idempotent releaseLease on clear() when compactState upgrade (default -> input) fails into backoff', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body><div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div></body>',
+    { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const clock = installManualClock(w);
+  w.lanlan_config = { lanlan_name: 'xiao8' };
+  w.appState = { lanlan_name: 'xiao8' };
+
+  let externallyLocked = true;
+  const acquired = [];
+  const released = [];
+  w.nekoTheaterTransport = {
+    MESSAGE_SCHEMA: 'theater-v2',
+    createId: (prefix) => `${prefix}1`,
+    createMessage: (sender, body) => Object.assign({ sender, schema: 'theater-v2' }, body),
+    requestJson: async (url) => {
+      if (String(url).includes('/api/theater-numeric/session/s-orphan')) {
+        return {
+          ok: true,
+          story_title: 'Test Story',
+          participants: { player_name: 'Player', catgirl_name: 'Neko' },
+          scene: { terminal: false },
+          suggested_inputs: ['hi'],
+          session: {
+            story_package_id: 'story1',
+            session_id: 's-orphan',
+            revision: 1,
+            lifecycle_revision: 0,
+            status: 'active',
+            opening_performance: null,
+            performance_history: [],
+          },
+        };
+      }
+      return { ok: true };
+    },
+  };
+  w.nekoChatSurfaceProtocol = {
+    isSupported: () => true,
+    dispatchCommand: async () => ({ accepted: true }),
+  };
+  w.reactChatWindowHost = {
+    setViewProps: () => {},
+    getState: () => ({ composerExternallyLocked: externallyLocked, composerHiddenRequested: false, goodbyeComposerHidden: false }),
+    setComposerHidden: () => {},
+    setGoodbyeComposerHidden: () => {},
+    setOnTheaterSubmit: () => {},
+    setOnTheaterSuggestedInputSelect: () => {},
+    setOnTheaterEnd: () => {},
+    getChatSurfaceMode: () => 'compact',
+    setChatSurfaceMode: () => {},
+    openWindow: () => {},
+    acquireLease: (opts) => {
+      acquired.push({ leaseId: opts.leaseId, desiredCompactState: opts.desiredCompactState });
+      // 'default' lease succeeds on host; subsequent 'input' upgrade transiently fails -> enters backoff!
+      const accepted = opts.desiredCompactState === 'default';
+      return {
+        accepted: false,
+        delegatedToHost: true,
+        promise: Promise.resolve({ accepted }),
+      };
+    },
+    releaseLease: (owner, opts) => {
+      released.push({ owner, leaseId: opts && opts.leaseId });
+      return { accepted: true };
+    },
+  };
+
+  w.sessionStorage.setItem('neko.theater.numeric.v2.capsule-pointer.v1', JSON.stringify({
+    story_id: 'story1',
+    session_id: 's-orphan',
+    chat_surface_mode: 'compact',
+  }));
+  w.eval(read('static/app/app-theater-runtime.js'));
+  await flush();
+  assert.deepEqual(acquired, [{ leaseId: 'theater:s-orphan', desiredCompactState: 'default' }]);
+
+  // External lock releases -> compactState upgrades from 'default' to 'input', which fails into 'backoff'.
+  externallyLocked = false;
+  w.nekoTheaterRuntime.refresh();
+  await flush();
+  assert.equal(acquired.length, 2);
+  assert.equal(acquired[1].desiredCompactState, 'input');
+
+  // Exiting theater while in 'backoff' MUST still send idempotent releaseLease to clear the earlier 'default' lease!
+  w.nekoTheaterRuntime.clear('done');
+  await clock.advance(60000);
+  assert.deepEqual(released, [{ owner: 'theater', leaseId: 'theater:s-orphan' }]);
+  assert.equal(acquired.length, 2, 'clear() must also stop pending backoff retries');
+});
+
+test('standalone-window-adapter keeps standalone min-height sizing when authoritative snapshot omits hostKind', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body class="electron-chat-window neko-electron-runtime"><div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div></body>',
+    { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const dispatched = [];
+  const hostlessStandaloneSnap = makeSnapshot({
+    hostKind: undefined,
+    minimizedImplementation: 'external-ball-opacity-carrier',
+    bounds: { x: 100, y: 120, width: 420, height: 220 },
+  });
+  delete hostlessStandaloneSnap.hostKind;
+
+  w.nekoChatWindow = { getBounds: async () => ({ x: 100, y: 120, width: 420, height: 220 }) };
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+      getLatestSnapshot: () => hostlessStandaloneSnap,
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true, snapshot: hostlessStandaloneSnap };
+      },
+    },
+  };
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  w.eval(read('static/app/app-react-chat-window/standalone-window-adapter.js'));
+  w.nekoChatSurfaceProtocol.connect();
+  w.nekoStandaloneWindowAdapter.init();
+  await flush();
+
+  assert.equal(w.nekoChatSurfaceProtocol.getHostKind(), null);
+  assert.equal(w.nekoStandaloneWindowAdapter.isStandaloneElectronWindow(), true, 'snapshot omitting hostKind must fall back to !isSameWindowHostedView()');
+
+  w.document.body.classList.add('composer-has-attachments');
+  w.dispatchEvent(new w.Event('react-chat-window:composer-attachments-change'));
+  await flush();
+
+  const boundsCmds = dispatched.filter((c) => c.kind === 'request-bounds');
+  assert.equal(boundsCmds.length, 1, 'standalone window must still dispatch request-bounds when snapshot omits hostKind');
+  assert.equal(boundsCmds[0].bounds.height, 385);
+});
+
+test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name after 15s with zero DOM ready events', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const clock = installManualClock(w);
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: '', gameRouteStateRevision: 0 };
+  w.lanlan_config = { lanlan_name: '' };
+
+  let resolvePageConfigReady = null;
+  w.pageConfigReady = new Promise((resolve) => { resolvePageConfigReady = resolve; });
+
+  const fetched = [];
+  w.fetch = async (url) => {
+    fetched.push(url);
+    return {
+      ok: true,
+      json: async () => ({ active: true, game_type: 'soccer', sdk_route_instance_id: 'r-late-pc', session_id: 's-late-pc' }),
+    };
+  };
+
+  const dispatched = [];
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  w.eval(read('static/app/game-route-sync.js'));
+  assert.equal(fetched.length, 0);
+
+  // Advance past the 15s timer ceiling with lanlan_name still empty -> zero timers remain.
+  await clock.advance(16000);
+  assert.equal(clock.timers.size, 0, 'zero timers after 15s deadline');
+  assert.equal(fetched.length, 0);
+
+  // Later `/` loadPageConfig() writes lanlan_config.lanlan_name and resolves pageConfigReady
+  // WITHOUT dispatching neko:config-injected / appStateReady / voice-input-socket-open.
+  w.lanlan_config.lanlan_name = 'xiao8';
+  resolvePageConfigReady(true);
+  await flush();
+
+  assert.equal(fetched.length, 1, 'pageConfigReady resolution past 15s must trigger one-shot startup reconciliation');
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].kind, 'reconcile-game-state');
+  assert.equal(dispatched[0].active, true);
+  assert.equal(dispatched[0].roundKey, 'r-late-pc');
 });
