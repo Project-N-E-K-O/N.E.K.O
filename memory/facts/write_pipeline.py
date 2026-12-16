@@ -402,6 +402,7 @@ class WritePipelineMixin:
         ``source_accepted`` receives the candidates that passed source and
         retirement checks, before dedup folds any of them into existing rows,
         so the pinned section never admits a candidate persistence rejected.
+        Export them only after a successful write or a no-op dedup pass.
 
         ``effect_keys`` (keyed scoped_history only) is aligned index-for-index
         with ``extracted``. A non-empty entry is stamped onto the created row
@@ -495,8 +496,16 @@ class WritePipelineMixin:
                 )
             extracted = accepted
             effect_keys = accepted_effects
+        from main_logic.role_runtime import settings as runtime_settings
+        link_observations = (
+            source_accepted is not None and memory_subject is None and visit_origin is None
+            and speaker_provenance is None and effect_keys is None
+            and runtime_settings.enabled()
+        )
+        pin_candidates: dict[int, dict] = {}
+        pinned_rows: list[tuple[int, dict]] = []
         if source_accepted is not None:
-            for candidate in extracted:
+            for index, candidate in enumerate(extracted):
                 if not isinstance(candidate, dict):
                     continue
                 raw_cand_source = candidate.get('source')
@@ -507,7 +516,10 @@ class WritePipelineMixin:
                 )
                 if cand_source == 'messenger_note' and memory_subject is None:
                     continue
-                source_accepted.append(candidate)
+                if link_observations:
+                    pin_candidates[index] = candidate
+                else:
+                    source_accepted.append(candidate)
 
         new_facts: list[dict] = []
         # Stage-2 candidates (new fact, existing fact, text overlap). Only collect into caller's
@@ -584,6 +596,13 @@ class WritePipelineMixin:
                     existing.pop('source_created_at', None)
                     existing.update(desired)
                     provenance_updated_count += 1
+                    if (dedup_stage == 'exact' and external_import is None
+                            and fact_index in pin_candidates and fact.get('pin')
+                            and source == existing.get('source') == 'user_observation'):
+                        from memory.pinned_observations import link_reassertion
+                        pin_candidates[fact_index] = link_reassertion(
+                            lanlan_name, fact, existing, previous, proof,
+                        )
             if (
                 existing is None
                 or source != 'user_observation'
@@ -1185,6 +1204,11 @@ class WritePipelineMixin:
                 if effect_key is not None:
                     fact_entry['effect_key'] = effect_key
                     existing_effect_keys.add(effect_key)
+                # Attach a candidate only at its own insertion. Dedup skips and
+                # filtered inputs make the returned row order unsuitable for a zip.
+                if (external_import is None and fact_index in pin_candidates and fact.get('pin')
+                        and fact_entry.get('source_message_ids') and fact_entry['id'] not in facts_by_id):
+                    pinned_rows.append((fact_index, fact_entry))
                 existing_facts.append(fact_entry)
                 existing_hashes.add(content_hash)
                 facts_by_id[fact_entry['id']] = fact_entry
@@ -1224,6 +1248,20 @@ class WritePipelineMixin:
                             fact_entry.get('entity', '?'),
                         )
 
+            # Later duplicates may have upgraded the source or merged other
+            # evidence into the new row. Never attribute that version to the
+            # original candidate or claim a colliding id.
+            if pinned_rows:
+                from memory.pinned_observations import link_observation
+                for index, row in pinned_rows:
+                    candidate = pin_candidates[index]
+                    proof = source_provenance[id(candidate)]
+                    if (facts_by_id[row['id']] is row
+                            and row['source'] == candidate.get('source', default_source)
+                            and row.get('source_message_ids') == proof['source_message_ids']
+                            and row.get('source_created_at') == proof.get('source_created_at')):
+                        pin_candidates[index] = link_observation(lanlan_name, candidate, row)
+
             # Save additions, source upgrades and reconciled evidence. Without
             # upgrade persistence, B after A hits hash but
             # differing sources lose in-place modifications, and next startup's facts.json reload
@@ -1255,6 +1293,8 @@ class WritePipelineMixin:
         finally:
             if committed and near_dup_pairs_out is not None:
                 near_dup_pairs_out.extend(near_dup_pairs)
+        if source_accepted is not None and pin_candidates:
+            source_accepted.extend(pin_candidates.values())
         if new_facts:
             _facts_facade.logger.info(
                 f"[FactStore] {lanlan_name}: 提取了 {len(new_facts)} 条新事实"

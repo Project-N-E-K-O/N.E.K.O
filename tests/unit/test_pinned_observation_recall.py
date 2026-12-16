@@ -1,0 +1,268 @@
+"""Passive recall must keep the stated correction without modifying chat history."""
+
+from copy import deepcopy
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+import memory.embeddings as emb
+from main_logic.turn_context import abuild_turn_context
+from memory import turn_context as mtc
+from tests.unit.test_memory_turn_context import _no_vectors, _stores
+from tests.unit.test_pinned_facts import _fact_store, _install_model, _Model, _pin, _read_file, _store
+from tests.unit.test_turn_context_request_view import _client, _text_step, _view
+from utils.llm_client import HumanMessage
+
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def local(monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(emb, "get_embedding_service", _no_vectors)
+    monkeypatch.setattr("memory.stop_names.collect_stop_names", lambda *args, **kwargs: [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_original_observations_survive_a_correction_and_reopen(tmp_path, monkeypatch, enabled):
+    if not enabled:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    name = "Neko"
+    facts, _ = _fact_store(tmp_path)
+    pins = _store(tmp_path)
+    facts.attach_pinned_fact_store(pins)
+    model = _install_model(monkeypatch, _Model())
+    source = []
+    when = datetime.now().replace(microsecond=0) - timedelta(hours=2)
+    for index, label in enumerate(("IndigoMoth", "JadeCrane"), 1):
+        text = f"The project is now called {label}."
+        timestamp = when + timedelta(minutes=index)
+        msg = HumanMessage(text, additional_kwargs={
+            "memory_source_id": f"sync:{index:032x}",
+            "memory_source_created_at": int(timestamp.timestamp() * 1000),
+        })
+        source.append(msg)
+        if index == 2:
+            previous = pins.get_active(name)[0]
+            model.answer = [{"candidate": 1, "action": "replace", "target": previous["id"]}]
+        facts._allm_extract_facts = AsyncMock(return_value=[_pin(text, source_indices=[1])])
+        await facts.aextract_facts_and_detect_signals(name, [msg], judge=False, conversation_at=timestamp)
+        assert pins.get_active(name)[0]["text"] == text
+
+    journal = _read_file(tmp_path, name)
+    assert ("fact_ref" in journal["facts"][0]) == enabled
+    assert ("replaced_by_ref" in journal["history"][0]) == enabled
+    assert len(model.prompts) == 1 and "fact_ref" not in model.prompts[0]
+    reloaded, _ = _fact_store(tmp_path)
+    reloaded.attach_pinned_fact_store(_store(tmp_path))
+    before = deepcopy(await reloaded.aload_facts(name))
+    assert [item["text"] for item in before] == [m.content for m in source]
+    _, reflections, persona = _stores(tmp_path)
+    question = "What is my project now called?"
+
+    async def ask():
+        result = await mtc.amemory_turn_context(
+            lanlan_name=name, text=question, fact_store=reloaded, reflection_engine=reflections,
+            persona_manager=persona, config_manager=MagicMock(), budget_ms=1000, language="en",
+        )
+        return result["context"]
+
+    prompt = await ask()
+    assert ("IndigoMoth" not in prompt) == enabled and "JadeCrane" in prompt
+    assert _store(tmp_path).current_observations("Other", before) == before
+    assert await reloaded.aload_facts(name) == before
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    fallback = await ask()
+    assert "IndigoMoth" in fallback and "JadeCrane" in fallback
+    # A legacy mention writer strips the active reference but retains the journal.
+    assert pins.record_mentions(name, source[1].content) == [previous["id"]]
+    assert "fact_ref" not in _read_file(tmp_path, name)["facts"][0]
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    assert await ask() == prompt
+    assert await reloaded.aload_facts(name) == before
+
+
+def _project_fact(index, name):
+    at = f"2026-01-0{index}T12:00:00"
+    return dict(
+        id=f"f{index}", entity="master", source="user_observation", importance=9,
+        text=f"The project is now called {name}.", created_at=at,
+        source_message_ids=[f"sync:{index:032x}"], source_created_at=at,
+    )
+
+
+def _pin_project(store, row, target=None):
+    from memory.pinned_facts import pin_candidates_from_extracted
+    from memory.pinned_observations import link_observation
+
+    raw = dict(text=row["text"], entity="master", pin=True, pin_ttl_days=14)
+    linked = link_observation("Neko", raw, row)
+    (candidate,) = pin_candidates_from_extracted([linked])
+    store.apply_decisions("Neko", [candidate], [("replace" if target else "add", target)])
+    return store.get_active("Neko")[0]["id"]
+
+
+@pytest.mark.asyncio
+async def test_pending_project_rename_reaches_chat_once_after_reopen(tmp_path):
+    old, new = _project_fact(1, "IndigoMoth"), _project_fact(2, "JadeCrane")
+    initial = deepcopy([old, new])
+    facts, reflections, persona = _stores(tmp_path, facts=[old, new])
+    name = "Neko"
+    question = "What is my project now called?"
+
+    async def ask(start=None):
+        facts._pinned_fact_store = _store(tmp_path)
+        result = await mtc.amemory_turn_context(
+            lanlan_name=name, text=question, fact_store=facts, reflection_engine=reflections,
+            persona_manager=persona, config_manager=MagicMock(), budget_ms=1000, language="en",
+            session_started_at=start,
+        )
+        client = _client("openai")
+        client.script = [_text_step("openai", "OK")]
+        await client.stream_text(question, turn_context=await abuild_turn_context({"memory": result}, "en"))
+        wire = "\n".join(text for _, text, _ in _view(client.requests[-1], "openai"))
+        assert "fact_ref" not in wire
+        return wire.count("IndigoMoth"), wire.count("JadeCrane")
+
+    store = _store(tmp_path)
+    target = _pin_project(store, old)
+    assert await ask() == (1, 1)
+    _pin_project(store, new, target)
+    assert await ask() == (0, 1)
+    assert await ask(datetime(2026, 1, 2)) == (0, 0)  # New already in the live conversation.
+    assert facts.aload_facts.return_value == initial
+    with patch.object(type(store), "_read_unlocked", side_effect=OSError):
+        assert await ask() == (1, 1)
+    facts.aload_facts.return_value = [new]
+    assert await ask() == (0, 1)
+
+
+def test_live_pin_replacement_tracks_exact_versions_only(tmp_path):
+    from memory import pinned_facts
+
+    a, b, c = [_project_fact(index, text) for index, text in enumerate(("A", "B", "C"), 1)]
+    store = _store(tmp_path)
+    target = _pin_project(store, a)
+    _pin_project(store, b, target)
+    other = _project_fact(4, "A")
+    with patch.object(pinned_facts, "fact_ref", wraps=pinned_facts.fact_ref) as calls:
+        unrelated = [dict(a, text=f"unrelated-{n}") for n in range(500)]
+        assert store.current_observations("Neko", [a, b, *unrelated]) == [b, *unrelated]
+        assert calls.call_count == 2
+    assert store.current_observations("Neko", [a, other, b]) == [other, b]
+    assert store.current_observations("Neko", [a, a, b]) == [a, a, b]
+    for changed in (dict(a, source_message_ids=[]), dict(a, source_created_at=None),
+                    dict(a, source_message_ids=other["source_message_ids"]), dict(a, text="Updated"),
+                    dict(a, event_end_at=b["created_at"])):
+        assert store.current_observations("Neko", [changed, b]) == [changed, b]
+    altered = dict(b, source_created_at=None)
+    assert store.current_observations("Neko", [a, altered]) == [a, altered]
+    _pin_project(store, c, target)
+    assert store.current_observations("Neko", [a, b, c]) == [c]
+    assert store.current_observations("Neko", [a, c]) == [c]
+    _pin_project(store, other, target)
+    assert store.current_observations("Neko", [a, b, c, other]) == [a, other]
+    store.apply_decisions("Neko", [dict(text="Cancelled", ttl_days=3)], [("remove", target)])
+    assert store.current_observations("Neko", [a, b, c, other]) == [a, b, c, other]
+
+
+def test_same_wording_requires_fresh_evidence_for_reinstatement(tmp_path):
+    from memory.pinned_facts import pin_candidates_from_extracted
+    from memory.pinned_observations import link_reassertion
+
+    a, b, repeated = [_project_fact(i, text) for i, text in enumerate(("A", "B", "A"), 1)]
+    store = _store(tmp_path)
+    target = _pin_project(store, a)
+    _pin_project(store, b, target)
+    merged = dict(a, source_message_ids=a["source_message_ids"] + repeated["source_message_ids"],
+                  source_created_at=repeated["source_created_at"])
+    raw = dict(text=a["text"], pin=True, entity="master")
+
+    def candidate(previous, updated, proof):
+        linked = link_reassertion("Neko", raw, updated, previous, proof)
+        return pin_candidates_from_extracted([linked])[0]
+
+    assert "fact_ref" not in candidate(a, a, a)
+    assert "fact_ref" not in candidate(a, merged, a)
+    assert "fact_ref" not in candidate(merged, merged, repeated)
+    assert "fact_ref" not in candidate(a, dict(merged, text="Unrelated"), repeated)
+    assert "fact_ref" not in candidate(a, dict(merged, source_message_ids=a["source_message_ids"]), repeated)
+    assert "fact_ref" not in candidate(merged, dict(merged, source_created_at=a["source_created_at"]), a)
+    store.apply_decisions("Neko", [candidate(a, merged, repeated)], [("replace", target)])
+    assert _store(tmp_path).current_observations("Neko", [merged, b]) == [merged]
+
+
+def test_legacy_rewrite_needs_every_proven_version(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from memory import pinned_facts
+
+    a, b, c = rows = [_project_fact(i, label) for i, label in enumerate(("A", "B", "C"), 1)]
+    store = _store(tmp_path)
+    start = pinned_facts._now() - 10
+    target = None
+    for i, row in enumerate(rows):
+        monkeypatch.setattr(pinned_facts, "_now", lambda i=i: start + i)
+        target = _pin_project(store, row, target)
+    path = Path(store._file_path("Neko"))
+    legacy = json.loads(path.read_bytes())
+    legacy["facts"][0].pop("fact_ref")  # An older writer preserves the journal only.
+
+    def project(doc, candidates=rows):
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        before = path.read_bytes()
+        result = _store(tmp_path).current_observations("Neko", candidates)
+        assert path.read_bytes() == before
+        return result
+
+    assert project(legacy) == [c]
+    assert project(legacy, [a, c]) == [a, c]
+    for row in rows:
+        assert project(legacy, [*rows, row]) == [*rows, row]
+    for field in ("text_at", "updated_at", "rev", "renew_count"):
+        damaged = deepcopy(legacy)
+        del damaged["facts"][0][field]
+        assert project(damaged) == rows
+    for change in (dict(rev=3, renew_count=1), dict(rev=3), dict(text=b["text"]),
+                   dict(text_at=start + 3), dict(updated_at=start + 3)):
+        damaged = deepcopy(legacy)
+        damaged["facts"][0].update(change)
+        assert project(damaged) == rows
+    for change in (dict(action="remove"), dict(replaced_by_ref="a" * 64),
+                   dict(noted_at=start + 0.5), dict(fact_ref=None)):
+        damaged = deepcopy(legacy)
+        damaged["history"][0].update(change)
+        assert project(damaged) == rows
+    assert project(dict(legacy, history=legacy["history"][1:])) == rows
+    assert project(dict(legacy, facts=legacy["facts"] * 2)) == rows
+
+
+def test_pin_file_only_read_for_a_possible_replacement_pair(tmp_path):
+    store = _store(tmp_path)
+    a, b = _project_fact(1, "A"), _project_fact(2, "B")
+    target = _pin_project(store, a)
+    _pin_project(store, b, target)
+    legacy = [dict(a, id=f"old-{i}", source_message_ids=[]) for i in range(500)]
+    with patch.object(store, "_read_unlocked", wraps=store._read_unlocked) as read:
+        assert store.current_observations("Neko", legacy) is legacy
+        one = [a, *legacy]
+        assert store.current_observations("Neko", one) is one
+        read.assert_not_called()
+        assert store.current_observations("Neko", [a, *legacy, b]) == [*legacy, b]
+        read.assert_called_once()
+        repeated = [a, *legacy, b, a]
+        assert store.current_observations("Neko", repeated) is repeated
+
+
+@pytest.mark.parametrize("source", [1, 2])
+def test_late_pin_batch_does_not_retire_a_newer_or_simultaneous_source(tmp_path, source):
+    old = _project_fact(2, "Original")
+    late = dict(_project_fact(3, "Late"), source_created_at=_project_fact(source, "")["source_created_at"])
+    store = _store(tmp_path)
+    target = _pin_project(store, old)
+    _pin_project(store, late, target)
+    assert store.current_observations("Neko", [old, late]) == [old, late]

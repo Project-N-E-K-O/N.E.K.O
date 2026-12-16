@@ -138,6 +138,10 @@ from config.prompts.prompts_memory import (
     render_pinned_fact_line,
     render_pinned_fact_removed_line,
 )
+from main_logic.role_runtime import settings as runtime_settings
+from memory.pinned_observations import (
+    candidate_ref, fact_ref, observation_candidates, valid_ref as _valid_pin_ref,
+)
 from memory.temporal import compute_event_timestamps, normalize_event_when
 from memory.text_matching import (
     extract_mention_keywords,
@@ -510,6 +514,8 @@ def pin_candidates_from_extracted(
             "ttl_days": snap_ttl_days(raw.get("pin_ttl_days")) or PINNED_FACT_DEFAULT_TTL_DAYS,
             "kind": kind,
         }
+        if kind == KIND_FACT and text == raw.get("text") and (ref := candidate_ref(raw)):
+            candidate["fact_ref"] = ref
         if when is not None:
             candidate["when"] = when
         if fulfilled:
@@ -597,19 +603,74 @@ def _normalize_entry(raw: Any) -> Optional[Dict[str, Any]]:
                 status if isinstance(status, str) and status in _STATUSES else STATUS_OPEN
             )
             entry["surfaced_at"] = _as_float(raw.get("surfaced_at"))
+        elif runtime_settings.enabled() and _valid_pin_ref(raw.get("fact_ref")):
+            entry["fact_ref"] = raw["fact_ref"]
         return entry
     except Exception:
         return None
 
 
-def _set_kind_fields(entry: Dict[str, Any]) -> None:
+def _set_kind_fields(entry: Dict[str, Any], candidate: Dict[str, Any]) -> None:
     """Give a (re)written entry the fields its kind carries: an open, unoffered promise."""
+    entry.pop("fact_ref", None)
+    if entry["kind"] == KIND_FACT and _valid_pin_ref(candidate.get("fact_ref")):
+        entry["fact_ref"] = candidate["fact_ref"]
     if entry["kind"] == KIND_COMMITMENT:
         entry["status"] = STATUS_OPEN
         entry["surfaced_at"] = None
     else:
         entry.pop("status", None)
         entry.pop("surfaced_at", None)
+
+
+def _later_source(current: dict, previous: dict) -> bool:
+    # A replayed batch can finish later than a newer assertion.
+    try:
+        return datetime.fromisoformat(current["source_created_at"]) > datetime.fromisoformat(previous["source_created_at"])
+    except (ValueError, TypeError):
+        return False
+
+
+def _legacy_replacement_ref(pin: dict, raw_facts: list, history: list, by_ref: dict) -> str | None:
+    """Older writers strip the active reference but preserve the replacement journal.
+
+    A pin starts at rev zero. Every replace adds one record and one revision.
+    A renewal adds only a revision, even when it repeats the same words in the
+    same second. Reject incomplete journals and fields supplied by normalization.
+    """
+    pin_id = pin["id"]
+    originals = [item for item in raw_facts if isinstance(item, dict) and item.get("id") == pin_id]
+    if (originals != [pin] or type(originals[0]["rev"]) is not int
+            or type(originals[0]["renew_count"]) is not int or pin["renew_count"]
+            or pin["entity"] != "master" or not pin["rev"]):
+        return None
+    chain = [h for h in history if h.get("id") == pin_id]
+    if len(chain) != pin["rev"]:
+        return None
+
+    written = pin["created_at"]
+    noted = _as_float(chain[0].get("text_at"))
+    if not noted or noted > written:
+        return None
+    expected = None
+    for record in chain:
+        old, new = record.get("fact_ref"), record.get("replaced_by_ref")
+        if (record.get("action") != ACTION_REPLACE or record.get("kind") != KIND_FACT
+                or record.get("entity") != "master" or record.get("text_at") != noted
+                or not _valid_pin_ref(old) or not _valid_pin_ref(new)
+                or (expected is not None and old != expected)):
+            return None
+        previous, current = by_ref.get(old), by_ref.get(new)
+        if (not previous or not current or previous["text"] != record.get("text")
+                or not _later_source(current, previous)):
+            return None
+        at, stamp = _as_float(record.get("at")), _as_float(record.get("noted_at"))
+        if not at or not stamp or at < written or not noted < stamp <= at:
+            return None
+        written, noted, expected = at, stamp, new
+    if written == pin["updated_at"] and noted == pin["text_at"]:
+        return expected
+    return None
 
 
 def _live_withdrawals(
@@ -874,7 +935,7 @@ class PinnedFactStore:
     # ── load / save (caller holds the file lock) ──────────────
 
     def _read_unlocked(
-        self, name: str,
+        self, name: str, *, raw_facts: list | None = None,
     ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Optional[float]]:
         """``(entries, history, reviewed_at)`` as stored."""
         path = self._file_path(name)
@@ -898,6 +959,8 @@ class PinnedFactStore:
             if entry is not None and entry["id"] not in seen_ids:
                 seen_ids.add(entry["id"])
                 facts.append(entry)
+        if raw_facts is not None and isinstance(raw.get("facts"), list):
+            raw_facts.extend(raw["facts"])
         history = [h for h in (raw.get("history") or []) if isinstance(h, dict)]
         return facts, history[-PINNED_FACT_HISTORY_MAX:], _as_float(raw.get("reviewed_at"))
 
@@ -967,6 +1030,57 @@ class PinnedFactStore:
         return live, moved
 
     # ── read API ──────────────────────────────────────────────
+
+    def current_observations(self, name: str, rows: list[dict]) -> list[dict]:
+        """Ignore exact predecessors of a live correction in ordinary passive recall.
+
+        Walk only contiguous, committed replacements of the same pin. A renewal,
+        missing link, independent assertion or changed source gives no such proof.
+        """
+        if not name or len(rows) < 2:
+            return rows
+        candidates = observation_candidates(rows)
+        if candidates is None:
+            return rows
+        raw_facts = []
+        with _file_lock(name):
+            entries, history, _ = self._read_unlocked(name, raw_facts=raw_facts)
+        now = _now()
+        live = [e for e in entries if _is_live(e, now) and e["kind"] == KIND_FACT]
+        linked_ids = {h["id"] for h in history if isinstance(h.get("id"), str)
+                      and _valid_pin_ref(h.get("replaced_by_ref"))}
+        if not any(e["id"] in linked_ids for e in live):
+            return rows
+        current = {_text_key(e["text"]) for e in live}
+        # A cheap prefilter only. The text never establishes a replacement.
+        texts = {e["text"] for e in live if e["id"] in linked_ids}
+        texts.update(h["text"] for h in history if h.get("fact_ref") and isinstance(h.get("text"), str))
+        by_ref = {}
+        for row in candidates:
+            if row.get("text") in texts and (ref := fact_ref(name, row)):
+                by_ref[ref] = row if ref not in by_ref else None
+
+        hidden = set()
+        for pin in live:
+            if pin["id"] not in linked_ids:
+                continue
+            cursor = pin.get("fact_ref") or _legacy_replacement_ref(pin, raw_facts, history, by_ref)
+            head = by_ref.get(cursor)
+            if not head or head["text"] != pin["text"]:
+                continue
+            for record in reversed(history):
+                if record.get("id") != pin["id"]:
+                    continue
+                old = record.get("fact_ref")
+                if (record.get("action") != ACTION_REPLACE or record.get("replaced_by_ref") != cursor
+                        or not _valid_pin_ref(old) or old == cursor):
+                    break
+                previous = by_ref.get(old)
+                if (previous and previous["text"] == record.get("text")
+                        and _text_key(previous["text"]) not in current and _later_source(head, previous)):
+                    hidden.add(id(previous))
+                cursor = old
+        return [row for row in rows if id(row) not in hidden] if hidden else rows
 
     def get_active(self, name: str, *, now: Optional[float] = None) -> List[Dict[str, Any]]:
         """Live entries in file order (oldest first): unexpired, and open if a commitment."""
@@ -1377,7 +1491,11 @@ class PinnedFactStore:
                     touched.add(entry["id"])
                     counts["added"] += 1
                 elif action == ACTION_REPLACE:
-                    history.append(self._history_record(target, "replace", ts, noted_at=noted))
+                    record = self._history_record(target, "replace", ts, noted_at=noted)
+                    if (target["kind"] == candidate.get("kind") == KIND_FACT
+                            and _valid_pin_ref(target.get("fact_ref")) and _valid_pin_ref(candidate.get("fact_ref"))):
+                        record.update(fact_ref=target["fact_ref"], replaced_by_ref=candidate["fact_ref"])
+                    history.append(record)
                     key = _text_key(target["text"])
                     superseded[key] = max(superseded.get(key, noted), noted)
                     due_at = candidate.get("due_at")
@@ -1396,7 +1514,7 @@ class PinnedFactStore:
                         "mentioned_at": None,
                         "mention_count": 0,
                     })
-                    _set_kind_fields(target)
+                    _set_kind_fields(target, candidate)
                     touched.add(target["id"])
                     counts["replaced"] += 1
                 elif action == ACTION_RENEW:
@@ -1426,6 +1544,8 @@ class PinnedFactStore:
                         target["text_at"] = noted
                     target["ttl_days"] = max(target["ttl_days"], candidate["ttl_days"])
                     target["updated_at"] = ts
+                    # A renewal combines accounts, so the previous link no longer suffices.
+                    target.pop("fact_ref", None)
                     target["renew_count"] += 1
                     target["rev"] += 1
                     touched.add(target["id"])
@@ -1567,7 +1687,7 @@ class PinnedFactStore:
             "mentioned_at": None,
             "mention_count": 0,
         }
-        _set_kind_fields(entry)
+        _set_kind_fields(entry, candidate)
         return entry
 
     @staticmethod

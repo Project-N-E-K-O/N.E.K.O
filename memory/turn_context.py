@@ -239,6 +239,8 @@ def _assemble_passive_pools(
     resident_reflections: set[str],
     experiences: list[dict],
     session_started_at: datetime | None,
+    pins=None,
+    lanlan_name: str = "",
 ) -> tuple[list[dict], list[dict]]:
     """Filter, scope-check, and hard-filter passive pools off the event loop."""
     from memory.hybrid_recall import _tag_tier
@@ -250,6 +252,15 @@ def _assemble_passive_pools(
     # replaced an older line finds that line. Kept before the residency cut
     # below; a retired line is never resident.
     all_reflections = reflections
+
+    # The replacement may be in this session. Check it before the session
+    # cut, otherwise the old assertion can be the only hit left.
+    if callable(getattr(type(pins), "current_observations", None)):
+        try:
+            facts = pins.current_observations(lanlan_name, facts)
+        except Exception:
+            # An optional or unreadable pin file must not take down recall.
+            pass
 
     if session_started_at is not None:
         # Facts written during this session come from a conversation the
@@ -343,6 +354,8 @@ async def _aload_pools(
         set(resident_reflections or ()),
         experiences_snap,
         session_started_at,
+        getattr(fact_store, "_pinned_fact_store", None) if runtime_settings.enabled() else None,
+        lanlan_name,
     )
 
 
