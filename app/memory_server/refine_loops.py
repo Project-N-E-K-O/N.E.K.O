@@ -36,6 +36,7 @@ from config import (
 from . import gates, review, runtime
 from ._shared import logger
 from .rows import _extract_visible_timed_messages_from_rows
+from .task_registry import CharacterTaskKind
 from utils.language_utils import language_context
 
 from .locale_state import (
@@ -70,10 +71,16 @@ async def _run_tracked_refine_character(
     name: str,
     fn,
     *,
-    registry: dict[str, asyncio.Task],
+    kind: CharacterTaskKind | None = None,
+    registry: dict[str, asyncio.Task] | None = None,
     verify_roster: bool = True,
 ):
     """Run one character refine pass registered by kind under spawn lock."""
+    resolved_kind = kind
+    if resolved_kind is None and registry is not None:
+        resolved_kind = review.task_registry.resolve_single_slot_kind(registry)
+    if resolved_kind is None and registry is None:
+        raise ValueError("either kind or registry must be provided")
     async with review._get_review_spawn_lock(name):
         if not review.is_character_periodic_write_admitted(name):
             return False, None
@@ -87,14 +94,25 @@ async def _run_tracked_refine_character(
                 return False, None
             if not review.is_character_periodic_write_admitted(name):
                 return False, None
-        existing = registry.get(name)
-        if existing is not None and not existing.done():
-            return False, None
-        run = run_with_character_prompt_locale(name, fn, name)
-        task = runtime._spawn_background_task(run)
-        registry[name] = task
+        if resolved_kind is not None:
+            if review.task_registry.has_active(name, kinds=(resolved_kind,)):
+                return False, None
+            run = run_with_character_prompt_locale(name, fn, name)
+            task = review.task_registry.spawn_for_character(
+                resolved_kind, name, run,
+            )
+        else:
+            assert registry is not None
+            existing = registry.get(name)
+            if existing is not None and not existing.done():
+                return False, None
+            run = run_with_character_prompt_locale(name, fn, name)
+            task = runtime._spawn_background_task(run)
+            registry[name] = task
     await asyncio.wait({task})
-    if registry.get(name) is task:
+    if resolved_kind is not None:
+        review.task_registry.clear_if_same(resolved_kind, name, task)
+    elif registry is not None and registry.get(name) is task:
         registry.pop(name, None)
     if task.cancelled():
         return False, None
@@ -225,7 +243,7 @@ async def _periodic_persona_refine_loop():
                 ran, _ = await _run_tracked_refine_character(
                     name,
                     _run_persona_refine_for_character,
-                    registry=review.persona_refine_tasks,
+                    kind=CharacterTaskKind.PERSONA_REFINE,
                     verify_roster=True,
                 )
                 if ran and review.is_character_periodic_write_admitted(name):
@@ -456,7 +474,7 @@ async def _periodic_reflection_refine_loop():
                 ran, _ = await _run_tracked_refine_character(
                     name,
                     _run_reflection_refine_with_subject_locales,
-                    registry=review.reflection_refine_tasks,
+                    kind=CharacterTaskKind.REFLECTION_REFINE,
                     verify_roster=True,
                 )
                 if ran and review.is_character_periodic_write_admitted(name):
@@ -571,7 +589,7 @@ async def _run_scoped_refine_round(
             ran, served = await _run_tracked_refine_character(
                 name,
                 _run_scoped_refine_for_character,
-                registry=review.scoped_refine_tasks,
+                kind=CharacterTaskKind.SCOPED_REFINE,
                 verify_roster=verify_roster,
             )
         except Exception as e:
@@ -1189,7 +1207,7 @@ async def _run_introspection_tick() -> None:
         # is cancelled and drained by the release instead of applying its
         # actions to the old identity after the model returns.
         async with review._get_review_spawn_lock(name):
-            if name in review._retired_derived_task_names:
+            if review.task_registry.is_retired(name):
                 continue
             # A rename / delete that finished between the roster read above
             # and this lock has already lifted its retirement: ask the roster
@@ -1201,8 +1219,9 @@ async def _run_introspection_tick() -> None:
                 return
             if name not in (current_data.get('猫娘') or {}):
                 continue
-            existing = review.introspection_tasks.get(name)
-            if existing is not None and not existing.done():
+            if review.task_registry.has_active(
+                name, kinds=(CharacterTaskKind.INTROSPECTION,),
+            ):
                 return
             scoped_subject = None
             behavior_review = False
@@ -1228,13 +1247,15 @@ async def _run_introspection_tick() -> None:
                 run = run_with_character_prompt_locale(
                     name, _run_scoped_introspection_for_subject, name, scoped_subject,
                 )
-            task = runtime._spawn_background_task(run)
-            review.introspection_tasks[name] = task
+            task = review.task_registry.spawn_for_character(
+                CharacterTaskKind.INTROSPECTION, name, run,
+            )
         # wait(), not await: a release cancelling the run must not cancel
         # this loop with it.
         await asyncio.wait({task})
-        if review.introspection_tasks.get(name) is task:
-            review.introspection_tasks.pop(name, None)
+        review.task_registry.clear_if_same(
+            CharacterTaskKind.INTROSPECTION, name, task,
+        )
         # One character per tick: idleness is re-checked before the next.
         return
 
