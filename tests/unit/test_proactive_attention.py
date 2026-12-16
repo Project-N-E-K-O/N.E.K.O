@@ -445,7 +445,7 @@ async def test_reload_skips_ordinary_opening_without_legacy_fallback(monkeypatch
         config_manager=SimpleNamespace(), session_manager={"Yui": mgr},
         character_data=("Local", "Yui", None, None, None, {}, None, None, None),
         game_route_active_for=lambda _name: False,
-        break_config_manager_provider=lambda: SimpleNamespace(),
+        break_config_manager_provider=SimpleNamespace,
         run_mini_game_invite_short_circuit=AsyncMock(),
         push_mini_game_invite_options=AsyncMock(), push_mini_game_invite_resolved=AsyncMock(),
     )
