@@ -1011,7 +1011,21 @@ test('screenshotLocalSave serialized writes skip superseded intermediate POSTs a
     const pendingPosts = [];
     let serverDiskEnabled = true;
     let probeCalls = 0;
+    const storageWrites = [];
+    const emittedEvents = [];
     const p = page((window) => {
+        window.localStorage = {
+            getItem: () => null,
+            setItem: (k, v) => storageWrites.push({ key: k, value: JSON.parse(String(v)) }),
+            removeItem: () => {},
+        };
+        const origDispatch = window.dispatchEvent;
+        window.dispatchEvent = (ev) => {
+            if (ev.type === 'neko-screenshot-local-save-changed') {
+                emittedEvents.push(plain(ev.detail));
+            }
+            return origDispatch(ev);
+        };
         window.fetch = (url, options = {}) => {
             if (url === '/api/screenshot/available') {
                 probeCalls += 1;
@@ -1036,7 +1050,8 @@ test('screenshotLocalSave serialized writes skip superseded intermediate POSTs a
     const notifications = [];
     p.store.subscribe((d) => notifications.push(plain(d)));
 
-    // Scenario A: Click 1 commits false on server, Click 2 fails (500) -> settled state reflects server truth (false), not pre-burst true.
+    // Scenario A: Click 1 commits false on server, Click 2 fails (500) -> settled state reflects server truth (false),
+    // AND cross-window storage + neko-screenshot-local-save-changed are emitted for the committed false state!
     const c1 = p.store.set('screenshotLocalSave', false);
     await new Promise((r) => setImmediate(r));
     const c2 = p.store.set('screenshotLocalSave', true);
@@ -1061,8 +1076,11 @@ test('screenshotLocalSave serialized writes skip superseded intermediate POSTs a
     assert.equal(p.store.get('screenshotLocalSave'), false);
     assert.equal(notifications.at(-1).value, false);
     assert.equal(notifications.at(-1).ok, false);
+    assert.equal(storageWrites.length, 1, 'fallback to prior committed value must broadcast cross-window sync');
+    assert.equal(storageWrites[0].value.enabled, false);
+    assert.deepEqual(emittedEvents, [{ enabled: false }]);
 
-    // Scenario B: Click 1 rejects with uncertain network failure (server actually wrote true), Click 2 returns 500 -> re-probes server truth.
+    // Scenario B: Click 1 rejects with uncertain network failure (server actually wrote true), Click 2 returns 500 -> re-probes server truth and broadcasts.
     const probesBefore = probeCalls;
     const u1 = p.store.set('screenshotLocalSave', true);
     await new Promise((r) => setImmediate(r));
@@ -1083,6 +1101,8 @@ test('screenshotLocalSave serialized writes skip superseded intermediate POSTs a
     assert.equal(probeCalls, probesBefore + 1, 'uncertain prior write must trigger server reconcile GET');
     assert.equal(p.store.get('screenshotLocalSave'), true);
     assert.equal(notifications.at(-1).value, true);
+    assert.equal(storageWrites.length, 2);
+    assert.equal(storageWrites[1].value.enabled, true);
 
     // Scenario C: Burst of 3 clicks (false -> true -> false) skips superseded middle POST #2.
     const postsBefore = pendingPosts.length;

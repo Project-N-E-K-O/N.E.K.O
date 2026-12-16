@@ -246,6 +246,7 @@
         refreshSeq: 0
     };
     let emittingScreenshotEvent = false;
+    let screenshotLocalSaveBroadcastPending = false;
 
     // 统一串行化后端异步写入（screenshotLocalSave / memoryAutoReview / memoryStrong / disableTts）：
     // 1. 同键写入严格按调用顺序串行发送，已被更新请求取代的排队项跳过发 POST，防止服务端乱序落盘；
@@ -255,7 +256,7 @@
     const backendWriteTails = new Map();
     const backendWriteUncertain = new Set();
 
-    function enqueueSerializedBackendWrite(key, isCurrent, performWrite, reconcileFromServer) {
+    function enqueueSerializedBackendWrite(key, isCurrent, performWrite, reconcileFromServer, onCurrentFail) {
         const prevTail = backendWriteTails.get(key) || Promise.resolve();
         const runWrite = () => {
             if (!isCurrent()) return false;
@@ -278,17 +279,25 @@
                     backendWriteUncertain.add(key);
                 }
                 if (!isCurrent()) return false;
+                const finishFail = () => {
+                    if (isCurrent() && typeof onCurrentFail === 'function') onCurrentFail();
+                    return false;
+                };
                 if ((hadPriorUncertain || status === 0) && typeof reconcileFromServer === 'function') {
-                    return Promise.resolve(reconcileFromServer(isCurrent)).then(() => false, () => false);
+                    return Promise.resolve(reconcileFromServer(isCurrent)).then(finishFail, finishFail);
                 }
-                return false;
+                return finishFail();
             }, () => {
                 backendWriteUncertain.add(key);
                 if (!isCurrent()) return false;
+                const finishFail = () => {
+                    if (isCurrent() && typeof onCurrentFail === 'function') onCurrentFail();
+                    return false;
+                };
                 if (typeof reconcileFromServer === 'function') {
-                    return Promise.resolve(reconcileFromServer(isCurrent)).then(() => false, () => false);
+                    return Promise.resolve(reconcileFromServer(isCurrent)).then(finishFail, finishFail);
                 }
-                return false;
+                return finishFail();
             });
         };
         const chained = prevTail.then(runWrite, runWrite);
@@ -306,10 +315,15 @@
                 return false;
             }
             if (probe.ok && probe.data && typeof probe.data === 'object') {
+                const prevEnabled = screenshotLocalSaveCache.enabled;
+                const prevAvailable = screenshotLocalSaveCache.available;
                 screenshotLocalSaveCache.available = probe.data.available === true;
                 screenshotLocalSaveCache.enabled = screenshotLocalSaveCache.available && probe.data.enabled === true;
                 screenshotLocalSaveCache.hydrated = true;
                 backendWriteUncertain.delete('screenshotLocalSave');
+                if (screenshotLocalSaveCache.available && (!prevAvailable || screenshotLocalSaveCache.enabled !== prevEnabled)) {
+                    screenshotLocalSaveBroadcastPending = true;
+                }
             }
             return false;
         }, () => false);
@@ -641,8 +655,10 @@
                                     screenshotLocalSaveCache.available = true;
                                     screenshotLocalSaveCache.enabled = settledEnabled;
                                     screenshotLocalSaveCache.hydrated = true;
+                                    screenshotLocalSaveBroadcastPending = true;
                                 },
                                 onCurrentCommit: () => {
+                                    screenshotLocalSaveBroadcastPending = false;
                                     emitScreenshotLocalSaveChanged(settledEnabled);
                                 }
                             };
@@ -656,12 +672,19 @@
                                     screenshotLocalSaveCache.available = false;
                                     screenshotLocalSaveCache.enabled = false;
                                     screenshotLocalSaveCache.hydrated = true;
+                                    screenshotLocalSaveBroadcastPending = false;
                                 }
                             };
                         }
                         return { ok: false, status: result.status };
                     }),
-                    reconcileScreenshotLocalSaveFromServer
+                    reconcileScreenshotLocalSaveFromServer,
+                    () => {
+                        if (screenshotLocalSaveBroadcastPending && screenshotLocalSaveCache.available) {
+                            screenshotLocalSaveBroadcastPending = false;
+                            emitScreenshotLocalSaveChanged(screenshotLocalSaveCache.enabled);
+                        }
+                    }
                 );
             }
         },

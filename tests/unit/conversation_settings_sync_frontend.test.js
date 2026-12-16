@@ -1709,3 +1709,323 @@ test('scheduleDebouncedSave merges queued options without losing explicitSharedK
   assert.ok(lastMeta.serverAuthoritativeKeys.includes('focusModeEnabled'));
   assert.ok(lastMeta.serverAuthoritativeKeys.includes('mergeMessagesEnabled'));
 });
+
+test('debounced save preserves pre-edit baseline for fresh optimization/vision choices and boot GET writeback merges queued ASR decision', async () => {
+  // Probe A & B: debounced save must not roll _settingsBaseline early.
+  {
+    const store = new Map([
+      ['project_neko_settings', JSON.stringify({
+        voiceInputResourceOptimizationEnabled: true,
+        proactiveVisionEnabled: false,
+      })],
+    ]);
+    const writes = [];
+    const sandbox = {
+      console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+      setInterval() { return 0; },
+      clearInterval() {},
+      setTimeout(fn, ms) {
+        if (ms < 1000) return { _fn: fn, unref() {} };
+        const t = setTimeout(fn, ms);
+        if (t && typeof t.unref === 'function') t.unref();
+        return t;
+      },
+      clearTimeout() {},
+      localStorage: {
+        getItem(k) { return store.has(k) ? store.get(k) : null; },
+        setItem(k, v) {
+          store.set(k, String(v));
+          if (k === 'project_neko_settings') writes.push(JSON.parse(String(v)));
+        },
+        removeItem(k) { store.delete(k); },
+      },
+      document: { getElementById() { return null; } },
+      fetch(_url, opts) {
+        if (opts && opts.method === 'POST') {
+          return Promise.resolve(makeResponse(false, 503, null, { success: false }));
+        }
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+          success: true,
+          revision: 1,
+          settings: { voiceInputResourceOptimizationEnabled: true, proactiveVisionEnabled: false },
+          decisions: {},
+        }));
+      },
+    };
+    sandbox.window = {
+      appState: { voiceInputResourceOptimizationEnabled: true, proactiveVisionEnabled: false, settingsHydrated: false },
+      appConst: {},
+      appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+      scheduleProactiveChat() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    // Probe A: debounced optimization flip still stamps optimizationDecisionPendingSync: true on flush.
+    sandbox.window.appState.voiceInputResourceOptimizationEnabled = false;
+    sandbox.window.appSettings.saveSettings({ debounce: true, debounceMs: 250 });
+    sandbox.window.appSettings.flushDebouncedSave();
+    assert.equal(writes.at(-1)._sharedWriteMeta.optimizationDecisionPendingSync, true);
+
+    // Probe B: sibling wrote an unseen vision revocation to localStorage, then user explicitly enables vision via debounced save + flush.
+    const sibWriteId = Date.now() + 500;
+    store.set('project_neko_settings', JSON.stringify({
+      voiceInputResourceOptimizationEnabled: false,
+      proactiveVisionEnabled: false,
+      _sharedWriteMeta: {
+        writerId: 'sibling-win',
+        writeId: sibWriteId,
+        changedKeys: ['proactiveVisionEnabled'],
+        hydrated: true,
+        serverMerged: true,
+        knownKeyWrites: { proactiveVisionEnabled: { writeId: sibWriteId, writerId: 'sibling-win' } },
+      },
+    }));
+    sandbox.window.appState.proactiveVisionEnabled = true;
+    sandbox.window.proactiveVisionEnabled = true;
+    sandbox.window.appSettings.saveSettings({ debounce: true, debounceMs: 250 });
+    sandbox.window.appSettings.flushDebouncedSave();
+    assert.equal(sandbox.window.appState.proactiveVisionEnabled, true, 'explicit debounced vision enable must not be reverted by unseen sibling revocation');
+  }
+
+  // REPRO_2: boot GET writeback (serverMerged: true, without skipServerSync) must merge queued debounced ASR edit options instead of dropping changedKeys/asrDecision.
+  {
+    let resolveBootGet;
+    const writes = [];
+    const postReqs = [];
+    const store = new Map([
+      ['project_neko_settings', JSON.stringify({ independentAsrEnabled: false, proactiveNewsChatEnabled: false })],
+    ]);
+    const sandbox = {
+      console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+      setInterval() { return 0; },
+      clearInterval() {},
+      setTimeout(fn, ms) {
+        if (ms < 1000) return { _fn: fn, unref() {} };
+        const t = setTimeout(fn, ms);
+        if (t && typeof t.unref === 'function') t.unref();
+        return t;
+      },
+      clearTimeout() {},
+      localStorage: {
+        getItem(k) { return store.has(k) ? store.get(k) : null; },
+        setItem(k, v) {
+          store.set(k, String(v));
+          if (k === 'project_neko_settings') writes.push(JSON.parse(String(v)));
+        },
+        removeItem(k) { store.delete(k); },
+      },
+      document: { getElementById() { return null; } },
+      fetch(_url, opts) {
+        if (opts && opts.method === 'POST') {
+          postReqs.push({ headers: opts.headers, body: JSON.parse(opts.body) });
+          return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+            success: true,
+            revision: 2,
+            settings: JSON.parse(opts.body),
+            decisions: {},
+          }));
+        }
+        return new Promise((resolve) => { resolveBootGet = resolve; });
+      },
+    };
+    sandbox.window = {
+      appState: { independentAsrEnabled: false, proactiveNewsChatEnabled: false, settingsHydrated: false },
+      appConst: {},
+      appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+      scheduleProactiveChat() {},
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+
+    sandbox.window.appState.independentAsrEnabled = true;
+    sandbox.window.appSettings.saveSettings({ debounce: true, debounceMs: 250 });
+
+    resolveBootGet(makeResponse(true, 200, '"conversation-settings-1"', {
+      success: true,
+      revision: 1,
+      settings: { independentAsrEnabled: false, proactiveNewsChatEnabled: true },
+      decisions: {},
+    }));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    const lastMeta = writes.at(-1)._sharedWriteMeta;
+    assert.ok(lastMeta.changedKeys.includes('independentAsrEnabled'), 'merged writeback must preserve queued ASR changedKey');
+    assert.equal(lastMeta.asrDecision && lastMeta.asrDecision.value, true, 'merged writeback must mint asrDecision tuple');
+    assert.equal(postReqs.length, 1);
+    assert.ok(postReqs[0].headers['X-Conversation-Settings-ASR-Decision'], 'POST must carry ASR decision header');
+  }
+});
+
+test('failed retry state clears on cross-window supersede, never races debounced edits or in-flight retries, and respects store alias pending', async () => {
+  const retryTimers = [];
+  const onlineListeners = [];
+  const visibilityListeners = [];
+  const storageListeners = [];
+  const localWrites = [];
+  const pendingPosts = [];
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ focusModeEnabled: false, mergeMessagesEnabled: false })],
+  ]);
+  let failPost = true;
+  let pendingStoreKeys = new Set();
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms === 4000 || ms === 12000 || ms === 30000) {
+        const entry = { fn, ms, cleared: false };
+        retryTimers.push(entry);
+        return { _retryEntry: entry, unref() {} };
+      }
+      if (ms < 1000) {
+        return { _debounce: true, unref() {} };
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(handle) {
+      if (handle && handle._retryEntry) handle._retryEntry.cleared = true;
+      else if (handle && !handle._debounce) clearTimeout(handle);
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) {
+        store.set(k, String(v));
+        if (k === 'project_neko_settings') localWrites.push(String(v));
+      },
+      removeItem(k) { store.delete(k); },
+    },
+    document: {
+      visibilityState: 'visible',
+      getElementById() { return null; },
+      addEventListener(type, fn) { if (type === 'visibilitychange') visibilityListeners.push(fn); },
+    },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        if (failPost) {
+          return Promise.reject(new Error('offline'));
+        }
+        return new Promise((resolve) => {
+          pendingPosts.push({ body, resolve });
+        });
+      }
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+        success: true,
+        revision: 1,
+        settings: { focusModeEnabled: false, mergeMessagesEnabled: false },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { focusModeEnabled: false, mergeMessagesEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    NekoSettingsStore: { isPending: (k) => pendingStoreKeys.has(k) },
+    scheduleProactiveChat() {},
+    addEventListener(type, fn) {
+      if (type === 'online') onlineListeners.push(fn);
+      if (type === 'storage') storageListeners.push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // Probe C: failed POST schedules retry timer; sibling supersedes all pending keys via storage -> clears timer & failed state!
+  sandbox.window.appState.focusModeEnabled = true;
+  sandbox.window.appSettings.saveSettings();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(retryTimers.length, 1);
+  assert.equal(retryTimers[0].cleared, false);
+
+  const sibWriteId = Date.now() + 1000;
+  const sibRaw = JSON.stringify({
+    focusModeEnabled: false,
+    mergeMessagesEnabled: false,
+    _sharedWriteMeta: {
+      writerId: 'sibling-b',
+      writeId: sibWriteId,
+      changedKeys: ['focusModeEnabled'],
+      hydrated: true,
+      serverMerged: true,
+      knownKeyWrites: { focusModeEnabled: { writeId: sibWriteId, writerId: 'sibling-b' } },
+    },
+  });
+  storageListeners.forEach((fn) => fn({ key: 'project_neko_settings', newValue: sibRaw }));
+  assert.equal(retryTimers[0].cleared, true, 'superseding all pending keys must clear failed retry timer');
+
+  // Queueing a new debounced edit must NOT be bypassed by stale retry or online/visibilitychange!
+  failPost = false;
+  const writesBefore = localWrites.length;
+  sandbox.window.appState.mergeMessagesEnabled = true;
+  sandbox.window.appSettings.saveSettings({ debounce: true, debounceMs: 250 });
+  onlineListeners.forEach((fn) => fn());
+  visibilityListeners.forEach((fn) => fn());
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pendingPosts.length, 0, 'online/visibilitychange must not bypass a queued debounced save');
+  assert.equal(localWrites.length, writesBefore);
+  sandbox.window.appSettings.cancelDebouncedSave();
+
+  // REPRO_3: While retry #1 is in flight, visibilitychange must NOT queue a redundant retry #2.
+  failPost = true;
+  sandbox.window.appState.focusModeEnabled = true;
+  sandbox.window.appSettings.saveSettings();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  failPost = false;
+  onlineListeners.forEach((fn) => fn());
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pendingPosts.length, 1);
+  visibilityListeners.forEach((fn) => fn());
+  await new Promise((r) => setImmediate(r));
+  pendingPosts[0].resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+    success: true,
+    revision: 2,
+    settings: pendingPosts[0].body,
+    decisions: {},
+  }));
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pendingPosts.length, 1, 'visibilitychange during in-flight retry must not enqueue a duplicate full POST');
+
+  // Alias symmetry: pending 'allowInterrupt' in NekoSettingsStore blocks cross-window overwrite of focusModeEnabled.
+  pendingStoreKeys = new Set(['allowInterrupt']);
+  const aliasWriteId = Date.now() + 2000;
+  storageListeners.forEach((fn) => fn({
+    key: 'project_neko_settings',
+    newValue: JSON.stringify({
+      focusModeEnabled: false,
+      _sharedWriteMeta: {
+        writerId: 'sibling-c',
+        writeId: aliasWriteId,
+        changedKeys: ['focusModeEnabled'],
+        hydrated: true,
+        serverMerged: true,
+        knownKeyWrites: { focusModeEnabled: { writeId: aliasWriteId, writerId: 'sibling-c' } },
+      },
+    }),
+  }));
+  assert.equal(sandbox.window.appState.focusModeEnabled, true, 'pending allowInterrupt must protect focusModeEnabled from cross-window overwrite');
+});

@@ -769,7 +769,8 @@
      * so a toggle-and-back still leaves its key dirty (the set is monotone —
      * a key the user touched stays user-authoritative for the boot merge).
      */
-    function _markUserDirtySettings() {
+    function _markUserDirtySettings(options) {
+        const rollBaseline = !(options && options.rollBaseline === false);
         const current = getConversationSettings();
         if (_settingsBaseline) {
             const keys = new Set(
@@ -789,7 +790,9 @@
                 }
             });
         }
-        _settingsBaseline = current;
+        if (rollBaseline) {
+            _settingsBaseline = current;
+        }
     }
 
     /**
@@ -1621,6 +1624,8 @@
     function _canRetryFailedServerSync() {
         return S.settingsHydrated === true
             && _hasFailedServerSync === true
+            && _queuedSyncCount === 0
+            && _debouncedSaveTimerId === null
             && _hasPendingServerSync();
     }
 
@@ -1712,6 +1717,9 @@
                 // goes out (liveness), but restricted to the user-dirty keys —
                 // see _settingsMergedFromServer.
                 await _settingsGetGate;
+                if (isRetry && (!_hasFailedServerSync || !_hasPendingServerSync())) {
+                    return;
+                }
                 try {
                     const controller = window.NekoHomeTutorialFeatureController;
                     if (controller && typeof controller.isActive === 'function' && controller.isActive()) {
@@ -2035,11 +2043,13 @@
         const saveOpts = Object.assign({}, opts);
         delete saveOpts.debounce;
         delete saveOpts.debounceMs;
-        // 在排队阶段即同步记录显式编辑的键：若启动 GET 或 refreshFromServer 在防抖计时器之前返回，
-        // 合并逻辑会保留这些键的本地用户编辑，同时仍用服务端值水合未编辑字段，仅延迟写入。
+        // 在排队阶段即同步记录显式编辑的键，但不提前滚动 _settingsBaseline，
+        // 保留后续真正进入 saveSettings() 时的 _adoptUnseenVisionRevocation 与
+        // _writeSharedSettings fresh choice 基线比对不变量；同时取消旧失败重试定时防抢跑。
         if (!saveOpts.skipServerSync && !saveOpts.serverMerged) {
+            _cancelFailedSyncRetry(false);
             _syncMirroredGlobalsBeforeDirtyMark();
-            _markUserDirtySettings();
+            _markUserDirtySettings({ rollBaseline: false });
         }
         _debouncedSaveOptions = _mergeDebouncedSaveOptions(_debouncedSaveOptions, saveOpts);
         if (_debouncedSaveTimerId !== null) {
@@ -2175,8 +2185,15 @@
         const pendingNeedsServerSync = _debouncedSaveTimerId !== null
             && !(_debouncedSaveOptions && _debouncedSaveOptions.skipServerSync);
         // 仅当本次保存会接管服务器写入，或排队保存本身也不写服务器时，才清除防抖计时器；
-        // 避免服务器刷新触发的 skipServerSync 保存意外取消已排队的服务器写入。
-        if (!skipServerSync || !pendingNeedsServerSync) {
+        // 接管排队中的服务器写入时先合并选项，避免 boot GET 的 serverMerged:true 覆盖掉
+        // 排队中用户编辑的 changedKeys / explicitSharedKeys / 决策元组。
+        if (!skipServerSync && pendingNeedsServerSync) {
+            options = _mergeDebouncedSaveOptions(
+                _debouncedSaveOptions,
+                options && typeof options === 'object' ? options : {}
+            );
+            cancelDebouncedSave();
+        } else if (!skipServerSync || !pendingNeedsServerSync) {
             cancelDebouncedSave();
         }
         const serverMerged = !!(options && options.serverMerged);
@@ -2951,8 +2968,20 @@
 
                 // Roll the baseline to the merged state BEFORE the writeback
                 // save below: server-applied values must not be misattributed
-                // as user-dirty by the writeback's own userInitiated diff.
+                // as user-dirty by the writeback's own userInitiated diff, while
+                // queued/pending user edits preserve their pre-edit baseline so
+                // saveSettings() fresh-choice and vision-revocation checks stay intact.
+                const prevPendingBaseline = (_settingsBaseline && _pendingSettingsKeys.size > 0)
+                    ? Object.assign({}, _settingsBaseline)
+                    : null;
                 _settingsBaseline = getConversationSettings();
+                if (prevPendingBaseline) {
+                    for (const key of _pendingSettingsKeys) {
+                        if (Object.prototype.hasOwnProperty.call(prevPendingBaseline, key)) {
+                            _settingsBaseline[key] = prevPendingBaseline[key];
+                        }
+                    }
+                }
 
                 if (hasUpdate) {
                     console.log('[app-settings] 已从服务器合并对话设置');
@@ -3325,7 +3354,9 @@
             if (storeForSync && typeof storeForSync.isPending === 'function') {
                 for (const key of _SHARED_SETTINGS_KEYS) {
                     if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
-                    if (storeForSync.isPending(key)) {
+                    const aliasPending = (key === 'focusModeEnabled' && storeForSync.isPending('allowInterrupt'))
+                        || (key === 'proactiveVisionEnabled' && storeForSync.isPending('privacyMode'));
+                    if (storeForSync.isPending(key) || aliasPending) {
                         if (incoming === settings) incoming = Object.assign({}, settings);
                         delete incoming[key];
                     }
@@ -3368,6 +3399,10 @@
                 }
                 for (const key of supersededPendingKeys) {
                     _pendingSettingsKeys.delete(key);
+                }
+                if (supersededPendingKeys.length > 0 && !_hasPendingServerSync()) {
+                    _hasFailedServerSync = false;
+                    _cancelFailedSyncRetry(true);
                 }
             }
             _noteCrossWindowMutations(incoming, meta ? meta.changedKeys : null);
