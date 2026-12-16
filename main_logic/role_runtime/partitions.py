@@ -6,12 +6,21 @@ import asyncio
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from typing import Protocol
 
-from .sessions import SessionError, SessionHandle
+from .sessions import SessionError, SessionHandle, SessionKernel
 
-if TYPE_CHECKING:
-    from .runtime import RoleRuntime
+
+class _PartitionHost(Protocol):
+    """The session state a partition needs from its owner."""
+
+    @property
+    def kernel(self) -> SessionKernel: ...
+
+    @property
+    def root(self) -> SessionHandle: ...
+
+    def current(self) -> bool: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +51,7 @@ class Partition:
 
     @contextmanager
     def work(
-        self, host: RoleRuntime, *, preemptible: bool = False
+        self, host: _PartitionHost, *, preemptible: bool = False
     ) -> Iterator[SessionHandle]:
         """The host owns the handle. Its executor receives only allowed inputs."""
         kernel = host.kernel
@@ -76,7 +85,7 @@ class Partition:
                 kernel.destroy(branch)
 
     async def wait_read(
-        self, host: RoleRuntime | None, branch: SessionHandle | None, request, *,
+        self, host: _PartitionHost | None, branch: SessionHandle | None, request, *,
         current, revision: int = 0, disconnected=None, poll: float = 0.1, name=None,
     ):
         """Keep an outstanding read inside work(), including transport drain.
