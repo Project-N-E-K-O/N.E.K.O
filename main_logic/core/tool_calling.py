@@ -363,6 +363,13 @@ class ToolCallingMixin:
                 outcomes = []
                 self._turn_toolkit_outcomes = outcomes
             outcomes.append(toolkit_entry)
+        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+
+        invoke_plugin = None
+        if role_runtime_enabled():
+            from main_logic.role_runtime.plugin_call import capture
+
+            invoke_plugin = capture(self, turn_session, call)
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
             # She called a tool before saying anything this turn: the chat
@@ -451,6 +458,15 @@ class ToolCallingMixin:
                         return False
 
                 invoking_session.screen_capture_still_valid = screen_capture_still_valid
+        if invoke_plugin is not None:
+            if provisional_entry is not None:
+                provisional.discard(provisional_entry)
+                if provisional is getattr(self, "_turn_provisional_acts", None):
+                    self._turn_acted_through_tools = True
+            result = await invoke_plugin()
+            if screen_toolkit_call:
+                result.not_screen_evidence = True
+            return result
         if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
