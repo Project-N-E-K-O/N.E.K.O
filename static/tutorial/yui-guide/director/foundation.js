@@ -528,6 +528,42 @@
         window.addEventListener('live2d-screen-toggle', function () {
             markAvatarFloatingGuideUsage('screenShareButtonUsed');
         }, true);
+        const sessionControl = window.nekoSessionControl;
+        if (sessionControl) {
+            const isVoiceRecordingSnapshot = function (state) {
+                return Boolean(state && (state.voiceRecording || (state.mic && state.mic.recording)));
+            };
+            const markVoiceUsedFromSessionControl = function () {
+                // Preserve an already-qualified Day 1 -> Day 3 voice-usage record so a
+                // later automatic reconnect (e.g. memory-edited-reconnect after Day 3
+                // starts) cannot overwrite voiceUsedAt past day3StartedAt.
+                if (hasAvatarFloatingGuideVoiceUsedAfterDay1EndBeforeRoundStart(3)) {
+                    return;
+                }
+                markAvatarFloatingGuideUsage('voiceUsed');
+            };
+            let lastKnownVoiceRecording = false;
+            if (typeof sessionControl.isMicRecording === 'function') {
+                lastKnownVoiceRecording = Boolean(sessionControl.isMicRecording());
+            } else if (typeof sessionControl.getState === 'function') {
+                lastKnownVoiceRecording = isVoiceRecordingSnapshot(sessionControl.getState());
+            }
+            if (lastKnownVoiceRecording) {
+                markVoiceUsedFromSessionControl();
+            }
+            if (typeof sessionControl.subscribe === 'function') {
+                sessionControl.subscribe(function (nextState, prevState) {
+                    const nextVoiceRecording = isVoiceRecordingSnapshot(nextState);
+                    const prevVoiceRecording = prevState && typeof prevState === 'object'
+                        ? isVoiceRecordingSnapshot(prevState)
+                        : lastKnownVoiceRecording;
+                    lastKnownVoiceRecording = nextVoiceRecording;
+                    if (nextVoiceRecording && !prevVoiceRecording) {
+                        markVoiceUsedFromSessionControl();
+                    }
+                });
+            }
+        }
         window.addEventListener('click', function (event) {
             const target = event && event.target && typeof event.target.closest === 'function'
                 ? event.target
@@ -543,9 +579,6 @@
             }
             if (target.closest('[id$="-toggle-proactive-chat"]')) {
                 markAvatarFloatingGuideUsage('proactiveChatOpened');
-            }
-            if (target.closest('#micButton')) {
-                markAvatarFloatingGuideUsage('voiceUsed');
             }
         }, true);
     }

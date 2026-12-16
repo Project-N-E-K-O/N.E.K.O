@@ -5654,14 +5654,25 @@ class Live2DManager {
         }
 
         // 同步屏幕分享按钮状态
-        // 屏幕分享状态通过 DOM 元素判断（screenButton 的 active class 或 stopButton 的 disabled 状态）
+        // 通过 SessionControlStore 读取共享态与停止控制态（无 store 的隔离环境安全降级为 false）
         let isScreenSharing = false;
-        const screenButton = document.getElementById('screenButton');
-        const stopButton = document.getElementById('stopButton');
-        if (screenButton && screenButton.classList.contains('active')) {
-            isScreenSharing = true;
-        } else if (stopButton && !stopButton.disabled) {
-            isScreenSharing = true;
+        const sessionControl = window.nekoSessionControl;
+        if (sessionControl) {
+            const hasShareReader = typeof sessionControl.isScreenSharing === 'function';
+            const hasStopReader = typeof sessionControl.isStopDisabled === 'function';
+            if (hasShareReader && sessionControl.isScreenSharing()) {
+                isScreenSharing = true;
+            } else if (hasStopReader && !sessionControl.isStopDisabled()) {
+                isScreenSharing = true;
+            } else if ((!hasShareReader || !hasStopReader) && typeof sessionControl.getState === 'function') {
+                const controlState = sessionControl.getState();
+                if (controlState && (
+                    (!hasShareReader && (controlState.screenSharing || (controlState.screen && controlState.screen.active)))
+                    || (!hasStopReader && controlState.stop && !controlState.stop.disabled)
+                )) {
+                    isScreenSharing = true;
+                }
+            }
         }
         if (this._floatingButtons.screen) {
             this.setButtonActive('screen', isScreenSharing);
