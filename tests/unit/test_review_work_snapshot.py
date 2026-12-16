@@ -1,6 +1,5 @@
 """PR05 + PR10 + PR11. Seeded ledger, real callbacks, isolated clock and model."""
 
-import asyncio
 import json
 from datetime import date
 from unittest.mock import AsyncMock

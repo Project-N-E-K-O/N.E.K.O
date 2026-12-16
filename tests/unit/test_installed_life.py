@@ -503,8 +503,6 @@ async def test_studio_without_timer_still_creates_and_shows_a_local_original(des
 
 @pytest.mark.asyncio
 async def test_finished_card_is_not_rendered_in_a_replacement_session(desk, monkeypatch):
-    import asyncio
-
     from main_logic.role_runtime import runtime
 
     open_role, _, now, _ = desk
