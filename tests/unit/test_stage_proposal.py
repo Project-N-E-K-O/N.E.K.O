@@ -127,13 +127,23 @@ async def test_stage_facts_outlive_the_previous_review(funded_stage, monkeypatch
     ("刚才的建议呢？", True), ("这件作品的阶段目标来得及吗？", True),
     (None, False), ("换个话题", False), ("别帮我分析", False),
 ])
-async def test_selected_stage_with_intervening_input(create, voice, same):
+async def test_selected_stage_with_intervening_input(funded_stage, voice, same):
     from main_logic.role_runtime import expression
     from tests.unit.test_role_supervisor import say
 
-    owner, host, reason = create()
+    owner, host, reason = funded_stage
     owner.manager.session = object()
-    _work(owner)
+    owner.component("life").work.budget.remaining_s = 600
+
+    def assert_only_desk(reader):
+        if isinstance(owner.component("work"), SimpleNamespace):
+            # The clock-only fixture has no desk projection.
+            assert reader is None
+        else:
+            state = json.loads(reader())
+            assert state["mode"] == "work" and "advice" not in state and "role_observation" not in state
+        assert host.last is None and host.last_question("stage_time") is None
+
     item = host.observe("stage_time", source="brainstem")
     await collect(host)
     initial = json.loads(say(owner, "这件作品的阶段目标来得及吗？")())
@@ -150,7 +160,7 @@ async def test_selected_stage_with_intervening_input(create, voice, same):
         assert read and json.loads(read()) == initial
         assert "advice" not in json.loads(read())
     else:
-        assert read is None
+        assert_only_desk(read)
     await asyncio.sleep(0)
     assert all(old() is None for old in readers)
     strategy = say(owner, "那具体怎么安排？")
@@ -159,7 +169,7 @@ async def test_selected_stage_with_intervening_input(create, voice, same):
         assert host.last is item
         assert json.loads(strategy())["advice"]["suggestion"] == "Wait"
     else:
-        assert strategy is None and host.last is None
+        assert_only_desk(strategy)
     reason.assert_awaited_once()
 
 
