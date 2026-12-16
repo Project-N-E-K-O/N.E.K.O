@@ -233,7 +233,7 @@
             try { await promptProfile(notice, false); }
             catch (_) {
                 if (typeof window.showMessage === 'function') {
-                    try { window.showMessage(notice, 'warning'); } catch (_) {}
+                    try { window.showMessage(notice, 'import-error'); } catch (_) {}
                 }
             }
         }

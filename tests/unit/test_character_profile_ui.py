@@ -259,34 +259,55 @@ def test_open_dialog_rolls_back_state_when_show_modal_fails():
 
 
 def test_after_save_swallows_fallback_prompt_failure_and_preserves_local_save():
+    core_upload = ROOT / "static/js/character_card_manager/core-and-upload.js"
     run_script(r"""
         (async()=>{
-            const warnings=[];
-            window.showMessage=(message,type)=>warnings.push({message,type});
+            const coreSource=fs.readFileSync(CORE_UPLOAD,'utf8').replace(/\r\n/g,'\n');
+            const start=coreSource.indexOf('\nfunction showMessage(');
+            const end=coreSource.indexOf('\n}\n',start);
+            assert(start>0&&end>start,'showMessage definition not found');
+            vm.runInThisContext(coreSource.slice(start+1,end+2));
+            window.showMessage=showMessage;
+            document.getElementById=id=>flatten(body).find(node=>node.id===id)||null;
+            global.requestAnimationFrame=fn=>fn();
+            global.setTimeout=()=>1;
             const create=document.createElement;
             document.createElement=tag=>{
                 const node=create(tag);
+                node.attributes={};
+                node.setAttribute=(k,v)=>{node.attributes[k]=v;};
+                node.classList={add(){},remove(){}};
+                Object.defineProperty(node,'parentElement',{get(){return this.parent;}});
+                Object.defineProperty(node,'parentNode',{get(){return this.parent;}});
+                node.removeChild=child=>{node.children=node.children.filter(x=>x!==child);};
                 if(tag==='dialog'){
                     node.showModal=()=>{throw new Error('modal_unavailable');};
                 }
                 return node;
             };
+            assert.equal(window.showMessage('ignored','warning'),null);
+
             response=()=>{throw new Error('Offline');};
             await window.nekoCharacterProfileSync.afterSave('Synthetic');
-            assert.equal(body.children.length,0);
-            assert.deepEqual(warnings,[{message:'chatSync.profileSaveFailed',type:'warning'}]);
+            assert.equal(body.children.filter(node=>node.tag==='dialog').length,0);
+            const area=document.getElementById('message-area');
+            assert(area,'fallback toast container should be mounted');
+            assert.equal(area.children.length,1);
+            assert.equal(area.children[0].className,'ccm-toast-card ccm-toast-import-error');
+            assert.equal(area.children[0].attributes.role,'alert');
+            assert(flatten(area.children[0]).some(node=>node.textContent==='chatSync.profileSaveFailed'));
 
             response=path=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:{}}]}:
                 {...candidate,conflict:true};
             await window.nekoCharacterProfileSync.afterSave('Synthetic');
-            assert.equal(body.children.length,0);
-            assert.equal(warnings.length,2);
+            assert.equal(body.children.filter(node=>node.tag==='dialog').length,0);
+            assert.equal(area.children.length,2);
 
             window.showMessage=()=>{throw new Error('toast_unavailable');};
             await window.nekoCharacterProfileSync.afterSave('Synthetic');
-            assert.equal(body.children.length,0);
+            assert.equal(body.children.filter(node=>node.tag==='dialog').length,0);
         })().catch(e=>{console.error(e);process.exitCode=1;});
-    """)
+    """.replace('CORE_UPLOAD', json.dumps(str(core_upload))))
 
 
 @pytest.mark.parametrize('theme,hover', [('light', False), ('light', True), ('dark', False), ('dark', True)])
