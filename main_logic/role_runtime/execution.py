@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
 from main_logic.tool_calling import ToolResult
 
@@ -10,6 +12,7 @@ from .runtime import SessionScope, get_runtime, unavailable
 from .sessions import SessionError
 
 
+_log = logging.getLogger(__name__)
 _QUERY = Partition("task_query", priority=75, ttl=TASK_TOOL_TIMEOUT_SECONDS, max_bytes=8192, concurrency=2)
 _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 
@@ -43,7 +46,10 @@ async def _read_turn(host, slot, request, project, *, live, pending=None, preemp
             if pending is not None:
                 revision = host.kernel.publish(branch, pending, ttl=slot.ttl, expected_revision=0)
             result = await slot.wait_read(host, branch, lambda _: request(), current=live, revision=revision)
-            if result is None or not live():
+            if not live():
+                return None
+            if result is None:
+                _log.info("%s partition read ended without a current result", slot.kind)
                 return None
             view = project(result)
             receipt = host.kernel.publish(branch, view, ttl=slot.ttl, expected_revision=revision)
@@ -51,6 +57,7 @@ async def _read_turn(host, slot, request, project, *, live, pending=None, preemp
                 return None
             return result
     except SessionError:
+        _log.info("%s partition unavailable or receipt invalid", slot.kind)
         return None
 
 
@@ -104,6 +111,7 @@ async def read_messenger(manager, request, *, preempted):
     try:
         host = get_runtime(manager)
     except Exception:
+        _log.warning("Messenger role runtime installation failed")
         return None
     if host is None:
         return None if unavailable(manager) else await request()

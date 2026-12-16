@@ -1080,22 +1080,34 @@ async def _run_phase2_generation(
         mgr,
         is_restricted_screen_only=is_restricted_screen_only,
     ):
+        user_took_over = False
+
         def _messenger_preempted() -> bool:
-            return (
-                (round_is_current is not None and not round_is_current())
-                or bool(mgr.state.is_proactive_preempted(proactive_sid))
+            # The signal can disappear as the partition exits. A changed
+            # work stage or replaced session alone is not user interaction.
+            nonlocal user_took_over
+            if mgr.state.is_proactive_preempted(proactive_sid):
+                # A different claim token alone also preempts delivery.
+                user_took_over = user_took_over or bool(mgr.state.is_proactive_preempted(None))
+                return True
+            return user_took_over or (round_is_current is not None and not round_is_current())
+
+        async def _skip_messenger(*, preempted: bool) -> Phase2GuardedOutput:
+            if user_took_over:
+                message = "proactive messenger preempted by user takeover"
+            elif preempted:
+                message = "proactive messenger opportunity no longer current"
+            else:
+                message = "proactive messenger candidate unavailable"
+            reason = PROACTIVE_REASON_DELIVERY_PREEMPTED if preempted else PROACTIVE_REASON_PASS_GENERATION_EMPTY
+            active_logger.info("[%s] %s", lanlan_name, message)
+            await _release_draft(mgr, proactive_sid, current)
+            return Phase2GuardedOutput(
+                result=ProactiveChatResult(body=_proactive_pass_body(reason, message=message))
             )
 
         if _messenger_preempted():
-            await _release_draft(mgr, proactive_sid, current)
-            return Phase2GuardedOutput(
-                result=ProactiveChatResult(
-                    body=_proactive_pass_body(
-                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                        message="proactive messenger skipped: user took over before request",
-                    )
-                )
-            )
+            return await _skip_messenger(preempted=True)
 
         effective_privacy_checker = (
             messenger_privacy_mode_check
@@ -1190,15 +1202,7 @@ async def _run_phase2_generation(
             )
 
         if _messenger_preempted():
-            await _release_draft(mgr, proactive_sid, current)
-            return Phase2GuardedOutput(
-                result=ProactiveChatResult(
-                    body=_proactive_pass_body(
-                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                        message="proactive messenger skipped: user took over before request",
-                    )
-                )
-            )
+            return await _skip_messenger(preempted=True)
 
         vision_allowed = (
             (not privacy_active)
@@ -1232,27 +1236,16 @@ async def _run_phase2_generation(
             on_model_reply()
             on_model_reply = None
         silence_since_after_messenger = _proactive_silence_since(mgr)
-        messenger_user_interacted = (
+        user_took_over = user_took_over or (
             silence_since_after_messenger is not None
             and (
                 silence_since_before_generation is None
                 or silence_since_after_messenger > silence_since_before_generation
             )
         )
-        if messenger_outcome is None or _messenger_preempted() or messenger_user_interacted:
-            active_logger.info(
-                "[%s] proactive messenger abandoned after user takeover during turn",
-                lanlan_name,
-            )
-            await _release_draft(mgr, proactive_sid, current)
-            return Phase2GuardedOutput(
-                result=ProactiveChatResult(
-                    body=_proactive_pass_body(
-                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                        message="proactive messenger preempted by user takeover",
-                    )
-                )
-            )
+        preempted = _messenger_preempted()
+        if messenger_outcome is None or preempted:
+            return await _skip_messenger(preempted=preempted)
         if messenger_outcome.succeeded:
             if not privacy_active:
                 try:

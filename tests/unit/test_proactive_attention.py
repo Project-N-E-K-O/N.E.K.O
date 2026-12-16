@@ -217,9 +217,15 @@ async def test_stream_skips_busy_or_stale_opening_without_user_preemption(pool, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
-    ["busy", "disabled", "success", "session", "fallback", "cancelled", "error", "stale", "work"],
+    [
+        "busy", "disabled", "success", "session", "fallback", "cancelled", "error", "stale", "work",
+        "install", "partition", "expired",
+    ],
 )
-async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, case):
+async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, caplog, case):
+    from main_logic.role_runtime import execution
+
+    caplog.set_level("INFO", logger=execution.__name__)
     if case == "disabled":
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = _manager()
@@ -240,6 +246,11 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         work = runtime.get_runtime(mgr).attach("work", SimpleNamespace(revision=0))
     opening = Opportunity.capture(mgr)
     dispatch = ProactiveDispatch(opening.owner.kernel.role_id, current) if opening else None
+    if case == "install":
+        monkeypatch.setattr(execution, "get_runtime", Mock(side_effect=RuntimeError("synthetic install")))
+    if case == "expired":
+        clock = Mock(return_value=opening.owner.kernel._clock())
+        monkeypatch.setattr(opening.owner.kernel, "_clock", clock)
 
     async def request(*args, **kwargs):
         assert pool.snapshot()["proactive"]["active"] == (0 if case == "disabled" else 1)
@@ -252,6 +263,9 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         if case == "session":
             # The role remains live. Only its underlying conversation changes.
             mgr.session = object()
+        if case == "expired":
+            clock.return_value += execution._MESSENGER.ttl + 1
+            return SimpleNamespace(succeeded=True, text="late draft")
         return SimpleNamespace(succeeded=case in {"success", "session"}, text="ok")
 
     async def complete(**kwargs):
@@ -291,15 +305,37 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
             with pytest.raises(asyncio.CancelledError if case == "cancelled" else RuntimeError):
                 await phase
         elif case == "stale":
-            assert (await phase).result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            body = (await phase).result.body
+            assert body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert "user takeover" in body["message"]
             release.assert_awaited_once_with(mgr, "s")
         elif case in {"work", "session"}:
-            assert (await phase).result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            body = (await phase).result.body
+            assert body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert "user" not in body["message"]
             assert not opening.current() and not mgr.state.is_proactive_preempted("s")
             release.assert_not_awaited()
+        elif case in {"install", "partition", "expired"}:
+            if case == "partition":
+                with execution._MESSENGER.work(opening.owner):
+                    body = (await phase).result.body
+            else:
+                body = (await phase).result.body
+            assert opening.current() and not mgr.state.is_proactive_preempted("s")
+            assert body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY
+            assert "user" not in body["message"]
+            diagnostic = {
+                "install": "runtime installation failed",
+                "partition": "partition unavailable",
+                "expired": "partition read ended without a current result",
+            }[case]
+            assert diagnostic in caplog.text and "user takeover" not in caplog.text
+            release.assert_awaited_once_with(mgr, "s")
+            model_reply.assert_not_called()
         else:
             assert (await phase).result.body == {"done": True}
-        assert messenger.await_count == int(case not in {"busy", "stale", "work"})
+        attempted = case not in {"busy", "stale", "work", "install", "partition"}
+        assert messenger.await_count == int(attempted)
         if case in {"success", "session"}:
             assert opening.owner.input_revision == opening.turn and not in_partition()
             guard = FirstOutputGuard.for_turn(dispatch)
@@ -308,7 +344,7 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         assert finish.await_count == int(case == "success")
         assert fallback.await_count == int(case in {"fallback", "disabled"})
         counts = pool.snapshot()["proactive"]
-        assert counts["attempts"] == int(case not in {"busy", "disabled", "stale", "work"})
+        assert counts["attempts"] == int(attempted and case != "disabled")
         assert counts["usage_reports"] == 0
         assert pool.diagnostics()["active"] == 0
     finally:
