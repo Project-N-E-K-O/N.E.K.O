@@ -319,6 +319,41 @@ async def test_register_remote_tool_succeeds_when_permission_summary_raises(main
 
 
 @pytest.mark.asyncio
+async def test_register_remote_tool_aborts_before_send_if_stopped_during_summary(monkeypatch):
+    from plugin.server.messaging import llm_tool_registry
+
+    plugin_id = "plugin_stopping_during_summary"
+    posted: list[dict] = []
+
+    def _summary_during_stop(pid, _narrowed):
+        llm_tool_registry._stop_generations[pid] = llm_tool_registry._stop_generations.get(pid, 0) + 1
+        return ["system.fs:read"], "medium"
+
+    async def _unexpected_post(*args, **kwargs):
+        posted.append({"args": args, "kwargs": kwargs})
+        return {"ok": True}
+
+    monkeypatch.setattr(llm_tool_registry, "_resolve_tool_permission_summary", _summary_during_stop)
+    monkeypatch.setattr(llm_tool_registry, "_post_register", _unexpected_post)
+
+    try:
+        with pytest.raises(llm_tool_registry.RemoteToolError) as exc_info:
+            await llm_tool_registry.register_remote_tool(
+                plugin_id=plugin_id,
+                name="late_tool",
+                description="stopped mid-summary",
+                parameters={"type": "object", "properties": {}},
+                timeout_seconds=10.0,
+            )
+        assert exc_info.value.code == "plugin_stopped"
+        assert posted == []
+        assert "late_tool" not in llm_tool_registry._plugin_tools.get(plugin_id, {})
+    finally:
+        llm_tool_registry._stop_generations.pop(plugin_id, None)
+        llm_tool_registry._plugin_tools.pop(plugin_id, None)
+
+
+@pytest.mark.asyncio
 async def test_register_remote_tool_end_to_end_surfaces_permissions_and_replay(
     tmp_path, main_app, monkeypatch,
 ):

@@ -616,6 +616,16 @@ async def _register_remote_tool_locked(
             type(exc).__name__,
         )
         resolved_permissions, resolved_risk_tier = None, None
+
+    def stopped() -> bool:
+        return _stop_generations.get(plugin_id, 0) != generation
+
+    if stopped():
+        raise RemoteToolError(
+            f"plugin '{plugin_id}' was stopped before '{name}' could be registered",
+            code="plugin_stopped",
+        )
+
     payload = {
         "name": name,
         "description": description,
@@ -638,9 +648,6 @@ async def _register_remote_tool_locked(
             host_process_started_at=host.started_at,
         )
         host.registration_attempted = True
-
-    def stopped() -> bool:
-        return _stop_generations.get(plugin_id, 0) != generation
 
     try:
         body = await _post_register(httpx, client, url, payload, plugin_id=plugin_id, name=name)
