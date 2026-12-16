@@ -1435,7 +1435,10 @@ class PluginRuntimeRegistry:
                     target,
                     f"expected lifecycle_generation={expected_generation}, actual={rec.lifecycle_generation}",
                 )
-            if has_active_host and rec.state is PluginLifecycleState.UNLOADED:
+            if has_active_host and rec.state in (
+                PluginLifecycleState.UNLOADED,
+                PluginLifecycleState.STOPPED,
+            ):
                 rec.state = PluginLifecycleState.RUNNING
             return self.transition(
                 pid,
