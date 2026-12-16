@@ -1343,24 +1343,32 @@ test('authoritative visible:true -> false snapshot runs full local close teardow
   assert.equal(host.getLaunchCoordinatorState().launchGeneration, genBefore);
   assert.equal(host.getShellState().compactChatState, 'input');
 
-  // Temporary suppression lifts -> visible again, still keeping theater input state.
+  // 2) While STILL hidden under temporary hide-all (NO intermediate visible:true!), user closes chat
+  //    -> next snapshot adds 'user-closed' -> owed close teardown MUST execute exactly once!
   page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
     detail: {
       protocolVersion: 1,
       hostSession: 'host-s1',
       seq: 12,
-      visible: true,
-      renderActive: true,
+      visible: false,
+      renderActive: false,
       surfaceMode: 'compact',
       effectiveSurfaceMode: 'compact',
-      suppressions: [],
-      ownerLease: { owner: 'theater', desiredPresentation: 'expanded', desiredCompactState: 'input' },
+      suppressions: ['hide-all', 'user-closed'],
+      ownerLease: null,
       hostKind: 'pet',
     },
   }));
-  assert.equal(page.overlay.hidden, false);
 
-  // 2) Real host close (suppressions includes 'user-closed' or empty): runs full local close teardown without echoing request-close.
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
+  assert.equal(closedEvents, 1, 'owed close teardown must fire when hide-all transitions directly to user-closed without intermediate visible:true');
+  assert.equal(host.getLaunchCoordinatorState().launchGeneration, genBefore + 1);
+  assert.ok(page.parts.state._galgameRequestSeq > galgameSeqBefore, 'in-flight galgame request must be invalidated');
+  assert.equal(page.parts.compactMinimizeCancelSeq, cancelSeqBefore + 1);
+  assert.equal(host.getShellState().compactChatState, 'default');
+
+  // 3) Redundant subsequent hidden user-closed snapshot must NOT fire close teardown a second time.
   page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
     detail: {
       protocolVersion: 1,
@@ -1375,14 +1383,7 @@ test('authoritative visible:true -> false snapshot runs full local close teardow
       hostKind: 'pet',
     },
   }));
-
-  assert.equal(page.overlay.hidden, true);
-  assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
-  assert.equal(closedEvents, 1, 'react-chat-window:closed must fire on real host close so voice recorder & preview bubble stop');
-  assert.equal(host.getLaunchCoordinatorState().launchGeneration, genBefore + 1);
-  assert.ok(page.parts.state._galgameRequestSeq > galgameSeqBefore, 'in-flight galgame request must be invalidated');
-  assert.equal(page.parts.compactMinimizeCancelSeq, cancelSeqBefore + 1);
-  assert.equal(host.getShellState().compactChatState, 'default');
+  assert.equal(closedEvents, 1, 'close teardown must run strictly once');
   assert.equal(
     dispatchedCommands.filter((cmd) => cmd.kind === 'request-close').length,
     0,

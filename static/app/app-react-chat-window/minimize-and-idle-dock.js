@@ -3005,6 +3005,7 @@
         I.electronIdleDockParkedRestoreBounds = null;
         I.deactivateAvatarTool();
         I.hideIdleCat1CompactMirror('close-window');
+        authoritativeCloseTeardownOwed = false;
 
         // 如果当前处于最小化状态，恢复 shell 到正常态
         if (isSurfaceMinimized() || shellMinimizedApplied) {
@@ -3060,6 +3061,7 @@
     });
 
     var authoritativeMountPending = false;
+    var authoritativeCloseTeardownOwed = false;
     I.authoritativeDomReady = false;
 
     function performAuthoritativeHideTeardown(overlay) {
@@ -3120,7 +3122,16 @@
                 ? change.state.suppressions
                 : [];
             var isTemporarySuppressionOnly = suppressions.length > 0 && suppressions.indexOf('user-closed') < 0;
-            if (!wasOverlayHidden && !isTemporarySuppressionOnly) {
+            if (isTemporarySuppressionOnly) {
+                if (!wasOverlayHidden) {
+                    authoritativeCloseTeardownOwed = true;
+                }
+                if (overlay) overlay.hidden = true;
+                if (document.body && document.body.classList) {
+                    document.body.classList.remove('react-chat-window-open');
+                }
+            } else if (!wasOverlayHidden || authoritativeCloseTeardownOwed) {
+                authoritativeCloseTeardownOwed = false;
                 performAuthoritativeHideTeardown(overlay);
             } else {
                 if (overlay) overlay.hidden = true;
@@ -3158,6 +3169,7 @@
                 return;
             }
         }
+        authoritativeCloseTeardownOwed = false;
         if (overlay) overlay.hidden = false;
         if (document.body && document.body.classList) {
             document.body.classList.add('react-chat-window-open');
