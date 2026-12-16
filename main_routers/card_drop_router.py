@@ -848,24 +848,32 @@ async def _social_session_refresh_lock(path: Path):
     token = f"{os.getpid()}:{secrets.token_hex(16)}"
     deadline = time.monotonic() + _SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC
     while True:
-        acquire_task = asyncio.create_task(
-            asyncio.to_thread(
-                _try_acquire_file_lock,
-                lock_path,
-                token,
-                _SOCIAL_SESSION_REFRESH_LOCK_STALE_SEC,
-            )
+        loop = asyncio.get_running_loop()
+        acquire_future = loop.run_in_executor(
+            None,
+            _try_acquire_file_lock,
+            lock_path,
+            token,
+            _SOCIAL_SESSION_REFRESH_LOCK_STALE_SEC,
         )
-        try:
-            acquired = await asyncio.shield(acquire_task)
-        except asyncio.CancelledError:
+        cancelled = False
+        while not acquire_future.done():
             try:
-                worker_acquired = await acquire_task
-            except Exception:
-                worker_acquired = False
+                await asyncio.shield(acquire_future)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            worker_acquired = False
+            if not acquire_future.cancelled():
+                try:
+                    worker_acquired = bool(acquire_future.result())
+                except Exception:
+                    worker_acquired = False
             if worker_acquired:
                 _release_file_lock(lock_path, token)
-            raise
+            raise asyncio.CancelledError
+        acquired = bool(acquire_future.result())
         if acquired:
             if _SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC > 0:
                 try:

@@ -309,22 +309,27 @@ def _social_record_matches_expected(social: dict | None, expected: dict) -> bool
 
 
 async def _run_to_thread_uninterruptible(func, /, *args):
-    """Run blocking persistence/cleanup in a worker thread and finish before propagating cancellation."""
-    worker = asyncio.create_task(asyncio.to_thread(func, *args))
+    """Run blocking persistence/cleanup in a worker thread and finish before propagating cancellation.
+
+    Uses ``loop.run_in_executor()`` directly (an ``asyncio.Future``, not an
+    ``asyncio.Task``) so neither repeated caller cancellations nor
+    ``asyncio.run()`` shutdown cancelling all tasks can cut the wait short
+    before the OS thread finishes touching session files.
+    """
+    loop = asyncio.get_running_loop()
+    exec_future = loop.run_in_executor(None, func, *args)
     cancelled = False
-    while not worker.done():
+    while not exec_future.done():
         try:
-            result = await asyncio.shield(worker)
-            if cancelled:
-                raise asyncio.CancelledError
-            return result
+            await asyncio.shield(exec_future)
+            break
         except asyncio.CancelledError:
             cancelled = True
     if cancelled:
-        if not worker.cancelled():
-            worker.exception()
+        if not exec_future.cancelled():
+            exec_future.exception()
         raise asyncio.CancelledError
-    return worker.result()
+    return exec_future.result()
 
 
 def _persist_refreshed_oauth_tokens(
@@ -434,8 +439,7 @@ def _clear_rejected_oauth_snapshot(expected: dict) -> bool:
                 (primary_social_path is not None and primary_social_path in rejected_records)
                 or (
                     not primary_has_other_live_token
-                    and auth_path is not None
-                    and auth_path in rejected_records
+                    and bool(rejected_records)
                 )
             )
             unlink_paths = list(rejected_paths)
@@ -614,17 +618,6 @@ async def _resolve_saved_oauth_status(
                             "snapshot": None,
                             "auth": current_auth,
                         }
-                    elif (
-                        isinstance(primary_social, dict)
-                        and primary_social.get("session_invalidated") is True
-                    ):
-                        # Never submit a mirror refresh grant when the primary
-                        # social_session.json is explicitly invalidated.
-                        refresh_result = {
-                            "logged_in": False,
-                            "snapshot": current,
-                            "auth": current_auth,
-                        }
                     elif not _status_snapshot_matches(current, snapshot):
                         if _attempt < 2:
                             should_retry_resolution = True
@@ -634,7 +627,43 @@ async def _resolve_saved_oauth_status(
                                 "snapshot": current,
                                 "auth": current_auth,
                             }
-                if refresh_result is None and not should_retry_resolution:
+                    elif primary_social is not None and not _social_record_matches_expected(
+                        primary_social, current
+                    ):
+                        if (
+                            isinstance(primary_social, dict)
+                            and primary_social.get("session_invalidated") is True
+                        ):
+                            # Primary social_session.json is explicitly invalidated
+                            # and the fallback record was rejected by the cloud:
+                            # clear the rejected fallback copy while holding the
+                            # refresh lock and fall through to the definite
+                            # logged-out / rejected return path instead of calling
+                            # Hydra or reporting a transient outage.
+                            cleared_outcome = await _run_to_thread_uninterruptible(
+                                _clear_rejected_oauth_snapshot, snapshot
+                            )
+                            cleared_in_lock = True
+                        elif (
+                            isinstance(primary_social, dict)
+                            and bool(str(primary_social.get("token") or "").strip())
+                            and _attempt < 2
+                        ):
+                            # Primary holds a different live token (raced with
+                            # _load_oauth_status_records): re-resolve without
+                            # spending the fallback refresh token at Hydra.
+                            should_retry_resolution = True
+                        else:
+                            # Primary is absent, empty, or persistently mismatched
+                            # so _persist_refreshed_oauth_tokens would reject the
+                            # write anyway: do not burn the refresh token at Hydra.
+                            refresh_result = {
+                                "logged_in": False,
+                                "snapshot": current,
+                                "auth": current_auth,
+                                "rejected": True,
+                            }
+                if refresh_result is None and not should_retry_resolution and not cleared_in_lock:
                     outcome, payload = await _refresh_oauth_token(
                         refresh_token=refresh_token,
                         client_id=client_id,

@@ -595,7 +595,20 @@ def test_phone_without_digits_is_treated_as_missing(bad):
 
 @pytest.mark.unit
 async def test_oauth_status_refreshes_rejected_access_token(tmp_path, monkeypatch):
-    monkeypatch.setattr(C, "_social_session_path", lambda: tmp_path / "social_session.json")
+    social = tmp_path / "social_session.json"
+    social.write_text(
+        json.dumps(
+            {
+                "baseUrl": "https://community.example",
+                "token": "expired-access",
+                "refresh_token": "refresh-token",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
     old_snapshot = {
         "base_url": "https://community.example",
         "access_token": "expired-access",
@@ -653,7 +666,20 @@ async def test_oauth_status_refreshes_rejected_access_token(tmp_path, monkeypatc
 
 @pytest.mark.unit
 async def test_oauth_status_serializes_concurrent_rotating_refreshes(tmp_path, monkeypatch):
-    monkeypatch.setattr(C, "_social_session_path", lambda: tmp_path / "social_session.json")
+    social = tmp_path / "social_session.json"
+    social.write_text(
+        json.dumps(
+            {
+                "baseUrl": "https://community.example",
+                "token": "expired-access",
+                "refresh_token": "refresh-token",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
     old_snapshot = {
         "base_url": "https://community.example",
         "access_token": "expired-access",
@@ -2658,7 +2684,11 @@ async def test_refresh_refuses_to_write_into_invalidated_primary_social_session(
     )
     assert json.loads(social.read_text(encoding="utf-8")) == invalidated_primary
 
-    # Full status resolution must abort before calling Hydra when primary is invalidated.
+    # Full status resolution must abort before calling Hydra when primary is
+    # invalidated, clear the rejected mirror, and report a definite logged-out
+    # state (status_session_saved() == False) instead of a transient outage.
+    from utils.community_session import status_session_saved
+
     refresh_calls = 0
 
     async def rejected_identity(_base, _access):
@@ -2674,8 +2704,256 @@ async def test_refresh_refuses_to_write_into_invalidated_primary_social_session(
 
     status = await O._resolve_saved_oauth_status()
     assert status["logged_in"] is False
+    assert status_session_saved(status) is False
+    assert status["snapshot"] is None
+    assert not auth.exists()
     assert refresh_calls == 0
     assert json.loads(social.read_text(encoding="utf-8")) == invalidated_primary
+
+    # Even if clearing the rejected mirror fails, the returned status must be
+    # flagged rejected=True so callers prompt sign-in instead of returning 503.
+    auth.write_text(
+        json.dumps(
+            {
+                "access_token": "mirror-expired-access",
+                "refresh_token": "mirror-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "login_epoch": "epoch-a",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(O, "_clear_rejected_oauth_snapshot", lambda _snap: False)
+    failed_clear_status = await O._resolve_saved_oauth_status()
+    assert failed_clear_status["logged_in"] is False
+    assert failed_clear_status.get("rejected") is True
+    assert status_session_saved(failed_clear_status) is False
+    assert refresh_calls == 0
+    assert json.loads(social.read_text(encoding="utf-8")) == invalidated_primary
+
+
+@pytest.mark.unit
+async def test_refresh_skips_hydra_when_primary_token_mismatches_fallback_snapshot(
+    tmp_path, monkeypatch,
+):
+    """When primary social_session.json exists without matching the fallback snapshot, do not call Hydra."""
+    from utils.community_session import status_session_saved
+
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.0)
+
+    # Primary exists without session_invalidated, but has an empty token so snapshot falls back to auth.
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "",
+                "refresh_token": "",
+            }
+        ),
+        encoding="utf-8",
+    )
+    auth.write_text(
+        json.dumps(
+            {
+                "access_token": "mirror-expired-access",
+                "refresh_token": "mirror-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "login_epoch": "epoch-a",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    refresh_calls = 0
+
+    async def rejected_identity(_base, _access):
+        return C._CloudIdentityLookup(None, 401, "rejected")
+
+    async def unexpected_refresh(**_kwargs):
+        nonlocal refresh_calls
+        refresh_calls += 1
+        return "ok", {"access_token": "new-access", "refresh_token": "new-refresh"}
+
+    monkeypatch.setattr(C, "_lookup_cloud_identity", rejected_identity)
+    monkeypatch.setattr(O, "_refresh_oauth_token", unexpected_refresh)
+
+    status = await O._resolve_saved_oauth_status()
+    assert status["logged_in"] is False
+    assert status.get("rejected") is True
+    assert status_session_saved(status) is False
+    assert refresh_calls == 0
+
+
+@pytest.mark.unit
+def test_rejected_legacy_cleanup_clears_delegates_when_primary_has_no_live_token(
+    tmp_path, monkeypatch,
+):
+    """When primary has no live token and a rejected legacy social session is cleared, revoke active delegates."""
+    social = tmp_path / "social_session.json"
+    legacy = tmp_path / "legacy_social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: legacy)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+
+    legacy.write_text(
+        json.dumps(
+            {
+                "baseUrl": "https://community.example",
+                "token": "legacy-rotated-token",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "login_epoch": "epoch-shared",
+            }
+        ),
+        encoding="utf-8",
+    )
+    auth.write_text(
+        json.dumps(
+            {
+                "access_token": "older-mirror-token",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "login_epoch": "epoch-shared",
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy_snapshot = C._desktop_session_snapshot()
+    delegate = C._issue_native_delegate(
+        local_user_id=USER_ID,
+        audience="https://community.example",
+        session_fingerprint=C._desktop_session_fingerprint(legacy_snapshot),
+        account_fingerprint=C._delegate_account_fingerprint(legacy_snapshot),
+    )
+    assert C._native_delegate_entry(delegate) is not None
+
+    assert O._clear_rejected_oauth_snapshot({"access_token": "legacy-rotated-token"}) is True
+    assert not legacy.exists()
+    assert C._native_delegate_entry(delegate) is None
+
+
+@pytest.mark.unit
+async def test_refresh_lock_double_cancellation_during_acquire_still_releases_lock(
+    tmp_path, monkeypatch,
+):
+    """Repeated cancellations during threaded lock acquisition still wait for the thread and clean up .refresh.lock."""
+    social = tmp_path / "social_session.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    worker_started = threading.Event()
+    allow_worker_finish = threading.Event()
+    real_try_acquire = C._try_acquire_file_lock
+
+    def slow_acquire(path, token, stale_sec):
+        worker_started.set()
+        allow_worker_finish.wait(timeout=5)
+        return real_try_acquire(path, token, stale_sec)
+
+    monkeypatch.setattr(C, "_try_acquire_file_lock", slow_acquire)
+
+    async def waiter():
+        async with C._social_session_refresh_lock(social):
+            raise AssertionError("cancelled waiter must not enter critical section")
+
+    task = asyncio.create_task(waiter())
+    assert await asyncio.to_thread(worker_started.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    allow_worker_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
+def test_refresh_lock_waits_for_persist_thread_on_asyncio_run_shutdown(
+    tmp_path, monkeypatch,
+):
+    """During asyncio.run() shutdown, .refresh.lock is not released until the persist OS thread finishes."""
+    social = tmp_path / "social_session.json"
+    auth = tmp_path / "community_auth.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC", 0.0)
+
+    social.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "baseUrl": "https://community.example",
+                "token": "old-access",
+                "access_token": "old-access",
+                "refresh_token": "old-refresh",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "auth_public_url": "https://auth.example",
+                "client_id": "desktop-client",
+                "login_epoch": "epoch-1",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    async def rejected_identity(_base, _access):
+        return C._CloudIdentityLookup(None, 401, "rejected")
+
+    async def fake_refresh(**_kwargs):
+        return "ok", {"access_token": "new-access", "refresh_token": "new-refresh"}
+
+    monkeypatch.setattr(C, "_lookup_cloud_identity", rejected_identity)
+    monkeypatch.setattr(O, "_refresh_oauth_token", fake_refresh)
+
+    started = threading.Event()
+    events: list[str] = []
+    real_persist = O._persist_refreshed_oauth_tokens
+    real_release = C._release_file_lock
+
+    def slow_persist(*args, **kwargs):
+        started.set()
+        time.sleep(0.12)
+        ok = real_persist(*args, **kwargs)
+        events.append("persist_done")
+        return ok
+
+    def tracked_release(path, token):
+        events.append("lock_released")
+        return real_release(path, token)
+
+    monkeypatch.setattr(O, "_persist_refreshed_oauth_tokens", slow_persist)
+    monkeypatch.setattr(C, "_release_file_lock", tracked_release)
+
+    held_tasks: list[asyncio.Task] = []
+
+    async def run_and_exit():
+        held_tasks.append(asyncio.create_task(O._resolve_saved_oauth_status()))
+        assert await asyncio.to_thread(started.wait, 5)
+        # Returning immediately triggers asyncio.run() task cancellation shutdown.
+
+    with asyncio.Runner(loop_factory=asyncio.new_event_loop) as runner:
+        runner.run(run_and_exit())
+    assert events == ["persist_done", "lock_released"]
+    assert not lock_path.exists()
+    assert json.loads(social.read_text(encoding="utf-8"))["token"] == "new-access"
 
 
 @pytest.mark.unit
