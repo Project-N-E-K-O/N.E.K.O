@@ -756,16 +756,21 @@ test('multi-terminal readonly and handoverPending gate all SessionControlStore p
         assert.equal(tc.canExecuteSessionAction('resetSession'), false);
 
         // User-initiated voice toggle (e.g. Electron hotkey toggleVoiceSession -> live2d-mic-toggle)
-        // opts into requestControlOnReadonly: true — still refuses voice start, but requests control.
+        // opts into requestControlOnReadonly: true — still refuses voice start, but requests control,
+        // including when mic.disabled === true (e.g. entering readonly while in goodbye mode).
+        store.setMicState({ disabled: true }, 'goodbye-readonly-mic-disabled');
+        const seqBeforeHotkeyReq = store.getState().seq;
         assert.equal(
             store.startVoice({ reason: 'floating-mic-toggle', requestControlOnReadonly: true }),
             false
         );
         assert.deepEqual(called, []);
+        assert.equal(store.isMicDisabled(), true);
+        assert.equal(store.getState().seq, seqBeforeHotkeyReq);
         assert.deepEqual(
             sent.map((m) => m.op),
             ['request'],
-            'user-initiated readonly voice toggle must request control while keeping startVoice blocked'
+            'user-initiated readonly voice toggle must request control even when mic is disabled'
         );
 
         // 2) Promotion back to controller restores actions; handoverPending blocks new turns with toast.

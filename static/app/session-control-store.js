@@ -510,6 +510,41 @@
             if (typeof handler !== 'function') {
                 return false;
             }
+            // Explicit user-initiated readonly control request (e.g. Electron voice
+            // hotkey while in goodbye+readonly mode where mic.disabled === true) must
+            // reach terminal control before the disabled short-circuit, while still
+            // refusing voice startup and mutating zero state.
+            if (enforceTerminalControl
+                    && actionName === ACTIONS.START_VOICE
+                    && triggerOpts.requestControlOnReadonly === true) {
+                var roHostWin = getHostWindow();
+                var roTc = roHostWin && roHostWin.nekoTerminalControl;
+                if (roTc && typeof roTc.isReadonly === 'function') {
+                    var isReadonlyTerminal = false;
+                    try {
+                        isReadonlyTerminal = !!roTc.isReadonly();
+                    } catch (roErr) {
+                        if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                            console.error('[SessionControlStore] readonly check error:', roErr);
+                        }
+                        return false;
+                    }
+                    if (isReadonlyTerminal) {
+                        try {
+                            if (typeof roTc.canExecuteSessionAction === 'function') {
+                                roTc.canExecuteSessionAction(actionName, triggerOpts);
+                            } else if (typeof roTc.requestControl === 'function') {
+                                roTc.requestControl();
+                            }
+                        } catch (reqErr) {
+                            if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                                console.error('[SessionControlStore] readonly control request error:', reqErr);
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
             if (state[controlKey].disabled && triggerOpts.force !== true && triggerOpts.forceEnable !== true) {
                 return false;
             }
