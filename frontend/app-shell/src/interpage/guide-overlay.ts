@@ -1,65 +1,82 @@
 /**
- * app-interpage/guide-overlay.js
- * Inter-page / cross-tab communication.
+ * frontend/app-shell/src/interpage/guide-overlay.ts
+ * Yui guide PC overlay lifecycle, coordinate transformation (including Niri
+ * physical crop compensation), stale-sequence reconciliation, and skip control.
  *
- * Handles BroadcastChannel dispatch, postMessage listeners, model hot-reload, UI commands, and overlay cleanup.
- * Dependencies loaded before these parts:
- * - app-state.js -> window.appState, window.appConst
- * Runtime dependencies available by the time handlers fire:
- * - window.showStatusToast
- * - window.stopMicCapture / window.clearAudioQueue
- * - window.live2dManager / window.vrmManager
- * - initLive2DModel / initVRMModel globals
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Strictly zero top-level side effects.
  */
-(function () {
-    'use strict';
 
-    window.appInterpage = window.appInterpage || {};
-    const I = window.__appInterpageParts || (window.__appInterpageParts = {});
-    I.yuiGuideChatSpotlightKind = '';
-    I.yuiGuideChatSpotlightTimer = 0;
-    I.YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY = 'neko_yui_guide_external_chat_cursor_screen_point_v1';
-    var YUI_GUIDE_PC_OVERLAY_SEQUENCE_KEY = 'yuiGuidePcOverlaySequence';
-    var YUI_GUIDE_PC_OVERLAY_SKIP_CONTROL_KEY = 'yuiGuidePcOverlaySkipControl';
-    var YUI_GUIDE_PC_OVERLAY_MAX_SAME_RUN_STALE_RETRIES = 3;
-    var YUI_GUIDE_PC_OVERLAY_MAX_TOTAL_STALE_RETRIES = 6;
-    var YUI_GUIDE_PC_OVERLAY_DEFERRED_RECONCILIATION_DELAY_MS = 48;
-    I.yuiGuidePcOverlayActive = false;
-    I.yuiGuidePcOverlayReady = false;
-    I.yuiGuidePcOverlayRunIdOverride = '';
-    I.yuiGuidePcOverlayEndedRunId = '';
-    var yuiGuidePcOverlayLifecycleEpoch = 0;
-    I.yuiGuidePcOverlayLifecycleClosed = false;
-    var yuiGuidePcOverlayLifecycleRunId = '';
-    var yuiGuidePcOverlaySequence = 0;
-    var yuiGuidePcOverlayDeferredReconciliationTimer = 0;
-    I.yuiGuidePcOverlaySpotlights = [];
-    I.yuiGuidePcOverlayCursor = null;
-    I.yuiGuidePcOverlaySkipControl = null;
-    I.yuiGuidePcOverlaySkipControl = null;
-    I.yuiGuideChatSpotlightLastPcKind = '';
-    I.yuiGuideChatSpotlightLastPcVariant = '';
-    I.yuiGuideChatSpotlightLastPcRects = [];
-    I.yuiGuideChatSpotlightPcOverlayRunId = '';
-    I.yuiGuideChatSpotlightVariant = '';
-    I.yuiGuideChatCursorRequestToken = 0;
-    I.yuiGuideChatCursorPoint = null;
-    I.yuiGuideChatCursorFrozenScreenPoints = Object.create(null);
+/* eslint-disable @typescript-eslint/no-explicit-any */
 
-    I.getYuiGuideChatSpotlightElement = function getYuiGuideChatSpotlightElement(createIfMissing) {
+import type {
+    InterpagePoint,
+    InterpageRuntime,
+    InterpageScreenRect,
+    InterpageSkipControl,
+} from './bootstrap-resources-and-model-reload';
+
+const YUI_GUIDE_PC_OVERLAY_SEQUENCE_KEY = 'yuiGuidePcOverlaySequence';
+const YUI_GUIDE_PC_OVERLAY_SKIP_CONTROL_KEY = 'yuiGuidePcOverlaySkipControl';
+const YUI_GUIDE_PC_OVERLAY_MAX_SAME_RUN_STALE_RETRIES = 3;
+const YUI_GUIDE_PC_OVERLAY_MAX_TOTAL_STALE_RETRIES = 6;
+const YUI_GUIDE_PC_OVERLAY_DEFERRED_RECONCILIATION_DELAY_MS = 48;
+
+interface NiriCropBounds {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+interface NiriCropState {
+    cropBounds: NiriCropBounds;
+    virtualBounds: NiriCropBounds | null;
+    offsetX: number;
+    offsetY: number;
+    metricsVirtualized?: boolean;
+}
+
+export function initGuideOverlay(rt: InterpageRuntime): void {
+    rt.yuiGuideChatSpotlightKind = '';
+    rt.yuiGuideChatSpotlightTimer = 0;
+    rt.YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY = 'neko_yui_guide_external_chat_cursor_screen_point_v1';
+    rt.yuiGuidePcOverlayActive = false;
+    rt.yuiGuidePcOverlayReady = false;
+    rt.yuiGuidePcOverlayRunIdOverride = '';
+    rt.yuiGuidePcOverlayEndedRunId = '';
+    let yuiGuidePcOverlayLifecycleEpoch = 0;
+    rt.getYuiGuidePcOverlayLifecycleEpoch = function (): number {
+        return yuiGuidePcOverlayLifecycleEpoch;
+    };
+    rt.yuiGuidePcOverlayLifecycleClosed = false;
+    let yuiGuidePcOverlayLifecycleRunId = '';
+    let yuiGuidePcOverlaySequence = 0;
+    let yuiGuidePcOverlayDeferredReconciliationTimer = 0;
+    rt.yuiGuidePcOverlaySpotlights = [];
+    rt.yuiGuidePcOverlayCursor = null;
+    rt.yuiGuidePcOverlaySkipControl = null;
+    rt.yuiGuideChatSpotlightLastPcKind = '';
+    rt.yuiGuideChatSpotlightLastPcVariant = '';
+    rt.yuiGuideChatSpotlightLastPcRects = [];
+    rt.yuiGuideChatSpotlightPcOverlayRunId = '';
+    rt.yuiGuideChatSpotlightVariant = '';
+    rt.yuiGuideChatCursorRequestToken = 0;
+    rt.yuiGuideChatCursorPoint = null;
+    rt.yuiGuideChatCursorFrozenScreenPoints = Object.create(null);
+
+    function getYuiGuideChatSpotlightElement(createIfMissing?: boolean): HTMLElement | null {
         return getYuiGuideChatSpotlightElementWithCreateFlag(createIfMissing);
     }
 
-    function getYuiGuideChatSpotlightElementWithCreateFlag(createIfMissing) {
-        var existing = document.getElementById('yui-guide-chat-spotlight');
-        if (!existing && I.isYuiGuidePcOverlayAvailable() && createIfMissing !== true) {
+    function getYuiGuideChatSpotlightElementWithCreateFlag(createIfMissing?: boolean): HTMLElement | null {
+        const existing = document.getElementById('yui-guide-chat-spotlight');
+        if (!existing && isYuiGuidePcOverlayAvailable() && createIfMissing !== true) {
             return null;
         }
         if (existing || createIfMissing === false || typeof document === 'undefined' || !document.body) {
             return existing;
         }
-        var spotlight = document.createElement('div');
+        const spotlight = document.createElement('div');
         spotlight.id = 'yui-guide-chat-spotlight';
         spotlight.hidden = true;
         spotlight.setAttribute('aria-hidden', 'true');
@@ -75,76 +92,76 @@
     }
 
     function getYuiGuidePcOverlayHost() {
-        var host = window.nekoTutorialOverlay;
+        const host = window.nekoTutorialOverlay;
         if (!host || typeof host.update !== 'function' || typeof host.getWindowMetricsSync !== 'function') {
             return null;
         }
         return host;
     }
 
-    I.isYuiGuidePcOverlayAvailable = function isYuiGuidePcOverlayAvailable() {
+    function isYuiGuidePcOverlayAvailable(): boolean {
         return !!getYuiGuidePcOverlayHost();
     }
 
-    function getYuiGuidePcOverlayRunId() {
-        var storedRunId = readStoredYuiGuidePcOverlayRunId();
+    function getYuiGuidePcOverlayRunId(): string {
+        const storedRunId = readStoredYuiGuidePcOverlayRunId();
         if (storedRunId) {
-            if (storedRunId !== I.yuiGuidePcOverlayRunIdOverride) {
-                I.yuiGuidePcOverlayRunIdOverride = storedRunId;
-                I.yuiGuidePcOverlayActive = false;
-                I.yuiGuidePcOverlayReady = false;
+            if (storedRunId !== rt.yuiGuidePcOverlayRunIdOverride) {
+                rt.yuiGuidePcOverlayRunIdOverride = storedRunId;
+                rt.yuiGuidePcOverlayActive = false;
+                rt.yuiGuidePcOverlayReady = false;
             }
             return storedRunId;
         }
-        if (I.yuiGuidePcOverlayRunIdOverride) {
-            if (I.isYuiGuidePcOverlayRunEnded(I.yuiGuidePcOverlayRunIdOverride)) {
-                I.yuiGuidePcOverlayRunIdOverride = '';
+        if (rt.yuiGuidePcOverlayRunIdOverride) {
+            if (isYuiGuidePcOverlayRunEnded(rt.yuiGuidePcOverlayRunIdOverride)) {
+                rt.yuiGuidePcOverlayRunIdOverride = '';
             } else {
-                return I.yuiGuidePcOverlayRunIdOverride;
+                return rt.yuiGuidePcOverlayRunIdOverride;
             }
         }
         try {
-            var nextRunId = 'yui-guide-chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+            const nextRunId = 'yui-guide-chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
             window.localStorage.setItem('yuiGuidePcOverlayRunId', nextRunId);
-            I.yuiGuidePcOverlayRunIdOverride = nextRunId;
+            rt.yuiGuidePcOverlayRunIdOverride = nextRunId;
             return nextRunId;
         } catch (_) {
-            I.yuiGuidePcOverlayRunIdOverride = 'yui-guide-chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-            return I.yuiGuidePcOverlayRunIdOverride;
+            rt.yuiGuidePcOverlayRunIdOverride = 'yui-guide-chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+            return rt.yuiGuidePcOverlayRunIdOverride;
         }
     }
 
-    I.getExistingYuiGuidePcOverlayRunId = function getExistingYuiGuidePcOverlayRunId() {
-        var storedRunId = readStoredYuiGuidePcOverlayRunId();
+    function getExistingYuiGuidePcOverlayRunId(): string {
+        const storedRunId = readStoredYuiGuidePcOverlayRunId();
         if (storedRunId) {
-            if (storedRunId !== I.yuiGuidePcOverlayRunIdOverride) {
-                I.yuiGuidePcOverlayRunIdOverride = storedRunId;
-                I.yuiGuidePcOverlayActive = false;
-                I.yuiGuidePcOverlayReady = false;
+            if (storedRunId !== rt.yuiGuidePcOverlayRunIdOverride) {
+                rt.yuiGuidePcOverlayRunIdOverride = storedRunId;
+                rt.yuiGuidePcOverlayActive = false;
+                rt.yuiGuidePcOverlayReady = false;
             }
             return storedRunId;
         }
-        if (I.yuiGuidePcOverlayRunIdOverride) {
-            if (!I.isYuiGuidePcOverlayRunEnded(I.yuiGuidePcOverlayRunIdOverride)) {
-                return I.yuiGuidePcOverlayRunIdOverride;
+        if (rt.yuiGuidePcOverlayRunIdOverride) {
+            if (!isYuiGuidePcOverlayRunEnded(rt.yuiGuidePcOverlayRunIdOverride)) {
+                return rt.yuiGuidePcOverlayRunIdOverride;
             }
-            I.yuiGuidePcOverlayRunIdOverride = '';
+            rt.yuiGuidePcOverlayRunIdOverride = '';
         }
         return '';
     }
 
-    I.isYuiGuidePcOverlayRunEnded = function isYuiGuidePcOverlayRunEnded(runId) {
-        return !!runId && !!I.yuiGuidePcOverlayEndedRunId && runId === I.yuiGuidePcOverlayEndedRunId;
+    function isYuiGuidePcOverlayRunEnded(runId?: string): boolean {
+        return !!runId && !!rt.yuiGuidePcOverlayEndedRunId && runId === rt.yuiGuidePcOverlayEndedRunId;
     }
 
-    function isYuiGuideChatOwnedPcOverlayRunId(runId) {
+    function isYuiGuideChatOwnedPcOverlayRunId(runId: unknown): boolean {
         return typeof runId === 'string' && runId.indexOf('yui-guide-chat-') === 0;
     }
 
-    function readStoredYuiGuidePcOverlayRunId() {
+    function readStoredYuiGuidePcOverlayRunId(): string {
         try {
-            var storedRunId = window.localStorage.getItem('yuiGuidePcOverlayRunId') || '';
-            if (storedRunId && I.isYuiGuidePcOverlayRunEnded(storedRunId)) {
+            const storedRunId = window.localStorage.getItem('yuiGuidePcOverlayRunId') || '';
+            if (storedRunId && isYuiGuidePcOverlayRunEnded(storedRunId)) {
                 window.localStorage.removeItem('yuiGuidePcOverlayRunId');
                 return '';
             }
@@ -154,45 +171,45 @@
         }
     }
 
-    function syncYuiGuidePcOverlayRunIdFromStorage() {
-        var storedRunId = readStoredYuiGuidePcOverlayRunId();
-        if (!storedRunId || storedRunId === I.yuiGuidePcOverlayRunIdOverride) {
+    function syncYuiGuidePcOverlayRunIdFromStorage(): boolean {
+        const storedRunId = readStoredYuiGuidePcOverlayRunId();
+        if (!storedRunId || storedRunId === rt.yuiGuidePcOverlayRunIdOverride) {
             return false;
         }
-        I.yuiGuidePcOverlayRunIdOverride = storedRunId;
-        I.yuiGuidePcOverlayActive = false;
-        I.yuiGuidePcOverlayReady = false;
+        rt.yuiGuidePcOverlayRunIdOverride = storedRunId;
+        rt.yuiGuidePcOverlayActive = false;
+        rt.yuiGuidePcOverlayReady = false;
         return true;
     }
 
-    I.resolveCanonicalYuiGuideBridgeRunId = function resolveCanonicalYuiGuideBridgeRunId(message) {
-        var tutorialRunId = message && typeof message.tutorialRunId === 'string' && message.tutorialRunId
+    function resolveCanonicalYuiGuideBridgeRunId(message: Record<string, any> | null | undefined): string {
+        const tutorialRunId = message && typeof message.tutorialRunId === 'string' && message.tutorialRunId
             ? message.tutorialRunId
             : '';
         if (tutorialRunId) {
-            return I.rememberYuiGuidePcOverlayRunId(tutorialRunId);
+            return rememberYuiGuidePcOverlayRunId(tutorialRunId);
         }
-        var existingRunId = I.getExistingYuiGuidePcOverlayRunId();
+        const existingRunId = getExistingYuiGuidePcOverlayRunId();
         if (existingRunId) {
-            return I.rememberYuiGuidePcOverlayRunId(existingRunId);
+            return rememberYuiGuidePcOverlayRunId(existingRunId);
         }
-        var pcOverlayRunId = message && typeof message.pcOverlayRunId === 'string' && message.pcOverlayRunId
+        const pcOverlayRunId = message && typeof message.pcOverlayRunId === 'string' && message.pcOverlayRunId
             ? message.pcOverlayRunId
             : '';
         if (pcOverlayRunId) {
-            return I.rememberYuiGuidePcOverlayRunId(pcOverlayRunId);
+            return rememberYuiGuidePcOverlayRunId(pcOverlayRunId);
         }
         return '';
     }
 
-    I.rememberYuiGuidePcOverlayRunId = function rememberYuiGuidePcOverlayRunId(runId) {
-        var normalizedRunId = typeof runId === 'string' && runId ? runId : '';
+    function rememberYuiGuidePcOverlayRunId(runId?: string): string {
+        const normalizedRunId = typeof runId === 'string' && runId ? runId : '';
         if (!normalizedRunId) {
             return '';
         }
-        if (I.isYuiGuidePcOverlayRunEnded(normalizedRunId)) {
-            if (I.yuiGuidePcOverlayRunIdOverride === normalizedRunId) {
-                I.yuiGuidePcOverlayRunIdOverride = '';
+        if (isYuiGuidePcOverlayRunEnded(normalizedRunId)) {
+            if (rt.yuiGuidePcOverlayRunIdOverride === normalizedRunId) {
+                rt.yuiGuidePcOverlayRunIdOverride = '';
             }
             try {
                 if (window.localStorage.getItem('yuiGuidePcOverlayRunId') === normalizedRunId) {
@@ -201,34 +218,34 @@
             } catch (_) {}
             return '';
         }
-        var storedRunId = readStoredYuiGuidePcOverlayRunId();
+        const storedRunId = readStoredYuiGuidePcOverlayRunId();
         if (
             storedRunId
             && storedRunId !== normalizedRunId
-            && I.yuiGuidePcOverlayRunIdOverride
-            && I.yuiGuidePcOverlayRunIdOverride !== normalizedRunId
+            && rt.yuiGuidePcOverlayRunIdOverride
+            && rt.yuiGuidePcOverlayRunIdOverride !== normalizedRunId
             && !(
                 isYuiGuideChatOwnedPcOverlayRunId(storedRunId)
                 && !isYuiGuideChatOwnedPcOverlayRunId(normalizedRunId)
             )
         ) {
-            I.yuiGuidePcOverlayRunIdOverride = storedRunId;
-            I.yuiGuidePcOverlayActive = false;
-            I.yuiGuidePcOverlayReady = false;
+            rt.yuiGuidePcOverlayRunIdOverride = storedRunId;
+            rt.yuiGuidePcOverlayActive = false;
+            rt.yuiGuidePcOverlayReady = false;
             return storedRunId;
         }
         try {
             window.localStorage.setItem('yuiGuidePcOverlayRunId', normalizedRunId);
         } catch (_) {}
-        I.yuiGuidePcOverlayRunIdOverride = normalizedRunId;
+        rt.yuiGuidePcOverlayRunIdOverride = normalizedRunId;
         return normalizedRunId;
     }
 
-    I.getYuiGuidePcOverlayRunIdFromMessage = function getYuiGuidePcOverlayRunIdFromMessage(message) {
-        return I.resolveCanonicalYuiGuideBridgeRunId(message);
+    function getYuiGuidePcOverlayRunIdFromMessage(message: Record<string, any> | null | undefined): string {
+        return resolveCanonicalYuiGuideBridgeRunId(message);
     }
 
-    I.isYuiGuideLifecycleScopedAction = function isYuiGuideLifecycleScopedAction(action) {
+    function isYuiGuideLifecycleScopedAction(action: unknown): boolean {
         switch (action) {
             // 教程准备会改写当前胶囊快照；必须和后续 fixed-layout 一样绑定当前 run，
             // 否则快速重启时迟到的旧 prepare 会覆盖新教程的恢复身份。
@@ -240,6 +257,7 @@
             case 'yui_guide_set_chat_cursor':
             case 'yui_guide_drag_chat_cursor':
             case 'yui_guide_set_avatar_tool_menu_open':
+            case 'yui_guide_click_avatar_tool_button':
             case 'yui_guide_set_compact_history_open':
             case 'yui_guide_set_compact_tool_fan_open':
             case 'yui_guide_rotate_compact_tool_wheel':
@@ -251,53 +269,53 @@
         }
     }
 
-    I.isYuiGuideLifecycleStartAction = function isYuiGuideLifecycleStartAction(action) {
+    function isYuiGuideLifecycleStartAction(action: unknown): boolean {
         return action === 'yui_guide_tutorial_lifecycle_started'
             || action === 'yui_guide_tutorial_started'
             || action === 'avatar_floating_guide_started';
     }
 
-    I.openYuiGuidePcOverlayLifecycle = function openYuiGuidePcOverlayLifecycle(message) {
-        var runId = message && typeof message.tutorialRunId === 'string'
+    function openYuiGuidePcOverlayLifecycle(message: Record<string, any> | null | undefined): boolean {
+        const runId = message && typeof message.tutorialRunId === 'string'
             ? message.tutorialRunId
             : '';
         if (
-            (runId && I.isYuiGuidePcOverlayRunEnded(runId))
-            || (I.yuiGuidePcOverlayLifecycleClosed && !runId)
+            (runId && isYuiGuidePcOverlayRunEnded(runId))
+            || (rt.yuiGuidePcOverlayLifecycleClosed && !runId)
         ) {
             return false;
         }
         if (
             yuiGuidePcOverlayLifecycleEpoch === 0
-            || I.yuiGuidePcOverlayLifecycleClosed
+            || rt.yuiGuidePcOverlayLifecycleClosed
             || (runId && runId !== yuiGuidePcOverlayLifecycleRunId)
         ) {
             yuiGuidePcOverlayLifecycleEpoch += 1;
         }
-        I.yuiGuidePcOverlayLifecycleClosed = false;
+        rt.yuiGuidePcOverlayLifecycleClosed = false;
         yuiGuidePcOverlayLifecycleRunId = runId || yuiGuidePcOverlayLifecycleRunId;
-        I.yuiGuidePcOverlayEndedRunId = '';
+        rt.yuiGuidePcOverlayEndedRunId = '';
         return true;
     }
 
-    I.closeYuiGuidePcOverlayLifecycle = function closeYuiGuidePcOverlayLifecycle() {
+    function closeYuiGuidePcOverlayLifecycle(): void {
         clearYuiGuidePcOverlayDeferredReconciliation();
         yuiGuidePcOverlayLifecycleEpoch += 1;
-        I.yuiGuidePcOverlayLifecycleClosed = true;
+        rt.yuiGuidePcOverlayLifecycleClosed = true;
         yuiGuidePcOverlayLifecycleRunId = '';
     }
 
-    I.isYuiGuideMessageForCurrentLifecycle = function isYuiGuideMessageForCurrentLifecycle(message) {
+    function isYuiGuideMessageForCurrentLifecycle(message: Record<string, any> | null | undefined): boolean {
         if (
             !message
             || (
                 message.action !== 'yui_guide_tutorial_lifecycle_ended'
-                && !I.isYuiGuideLifecycleScopedAction(message.action)
+                && !isYuiGuideLifecycleScopedAction(message.action)
             )
         ) {
             return true;
         }
-        var runId = typeof message.tutorialRunId === 'string'
+        const runId = typeof message.tutorialRunId === 'string'
             ? message.tutorialRunId
             : '';
         return !runId
@@ -305,24 +323,24 @@
             || runId === yuiGuidePcOverlayLifecycleRunId;
     }
 
-    function resetYuiGuidePcOverlayRunForRetry() {
-        I.yuiGuidePcOverlayActive = false;
-        I.yuiGuidePcOverlayReady = false;
-        I.yuiGuidePcOverlayRunIdOverride = '';
+    function resetYuiGuidePcOverlayRunForRetry(): void {
+        rt.yuiGuidePcOverlayActive = false;
+        rt.yuiGuidePcOverlayReady = false;
+        rt.yuiGuidePcOverlayRunIdOverride = '';
         yuiGuidePcOverlaySequence = 0;
         try {
             window.localStorage.removeItem('yuiGuidePcOverlayRunId');
         } catch (_) {}
     }
 
-    function clearYuiGuidePcOverlayDeferredReconciliation() {
+    function clearYuiGuidePcOverlayDeferredReconciliation(): void {
         if (yuiGuidePcOverlayDeferredReconciliationTimer) {
             window.clearTimeout(yuiGuidePcOverlayDeferredReconciliationTimer);
             yuiGuidePcOverlayDeferredReconciliationTimer = 0;
         }
     }
 
-    function readStoredYuiGuidePcOverlaySequence() {
+    function readStoredYuiGuidePcOverlaySequence(): number {
         try {
             return Math.max(
                 0,
@@ -334,45 +352,45 @@
     }
 
     function scheduleYuiGuidePcOverlayDeferredReconciliation(
-        attemptedRunId,
-        retryCount,
-        attemptedLifecycleEpoch,
-        attemptedSequence
-    ) {
+        attemptedRunId: string,
+        retryCount: number,
+        attemptedLifecycleEpoch: number,
+        attemptedSequence: number,
+    ): void {
         clearYuiGuidePcOverlayDeferredReconciliation();
         yuiGuidePcOverlayDeferredReconciliationTimer = window.setTimeout(function () {
             yuiGuidePcOverlayDeferredReconciliationTimer = 0;
             if (
-                I.yuiGuidePcOverlayLifecycleClosed
+                rt.yuiGuidePcOverlayLifecycleClosed
                 || attemptedLifecycleEpoch !== yuiGuidePcOverlayLifecycleEpoch
                 || readStoredYuiGuidePcOverlaySequence() > attemptedSequence
             ) {
                 return;
             }
-            I.sendYuiGuidePcOverlayPatch({}, retryCount + 1, {
+            sendYuiGuidePcOverlayPatch({}, retryCount + 1, {
                 tutorialRunId: attemptedRunId
             });
         }, YUI_GUIDE_PC_OVERLAY_DEFERRED_RECONCILIATION_DELAY_MS);
     }
 
     function handleYuiGuidePcOverlayStaleResult(
-        result,
-        patch,
-        attemptedRunId,
-        retried,
-        attemptedLifecycleEpoch,
-        attemptedSequence
-    ) {
-        var isStaleResponse = !!(result && result.stale === true);
-        var retryCount = Math.max(0, Math.floor(Number(retried) || 0));
+        result: Record<string, any>,
+        patch: Record<string, any> | null | undefined,
+        attemptedRunId: string,
+        retried: number,
+        attemptedLifecycleEpoch: number,
+        attemptedSequence: number,
+    ): void {
+        const isStaleResponse = result.stale === true;
+        const retryCount = Math.max(0, Math.floor(Number(retried) || 0));
         if (
-            I.yuiGuidePcOverlayLifecycleClosed
+            rt.yuiGuidePcOverlayLifecycleClosed
             || attemptedLifecycleEpoch !== yuiGuidePcOverlayLifecycleEpoch
             || attemptedSequence !== yuiGuidePcOverlaySequence
         ) {
             return;
         }
-        var activeSequence = Math.max(0, Math.floor(Number(result && result.activeSequence) || 0));
+        const activeSequence = Math.max(0, Math.floor(Number(result.activeSequence) || 0));
         if (
             isStaleResponse
             && result.reason === 'stale-sequence'
@@ -381,16 +399,16 @@
         ) {
             return;
         }
-        var attemptedCurrentRun = !!(attemptedRunId && attemptedRunId === I.yuiGuidePcOverlayRunIdOverride);
-        var attemptedChatOwnedRun = isYuiGuideChatOwnedPcOverlayRunId(attemptedRunId);
-        var storedCanonicalRunId = readStoredYuiGuidePcOverlayRunId();
-        var attemptedCanonicalRun = !!(
+        const attemptedCurrentRun = !!(attemptedRunId && attemptedRunId === rt.yuiGuidePcOverlayRunIdOverride);
+        const attemptedChatOwnedRun = isYuiGuideChatOwnedPcOverlayRunId(attemptedRunId);
+        const storedCanonicalRunId = readStoredYuiGuidePcOverlayRunId();
+        const attemptedCanonicalRun = !!(
             storedCanonicalRunId
             && attemptedRunId
             && attemptedRunId === storedCanonicalRunId
             && !attemptedChatOwnedRun
         );
-        var isSameRunSequenceStale = !!(
+        const isSameRunSequenceStale = !!(
             isStaleResponse
             && result.reason === 'stale-sequence'
             && result.activeTutorialRunId === attemptedRunId
@@ -404,7 +422,7 @@
         if (isSameRunSequenceStale) {
             if (retryCount < YUI_GUIDE_PC_OVERLAY_MAX_SAME_RUN_STALE_RETRIES) {
                 yuiGuidePcOverlaySequence = nextYuiGuidePcOverlaySequence(result.activeSequence);
-                I.sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1, {
+                sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1, {
                     tutorialRunId: attemptedRunId
                 });
             } else if (retryCount < YUI_GUIDE_PC_OVERLAY_MAX_TOTAL_STALE_RETRIES) {
@@ -418,19 +436,19 @@
             return;
         }
 
-        var attemptedOwnedRun = !!(
+        const attemptedOwnedRun = !!(
             attemptedCanonicalRun
             || (attemptedCurrentRun && attemptedChatOwnedRun)
         );
-        var isDifferentRunStale = !!(
+        const isDifferentRunStale = !!(
             isStaleResponse
             && result.activeTutorialRunId
             && result.activeTutorialRunId !== attemptedRunId
         );
         if (isDifferentRunStale && retryCount > 0) {
             if (attemptedOwnedRun && retryCount < YUI_GUIDE_PC_OVERLAY_MAX_TOTAL_STALE_RETRIES) {
-                I.yuiGuidePcOverlayActive = false;
-                I.yuiGuidePcOverlayReady = false;
+                rt.yuiGuidePcOverlayActive = false;
+                rt.yuiGuidePcOverlayReady = false;
                 scheduleYuiGuidePcOverlayDeferredReconciliation(
                     attemptedRunId,
                     retryCount,
@@ -446,43 +464,43 @@
         }
         if (attemptedCanonicalRun) {
             if (syncYuiGuidePcOverlayRunIdFromStorage()) {
-                I.sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1);
+                sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1);
                 return;
             }
         } else if (!attemptedCurrentRun || !attemptedChatOwnedRun) {
             return;
         }
         if (syncYuiGuidePcOverlayRunIdFromStorage()) {
-            I.sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1);
+            sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1);
             return;
         }
         resetYuiGuidePcOverlayRunForRetry();
-        I.sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1);
+        sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1);
     }
 
-    function resolveYuiGuidePcOverlayRunIdForSend(requestedRunId, allowCreateRun) {
-        var normalizedRequestedRunId = typeof requestedRunId === 'string' && requestedRunId
+    function resolveYuiGuidePcOverlayRunIdForSend(requestedRunId?: unknown, allowCreateRun?: unknown): string {
+        const normalizedRequestedRunId = typeof requestedRunId === 'string' && requestedRunId
             ? requestedRunId
             : '';
-        var storedRunId = readStoredYuiGuidePcOverlayRunId();
+        const storedRunId = readStoredYuiGuidePcOverlayRunId();
         if (storedRunId && storedRunId !== normalizedRequestedRunId) {
-            I.yuiGuidePcOverlayRunIdOverride = storedRunId;
-            I.yuiGuidePcOverlayActive = false;
-            I.yuiGuidePcOverlayReady = false;
+            rt.yuiGuidePcOverlayRunIdOverride = storedRunId;
+            rt.yuiGuidePcOverlayActive = false;
+            rt.yuiGuidePcOverlayReady = false;
             return storedRunId;
         }
         if (normalizedRequestedRunId) {
-            return I.rememberYuiGuidePcOverlayRunId(normalizedRequestedRunId);
+            return rememberYuiGuidePcOverlayRunId(normalizedRequestedRunId);
         }
         return allowCreateRun === false
-            ? I.getExistingYuiGuidePcOverlayRunId()
+            ? getExistingYuiGuidePcOverlayRunId()
             : getYuiGuidePcOverlayRunId();
     }
 
-    function nextYuiGuidePcOverlaySequence(minimumSequence) {
-        var wallSequence = Date.now() * 1000;
-        var sequenceFloor = Math.max(0, Math.floor(Number(minimumSequence) || 0));
-        var storedSequence = readStoredYuiGuidePcOverlaySequence();
+    function nextYuiGuidePcOverlaySequence(minimumSequence?: unknown): number {
+        const wallSequence = Date.now() * 1000;
+        const sequenceFloor = Math.max(0, Math.floor(Number(minimumSequence) || 0));
+        const storedSequence = readStoredYuiGuidePcOverlaySequence();
 
         yuiGuidePcOverlaySequence = Math.max(
             yuiGuidePcOverlaySequence + 1,
@@ -496,11 +514,11 @@
         return yuiGuidePcOverlaySequence;
     }
 
-    function getYuiGuideWindowMetrics() {
-        var host = getYuiGuidePcOverlayHost();
-        if (host) {
+    function getYuiGuideWindowMetrics(): Record<string, any> {
+        const host = getYuiGuidePcOverlayHost();
+        if (host && typeof host.getWindowMetricsSync === 'function') {
             try {
-                var metrics = host.getWindowMetricsSync();
+                const metrics = host.getWindowMetricsSync();
                 if (metrics && (metrics.contentBounds || metrics.bounds)) {
                     return metrics;
                 }
@@ -514,9 +532,7 @@
         };
     }
 
-    I.getYuiGuideWindowMetrics = getYuiGuideWindowMetrics;
-
-    function getYuiGuideScreenCoordinateBounds(metrics) {
+    function getYuiGuideScreenCoordinateBounds(metrics: Record<string, any> | null | undefined): { x?: number; y?: number } {
         if (
             metrics
             && metrics.coordinateSpace === 'screen-dip'
@@ -534,14 +550,14 @@
         return metrics && (metrics.bounds || metrics.contentBounds) || { x: 0, y: 0 };
     }
 
-    function normalizeYuiGuideNiriPetPhysicalCropBounds(bounds) {
+    function normalizeYuiGuideNiriPetPhysicalCropBounds(bounds: any): NiriCropBounds | null {
         if (!bounds || typeof bounds !== 'object') {
             return null;
         }
-        var x = Number(bounds.x);
-        var y = Number(bounds.y);
-        var width = Number(bounds.width);
-        var height = Number(bounds.height);
+        const x = Number(bounds.x);
+        const y = Number(bounds.y);
+        const width = Number(bounds.width);
+        const height = Number(bounds.height);
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
             return null;
         }
@@ -553,23 +569,23 @@
         };
     }
 
-    function normalizeYuiGuideNiriPetPhysicalCropPoint(point) {
+    function normalizeYuiGuideNiriPetPhysicalCropPoint(point: any): InterpagePoint | null {
         if (!point || typeof point !== 'object') {
             return null;
         }
-        var x = Number(point.x);
-        var y = Number(point.y);
+        const x = Number(point.x);
+        const y = Number(point.y);
         return Number.isFinite(x) && Number.isFinite(y) ? { x: x, y: y } : null;
     }
 
-    function normalizeYuiGuideNiriPetPhysicalCropRect(rect) {
+    function normalizeYuiGuideNiriPetPhysicalCropRect(rect: any): NiriCropBounds | null {
         if (!rect || typeof rect !== 'object') {
             return null;
         }
-        var x = Number(Object.prototype.hasOwnProperty.call(rect, 'x') ? rect.x : rect.left);
-        var y = Number(Object.prototype.hasOwnProperty.call(rect, 'y') ? rect.y : rect.top);
-        var width = Number(rect.width);
-        var height = Number(rect.height);
+        const x = Number(Object.prototype.hasOwnProperty.call(rect, 'x') ? rect.x : rect.left);
+        const y = Number(Object.prototype.hasOwnProperty.call(rect, 'y') ? rect.y : rect.top);
+        const width = Number(rect.width);
+        const height = Number(rect.height);
         if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
             return null;
         }
@@ -581,9 +597,9 @@
         };
     }
 
-    function getYuiGuideNiriPetPhysicalCropApi() {
+    function getYuiGuideNiriPetPhysicalCropApi(): Record<string, any> | null {
         try {
-            var api = typeof window !== 'undefined' ? window.__nekoNiriPetPhysicalCrop : null;
+            const api = typeof window !== 'undefined' ? window.__nekoNiriPetPhysicalCrop : null;
             if (!api || typeof api !== 'object') {
                 return null;
             }
@@ -600,38 +616,43 @@
         }
     }
 
-    function areYuiGuideNiriPetPhysicalCropBoundsEquivalent(first, second) {
-        return !!(first && second
+    function areYuiGuideNiriPetPhysicalCropBoundsEquivalent(
+        first: NiriCropBounds | null,
+        second: NiriCropBounds | null,
+    ): boolean {
+        return !!(
+            first && second
             && Math.abs(Number(first.x || 0) - Number(second.x || 0)) <= 1
             && Math.abs(Number(first.y || 0) - Number(second.y || 0)) <= 1
             && Math.abs(Number(first.width || 0) - Number(second.width || 0)) <= 1
-            && Math.abs(Number(first.height || 0) - Number(second.height || 0)) <= 1);
+            && Math.abs(Number(first.height || 0) - Number(second.height || 0)) <= 1
+        );
     }
 
-    function hasYuiGuideNiriPetPhysicalCropVirtualizedMetrics(metrics) {
+    function hasYuiGuideNiriPetPhysicalCropVirtualizedMetrics(metrics: Record<string, any> | null | undefined): boolean {
         if (!metrics || metrics.niriPetPhysicalCrop !== true) {
             return false;
         }
         if (metrics.niriPetPhysicalCropMetricsVirtualized === true) {
             return true;
         }
-        var screenBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(metrics.contentBounds || metrics.bounds);
-        var virtualBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(metrics.niriPetPhysicalCropVirtualBounds);
+        const screenBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(metrics.contentBounds || metrics.bounds);
+        const virtualBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(metrics.niriPetPhysicalCropVirtualBounds);
         return areYuiGuideNiriPetPhysicalCropBoundsEquivalent(screenBounds, virtualBounds);
     }
 
-    function getYuiGuideNiriPetPhysicalCropState(metrics) {
+    function getYuiGuideNiriPetPhysicalCropState(metrics: Record<string, any> | null | undefined): NiriCropState | null {
         if (metrics && metrics.niriPetPhysicalCrop === true) {
-            var metricCropBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(
+            const metricCropBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(
                 metrics.niriPetPhysicalCropBounds || metrics.contentBounds || metrics.bounds
             );
-            var metricVirtualBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(metrics.niriPetPhysicalCropVirtualBounds);
-            var metricLayoutOffsetX = Number(metrics.niriPetPhysicalCropLayoutOffsetX);
-            var metricLayoutOffsetY = Number(metrics.niriPetPhysicalCropLayoutOffsetY);
-            var metricOffsetX = Number.isFinite(metricLayoutOffsetX)
+            const metricVirtualBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(metrics.niriPetPhysicalCropVirtualBounds);
+            const metricLayoutOffsetX = Number(metrics.niriPetPhysicalCropLayoutOffsetX);
+            const metricLayoutOffsetY = Number(metrics.niriPetPhysicalCropLayoutOffsetY);
+            const metricOffsetX = Number.isFinite(metricLayoutOffsetX)
                 ? metricLayoutOffsetX
                 : Number(metrics.niriPetPhysicalCropOffsetX);
-            var metricOffsetY = Number.isFinite(metricLayoutOffsetY)
+            const metricOffsetY = Number.isFinite(metricLayoutOffsetY)
                 ? metricLayoutOffsetY
                 : Number(metrics.niriPetPhysicalCropOffsetY);
             return metricCropBounds ? {
@@ -644,22 +665,22 @@
         }
 
         try {
-            var api = typeof window !== 'undefined' ? window.__nekoNiriPetPhysicalCrop : null;
+            const api = typeof window !== 'undefined' ? window.__nekoNiriPetPhysicalCrop : null;
             if (!api || typeof api !== 'object') {
                 return null;
             }
-            var layoutState = typeof api.getLayoutState === 'function' ? api.getLayoutState() : null;
-            var state = layoutState || (typeof api.getState === 'function' ? api.getState() : null);
+            const layoutState = typeof api.getLayoutState === 'function' ? api.getLayoutState() : null;
+            const state = layoutState || (typeof api.getState === 'function' ? api.getState() : null);
             if (!state && typeof api.isActive === 'function' && !api.isActive()) {
                 return null;
             }
-            var cropBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(state && state.cropBounds);
-            var virtualBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(state && state.virtualBounds);
+            const cropBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(state && state.cropBounds);
+            const virtualBounds = normalizeYuiGuideNiriPetPhysicalCropBounds(state && state.virtualBounds);
             if (!cropBounds) {
                 return null;
             }
-            var offsetX = Number(state && state.offsetX);
-            var offsetY = Number(state && state.offsetY);
+            let offsetX = Number(state && state.offsetX);
+            let offsetY = Number(state && state.offsetY);
             if (!Number.isFinite(offsetX) && virtualBounds) {
                 offsetX = cropBounds.x - virtualBounds.x;
             }
@@ -677,9 +698,9 @@
         }
     }
 
-    function toYuiGuideNiriPetPhysicalCropVirtualPoint(x, y) {
-        var api = getYuiGuideNiriPetPhysicalCropApi();
-        var converter = api && (
+    function toYuiGuideNiriPetPhysicalCropVirtualPoint(x: number, y: number): InterpagePoint | null {
+        const api = getYuiGuideNiriPetPhysicalCropApi();
+        const converter = api && (
             typeof api.toLayoutVirtualPoint === 'function'
                 ? api.toLayoutVirtualPoint
                 : api.toVirtualPoint
@@ -697,9 +718,11 @@
         }
     }
 
-    function toYuiGuideNiriPetPhysicalCropVirtualRect(rect) {
-        var api = getYuiGuideNiriPetPhysicalCropApi();
-        var converter = api && (
+    function toYuiGuideNiriPetPhysicalCropVirtualRect(
+        rect: { left: number; top: number; width: number; height: number },
+    ): { left: number; top: number; width: number; height: number } | null {
+        const api = getYuiGuideNiriPetPhysicalCropApi();
+        const converter = api && (
             typeof api.toLayoutVirtualRect === 'function'
                 ? api.toLayoutVirtualRect
                 : api.toVirtualRect
@@ -708,7 +731,7 @@
             return null;
         }
         try {
-            var virtualRect = normalizeYuiGuideNiriPetPhysicalCropRect(converter.call(api, {
+            const virtualRect = normalizeYuiGuideNiriPetPhysicalCropRect(converter.call(api, {
                 x: Number(rect.left || 0),
                 y: Number(rect.top || 0),
                 width: Number(rect.width || 0),
@@ -725,7 +748,11 @@
         }
     }
 
-    function toYuiGuideNiriPetPhysicalCropVirtualPointWithState(x, y, cropState) {
+    function toYuiGuideNiriPetPhysicalCropVirtualPointWithState(
+        x: number,
+        y: number,
+        cropState: NiriCropState | null,
+    ): InterpagePoint {
         // Virtualized window metrics describe the overlay window bounds. DOM
         // client coordinates still live in the physically cropped layout and
         // must always cross the crop offset exactly once. Prefer this captured
@@ -743,7 +770,10 @@
         };
     }
 
-    function toYuiGuideNiriPetPhysicalCropVirtualRectWithState(rect, cropState) {
+    function toYuiGuideNiriPetPhysicalCropVirtualRectWithState(
+        rect: { left: number; top: number; width: number; height: number },
+        cropState: NiriCropState | null,
+    ): { left: number; top: number; width: number; height: number } {
         // getBoundingClientRect() is crop-local even when renderer metrics
         // already expose virtual desktop bounds.
         if (cropState) {
@@ -762,53 +792,62 @@
         };
     }
 
-    function shouldApplyYuiGuideVisualViewportOffset(metrics) {
+    function shouldApplyYuiGuideVisualViewportOffset(metrics: Record<string, any> | null | undefined): boolean {
         return !getYuiGuideNiriPetPhysicalCropState(metrics);
     }
 
-    function toYuiGuideScreenVirtualPoint(x, y, cropState) {
-        var screenBounds = cropState.virtualBounds || cropState.cropBounds;
+    function toYuiGuideScreenVirtualPoint(x: number, y: number, cropState: NiriCropState): InterpagePoint {
+        const screenBounds = cropState.virtualBounds || cropState.cropBounds;
         return {
             x: Number(screenBounds.x || 0) + Number(x || 0),
             y: Number(screenBounds.y || 0) + Number(y || 0)
         };
     }
 
-    I.toYuiGuideScreenPoint = function toYuiGuideScreenPoint(x, y, metricsOverride) {
-        var metrics = metricsOverride || getYuiGuideWindowMetrics();
-        var cropState = getYuiGuideNiriPetPhysicalCropState(metrics);
+    function toYuiGuideScreenPoint(
+        x: number,
+        y: number,
+        metricsOverride?: Record<string, any> | null,
+    ): InterpagePoint {
+        const metrics = metricsOverride || getYuiGuideWindowMetrics();
+        const cropState = getYuiGuideNiriPetPhysicalCropState(metrics);
         if (cropState && cropState.cropBounds) {
-            var virtualPoint = toYuiGuideNiriPetPhysicalCropVirtualPointWithState(x, y, cropState);
+            const virtualPoint = toYuiGuideNiriPetPhysicalCropVirtualPointWithState(x, y, cropState);
             return toYuiGuideScreenVirtualPoint(
                 virtualPoint.x,
                 virtualPoint.y,
                 cropState
             );
         }
-        var bounds = getYuiGuideScreenCoordinateBounds(metrics);
-        var viewport = shouldApplyYuiGuideVisualViewportOffset(metrics) ? (window.visualViewport || null) : null;
-        var offsetLeft = viewport && Number.isFinite(Number(viewport.offsetLeft)) ? Number(viewport.offsetLeft) : 0;
-        var offsetTop = viewport && Number.isFinite(Number(viewport.offsetTop)) ? Number(viewport.offsetTop) : 0;
+        const bounds = getYuiGuideScreenCoordinateBounds(metrics);
+        const viewport = shouldApplyYuiGuideVisualViewportOffset(metrics) ? (window.visualViewport || null) : null;
+        const offsetLeft = viewport && Number.isFinite(Number(viewport.offsetLeft)) ? Number(viewport.offsetLeft) : 0;
+        const offsetTop = viewport && Number.isFinite(Number(viewport.offsetTop)) ? Number(viewport.offsetTop) : 0;
         return {
             x: Number(bounds.x || 0) + Number(x || 0) + offsetLeft,
             y: Number(bounds.y || 0) + Number(y || 0) + offsetTop
         };
     }
 
-    I.toYuiGuideScreenRect = function toYuiGuideScreenRect(rect, kind, variant, metricsOverride) {
+    function toYuiGuideScreenRect(
+        rect: { left: number; top: number; width: number; height: number } | null | undefined,
+        kind?: string,
+        variant?: string,
+        metricsOverride?: Record<string, any> | null,
+    ): InterpageScreenRect | null {
         if (!rect || rect.width <= 0 || rect.height <= 0) {
             return null;
         }
-        var metrics = metricsOverride || getYuiGuideWindowMetrics();
-        var cropState = getYuiGuideNiriPetPhysicalCropState(metrics);
-        var cropRect = cropState && cropState.cropBounds
+        const metrics = metricsOverride || getYuiGuideWindowMetrics();
+        const cropState = getYuiGuideNiriPetPhysicalCropState(metrics);
+        const cropRect = cropState && cropState.cropBounds
             ? toYuiGuideNiriPetPhysicalCropVirtualRectWithState(rect, cropState)
             : rect;
-        var point = cropState && cropState.cropBounds
+        const point = cropState && cropState.cropBounds
             ? toYuiGuideScreenVirtualPoint(cropRect.left, cropRect.top, cropState)
-            : I.toYuiGuideScreenPoint(rect.left, rect.top, metrics);
-        var isCircle = I.getYuiGuideChatTargetShape(kind) === 'circle';
-        var radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, Math.round((cropRect.height + 16) / 2)));
+            : toYuiGuideScreenPoint(rect.left, rect.top, metrics);
+        const isCircle = rt.getYuiGuideChatTargetShape(kind) === 'circle';
+        let radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, Math.round((cropRect.height + 16) / 2)));
         if (isCircle) {
             radius = 999;
         }
@@ -825,17 +864,17 @@
         };
     }
 
-    function withoutTransientYuiGuideCursorEffect(cursor) {
+    function withoutTransientYuiGuideCursorEffect(cursor: Record<string, any> | null | undefined): Record<string, any> | null {
         if (!cursor) {
-            return cursor;
+            return null;
         }
-        var nextCursor = Object.assign({}, cursor);
+        const nextCursor = Object.assign({}, cursor);
         delete nextCursor.effect;
         delete nextCursor.effectDurationMs;
         return nextCursor;
     }
 
-    function normalizeYuiGuidePcOverlaySkipControl(skipControl) {
+    function normalizeYuiGuidePcOverlaySkipControl(skipControl: any): InterpageSkipControl | null {
         return skipControl && skipControl.visible !== false
             ? {
                 visible: true,
@@ -845,16 +884,16 @@
             : null;
     }
 
-    function readYuiGuidePcOverlaySkipControl() {
+    function readYuiGuidePcOverlaySkipControl(): InterpageSkipControl | null {
         try {
-            var raw = window.localStorage.getItem(YUI_GUIDE_PC_OVERLAY_SKIP_CONTROL_KEY);
+            const raw = window.localStorage.getItem(YUI_GUIDE_PC_OVERLAY_SKIP_CONTROL_KEY);
             return raw ? normalizeYuiGuidePcOverlaySkipControl(JSON.parse(raw)) : null;
         } catch (_) {
-            return I.yuiGuidePcOverlaySkipControl;
+            return rt.yuiGuidePcOverlaySkipControl;
         }
     }
 
-    function persistYuiGuidePcOverlaySkipControl(skipControl) {
+    function persistYuiGuidePcOverlaySkipControl(skipControl: InterpageSkipControl | null): void {
         try {
             if (skipControl) {
                 window.localStorage.setItem(
@@ -867,53 +906,57 @@
         } catch (_) {}
     }
 
-    I.sendYuiGuidePcOverlayPatch = function sendYuiGuidePcOverlayPatch(patch, retried, options) {
-        var host = getYuiGuidePcOverlayHost();
-        if (!host || I.yuiGuidePcOverlayLifecycleClosed) {
+    function sendYuiGuidePcOverlayPatch(
+        patch: Record<string, any> | null | undefined,
+        retried?: number | boolean,
+        options?: Record<string, any>,
+    ): boolean {
+        const host = getYuiGuidePcOverlayHost();
+        if (!host || rt.yuiGuidePcOverlayLifecycleClosed) {
             return false;
         }
-        var retryCount = Math.max(0, Math.floor(Number(retried) || 0));
+        const retryCount = Math.max(0, Math.floor(Number(retried) || 0));
         if (retryCount === 0) {
             clearYuiGuidePcOverlayDeferredReconciliation();
         }
-        var sendLifecycleEpoch = yuiGuidePcOverlayLifecycleEpoch;
-        var sendOptions = options || {};
-        if (I.isYuiGuidePcOverlayRunEnded(sendOptions.tutorialRunId)) {
+        const sendLifecycleEpoch = yuiGuidePcOverlayLifecycleEpoch;
+        const sendOptions = options || {};
+        if (isYuiGuidePcOverlayRunEnded(sendOptions.tutorialRunId)) {
             return false;
         }
         if (patch && Object.prototype.hasOwnProperty.call(patch, 'spotlights')) {
-            I.yuiGuidePcOverlaySpotlights = Array.isArray(patch.spotlights) ? patch.spotlights : [];
+            rt.yuiGuidePcOverlaySpotlights = Array.isArray(patch.spotlights) ? patch.spotlights : [];
         }
         if (patch && Object.prototype.hasOwnProperty.call(patch, 'cursor')) {
-            I.yuiGuidePcOverlayCursor = withoutTransientYuiGuideCursorEffect(patch.cursor);
+            rt.yuiGuidePcOverlayCursor = withoutTransientYuiGuideCursorEffect(patch.cursor);
         }
         if (patch && Object.prototype.hasOwnProperty.call(patch, 'skipControl')) {
-            I.yuiGuidePcOverlaySkipControl = normalizeYuiGuidePcOverlaySkipControl(patch.skipControl);
-            persistYuiGuidePcOverlaySkipControl(I.yuiGuidePcOverlaySkipControl);
+            rt.yuiGuidePcOverlaySkipControl = normalizeYuiGuidePcOverlaySkipControl(patch.skipControl);
+            persistYuiGuidePcOverlaySkipControl(rt.yuiGuidePcOverlaySkipControl);
         } else {
-            I.yuiGuidePcOverlaySkipControl = readYuiGuidePcOverlaySkipControl();
+            rt.yuiGuidePcOverlaySkipControl = readYuiGuidePcOverlaySkipControl();
         }
-        var payload = {
-            spotlights: I.yuiGuidePcOverlaySpotlights
+        const payload: Record<string, any> = {
+            spotlights: rt.yuiGuidePcOverlaySpotlights
         };
         if (patch && Object.prototype.hasOwnProperty.call(patch, 'cursor')) {
             payload.cursor = patch.cursor || null;
-        } else if (I.yuiGuidePcOverlayCursor) {
-            payload.cursor = I.yuiGuidePcOverlayCursor;
+        } else if (rt.yuiGuidePcOverlayCursor) {
+            payload.cursor = rt.yuiGuidePcOverlayCursor;
         }
-        payload.skipControl = I.yuiGuidePcOverlaySkipControl;
-        var runId = resolveYuiGuidePcOverlayRunIdForSend(
+        payload.skipControl = rt.yuiGuidePcOverlaySkipControl;
+        const runId = resolveYuiGuidePcOverlayRunIdForSend(
             sendOptions.tutorialRunId,
             sendOptions.allowCreateRun
         );
-        if (!runId || I.isYuiGuidePcOverlayRunEnded(runId)) {
+        if (!runId || isYuiGuidePcOverlayRunEnded(runId)) {
             return false;
         }
-        if (!I.yuiGuidePcOverlayActive && sendOptions.skipBegin !== true && typeof host.begin === 'function') {
+        if (!rt.yuiGuidePcOverlayActive && sendOptions.skipBegin !== true && typeof host.begin === 'function') {
             try {
-                Promise.resolve(host.begin({ tutorialRunId: runId })).then(function (result) {
+                Promise.resolve(host.begin({ tutorialRunId: runId })).then(function (result: any) {
                     if (
-                        I.yuiGuidePcOverlayLifecycleClosed
+                        rt.yuiGuidePcOverlayLifecycleClosed
                         || sendLifecycleEpoch !== yuiGuidePcOverlayLifecycleEpoch
                     ) {
                         return;
@@ -923,30 +966,30 @@
                         return;
                     }
                     if (result && result.ok === false) {
-                        I.yuiGuidePcOverlayActive = false;
-                        I.yuiGuidePcOverlayReady = false;
+                        rt.yuiGuidePcOverlayActive = false;
+                        rt.yuiGuidePcOverlayReady = false;
                     }
                 }).catch(function () {
                     if (sendLifecycleEpoch !== yuiGuidePcOverlayLifecycleEpoch) {
                         return;
                     }
-                    I.yuiGuidePcOverlayActive = false;
-                    I.yuiGuidePcOverlayReady = false;
+                    rt.yuiGuidePcOverlayActive = false;
+                    rt.yuiGuidePcOverlayReady = false;
                 });
-                I.yuiGuidePcOverlayActive = true;
+                rt.yuiGuidePcOverlayActive = true;
             } catch (_) {}
         }
         yuiGuidePcOverlaySequence = nextYuiGuidePcOverlaySequence();
-        var updateSequence = yuiGuidePcOverlaySequence;
+        const updateSequence = yuiGuidePcOverlaySequence;
         try {
-            Promise.resolve(host.update({
+            Promise.resolve(host.update!({
                 tutorialRunId: runId,
                 sceneId: 'external-chat',
                 sequence: updateSequence,
                 payload: payload
-            })).then(function (result) {
+            })).then(function (result: any) {
                 if (
-                    I.yuiGuidePcOverlayLifecycleClosed
+                    rt.yuiGuidePcOverlayLifecycleClosed
                     || sendLifecycleEpoch !== yuiGuidePcOverlayLifecycleEpoch
                 ) {
                     return;
@@ -963,26 +1006,26 @@
                     return;
                 }
                 if (result && result.ok === false) {
-                    I.yuiGuidePcOverlayReady = false;
+                    rt.yuiGuidePcOverlayReady = false;
                     return;
                 }
-                I.yuiGuidePcOverlayReady = true;
+                rt.yuiGuidePcOverlayReady = true;
             }).catch(function () {
                 if (sendLifecycleEpoch !== yuiGuidePcOverlayLifecycleEpoch) {
                     return;
                 }
-                I.yuiGuidePcOverlayReady = false;
+                rt.yuiGuidePcOverlayReady = false;
             });
-            I.yuiGuidePcOverlayReady = true;
+            rt.yuiGuidePcOverlayReady = true;
             return true;
         } catch (_) {
-            I.yuiGuidePcOverlayReady = false;
+            rt.yuiGuidePcOverlayReady = false;
             return false;
         }
     }
 
-    I.setYuiGuidePcOverlaySkipControl = function setYuiGuidePcOverlaySkipControl(visible, label) {
-        var skipControl = visible === true
+    function setYuiGuidePcOverlaySkipControl(visible: boolean, label?: string): boolean {
+        const skipControl: InterpageSkipControl | null = visible === true
             ? {
                 visible: true,
                 label: typeof label === 'string' && label ? label : 'Skip',
@@ -995,8 +1038,8 @@
                 )
             }
             : null;
-        I.yuiGuidePcOverlaySkipControl = skipControl;
-        return I.sendYuiGuidePcOverlayPatch({
+        rt.yuiGuidePcOverlaySkipControl = skipControl;
+        return sendYuiGuidePcOverlayPatch({
             skipControl: skipControl
         }, false, {
             // Teardown can hide the control after the lifecycle has cleared its
@@ -1004,9 +1047,24 @@
             // replacement overlay run just to send an empty skip state.
             allowCreateRun: visible !== false
         });
-    };
+    }
 
-    I.mod.setYuiGuidePcOverlaySkipControl = I.setYuiGuidePcOverlaySkipControl;
-
-    Object.assign(window.appInterpage, I.mod || {});
-})();
+    rt.getYuiGuideChatSpotlightElement = getYuiGuideChatSpotlightElement;
+    rt.isYuiGuidePcOverlayAvailable = isYuiGuidePcOverlayAvailable;
+    rt.getExistingYuiGuidePcOverlayRunId = getExistingYuiGuidePcOverlayRunId;
+    rt.isYuiGuidePcOverlayRunEnded = isYuiGuidePcOverlayRunEnded;
+    rt.resolveCanonicalYuiGuideBridgeRunId = resolveCanonicalYuiGuideBridgeRunId;
+    rt.rememberYuiGuidePcOverlayRunId = rememberYuiGuidePcOverlayRunId;
+    rt.getYuiGuidePcOverlayRunIdFromMessage = getYuiGuidePcOverlayRunIdFromMessage;
+    rt.isYuiGuideLifecycleScopedAction = isYuiGuideLifecycleScopedAction;
+    rt.isYuiGuideLifecycleStartAction = isYuiGuideLifecycleStartAction;
+    rt.openYuiGuidePcOverlayLifecycle = openYuiGuidePcOverlayLifecycle;
+    rt.closeYuiGuidePcOverlayLifecycle = closeYuiGuidePcOverlayLifecycle;
+    rt.isYuiGuideMessageForCurrentLifecycle = isYuiGuideMessageForCurrentLifecycle;
+    rt.getYuiGuideWindowMetrics = getYuiGuideWindowMetrics;
+    rt.toYuiGuideScreenPoint = toYuiGuideScreenPoint;
+    rt.toYuiGuideScreenRect = toYuiGuideScreenRect;
+    rt.sendYuiGuidePcOverlayPatch = sendYuiGuidePcOverlayPatch;
+    rt.setYuiGuidePcOverlaySkipControl = setYuiGuidePcOverlaySkipControl;
+    rt.mod.setYuiGuidePcOverlaySkipControl = setYuiGuidePcOverlaySkipControl;
+}

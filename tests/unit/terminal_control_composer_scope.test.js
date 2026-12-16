@@ -10,9 +10,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
+const { runMigratedPartInContext } = require(path.join(ROOT, 'static', 'app-part-test-utils.cjs'));
 const CONTROL = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
-const SYNC = fs.readFileSync(
-  path.join(ROOT, 'static', 'app', 'app-interpage', 'composer-voice-sync.js'), 'utf8');
 
 function channel() {
   const pages = [];
@@ -68,8 +67,13 @@ function page(bus, { pathname = '/', multiWindow = false, withControl = true } =
   };
   vm.createContext(context);
   if (withControl) vm.runInContext(CONTROL, context, { filename: 'app-terminal-control.js' });
-  vm.runInContext(SYNC, context, { filename: 'composer-voice-sync.js' });
-  const I = window.__appInterpageParts;
+  const syncMod = runMigratedPartInContext(
+    'static/app/app-interpage/composer-voice-sync.js',
+    context,
+    { repoRoot: ROOT },
+  );
+  const I = { S: window.appState };
+  syncMod.initComposerVoiceSync(I);
   const self = {
     window,
     I,

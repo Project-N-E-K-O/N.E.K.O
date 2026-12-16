@@ -7,23 +7,54 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
+const {
+    domainSourcePaths,
+    runMigratedPartInContext,
+} = require(path.join(REPO_ROOT, 'static/app-part-test-utils.cjs'));
 const BUS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-bus.js'), 'utf8');
 const MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-chat-mirror.js'), 'utf8');
-const INTERPAGE_BOOTSTRAP_SRC = fs.readFileSync(
-    path.join(REPO_ROOT, 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'),
-    'utf8',
-);
-const INTERPAGE_BRIDGE_SRC = fs.readFileSync(
-    path.join(REPO_ROOT, 'static/app/app-interpage/cross-window-broadcast-and-bridge.js'),
-    'utf8',
-);
-const INTERPAGE_RELAY_SRC = fs.readFileSync(
-    path.join(REPO_ROOT, 'static/app/app-interpage/guide-message-relay.js'),
-    'utf8',
-);
 const THEATER_TRANSPORT_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/js/theater_transport.js'), 'utf8');
 const THEATER_RUNTIME_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
 const CURTAIN_MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/theater/curtain/mirror.js'), 'utf8');
+
+function mountInterpageCore(peer, { runRelay = true } = {}) {
+    const bootstrapMod = runMigratedPartInContext(
+        'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+        peer.sandbox,
+        { repoRoot: REPO_ROOT },
+    );
+    const rt = bootstrapMod.createInterpageRuntime();
+    bootstrapMod.initBootstrapResourcesAndModelReload(rt);
+    const bridgeMod = runMigratedPartInContext(
+        'static/app/app-interpage/cross-window-broadcast-and-bridge.js',
+        peer.sandbox,
+        { repoRoot: REPO_ROOT },
+    );
+    bridgeMod.initCrossWindowBroadcastAndBridge(rt);
+    rt.getCurrentLanlanName = () => 'Neko';
+    rt.isYuiGuideLifecycleStartAction = () => false;
+    rt.isYuiGuideLifecycleScopedAction = () => false;
+    rt.isYuiGuideMessageForCurrentLifecycle = () => true;
+    rt.resolveCanonicalYuiGuideBridgeRunId = () => '';
+    rt.clearYuiGuidePcOverlayBridgeState = () => {};
+    if (runRelay) {
+        mountInterpageRelay(peer, rt);
+    }
+    return rt;
+}
+
+function mountInterpageRelay(peer, rt, { bindOnMessage = true } = {}) {
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        peer.sandbox,
+        { repoRoot: REPO_ROOT },
+    );
+    relayMod.initGuideMessageRelay(rt);
+    if (bindOnMessage) {
+        rt.nekoBroadcastChannel.onmessage = rt.handleNekoBroadcastMessage;
+    }
+    return rt;
+}
 
 const MAX_BYTES = 512 * 1024;
 
@@ -776,23 +807,14 @@ test('app-interpage delivers tutorial & icebreaker messages to /chat_full via Cr
 
     for (const peer of [pet, full]) {
         peer.run(BUS_SRC, 'cross-window-bus.js');
-        peer.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
-        peer.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
-        peer.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
-        peer.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
-        peer.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
-        peer.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
-        peer.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
-        peer.win.__appInterpageParts.nekoBroadcastChannel.onmessage = peer.win.__appInterpageParts.handleNekoBroadcastMessage;
+        peer.rt = mountInterpageCore(peer);
     }
 
     // Startup hydration handshake may notify icebreaker_page_ready; clear before publish checks.
     electronIcebreakerMessages.length = 0;
 
     // 1. Yui guide message reaches /chat_full via CrossWindowBus without any localStorage writes.
-    const guidePosted = pet.win.__appInterpageParts.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+    const guidePosted = pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
         message: { id: 'g-1', role: 'assistant', blocks: [{ type: 'text', text: 'guide hello' }] },
     });
     assert.equal(guidePosted, true);
@@ -801,7 +823,7 @@ test('app-interpage delivers tutorial & icebreaker messages to /chat_full via Cr
     // 2. Icebreaker publishes via CrossWindowBus AND notifies stateful nekoElectronIcebreakerBridge
     //    (keeping Electron main-process icebreakerReplayState populated), with ZERO localStorage writes
     //    and receiver-side deduplication preventing duplicate append.
-    pet.win.__appInterpageParts.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
+    pet.rt.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
         message: { id: 'ib-1', role: 'assistant', blocks: [{ type: 'text', text: 'icebreaker hello' }] },
     });
     assert.deepEqual(
@@ -821,20 +843,20 @@ test('app-interpage delivers tutorial & icebreaker messages to /chat_full via Cr
     // 3. When CrossWindowBus returns { ok: false } (e.g. bus-destroyed), postIcebreakerBridgeEvent must NOT swallow it:
     //    it falls back to nekoElectronIcebreakerBridge, and if bridge is also absent, falls back to localStorage.
     electronIcebreakerMessages.length = 0;
-    const origPostMessage = pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage;
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage = () => ({ ok: false, reason: 'bus-destroyed' });
-    pet.win.__appInterpageParts.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
+    const origPostMessage = pet.rt.nekoBroadcastChannel.postMessage;
+    pet.rt.nekoBroadcastChannel.postMessage = () => ({ ok: false, reason: 'bus-destroyed' });
+    pet.rt.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
         message: { id: 'ib-fallback-bridge', role: 'assistant', blocks: [{ type: 'text', text: 'via bridge' }] },
     });
     assert.deepEqual(electronIcebreakerMessages.map((m) => m && m.action), ['icebreaker_append_chat_message']);
     assert.equal(pet.localStorageWrites.length, 0);
 
     delete pet.win.nekoElectronIcebreakerBridge;
-    pet.win.__appInterpageParts.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
+    pet.rt.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
         message: { id: 'ib-fallback-storage', role: 'assistant', blocks: [{ type: 'text', text: 'via storage' }] },
     });
     assert.equal(pet.localStorageWrites.length, 1, 'must fall back to localStorage when both bus and bridge fail');
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage = origPostMessage;
+    pet.rt.nekoBroadcastChannel.postMessage = origPostMessage;
 });
 
 test('app-theater-runtime and theater/curtain/mirror communicate over CrossWindowBus without BroadcastChannel', () => {
@@ -889,10 +911,11 @@ test('app-theater-runtime and theater/curtain/mirror communicate over CrossWindo
 });
 
 test('static guards: zero YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY in app-interpage, script order in templates, pages_router registration', () => {
-    const interpageDir = path.join(REPO_ROOT, 'static/app/app-interpage');
-    for (const file of fs.readdirSync(interpageDir)) {
-        if (!file.endsWith('.js')) continue;
-        const src = fs.readFileSync(path.join(interpageDir, file), 'utf8');
+    const interpageFiles = domainSourcePaths('static/app/app-interpage', { repoRoot: REPO_ROOT });
+    assert.ok(interpageFiles.length > 0, 'interpage domain must declare source files');
+    for (const filePath of interpageFiles) {
+        const src = fs.readFileSync(filePath, 'utf8');
+        const file = path.relative(REPO_ROOT, filePath);
         assert.equal(
             src.includes('YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY'),
             false,
@@ -905,13 +928,14 @@ test('static guards: zero YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY in app-interpage, scri
         );
     }
 
-    // Both templates load cross-window-bus.js BEFORE cross-window-chat-mirror.js and app-interpage/.
+    // Both templates load cross-window-bus.js BEFORE cross-window-chat-mirror.js and app-shell interpage activation.
     const busTag = '<script src="/static/app/cross-window-bus.js?v={{ static_asset_version }}"></script>';
     const mirrorTag = '<script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>';
-    const interpageTag = '<script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}"></script>';
+    const interpageTag = '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>';
     for (const tplName of ['templates/index.html', 'templates/chat.html']) {
         const tpl = fs.readFileSync(path.join(REPO_ROOT, tplName), 'utf8');
         assert.ok(tpl.includes(busTag), `${tplName} must load cross-window-bus.js`);
+        assert.ok(tpl.includes(interpageTag), `${tplName} must activate interpage via app-shell init.js`);
         assert.ok(tpl.indexOf(busTag) < tpl.indexOf(mirrorTag), `${tplName}: bus must load before chat-mirror`);
         assert.ok(tpl.indexOf(busTag) < tpl.indexOf(interpageTag), `${tplName}: bus must load before app-interpage`);
     }
@@ -1121,16 +1145,7 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
         peer.win.appState = { lanlan_name: 'Neko' };
         peer.win.lanlan_config = { lanlan_name: 'Neko' };
         peer.run(BUS_SRC, 'cross-window-bus.js');
-        peer.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
-        peer.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
-        peer.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
-        peer.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
-        peer.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
-        peer.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
-        peer.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
-        peer.win.__appInterpageParts.nekoBroadcastChannel.onmessage = peer.win.__appInterpageParts.handleNekoBroadcastMessage;
+        peer.rt = mountInterpageCore(peer);
     };
 
     const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
@@ -1147,18 +1162,18 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
 
     // 1. Pet posts TWO same-millisecond tutorial appends + streaming updates via nekoBroadcastChannel
     //    (same entry point as director) while /chat_full has NOT opened yet.
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    pet.rt.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_append_chat_message',
         message: { id: 'tut-1', role: 'assistant', blocks: [{ type: 'text', text: 'initial' }] },
         timestamp: 1001,
     });
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    pet.rt.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_append_chat_message',
         message: { id: 'tut-2', role: 'assistant', blocks: [{ type: 'text', text: 'same-ms-second' }] },
         timestamp: 1001,
         bypassDedup: true,
     });
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    pet.rt.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_update_chat_message',
         messageId: 'tut-1',
         patch: {
@@ -1168,7 +1183,7 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
         },
         timestamp: 1002,
     });
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    pet.rt.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_update_chat_message',
         messageId: 'tut-1',
         patch: { blocks: [{ type: 'text', text: 'streamed-final' }] },
@@ -1190,7 +1205,7 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
         openWindow() {},
     };
     initInterpage(full);
-    full.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    full.rt.postYuiGuideMessageToPet('yui_guide_chat_ready');
 
     await new Promise((resolve) => setTimeout(resolve, 25));
 
@@ -1205,10 +1220,10 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
     assert.deepEqual(compactAppends.map((m) => m.id), ['tut-1', 'tut-2'], 'already-synced chat window must not duplicate replayed tutorial messages');
 
     // 3. yui_guide_tutorial_lifecycle_ended resets applied IDs so a restarted tutorial reusing tut-1 renders cleanly.
-    full.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
-    pet.win.__appInterpageParts.postYuiGuideMessageToChat('yui_guide_tutorial_lifecycle_ended', { reason: 'done' });
-    assert.equal(pet.win.__appInterpageParts.replayPendingYuiGuideChatMessages(), 0);
-    pet.win.__appInterpageParts.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+    full.rt.clearYuiGuidePcOverlayBridgeState = () => {};
+    pet.rt.postYuiGuideMessageToChat('yui_guide_tutorial_lifecycle_ended', { reason: 'done' });
+    assert.equal(pet.rt.replayPendingYuiGuideChatMessages(), 0);
+    pet.rt.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
         message: { id: 'tut-1', role: 'assistant', blocks: [{ type: 'text', text: 'restarted' }] },
         timestamp: 2001,
     });
@@ -1232,16 +1247,7 @@ test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via lo
         peer.win.appState = { lanlan_name: 'Neko' };
         peer.win.lanlan_config = { lanlan_name: 'Neko' };
         peer.run(BUS_SRC, 'cross-window-bus.js');
-        peer.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
-        peer.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
-        peer.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
-        peer.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
-        peer.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
-        peer.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
-        peer.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
-        peer.win.__appInterpageParts.nekoBroadcastChannel.onmessage = peer.win.__appInterpageParts.handleNekoBroadcastMessage;
+        peer.rt = mountInterpageCore(peer);
     }
     webPet.win.avatarPortrait = {
         capture: async () => ({
@@ -1253,10 +1259,10 @@ test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via lo
     };
 
     const webResults = [];
-    webChat.win.__appInterpageParts.nekoBroadcastChannel.addEventListener('message', (ev) => {
+    webChat.rt.nekoBroadcastChannel.addEventListener('message', (ev) => {
         if (ev.data && ev.data.action === 'avatar_capture_result') webResults.push(ev.data);
     });
-    webChat.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    webChat.rt.nekoBroadcastChannel.postMessage({
         action: 'request_avatar_capture',
         requestId: 'cap-web-1',
         includeSourceDataUrl: true,
@@ -1281,16 +1287,7 @@ test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via lo
         peer.win.appState = { lanlan_name: 'Neko' };
         peer.win.lanlan_config = { lanlan_name: 'Neko' };
         peer.run(BUS_SRC, 'cross-window-bus.js');
-        peer.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
-        peer.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
-        peer.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
-        peer.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
-        peer.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
-        peer.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
-        peer.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
-        peer.win.__appInterpageParts.nekoBroadcastChannel.onmessage = peer.win.__appInterpageParts.handleNekoBroadcastMessage;
+        peer.rt = mountInterpageCore(peer);
     }
     ipcPet.win.avatarPortrait = {
         capture: async () => ({
@@ -1302,10 +1299,10 @@ test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via lo
     };
 
     const ipcResults = [];
-    ipcFull.win.__appInterpageParts.nekoBroadcastChannel.addEventListener('message', (ev) => {
+    ipcFull.rt.nekoBroadcastChannel.addEventListener('message', (ev) => {
         if (ev.data && ev.data.action === 'avatar_capture_result') ipcResults.push(ev.data);
     });
-    ipcFull.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    ipcFull.rt.nekoBroadcastChannel.postMessage({
         action: 'request_avatar_capture',
         requestId: 'cap-ipc-1',
         includeSourceDataUrl: true,
@@ -1578,33 +1575,25 @@ test('tutorial replay keeps append+update atomic beyond 60s and slow chat host d
         peer.win.appState = { lanlan_name: 'Neko' };
         peer.win.lanlan_config = { lanlan_name: 'Neko' };
         peer.run(BUS_SRC, 'cross-window-bus.js');
-        peer.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
-        peer.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
-        peer.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
-        peer.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
-        peer.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
-        peer.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
-        peer.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
+        peer.rt = mountInterpageCore(peer, { runRelay: false });
     }
-    pet.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
-    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
+    mountInterpageRelay(pet, pet.rt);
 
     // 1. Pet appends at t=0, updates at t=59s and t=125s (well past legacy 60s TTL).
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    pet.rt.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_append_chat_message',
         message: { id: 'tut-long-1', role: 'assistant', text: 'initial', status: 'streaming' },
         timestamp: fakeNow,
     });
     fakeNow += 59_000;
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    pet.rt.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_update_chat_message',
         messageId: 'tut-long-1',
         patch: { text: 'updated-at-59s' },
         timestamp: fakeNow,
     });
     fakeNow += 66_000; // t = 125s (> 60s since append!)
-    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+    pet.rt.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_update_chat_message',
         messageId: 'tut-long-1',
         patch: { status: 'done' },
@@ -1614,15 +1603,14 @@ test('tutorial replay keeps append+update atomic beyond 60s and slow chat host d
     // 2. Chat window mounts at t=180s (3 minutes after append) WITHOUT reactChatWindowHost ready yet.
     fakeNow += 55_000;
     const fastTimers = [];
-    chat.win.__appInterpageParts.yuiGuideInterpageResources.setTimeout = (fn) => {
+    chat.rt.yuiGuideInterpageResources.setTimeout = (fn) => {
         fastTimers.push(fn);
         return fastTimers.length;
     };
-    chat.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
-    chat.win.__appInterpageParts.nekoBroadcastChannel.onmessage = chat.win.__appInterpageParts.handleNekoBroadcastMessage;
+    mountInterpageRelay(chat, chat.rt);
 
     // Trigger replay while reactChatWindowHost is absent; exhaust all 50 flush retries so batch drops.
-    chat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready');
     for (let i = 0; i < 60 && fastTimers.length > 0; i += 1) {
         const fn = fastTimers.shift();
         fn();
@@ -1651,13 +1639,13 @@ test('tutorial replay keeps append+update atomic beyond 60s and slow chat host d
 
     // First replay hits null rejection from host -> ID must still NOT be poisoned.
     fakeNow += 1_000;
-    chat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready');
     while (fastTimers.length > 0) fastTimers.shift()();
     assert.equal(chatAppends.length, 0, 'rejected append must not be counted as applied');
 
     // Second replay succeeds -> both append and merged patch (from t=59s + t=125s) arrive!
     fakeNow += 1_000;
-    chat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready');
     while (fastTimers.length > 0) fastTimers.shift()();
     assert.equal(chatAppends.length, 1, 'append must survive >60s alongside its update and recover after slow-host drop');
     assert.equal(chatAppends[0].id, 'tut-long-1');
@@ -1685,17 +1673,8 @@ test('tutorial replay keeps append+update atomic beyond 60s and slow chat host d
         openWindow() {},
     };
     lateChat.run(BUS_SRC, 'cross-window-bus.js');
-    lateChat.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
-    lateChat.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
-    lateChat.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
-    lateChat.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
-    lateChat.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
-    lateChat.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
-    lateChat.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
-    lateChat.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
-    lateChat.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
-    lateChat.win.__appInterpageParts.nekoBroadcastChannel.onmessage = lateChat.win.__appInterpageParts.handleNekoBroadcastMessage;
-    lateChat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    lateChat.rt = mountInterpageCore(lateChat);
+    lateChat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready');
     await new Promise((resolve) => setTimeout(resolve, 25));
     assert.equal(lateAppends.length, 1, 'shared unit must keep append alive alongside update past 30m from initial append');
     assert.equal(lateAppends[0].id, 'tut-long-1');
@@ -1727,18 +1706,16 @@ test('Electron IPC async ack failure retries compact-surface unavailable state a
     chat.win.appState = { lanlan_name: 'Neko' };
     chat.win.lanlan_config = { lanlan_name: 'Neko' };
     chat.run(BUS_SRC, 'cross-window-bus.js');
-    chat.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
-    chat.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
-    chat.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
+    chat.rt = mountInterpageCore(chat, { runRelay: false });
     const retryCallbacks = [];
-    chat.win.__appInterpageParts.yuiGuideInterpageResources.setTimeout = (fn) => {
+    chat.rt.yuiGuideInterpageResources.setTimeout = (fn) => {
         retryCallbacks.push(fn);
         return retryCallbacks.length;
     };
-    chat.win.__appInterpageParts.yuiGuideInterpageResources.clearTimeout = () => {};
-    chat.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
+    chat.rt.yuiGuideInterpageResources.clearTimeout = () => {};
+    mountInterpageRelay(chat, chat.rt, { bindOnMessage: false });
 
-    chat.win.__appInterpageParts.postIdleChatCompactSurfaceState({
+    chat.rt.postIdleChatCompactSurfaceState({
         available: false,
         screenRect: null,
         reason: 'window-hidden',

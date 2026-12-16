@@ -432,12 +432,17 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     let reconnectCalls = 0;
     store.registerAction(ACTIONS.START_VOICE, () => { reconnectCalls += 1; });
     S.isRecording = true;
-    const interpageSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'static', 'app', 'app-interpage', 'bootstrap-resources-and-model-reload.js'),
-        'utf8'
+    const {
+        runMigratedPartInContext,
+    } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
+    const bootstrapMod = runMigratedPartInContext(
+        'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+        ctx,
+        { repoRoot: REPO_ROOT }
     );
-    vm.runInContext(interpageSrc, ctx, { filename: 'bootstrap-resources-and-model-reload.js' });
-    await win.__appInterpageParts.handleMemoryEdited('Lan', { silent: true });
+    const interpageRt = bootstrapMod.createInterpageRuntime();
+    bootstrapMod.initBootstrapResourcesAndModelReload(interpageRt);
+    await interpageRt.handleMemoryEdited('Lan', { silent: true });
     assert.equal(reconnectCalls, 1);
 
     // 5) app-screen.js switchMicCapture / switchScreenSharing / resetScreenSharingControls work with zero #sidebar DOM.
@@ -526,13 +531,16 @@ test('templates load session-control-store.js before app-state/app-buttons and 4
         assert.ok(storeIdx < buttonsIdx, `${rel} must load session-control-store.js before app-buttons.js`);
     }
 
+    const { readMigratedPartSource } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
     const noSyntheticClickFiles = [
         'static/app/app-game-voice-control.js',
         'static/app/app-ui/surface-floating-controls.js',
         'static/app/app-interpage/bootstrap-resources-and-model-reload.js'
     ];
     for (const rel of noSyntheticClickFiles) {
-        const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+        const src = rel.startsWith('static/app/app-interpage/')
+            ? readMigratedPartSource(rel, { repoRoot: REPO_ROOT })
+            : fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
         assert.equal(/micButton\.click\(/.test(src), false, `${rel} must not synthesize micButton.click()`);
         assert.equal(/resetSessionButton\.click\(/.test(src), false, `${rel} must not synthesize resetSessionButton.click()`);
     }

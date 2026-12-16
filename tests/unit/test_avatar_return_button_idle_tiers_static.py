@@ -861,13 +861,13 @@ def test_cat1_playground_entry_minimizes_chat_to_yarn_before_drop():
     assert "source: detail && detail.source ? detail.source : 'cat1-playground'" in request_block
 
     assert "case 'idle_cat1_playground_yarn_request':" in interpage_source
-    assert "function dispatchIdleCat1PlaygroundYarnRequest(detail)" in interpage_source
+    assert "function dispatchIdleCat1PlaygroundYarnRequest(detail" in interpage_source
     assert "case 'idle_cat1_playground_yarn_activate':" in interpage_source
-    assert "function dispatchIdleCat1PlaygroundYarnActivate(detail)" in interpage_source
+    assert "function dispatchIdleCat1PlaygroundYarnActivate(detail" in interpage_source
     interpage_yarn_block = _source_slice_between(
         interpage_source,
-        "function dispatchIdleCat1PlaygroundYarnRequest(detail)",
-        "function dispatchIdleChatPairMoveBounds(detail)",
+        "function dispatchIdleCat1PlaygroundYarnRequest(detail",
+        "function dispatchIdleChatPairMoveBounds(detail",
         "cat1 playground yarn request interpage dispatch",
     )
     assert "new CustomEvent('neko:idle-cat1-playground-yarn-request'" in interpage_yarn_block
@@ -4830,12 +4830,14 @@ def test_return_button_idle_tier_assets_are_version_tracked():
             assert path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
             assert path.is_file()
 
-    # app-interpage follows the static/tutorial asset version because it owns tutorial bridges.
-    interpage_parts = tuple(sorted(APP_INTERPAGE_PATH.glob("*.js")))
-    assert interpage_parts
-    assert all(part_path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS for part_path in interpage_parts)
+    # app-interpage migrated to app-shell TS bundles tracked by _APP_SHELL_ASSET_VERSION_PATHS.
+    assert not tuple(APP_INTERPAGE_PATH.glob("*.js"))
+    assert pages_router._APP_SHELL_ASSET_VERSION_PATHS
+    assert all(
+        bundle_path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+        for bundle_path in pages_router._APP_SHELL_ASSET_VERSION_PATHS
+    )
     assert APP_INTERPAGE_PATH not in pages_router._REACT_CHAT_ASSET_VERSION_PATHS
-    assert all(part_path.is_file() for part_path in interpage_parts)
 
 
 def test_sleep_sound_assets_match_current_tier_assignment():
