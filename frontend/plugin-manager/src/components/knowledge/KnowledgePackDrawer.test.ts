@@ -264,6 +264,34 @@ describe('pack documents, versions and publication', () => {
     expect(api.publish.mock.calls[1]![0].client_request_id).not.toBe(api.publish.mock.calls[0]![0].client_request_id)
   })
 
+  it('prevents duplicate new works while review is pending and still offers published targets', async () => {
+    await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',
+      result: { artifact_id: 'a'.repeat(64), format_version: 2, name: 'Notes' } } as KnowledgePackJob])
+    const open = async () => {
+      buttons('Publish to market')[0]!.click()
+      await flush()
+    }
+    await open()
+    document.querySelector<HTMLElement>('[data-testid="knowledge-publish-confirm"]')!.click()
+    await flush()
+    buttons('Publish to market').at(-1)!.click()
+    await flush()
+    await open()
+    expect(document.querySelector('.publish-form')?.textContent).toContain(enUS.knowledge.publishSucceeded)
+    expect(document.querySelector('[data-testid="knowledge-publish-confirm"]')).toBeNull()
+    expect(api.publish).toHaveBeenCalledOnce()
+    buttons('Cancel').at(-1)!.click()
+    await flush()
+    api.publicationTargets.mockResolvedValue({ items: [{ id: 10, title: 'Notes', revision: 1 }] })
+    await open()
+    expect(buttons(enUS.knowledge.submitUpdate)).toHaveLength(1)
+    mockMarketSession(true, 2)
+    api.publicationTargets.mockResolvedValue({ items: [] })
+    window.dispatchEvent(new Event(MARKET_AUTH_CHANGED_EVENT))
+    await flush()
+    expect(document.querySelector('[data-testid="knowledge-publish-confirm"]')).not.toBeNull()
+  })
+
   it('selects the only matching published work and sends its revision', async () => {
     api.publicationTargets.mockResolvedValue({ items: [{ id: 27, title: 'Notes', revision: 4, release_number: 2 }] })
     await mount([{ job_id: 'export', pack_id: 'imp.test', kind: 'pack_export', state: 'active',

@@ -46,6 +46,8 @@ async def setup(tmp_path, monkeypatch):
                                                        {"id": 9, "material_type": "corpus"}]})
         if request.method == "PUT":
             assert request.url.path == "/api/v1/shares/7/file"
+            if reply["content"] is not None:
+                return httpx.Response(reply["status"], content=reply["content"])
             body = await request.aread()
             assert b"release_notes" in body and b"New edition" in body and raw in body
             assert b"client_request_id" in body and b'name="title"' not in body
@@ -99,6 +101,18 @@ async def test_publication_matches_and_updates_existing_work(setup):
     assert result.json()["share"] == {"id": 7, "status": "pending_review"}
     data["update"]["release_notes"] = "a" * 501
     assert (await client.post("/market/knowledge/publish?token=test", json=data)).status_code == 400
+
+
+@pytest.mark.parametrize("content,reason", [
+    (b"<html>conflict</html>", "market_update_conflict"),
+    (b'{"detail":{"code":"share_knowledge_unchanged"}}', "share_knowledge_unchanged"),
+])
+async def test_update_keeps_conflicts_distinct_from_lost_responses(setup, content, reason):
+    client, data, _, reply = setup
+    data["update"] = {"id": 7, "revision": 2, "submission_revision": 2, "release_notes": "New edition"}
+    reply.update(status=409, content=content)
+    result = await client.post("/market/knowledge/publish?token=test", json=data)
+    assert result.status_code == 409 and result.json()["reason"] == reason
 
 
 async def test_publication_streams_the_confirmed_artifact_to_existing_shares(setup):

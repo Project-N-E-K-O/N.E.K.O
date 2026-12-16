@@ -292,7 +292,10 @@ async def _publish_owned(data: dict):
                         await _thread(_expire_rejected_market_user, credentials)
                         return _failure("market_auth_required", 401)
                     if update and response.status_code == 409:
-                        detail = (await _json(response)).get("detail")
+                        try:
+                            detail = (await _json(response)).get("detail")
+                        except ValueError:
+                            detail = None
                         if isinstance(detail, dict) and detail.get("code") == "share_knowledge_unchanged":
                             return _failure("share_knowledge_unchanged", 409)
                         return _failure("market_update_conflict", 409)

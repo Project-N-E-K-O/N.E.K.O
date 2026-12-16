@@ -12,6 +12,9 @@ from app.main_server import web_app
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('method,path,timeout', [('POST', 'knowledge/publish', 245.0),
+                                               ('GET', 'knowledge/publication-targets', 245.0),
+                                               ('POST', 'knowledge/publication-targets', 30.0),
+                                               ('GET', 'knowledge/publish', 30.0),
                                                ('GET', 'knowledge/status', 30.0), ('POST', 'oauth/start', 30.0)])
 async def test_only_knowledge_publication_proxy_waits_for_its_full_operation(monkeypatch, method, path, timeout):
     real_client = httpx.AsyncClient

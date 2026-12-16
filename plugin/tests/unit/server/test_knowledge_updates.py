@@ -31,6 +31,19 @@ async def test_only_verified_installs_are_checked_and_network_failure_is_distinc
     assert await updates.updates(None, "t") == {
         "ok": True, "running": {}, "items": [dict(item, installed_entries=7, install_id="t1", unread=True)], "incomplete": False, "unchecked": []}
 
+    # An invalid record from a different market version must not hide its valid neighbour.
+    main.on("GET", "subscriptions", _state([pack, other]))
+
+    async def partial(*args, **kwargs):
+        return {"items": [dict(item, package_id=23, pack_id="busy", remote_id="knowledge/23",
+                               installed_number=None), {}, item]}
+
+    monkeypatch.setattr(updates, "_catalog", partial)
+    checked = await updates.updates(None, "t")
+    assert [row["package_id"] for row in checked["items"]] == [42]
+    assert checked["incomplete"] and checked["unchecked"] == ["busy"]
+    main.on("GET", "subscriptions", _state([pack]))
+
     async def offline(*args, **kwargs):
         raise httpx.ConnectError("offline")
 
@@ -196,6 +209,21 @@ async def test_update_keeps_read_failure_distinct_from_a_changed_install(env):
         task = market._tasks[task_id]
         assert (task["error_code"], task["retryable"]) == (code, retryable)
     assert "POST subscriptions/apply" not in env["main"].paths()
+
+
+async def test_unexpected_snapshot_error_finishes_update(env, monkeypatch):
+    market = updates.market
+
+    async def broken(*args):
+        raise RuntimeError("unexpected snapshot error")
+
+    monkeypatch.setattr(market, "_main_call", broken)
+    payload = market.KnowledgeUpdateRequest(package_id=42, pack_id="market-memes", installed_sha256="a" * 64,
+                                            install_id="job", sha256=SHA, version="2")
+    task_id = market._enqueue_subscription(payload)["task_id"]
+    await market._task_workers[task_id]
+    task = market._tasks[task_id]
+    assert task["completed_at"] is not None and task["error_code"] == "internal_error"
 
 
 async def test_progress_distinguishes_broken_and_removed_subscriptions(env, monkeypatch):

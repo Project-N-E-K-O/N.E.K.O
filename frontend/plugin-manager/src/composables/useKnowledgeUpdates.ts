@@ -15,6 +15,8 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   let disposed = false
   // Only one catalogue request can be in flight. Keep changed keys even after a job settles.
   let changedDuringCheck: Set<string> | undefined
+  let checking: ReturnType<typeof readUpdates> | undefined
+  let manualRetry = false
   let claiming = false
   let automatic = false
   let acknowledged = false
@@ -44,8 +46,11 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   }
   async function retry(key: string) {
     // The author may have published again since a failed download.
+    if (manualRetry) return
+    manualRetry = true
     const result = await check(true)
-    if (result && (!result.incomplete || result.items.some(row => row.pack_id === key))) {
+    manualRetry = false
+    if (!disposed && result && (!result.incomplete || result.items.some(row => row.pack_id === key))) {
       if (find(key)) open(available.value.filter(row => row.pack_id === key))
       else ElMessage.info(t('knowledge.reasons.market_update_conflict'))
     }
@@ -157,8 +162,14 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
     } finally { timer = undefined; poll() }
   }
 
-  async function check(retrying = false) {
-    if (disposed || !subscribed.value || changedDuringCheck || visible.value || (!retrying && Date.now() - lastCheck < 1500)) return
+  function check(retrying = false) {
+    if (disposed || !subscribed.value || visible.value) return
+    if (checking) return checking
+    if (!retrying && Date.now() - lastCheck < 1500) return
+    checking = readUpdates(retrying).finally(() => { checking = undefined })
+    return checking
+  }
+  async function readUpdates(retrying: boolean) {
     changedDuringCheck = new Set()
     lastCheck = Date.now()
     try {
@@ -176,7 +187,7 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       }
       pollDelay = 1200
       poll()
-      waiting.value = !retrying && result.items.some(item => item.unread)
+      if (!retrying && !manualRetry) waiting.value = result.items.some(item => item.unread)
       // A settled job and its successor can share a pack ID. Verify against local progress
       // before restarting polling, and keep any changes made during this second read.
       if (confirm.length) {

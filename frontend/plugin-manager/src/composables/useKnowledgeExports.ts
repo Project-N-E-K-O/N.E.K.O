@@ -51,11 +51,16 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     update?: { id: number; revision: number; submission_revision?: number; release_notes: string }
   }>()
   const targets = ref<PublicationTarget[]>([])
+  // The market lists only published works. A new submission may still be in review.
+  const createdWorks = new Map<string, number>()
+  const creationKey = computed(() => JSON.stringify([accountKey.value, publicationJob.value?.result?.artifact_id]))
+  const awaitingPublication = ref(false)
   const targetId = ref<number>()
+  const alreadySubmitted = computed(() => targetId.value === 0 && awaitingPublication.value)
   const notes = ref('')
   const lookup = ref<'loading' | 'failed' | 'ready'>('loading')
   const target = computed(() => targets.value.find(item => item.id === targetId.value))
-  const canSubmit = computed(() => lookup.value === 'ready' && (targetId.value === 0
+  const canSubmit = computed(() => lookup.value === 'ready' && !alreadySubmitted.value && (targetId.value === 0
     ? Boolean(publicationTitle.value.trim()) : Boolean(target.value && (!target.value.pending || publicationStarted.value))))
   let lookupId = 0
   async function findTargets() {
@@ -70,6 +75,8 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
       const { items } = await knowledgeApi.publicationTargets(job.pack_id, job.result)
       if (id !== lookupId) return
       targets.value = items
+      const createdId = createdWorks.get(creationKey.value)
+      awaitingPublication.value = createdId !== undefined && !items.some(item => item.id === createdId)
       // The session may have changed while the dialog was closed. Do not display
       // another author's frozen text or lock a target they no longer own.
       let frozen = publicationRequests.get(job.result.artifact_id)
@@ -200,6 +207,7 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     const job = publicationJob.value
     if (!job?.result || !publicationMarketReady.value || !publicationConfirmed.value || publishing.value || !canSubmit.value) return
     const accountGeneration = marketAccountGeneration
+    const key = creationKey.value
     publishing.value = true
     publicationStarted.value = true
     const frozen = publicationRequests.get(job.result.artifact_id) ?? {
@@ -214,11 +222,12 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     try {
       // A retry reuses the frozen artifact, payload and UUID after a response loss.
       // Credentials remain in the existing plugin bridge, never in this form.
-      await knowledgeApi.publish({
+      const { share } = await knowledgeApi.publish({
         pack_id: job.pack_id, artifact_id: job.result.artifact_id, publish_confirmed: true,
         ...(frozen.update ? { update: frozen.update } : {}),
         client_request_id: frozen.id, title: frozen.title, description: frozen.description,
       })
+      if (!frozen.update) createdWorks.set(key, share.id)
       publicationRequests.delete(job.result.artifact_id)
       ElMessage.success(t('knowledge.publishSucceeded'))
       publicationOpen.value = false
@@ -242,7 +251,7 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
   }
 
   return reactive({
-    finished, ofPack, nameOf, targets, target, targetId, notes, lookup, canSubmit, findTargets,
+    finished, ofPack, nameOf, targets, target, targetId, notes, lookup, canSubmit, findTargets, alreadySubmitted,
     downloading, deleting, download, remove, inPublication,
     publicationOpen, publicationJob, publicationTitle, publicationDescription, publicationConfirmed, publicationStarted,
     publicationMarketReady, publicationNeedsLogin, publishing, authCheck, marketAuthBusy, marketAuthStateMessageKey,

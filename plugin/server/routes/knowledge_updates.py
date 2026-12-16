@@ -52,6 +52,7 @@ def _installed(state, *, available_only=True):
 
 
 def _matches(item: dict[str, Any], pack):
+    # Market omits unknown installs entirely. Both numbers refer to approved releases.
     sub = pack["subscription"]
     return (all(item[k] == sub[k] for k in ("pack_id", "material_type", "channel", "remote_id"))
             and item["installed_sha256"] == sub["artifact_sha256"] and item["installed_version"] == sub["version"]
@@ -75,17 +76,22 @@ async def updates(request: Request, token: str):
             async with asyncio.timeout_at(deadline), slots:
                 data = await _catalog("latest-versions", json=[
                     {"package_id": key, "sha256": installed[key]["subscription"]["artifact_sha256"]} for key in batch])
-            results = []
-            for item in data["items"]:
-                key = item["package_id"]
-                if key in batch and _matches(item, installed[key]):
-                    pack = installed[key]
-                    results.append({**item, "installed_entries": pack["entries"],
-                                  "install_id": pack.get("install_id") or pack["installed_at"],
-                                  "unread": item["release_number"] > pack.get("notified_release", 0)})
-            return results, []
         except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError):
             return [], [installed[key]["pack_id"] for key in batch]
+        results, missed = [], []
+        for item in data["items"]:
+            key = item.get("package_id") if isinstance(item, dict) else None
+            if type(key) is not int or key not in batch:
+                continue
+            pack = installed[key]
+            try:
+                if _matches(item, pack):
+                    results.append({**item, "installed_entries": pack["entries"],
+                                    "install_id": pack.get("install_id") or pack["installed_at"],
+                                    "unread": item["release_number"] > pack.get("notified_release", 0)})
+            except (KeyError, TypeError):
+                missed.append(pack["pack_id"])
+        return results, missed
 
     items = []
     unchecked = []

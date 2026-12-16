@@ -39,13 +39,14 @@
               type="textarea" maxlength="500" show-word-limit :rows="4" />
           </el-form-item>
         </template>
-        <el-form-item v-if="exports.targetId === 0 || !exports.publicationMarketReady" :label="t('knowledge.publishTitle')">
+        <KnowledgeNote v-if="exports.alreadySubmitted">{{ t('knowledge.publishSucceeded') }}</KnowledgeNote>
+        <el-form-item v-else-if="exports.targetId === 0 || !exports.publicationMarketReady" :label="t('knowledge.publishTitle')">
           <el-input v-model="exports.publicationTitle" :disabled="exports.publicationStarted" maxlength="120" />
         </el-form-item>
-        <el-form-item v-if="exports.targetId === 0 || !exports.publicationMarketReady" :label="t('knowledge.publishDescription')">
+        <el-form-item v-if="!exports.alreadySubmitted && (exports.targetId === 0 || !exports.publicationMarketReady)" :label="t('knowledge.publishDescription')">
           <el-input v-model="exports.publicationDescription" :disabled="exports.publicationStarted" type="textarea" maxlength="2000" :rows="4" />
         </el-form-item>
-        <el-checkbox v-if="exports.publicationMarketReady && exports.lookup === 'ready'" v-model="exports.publicationConfirmed" class="publish-form__check" data-testid="knowledge-publish-confirm">
+        <el-checkbox v-if="exports.publicationMarketReady && exports.lookup === 'ready' && !exports.alreadySubmitted" v-model="exports.publicationConfirmed" class="publish-form__check" data-testid="knowledge-publish-confirm">
           {{ t('knowledge.publishConfirmation') }}
         </el-checkbox>
       </el-form>

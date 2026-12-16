@@ -422,7 +422,29 @@ describe('KnowledgeManager overview', () => {
     expect(api.installUpdates).not.toHaveBeenCalled()
   })
 
-  it('keeps a manual retry available when confirming another pack fails', async () => {
+  it('keeps the deferred notice for another pack when recovering a failed update', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    const packs = ['imp.unread', 'imp.failed'].map(key => ({
+      ...pack(false, key), subscription: { provider: 'plugin-market', artifact_sha256: 'a' },
+    }))
+    const item = { pack_id: 'imp.unread', title: 'Waiting', installed_sha256: 'a', sha256: 'b', unread: true }
+    api.packs.mockResolvedValue({ packs })
+    api.updates.mockResolvedValueOnce({ items: [item], running: { 'imp.failed': 'c' } })
+      .mockResolvedValue({ items: [item], running: {} })
+    api.notices.mockResolvedValue({ pack_ids: ['imp.unread'] })
+    api.updateProgress.mockResolvedValue({ running: {}, installed: { 'imp.failed': 'a' }, failures: {} })
+    await mount('packs')
+    await vi.advanceTimersByTimeAsync(1300)
+    expect(api.updates).toHaveBeenCalledTimes(2)
+    expect(api.notices).not.toHaveBeenCalled()
+    hidden.mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(document.querySelector('.releases')?.textContent).toContain('Waiting')
+  })
+
+  it.each([true, false])('keeps manual retry available if confirmation fails (refresh in progress: %s)', async refreshing => {
     vi.useFakeTimers()
     const packs = ['imp.retry', 'imp.busy'].map(key => ({
       ...pack(false, key), subscription: { provider: 'plugin-market', artifact_sha256: 'a' },
@@ -443,10 +465,15 @@ describe('KnowledgeManager overview', () => {
     await vi.advanceTimersByTimeAsync(1300)
     const retry = root.querySelector<HTMLButtonElement>('[data-pack-id="imp.retry"] .pack-row__meta button')!
     expect(retry.textContent).toContain(enUS.common.retry)
+    if (refreshing) {
+      vi.setSystemTime(Date.now() + 2000)
+      await refresh()
+    }
     retry.click()
     await vi.advanceTimersByTimeAsync(1200)
     finishCheck()
     await flush()
+    expect(api.updates).toHaveBeenCalledTimes(3)
     expect(api.updateProgress).toHaveBeenCalledTimes(3)
     expect(root.textContent).toContain(enUS.knowledge.checkIncomplete)
     expect(root.textContent).not.toContain(enUS.knowledge.updatingPack)

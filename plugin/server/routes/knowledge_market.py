@@ -605,6 +605,10 @@ async def _execute_update(task_id: str, payload: KnowledgeUpdateRequest) -> None
         except _TaskError as exc:
             if task["completed_at"] is None:
                 _fail(task, exc.code, exc.message, retryable=exc.retryable)
+        except Exception as exc:
+            logger.exception("knowledge update task failed: {}", type(exc).__name__)
+            if task["completed_at"] is None:
+                _fail(task, "internal_error", "知识包更新失败", retryable=False)
 
 
 async def _execute_subscription(task_id: str, payload: KnowledgeSubscribeRequest) -> None:
