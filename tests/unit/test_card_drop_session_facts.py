@@ -2853,6 +2853,7 @@ def test_legacy_web_sync_persists_v2_identity_metadata(client, tmp_path, monkeyp
     assert response.status_code == 200
     social_data = json.loads(social.read_text(encoding="utf-8"))
     auth_data = json.loads(auth.read_text(encoding="utf-8"))
+    assert social_data.get("login_epoch")
     assert social_data == {
         "schema_version": 2,
         "baseUrl": "https://community.example",
@@ -2861,7 +2862,9 @@ def test_legacy_web_sync_persists_v2_identity_metadata(client, tmp_path, monkeyp
         "local_user_id": USER_A_ID,
         "auth_source": "legacy",
         "refresh_token": "legacy-refresh",
+        "login_epoch": social_data["login_epoch"],
     }
+    assert auth_data["login_epoch"] == social_data["login_epoch"]
     assert auth_data["schema_version"] == 2
     assert auth_data["local_user_id"] == USER_A_ID
     assert auth_data["auth_source"] == "legacy"
@@ -4083,4 +4086,67 @@ def test_native_delegate_cleared_on_same_user_relogin(client, monkeypatch, tmp_p
         local_user_id=USER_A_ID,
         auth_source="oauth",
     )
+    assert C._native_delegate_entry(token) is None
+
+
+def test_native_delegate_invalidated_on_external_relogin_and_a_b_a_switch(
+    client,
+    monkeypatch,
+):
+    """External logout/re-login or A->B->A switch rotates login_epoch and rejects old delegates."""
+    current = {
+        "snapshot": {
+            **_delegate_session(access_token="user-a-login-1"),
+            "login_epoch": "epoch-a-1",
+        }
+    }
+    monkeypatch.setattr(C, "_desktop_session_snapshot", lambda: current["snapshot"])
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": current["snapshot"], "auth": {}}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    token = issued.json()["native_delegate"]
+
+    # Same-login token refresh keeps login_epoch -> delegate stays valid.
+    current["snapshot"] = {
+        **_delegate_session(access_token="user-a-refreshed"),
+        "login_epoch": "epoch-a-1",
+    }
+    refreshed = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert refreshed.status_code == 200
+
+    # Simulate external A -> B -> A login without clearing in-memory _native_delegates:
+    # the fresh login carries a new login_epoch, so the old delegate is rejected.
+    current["snapshot"] = {
+        **_delegate_session(local_user_id=USER_B_ID, access_token="user-b-login"),
+        "login_epoch": "epoch-b-1",
+    }
+    current["snapshot"] = {
+        **_delegate_session(local_user_id=USER_A_ID, access_token="user-a-login-2"),
+        "login_epoch": "epoch-a-2",
+    }
+    relogged = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert relogged.status_code == 401
     assert C._native_delegate_entry(token) is None

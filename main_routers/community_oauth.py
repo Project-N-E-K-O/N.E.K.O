@@ -51,6 +51,7 @@ _OAUTH_PENDING_TTL_SEC = 600
 _OAUTH_REDIRECT_PATH = "/oauth/callback"
 _DEFAULT_DESKTOP_CLIENT_ID = "neko-servers-desktop-prod"
 _HTTP_TIMEOUT_SEC = 30.0
+_REFRESH_TOTAL_TIMEOUT_SEC = 25.0
 _BIND_OWNERSHIP_CONFLICT = "client_already_bound_to_other_user"
 # A rebind of an old device whose cloud row has no proof. Only the owning
 # account can attach one, so the owner must unbind it on the community site.
@@ -294,17 +295,16 @@ def _persist_refreshed_oauth_tokens(
             if not social or not _status_snapshot_matches(current, expected):
                 return False
             generation = int(social.get("session_generation") or 0) + 1
-            C._write_private_json(
-                social_path,
-                {
-                    **social,
-                    "schema_version": C._SOCIAL_SESSION_SCHEMA_VERSION,
-                    "token": access_token,
-                    "access_token": access_token,
-                    "refresh_token": refresh_token,
-                    "session_generation": generation,
-                },
-            )
+            next_social = {
+                **social,
+                "schema_version": C._SOCIAL_SESSION_SCHEMA_VERSION,
+                "token": access_token,
+                "access_token": access_token,
+                "refresh_token": refresh_token,
+                "session_generation": generation,
+            }
+            next_social.pop("session_invalidated", None)
+            C._write_private_json(social_path, next_social)
     except (OSError, TimeoutError, ValueError, TypeError) as exc:
         logger.warning("community_oauth: refreshed social session save failed: %s", exc)
         return False
@@ -373,7 +373,22 @@ def _clear_rejected_oauth_snapshot(expected: dict) -> bool:
                 if auth_path not in rejected_paths or not C._tombstone_auth_mirror(auth_path):
                     return False
                 rejected_paths.remove(auth_path)
+            primary_has_other_live_token = False
+            if primary_social_path is not None and primary_social_path not in rejected_records:
+                primary_saved = C._read_json_dict(primary_social_path) or {}
+                primary_has_other_live_token = bool(
+                    str(primary_saved.get("token") or "").strip()
+                )
+            authoritative_rejected = (
+                (primary_social_path is not None and primary_social_path in rejected_records)
+                or (
+                    not primary_has_other_live_token
+                    and auth_path is not None
+                    and auth_path in rejected_records
+                )
+            )
             unlink_paths = list(rejected_paths)
+            primary_ok = True
             if primary_social_path is not None and primary_social_path in unlink_paths:
                 # Stamp session_invalidated=True onto the primary social_session.json
                 # (matching Electron's clearInvalidSession format) instead of unlinking
@@ -400,24 +415,32 @@ def _clear_rejected_oauth_snapshot(expected: dict) -> bool:
                     )
                 except (TypeError, ValueError):
                     generation = 1
-                C._write_private_json(
-                    primary_social_path,
-                    {
-                        "schema_version": C._SOCIAL_SESSION_SCHEMA_VERSION,
-                        "baseUrl": base_url,
-                        "token": "",
-                        "access_token": "",
-                        "refresh_token": "",
-                        "local_user_id": "",
-                        "auth_source": auth_source,
-                        "session_invalidated": True,
-                        "session_generation": generation,
-                    },
-                )
                 unlink_paths.remove(primary_social_path)
+                try:
+                    C._write_private_json(
+                        primary_social_path,
+                        {
+                            "schema_version": C._SOCIAL_SESSION_SCHEMA_VERSION,
+                            "baseUrl": base_url,
+                            "token": "",
+                            "access_token": "",
+                            "refresh_token": "",
+                            "local_user_id": "",
+                            "auth_source": auth_source,
+                            "session_invalidated": True,
+                            "session_generation": generation,
+                        },
+                    )
+                except OSError as exc:
+                    primary_ok = False
+                    logger.warning(
+                        "community_oauth: failed to persist invalidated social session: %s",
+                        exc,
+                    )
             removed = C._unlink_credentials(unlink_paths) if unlink_paths else True
-            C._clear_native_delegates()
-            return removed
+            if authoritative_rejected:
+                C._clear_native_delegates()
+            return primary_ok and removed
     except (OSError, TimeoutError):
         return False
 
@@ -430,20 +453,21 @@ async def _refresh_oauth_token(
 ) -> tuple[str, dict[str, Any] | None]:
     """Return ``ok``, ``rejected``, or ``unavailable`` for a refresh grant."""
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(_HTTP_TIMEOUT_SEC)) as client:
-            response = await client.post(
-                f"{auth_public_url.rstrip('/')}/oauth2/token",
-                data={
-                    "grant_type": "refresh_token",
-                    "refresh_token": refresh_token,
-                    "client_id": client_id,
-                },
-                headers={
-                    "accept": "application/json",
-                    "content-type": "application/x-www-form-urlencoded",
-                },
-            )
-    except httpx.HTTPError:
+        async with asyncio.timeout(_REFRESH_TOTAL_TIMEOUT_SEC):
+            async with httpx.AsyncClient(timeout=httpx.Timeout(_HTTP_TIMEOUT_SEC)) as client:
+                response = await client.post(
+                    f"{auth_public_url.rstrip('/')}/oauth2/token",
+                    data={
+                        "grant_type": "refresh_token",
+                        "refresh_token": refresh_token,
+                        "client_id": client_id,
+                    },
+                    headers={
+                        "accept": "application/json",
+                        "content-type": "application/x-www-form-urlencoded",
+                    },
+                )
+    except (httpx.HTTPError, TimeoutError):
         return "unavailable", None
 
     try:
@@ -788,7 +812,12 @@ def _persist_oauth_credentials(
                 logger.warning("community_oauth: credential snapshot failed: %s", exc)
                 return False
 
-            auth_saved = C._save_auth_unlocked(auth_payload)
+            login_epoch = (
+                str(auth_payload.get("login_epoch") or "").strip()
+                or secrets.token_hex(16)
+            )
+            auth_record = {**auth_payload, "login_epoch": login_epoch}
+            auth_saved = C._save_auth_unlocked(auth_record)
             social_saved = auth_saved and C._save_social_session_unlocked(
                 social_path,
                 social_base,
@@ -798,8 +827,10 @@ def _persist_oauth_credentials(
                 auth_source="oauth",
                 auth_public_url=auth_public_url,
                 client_id=client_id,
+                login_epoch=login_epoch,
             )
             if auth_saved and social_saved:
+                C._clear_native_delegates()
                 return True
 
             for path, existed, payload in snapshots:

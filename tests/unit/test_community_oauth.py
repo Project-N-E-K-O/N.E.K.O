@@ -594,7 +594,8 @@ def test_phone_without_digits_is_treated_as_missing(bad):
 
 
 @pytest.mark.unit
-async def test_oauth_status_refreshes_rejected_access_token(monkeypatch):
+async def test_oauth_status_refreshes_rejected_access_token(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "_social_session_path", lambda: tmp_path / "social_session.json")
     old_snapshot = {
         "base_url": "https://community.example",
         "access_token": "expired-access",
@@ -651,7 +652,8 @@ async def test_oauth_status_refreshes_rejected_access_token(monkeypatch):
 
 
 @pytest.mark.unit
-async def test_oauth_status_serializes_concurrent_rotating_refreshes(monkeypatch):
+async def test_oauth_status_serializes_concurrent_rotating_refreshes(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "_social_session_path", lambda: tmp_path / "social_session.json")
     old_snapshot = {
         "base_url": "https://community.example",
         "access_token": "expired-access",
@@ -2234,3 +2236,267 @@ def test_rejected_snapshot_cleanup_clears_native_delegates(oauth_app):
         "session_generation": 4,
     }
     assert C._desktop_session_snapshot() is None
+
+
+@pytest.mark.unit
+def test_rejected_snapshot_cleanup_continues_when_primary_write_fails(oauth_app, monkeypatch):
+    """If stamping primary social_session.json raises OSError, still clean other copies & delegates and return False."""
+    _client, auth, social, _pending = oauth_app
+    legacy = social.with_name("legacy_social_session.json")
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: legacy)
+    auth.write_text(json.dumps({"access_token": "rejected-token"}), encoding="utf-8")
+    social.write_text(json.dumps({"token": "rejected-token"}), encoding="utf-8")
+    legacy.write_text(json.dumps({"token": "rejected-token"}), encoding="utf-8")
+    snapshot = {
+        "base_url": "https://community.example",
+        "access_token": "rejected-token",
+        "local_user_id": USER_ID,
+        "auth_source": "oauth",
+    }
+    delegate = C._issue_native_delegate(
+        local_user_id=USER_ID,
+        audience="https://community.example",
+        session_fingerprint=C._desktop_session_fingerprint(snapshot),
+        account_fingerprint=C._delegate_account_fingerprint(snapshot),
+    )
+    real_write = C._write_private_json
+
+    def fail_primary_write(path, data):
+        if path == social:
+            raise OSError("disk full")
+        return real_write(path, data)
+
+    monkeypatch.setattr(C, "_write_private_json", fail_primary_write)
+
+    assert O._clear_rejected_oauth_snapshot({"access_token": "rejected-token"}) is False
+    # Must not delete primary as fallback (would look like explicit logout to NEKO-PC).
+    assert social.exists()
+    assert json.loads(social.read_text(encoding="utf-8"))["token"] == "rejected-token"
+    assert not auth.exists()
+    assert not legacy.exists()
+    assert C._native_delegate_entry(delegate) is None
+
+
+@pytest.mark.unit
+def test_rejected_legacy_cleanup_preserves_newer_primary_login_delegates(oauth_app, monkeypatch):
+    """Cleaning up a stale legacy file must not clear delegates issued for a newer primary login."""
+    _client, auth, social, _pending = oauth_app
+    legacy = social.with_name("legacy_social_session.json")
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: legacy)
+    auth.write_text(
+        json.dumps(
+            {
+                "access_token": "new-login-token",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "login_epoch": "epoch-new",
+            }
+        ),
+        encoding="utf-8",
+    )
+    social.write_text(
+        json.dumps(
+            {
+                "baseUrl": "https://community.example",
+                "token": "new-login-token",
+                "access_token": "new-login-token",
+                "local_user_id": USER_ID,
+                "auth_source": "oauth",
+                "login_epoch": "epoch-new",
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy.write_text(json.dumps({"token": "stale-rejected-token"}), encoding="utf-8")
+    new_snapshot = C._desktop_session_snapshot()
+    delegate = C._issue_native_delegate(
+        local_user_id=USER_ID,
+        audience="https://community.example",
+        session_fingerprint=C._desktop_session_fingerprint(new_snapshot),
+        account_fingerprint=C._delegate_account_fingerprint(new_snapshot),
+    )
+
+    assert O._clear_rejected_oauth_snapshot({"access_token": "stale-rejected-token"}) is True
+    assert not legacy.exists()
+    assert json.loads(social.read_text(encoding="utf-8"))["token"] == "new-login-token"
+    assert C._native_delegate_entry(delegate) is not None
+
+
+@pytest.mark.unit
+def test_oauth_callback_relogin_revokes_previous_delegate_and_rotates_login_epoch(
+    oauth_app, monkeypatch,
+):
+    """Completing a fresh /oauth/callback login for the same user clears old delegates and rotates login_epoch."""
+    client, _auth, social, _pending = oauth_app
+    token_counter = {"n": 0}
+
+    class _FakeResponse:
+        def __init__(self, status_code: int, payload: dict | None = None):
+            self.status_code = status_code
+            self._payload = payload or {}
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, **kwargs):
+            if url.endswith("/oauth2/token"):
+                token_counter["n"] += 1
+                idx = token_counter["n"]
+                return _FakeResponse(
+                    200,
+                    {
+                        "access_token": f"platform-access-{idx}",
+                        "refresh_token": f"platform-refresh-{idx}",
+                        "expires_in": 3600,
+                    },
+                )
+            if url.endswith("/api/auth/session/bootstrap"):
+                return _FakeResponse(
+                    200,
+                    {
+                        "created": False,
+                        "user": {
+                            "id": USER_ID,
+                            "display_name": "OAuth User",
+                            "email": "oauth@example.com",
+                            "auth_source": "oauth",
+                        },
+                    },
+                )
+            if url.endswith("/api/auth/bind-client/challenge"):
+                return _FakeResponse(200, {"binding_challenge": "C" * 43, "expires_in": 120})
+            if url.endswith("/api/clients/bind-approval"):
+                return _FakeResponse(204)
+            if url.endswith("/api/auth/bind-client"):
+                return _FakeResponse(200, {"client_id": "local-client"})
+            raise AssertionError(f"unexpected POST {url}")
+
+    monkeypatch.setattr(O.httpx, "AsyncClient", _FakeAsyncClient)
+
+    start1 = client.post("/api/card-drop/oauth/start")
+    assert start1.status_code == 200
+    cb1 = client.get("/oauth/callback", params={"code": "code-1", "state": start1.json()["state"]})
+    assert cb1.status_code == 200
+    first_social = json.loads(social.read_text(encoding="utf-8"))
+    first_epoch = first_social.get("login_epoch")
+    assert first_epoch
+    first_snapshot = C._desktop_session_snapshot()
+    first_delegate = C._issue_native_delegate(
+        local_user_id=USER_ID,
+        audience="https://community.example",
+        session_fingerprint=C._desktop_session_fingerprint(first_snapshot),
+        account_fingerprint=C._delegate_account_fingerprint(first_snapshot),
+    )
+    assert C._native_delegate_entry(first_delegate) is not None
+
+    # Same user completes a fresh OAuth login via /oauth/callback.
+    start2 = client.post("/api/card-drop/oauth/start")
+    assert start2.status_code == 200
+    cb2 = client.get("/oauth/callback", params={"code": "code-2", "state": start2.json()["state"]})
+    assert cb2.status_code == 200
+    second_social = json.loads(social.read_text(encoding="utf-8"))
+    second_epoch = second_social.get("login_epoch")
+    assert second_epoch and second_epoch != first_epoch
+    assert C._native_delegate_entry(first_delegate) is None
+    assert C._delegate_account_fingerprint(first_snapshot) != C._delegate_account_fingerprint(
+        C._desktop_session_snapshot()
+    )
+
+
+@pytest.mark.unit
+async def test_refresh_lock_reclaim_yields_when_competing_reclaimer_replaces_lock(
+    tmp_path, monkeypatch,
+):
+    """After reclaiming a stale lock, yielding during verify preserves a competing holder's lock."""
+    social = tmp_path / "social_session.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    lock_path.write_text(json.dumps({"token": "crashed:1", "created_at": 1}), encoding="utf-8")
+    stale_time = time.time() - 60
+    os.utime(lock_path, (stale_time, stale_time))
+
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_RECLAIM_VERIFY_SEC", 0.05)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC", 0.01)
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC", 0.2)
+
+    replaced = asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def inject_competitor_during_verify(delay):
+        await real_sleep(delay)
+        if not replaced.is_set() and delay == 0.05:
+            # Simulate a competing waiter replacing our reclaimed lock during verify window.
+            lock_path.write_text(
+                json.dumps({"token": "competitor:99", "created_at": time.time()}),
+                encoding="utf-8",
+            )
+            replaced.set()
+
+    monkeypatch.setattr(C.asyncio, "sleep", inject_competitor_during_verify)
+
+    with pytest.raises(TimeoutError):
+        async with C._social_session_refresh_lock(social):
+            raise AssertionError("loser must not enter critical section")
+
+    assert replaced.is_set()
+    # Competitor's lock must remain intact (loser yielded without unlinking).
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["token"] == "competitor:99"
+
+
+@pytest.mark.unit
+async def test_refresh_lock_heartbeat_renews_mtime_while_held(tmp_path, monkeypatch):
+    """Heartbeat periodically updates .refresh.lock mtime while held."""
+    social = tmp_path / "social_session.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    monkeypatch.setattr(C, "_SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC", 0.03)
+
+    async with C._social_session_refresh_lock(social):
+        old_time = time.time() - 20
+        os.utime(lock_path, (old_time, old_time))
+        before = lock_path.stat().st_mtime
+        await asyncio.sleep(0.08)
+        after = lock_path.stat().st_mtime
+        assert after > before + 10
+
+    assert not lock_path.exists()
+
+
+@pytest.mark.unit
+async def test_refresh_lock_cancellation_during_acquire_releases_worker_lock(
+    tmp_path, monkeypatch,
+):
+    """Cancelling the waiter while worker thread acquires the lock still cleans up .refresh.lock."""
+    social = tmp_path / "social_session.json"
+    lock_path = Path(f"{social}.refresh.lock")
+    worker_started = threading.Event()
+    allow_worker_finish = threading.Event()
+    real_try_acquire = C._try_acquire_file_lock
+
+    def slow_acquire(path, token, stale_sec):
+        worker_started.set()
+        allow_worker_finish.wait(timeout=5)
+        return real_try_acquire(path, token, stale_sec)
+
+    monkeypatch.setattr(C, "_try_acquire_file_lock", slow_acquire)
+
+    async def waiter():
+        async with C._social_session_refresh_lock(social):
+            raise AssertionError("cancelled waiter must not enter critical section")
+
+    task = asyncio.create_task(waiter())
+    assert await asyncio.to_thread(worker_started.wait, 5)
+    task.cancel()
+    allow_worker_finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not lock_path.exists()
