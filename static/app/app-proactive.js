@@ -99,6 +99,19 @@
     }
     const PROACTIVE_SELF_RANK = _computeSelfRank();
 
+    // The request uses the resolved chat character, including on an unpinned
+    // default page. Do not lead while a pinned page is still loading its role.
+    const _roleElection = document.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
+
+    function _proactiveChannelName() {
+        if (!_roleElection) return PROACTIVE_LEADER_CHANNEL;
+        const name = window.lanlan_config?.lanlan_name;
+        const pin = window.nekoWindowRole?.pinnedName;
+        if (!name || (pin && pin !== name) || S.isSwitchingCatgirl) return null;
+        return PROACTIVE_LEADER_CHANNEL + ':' + name;
+    }
+
+    let _leaderChannelName = _proactiveChannelName();
     // peer_id -> { rank, expireAt }
     const _proactivePeers = new Map();
     let _proactiveLeaderChannel = null;
@@ -378,10 +391,12 @@
         return Math.max(5000, Math.min(remainingMs || 5000, 30000));
     }
 
-    try {
-        if (typeof BroadcastChannel !== 'undefined' && PROACTIVE_SELF_RANK !== 99) {
-            _proactiveLeaderChannel = new BroadcastChannel(PROACTIVE_LEADER_CHANNEL);
+    function _joinProactiveElection() {
+        if (typeof BroadcastChannel === 'undefined' || PROACTIVE_SELF_RANK === 99 || !_leaderChannelName) return;
+        try {
+            _proactiveLeaderChannel = new BroadcastChannel(_leaderChannelName);
             _proactiveLeaderChannel.onmessage = function (event) {
+                if (_roleElection && _leaderChannelName !== _proactiveChannelName()) return;
                 const data = event && event.data;
                 if (!data || typeof data !== 'object') return;
                 if (!data.id || data.id === PROACTIVE_SELF_ID) return;
@@ -428,9 +443,28 @@
                     _refreshChatInputSlowdown({ fromPeer: true });
                 }
             };
+        } catch (e) {
+            console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
         }
-    } catch (e) {
-        console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
+    }
+
+    function _syncProactiveElection() {
+        if (!_roleElection || PROACTIVE_SELF_RANK === 99) return false;
+        const name = _proactiveChannelName();
+        if (_leaderChannelName === name) return false;
+        if (_proactiveLeaderChannel) {
+            _proactiveBroadcast('goodbye');
+            _proactiveLeaderChannel.onmessage = null;
+            _proactiveLeaderChannel.close();
+            _proactiveLeaderChannel = null;
+        }
+        _proactivePeers.clear();
+        _wasLeaderLastTick = null;
+        _lastProactiveSuppression = false;
+        _leaderChannelName = name;
+        _joinProactiveElection();
+        _proactiveBroadcast('announce');
+        return true;
     }
 
     // Multi-terminal input control: a read-only terminal, or a controller about
@@ -442,6 +476,7 @@
 
     function _proactiveBroadcast(type, activity = {}) {
         if (!_proactiveLeaderChannel) return;
+        if (_roleElection && type !== 'goodbye' && _leaderChannelName !== _proactiveChannelName()) return;
         try {
             _proactiveLeaderChannel.postMessage({
                 type: type || 'heartbeat',
@@ -825,6 +860,7 @@
     mod.refreshProactiveSuppression = refreshProactiveSuppression;
 
     function isProactiveLeader() {
+        if (_roleElection && (!_leaderChannelName || _leaderChannelName !== _proactiveChannelName())) return false;
         if (PROACTIVE_SELF_RANK === 99) return false; // 不参与的页面永远不是
         if (_terminalBlocksProactive()) return false;
         _purgeStaleProactivePeers();
@@ -888,9 +924,19 @@
         });
     }
 
-    if (_proactiveLeaderChannel) {
+    function _refreshProactiveRole() {
+        const active = S._proactiveSchedulerInitialized || S.proactiveChatTimer || _wasLeaderLastTick !== null;
+        if (!_syncProactiveElection()) return;
+        stopProactiveChatSchedule();
+        if (active) _onProactiveLeadershipMaybeChanged();
+    }
+
+    _joinProactiveElection();
+    if (_proactiveLeaderChannel || (_roleElection && PROACTIVE_SELF_RANK !== 99)) {
+        if (_roleElection) window.addEventListener('neko-character-switch-settled', _refreshProactiveRole);
         _proactiveBroadcast('announce');
         _proactiveLeaderHeartbeatTimer = setInterval(function () {
+            _refreshProactiveRole();
             // Before any takeover below: a woken follower must inherit the quiet window.
             _checkWallClockJump();
             _proactiveBroadcast('heartbeat');
@@ -1135,6 +1181,7 @@
      * 主动搭话定时触发功能
      */
     function scheduleProactiveChat() {
+        _syncProactiveElection();
         _checkWallClockJump();
         // 清除现有定时器
         if (S.proactiveChatTimer) {

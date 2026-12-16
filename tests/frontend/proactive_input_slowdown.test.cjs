@@ -30,8 +30,9 @@ function flush() {
     while (queue.length) queue.shift()();
 }
 
-function createWindow(pathname, {electronFull=false, relayToPet} = {}) {
+function createWindow(pathname, {electronFull=false, relayToPet, runtime=false, role='Lan', pinnedName} = {}) {
     const timers = new Map();
+    const intervals = new Map();
     let nextTimer = 1;
     const listeners = { document: {}, window: {} };
     const fetches = [];
@@ -55,6 +56,7 @@ function createWindow(pathname, {electronFull=false, relayToPet} = {}) {
         },
     };
     const document = {
+        documentElement: { getAttribute: key => runtime && key === 'data-neko-role-runtime' ? '1' : null },
         activeElement: null,
         hasFocus: () => true,
         body: { classList: { contains: name => electronFull && name === 'neko-electron-runtime' }, getAttribute: name => electronFull && name === 'data-chat-host-kind' ? 'full' : null },
@@ -68,7 +70,8 @@ function createWindow(pathname, {electronFull=false, relayToPet} = {}) {
         console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
         location: { pathname, origin: 'https://local.test' },
         appState,
-        lanlan_config: { lanlan_name: 'Lan' },
+        lanlan_config: { lanlan_name: role },
+        nekoWindowRole: { pinnedName },
         appConst: {},
         lastUserInputTime: 0,
         localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
@@ -83,8 +86,8 @@ function createWindow(pathname, {electronFull=false, relayToPet} = {}) {
             return id;
         },
         clearTimeout(id) { timers.delete(id); },
-        setInterval() { return 0; },
-        clearInterval() {},
+        setInterval(fn, delay) { intervals.set(delay, fn); return delay; },
+        clearInterval(id) { intervals.delete(id); },
         fetch(url) {
             fetches.push(url);
             return Promise.resolve({
@@ -102,7 +105,7 @@ function createWindow(pathname, {electronFull=false, relayToPet} = {}) {
     vm.runInContext('Date.now = () => globalThis.__clock.now;', window);
     vm.runInContext(source, window, { filename: 'static/app/app-proactive.js' });
     return {
-        window, appState, document, input, timers, fetches, listeners,
+        window, appState, document, input, timers, fetches, listeners, intervals,
         emit(type, target) {
             for (const fn of listeners.document[type] || []) fn({ target });
         },
@@ -119,6 +122,97 @@ function createWindow(pathname, {electronFull=false, relayToPet} = {}) {
         },
     };
 }
+
+test('role election: pinned characters both run the real timer, matching default and chat pages share it', async () => {
+    channels.length = queue.length = 0;
+    clock.now = 1_000_000;
+    const a = createWindow('/', { runtime: true, role: 'A', pinnedName: 'A' });
+    const b = createWindow('/chat_full', { runtime: true, role: 'B', pinnedName: 'B' });
+    const following = createWindow('/', { runtime: true, role: 'A' });
+    const chat = createWindow('/chat', { runtime: true, role: 'B', pinnedName: 'B' });
+    flush();
+    const pages = [a, b, following, chat];
+    for (const page of pages) page.window.scheduleProactiveChat();
+    clock.now += 12_000;
+    for (const page of pages) await page.fire();
+    assert.equal(a.fetches.length + following.fetches.length, 1, 'A has one scheduling window');
+    assert.equal(b.fetches.length, 1, 'B runs independently');
+    assert.equal(chat.fetches.length, 0, 'B chat yields to the higher ranked full page');
+});
+
+test('role election: settled default switch releases its old group immediately', async () => {
+    channels.length = queue.length = 0;
+    clock.now = 1_000_000;
+    const following = createWindow('/', { runtime: true, role: 'A' });
+    const a = createWindow('/chat', { runtime: true, role: 'A', pinnedName: 'A' });
+    const b = createWindow('/chat', { runtime: true, role: 'B', pinnedName: 'B' });
+    flush();
+    following.window.scheduleProactiveChat();
+    const oldTimer = following.appState.proactiveChatTimer;
+    assert.equal(a.window.isProactiveLeader(), false);
+    assert.equal(b.window.isProactiveLeader(), true);
+    following.window.lanlan_config.lanlan_name = 'B';
+    assert.equal(following.window.isProactiveLeader(), false, 'old timer cannot stand in for the new role');
+    for (const fn of following.listeners.window['neko-character-switch-settled']) fn();
+    flush();
+    assert.equal(following.timers.has(oldTimer), false);
+    assert.equal(a.window.isProactiveLeader(), true);
+    assert.equal(b.window.isProactiveLeader(), false);
+    clock.now += 12_000;
+    await a.fire();
+    await following.fire();
+    assert.deepEqual([a.fetches.length, following.fetches.length, b.fetches.length], [1, 1, 0]);
+});
+
+test('role election: heartbeat catches a rename and releases the previous name before TTL', () => {
+    channels.length = queue.length = 0;
+    clock.now = 1_000_000;
+    const pet = createWindow('/', { runtime: true, role: 'A', pinnedName: 'A' });
+    const a = createWindow('/chat', { runtime: true, role: 'A' });
+    const b = createWindow('/chat', { runtime: true, role: 'B' });
+    flush();
+    assert.equal(a.window.isProactiveLeader(), false);
+    pet.window.lanlan_config.lanlan_name = 'B';
+    assert.equal(pet.window.isProactiveLeader(), false, 'do not lead until the pin matches');
+    pet.window.nekoWindowRole.pinnedName = 'B';
+    clock.now += 5_000;
+    pet.intervals.get(5_000)();
+    flush();
+    assert.equal(a.window.isProactiveLeader(), true);
+    assert.equal(b.window.isProactiveLeader(), false);
+    assert.equal(pet.window.isProactiveLeader(), true);
+});
+
+test('role election: unresolved roles and disabled proactive chat do not start conversations', () => {
+    channels.length = queue.length = 0;
+    clock.now = 1_000_000;
+    const pet = createWindow('/', { runtime: true, role: '', pinnedName: 'A' });
+    assert.equal(pet.window.isProactiveLeader(), false);
+    assert.equal(channels.length, 0);
+    pet.appState.proactiveChatEnabled = false;
+    pet.appState._proactiveSchedulerInitialized = true;
+    pet.window.lanlan_config.lanlan_name = 'A';
+    pet.intervals.get(5_000)();
+    flush();
+    assert.equal(pet.scheduledDelay(), null);
+    assert.equal(pet.appState.proactiveChatEnabled, false);
+    assert.equal(pet.fetches.length, 0);
+});
+
+test('role election: runtime off keeps a single legacy election', async () => {
+    channels.length = queue.length = 0;
+    clock.now = 1_000_000;
+    const pet = createWindow('/', { role: 'A' });
+    const chat = createWindow('/chat', { role: 'B' });
+    flush();
+    pet.window.scheduleProactiveChat();
+    chat.window.scheduleProactiveChat();
+    clock.now += 12_000;
+    await pet.fire();
+    await chat.fire();
+    assert.deepEqual([pet.fetches.length, chat.fetches.length], [1, 0]);
+    assert.ok(channels.every(channel => channel.name === 'neko_proactive_leader'));
+});
 
 test('持续输入会刷新判定窗口，到期后才搭话', async () => {
     channels.length = 0;
