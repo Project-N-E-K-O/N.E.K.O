@@ -4,6 +4,7 @@ import json
 from config import platform_settings as limits
 from utils.llm_client import create_chat_llm, ChatOpenAI
 from utils.llm_client.generation import GenerationStream
+from utils.llm_client.thinking import strip_thinking_segments
 
 _RECALL = {"type": "function", "function": {
     "name": "recall_memory", "description": "查找主人与当前角色已保存的记忆。只读，不执行任务。",
@@ -21,10 +22,13 @@ async def generate_reply(config, messages, *, recall, check):
             await check()
             text, reasoning, deltas = [], [], []
             size = 0
+            finish_reason = None
             async with GenerationStream(client, messages, overrides={  # noqa: LLM_INPUT_BUDGET  # OwnerDialogue caps persona, memory, history and text; recall capped too
                 "tools": [_RECALL], "tool_choice": "auto" if turn == 0 else "none",
             }) as stream:
                 async for chunk in stream:
+                    if chunk.finish_reason:
+                        finish_reason = chunk.finish_reason
                     size += len(chunk.content or "") + len(chunk.reasoning_content or "")
                     size += len(json.dumps(chunk.tool_call_deltas or [], ensure_ascii=False))
                     if size > limits.DIALOGUE_MAX_CONTEXT_CHARS:
@@ -33,9 +37,12 @@ async def generate_reply(config, messages, *, recall, check):
                     reasoning.append(chunk.reasoning_content or "")
                     deltas.append(chunk.tool_call_deltas)
             await check()
+            if finish_reason == "content_filter":
+                raise ValueError("dialogue_content_filtered")
+            content = strip_thinking_segments("".join(text))
             calls = ChatOpenAI.collect_tool_calls(deltas)
             if not calls:
-                return "".join(text)
+                return content
             if turn or len(calls) != 1 or calls[0].name != "recall_memory":
                 raise ValueError("unsupported_dialogue_tool")
             call = calls[0]
@@ -47,7 +54,7 @@ async def generate_reply(config, messages, *, recall, check):
                 "name": call.name, "arguments": call.arguments}}
             if call.extra_content:
                 wire["extra_content"] = call.extra_content
-            assistant = {"role": "assistant", "content": "".join(text), "tool_calls": [wire]}
+            assistant = {"role": "assistant", "content": content, "tool_calls": [wire]}
             if any(reasoning):
                 assistant["reasoning_content"] = "".join(reasoning)
             messages.extend([assistant, {"role": "tool", "tool_call_id": call.id, "content": result}])

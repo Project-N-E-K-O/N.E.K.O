@@ -729,15 +729,18 @@ class TrustSnapshot:
         return scope.get("actor_scope") == "global" and record.get("owner_scope", "global") == "global"
 
     def is_owner_dm_account(self, account_id: Any) -> bool:
-        """An explicit account-scoped attestation does not grant group identity."""
-        if self.is_owner_account(account_id):
-            return True
+        """Global account grants include DM access, regardless of platform scope.
+
+        The platform actor-scope guard still applies to group/global identity in
+        is_owner_account. Only absent legacy scopes default to global here too.
+        """
         normalized = normalize_account_id(account_id)
         owner_id = self.owner_entity_id
         if not self._loaded or not normalized or not owner_id or self.entity_of(normalized) != owner_id:
             return False
         entity = (self._pool.get("entities") or {}).get(owner_id) or {}
-        return (entity.get("accounts") or {}).get(normalized, {}).get("owner_scope") == "dm_only"
+        record = (entity.get("accounts") or {}).get(normalized, {})
+        return record.get("owner_scope", "global") in ("global", "dm_only")
 
     def owner_summary(self) -> dict[str, Any]:
         """Read-only summary of the persisted owner entity and its bound accounts."""
@@ -2214,6 +2217,12 @@ async def _abind_owner_account(
                 )
         changed, value = _mutator(draft)
         owner = draft.entity(value["owner_entity_id"])
+        # First-owner bootstrap can adopt a pre-linked entity too. Grant only
+        # the requested account; legacy missing-scope compatibility must not
+        # turn newly adopted co-linked accounts into additional owners.
+        for account_id in value["added_accounts"]:
+            if account_id != normalized:
+                owner["accounts"][account_id]["owner_scope"] = None
         record = owner["accounts"][normalized]
         changed = changed or record.get("owner_scope") != owner_scope
         record["owner_scope"] = owner_scope

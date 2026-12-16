@@ -126,7 +126,8 @@ async def test_dm_attestation_is_account_scoped_platform_neutral_and_durable(ide
     snap = trust_store.trust_snapshot()
     assert snap.is_owner_dm_account("example:owner")
     assert snap.is_owner_dm_account("another:owner")
-    assert not snap.is_owner_dm_account("example:ordinary")
+    assert snap.is_owner_dm_account("example:ordinary")
+    assert not snap.is_owner_account("example:ordinary")
     assert not snap.is_owner_account("example:owner")
     await trust_store.aunbind_owner_account("example:owner")
     assert not trust_store.trust_snapshot().is_owner_dm_account("example:owner")
@@ -154,6 +155,7 @@ async def test_character_template_resolves_names_without_owner_profile(language,
     assert '{"example": 1}' in prompt
 
 
+@pytest.mark.parametrize("actor_scope", [None, "unknown", "per_conversation", "global"])
 @pytest.mark.parametrize("scope_fields,global_owner,dm_owner", [
     ({}, True, True),
     ({"owner_scope": "global"}, True, True),
@@ -163,7 +165,7 @@ async def test_character_template_resolves_names_without_owner_profile(language,
     )],
 ])
 async def test_owner_scope_normalization_is_tolerant_and_fail_closed(
-    identity_pool, scope_fields, global_owner, dm_owner,
+    identity_pool, scope_fields, global_owner, dm_owner, actor_scope,
 ):
     from memory.identity import normalize_account_record
 
@@ -175,10 +177,11 @@ async def test_owner_scope_normalization_is_tolerant_and_fail_closed(
     assert normalize_account_record("qq:owner", record) == record
 
     await trust_store.aload_pool()
-    await trust_store.adeclare_platform_identity_scope(
-        "qq", channel="onebot", actor_scope="global",
-        conversation_scope="global", asserted_by="test",
-    )
+    if actor_scope is not None:
+        await trust_store.adeclare_platform_identity_scope(
+            "qq", channel="onebot", actor_scope=actor_scope,
+            conversation_scope="global", asserted_by="test",
+        )
     await trust_store.abind_owner_account("qq:owner")
     other_entity = await trust_store.aensure_account("qq:other")
     stored = json.loads(identity_pool.read_text(encoding="utf-8"))
@@ -193,7 +196,7 @@ async def test_owner_scope_normalization_is_tolerant_and_fail_closed(
         await trust_store.aload_pool()
         snap = trust_store.trust_snapshot()
         assert snap.loaded
-        assert snap.is_owner_account("qq:owner") is global_owner
+        assert snap.is_owner_account("qq:owner") is (global_owner and actor_scope == "global")
         assert snap.is_owner_dm_account("qq:owner") is dm_owner
         assert snap.entity_of("qq:other") == other_entity
         assert snap.trust_inputs("qq:owner") == (0.125, 7)
@@ -248,9 +251,14 @@ def stored_owner_account(path, account="example:owner"):
 
 
 @pytest.mark.parametrize("legacy", [False, True])
-async def test_dm_attestation_preserves_global_grant_and_audit(identity_pool, legacy):
+@pytest.mark.parametrize("actor_scope", [None, "unknown", "per_conversation", "global"])
+async def test_dm_attestation_preserves_global_grant_and_audit(identity_pool, legacy, actor_scope):
     await trust_store.aload_pool()
-    await declare_global_platform()
+    if actor_scope is not None:
+        await trust_store.adeclare_platform_identity_scope(
+            "example", channel="test", actor_scope=actor_scope,
+            conversation_scope="global", asserted_by="test",
+        )
     await trust_store.abind_owner_account("example:owner", bound_by="user_ui")
     pool = json.loads(identity_pool.read_text(encoding="utf-8"))
     record = pool["entities"][pool["owner_entity_id"]]["accounts"]["example:owner"]
@@ -264,13 +272,16 @@ async def test_dm_attestation_preserves_global_grant_and_audit(identity_pool, le
 
     for _ in range(2):
         result = await trust_store.abind_dm_owner_account("example:owner")
-        assert result["persisted"] and result["is_owner"] and result["is_owner_dm"]
+        assert result["persisted"] and result["is_owner_dm"]
+        assert result["is_owner"] is (actor_scope == "global")
         assert result["changed"] is False
         assert result["bound_by"] == "user_ui"
         assert stored_owner_account(identity_pool) == before
         trust_store.reset_for_tests()
         await trust_store.aload_pool()
-        assert trust_store.trust_snapshot().is_owner_account("example:owner")
+        snap = trust_store.trust_snapshot()
+        assert snap.is_owner_account("example:owner") is (actor_scope == "global")
+        assert snap.is_owner_dm_account("example:owner")
 
 
 @pytest.mark.parametrize("invalid", [None, [], {}, "unknown"])
@@ -375,3 +386,50 @@ async def test_long_memory_context_keeps_latest_tail():
     assert retained == context[-limits.DIALOGUE_MAX_CONTEXT_CHARS:]
     assert retained.endswith("latest conversation")
     assert len(retained) == limits.DIALOGUE_MAX_CONTEXT_CHARS
+
+
+@pytest.mark.parametrize("actor_scope", [None, "unknown", "per_conversation", "global"])
+async def test_ui_promotion_preserves_dm_access(identity_pool, actor_scope):
+    await trust_store.aload_pool()
+    if actor_scope is not None:
+        await trust_store.adeclare_platform_identity_scope(
+            "example", channel="test", actor_scope=actor_scope,
+            conversation_scope="global", asserted_by="test",
+        )
+    assert (await trust_store.abind_dm_owner_account("example:owner"))["is_owner_dm"]
+    result = await trust_store.abind_owner_account("example:owner", bound_by="user_ui")
+    assert result["persisted"] and result["is_owner_dm"]
+    assert result["is_owner"] is (actor_scope == "global")
+    before = stored_owner_account(identity_pool)
+    assert before["owner_scope"] == "global"
+    assert before["bound_by"] == "user_ui"
+    for _ in range(2):
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+        snap = trust_store.trust_snapshot()
+        assert snap.is_owner_dm_account("example:owner")
+        assert snap.is_owner_account("example:owner") is (actor_scope == "global")
+        assert (await trust_store.abind_dm_owner_account("example:owner"))["is_owner_dm"]
+        assert stored_owner_account(identity_pool) == before
+
+
+@pytest.mark.parametrize("link_first", [False, True])
+async def test_first_owner_grant_does_not_authorize_colinked_accounts(identity_pool, link_first):
+    await trust_store.aload_pool()
+    await declare_global_platform()
+    entity = await trust_store.aensure_account("example:owner")
+    if link_first:
+        await trust_store.abind_account("example:other", entity, bound_by="user_ui")
+    assert (await trust_store.abind_owner_account("example:owner"))["is_owner"]
+    if not link_first:
+        await trust_store.abind_account("example:other", entity, bound_by="user_ui")
+    for _ in range(2):
+        snap = trust_store.trust_snapshot()
+        assert snap.entity_of("example:other") == snap.entity_of("example:owner")
+        assert snap.is_owner_account("example:owner")
+        assert not snap.is_owner_account("example:other")
+        assert not snap.is_owner_dm_account("example:other")
+        assert stored_owner_account(identity_pool, "example:other")["owner_scope"] is None
+        trust_store.reset_for_tests()
+        await trust_store.aload_pool()
+    assert (await trust_store.abind_owner_account("example:other"))["is_owner"]
