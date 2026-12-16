@@ -37,7 +37,7 @@ def _work(owner):
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 @pytest.mark.parametrize("case", [
-    "accepted", "during", "existing", "refusal", "omitted", "off", "not_stop", "copy", "changed", "enough",
+    "accepted", "during", "existing", "refusal", "omitted", "off", "not_stop", "copy", "changed", "enough", "full",
 ])
 async def test_typed_work_proposal(monkeypatch, provider, case):
     env = {
@@ -71,6 +71,10 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
     owner = runtime.get_runtime(manager)
     host = owner.component("reviews")
     budget = _work(owner)
+    if case == "full":
+        from main_logic.role_runtime import expression
+
+        expression.register(owner, "style", lambda turn: lambda: '{"length":"expanded"}', background=True)
     if case == "existing":
         original = host.observe_stage(source="specialist")
         assert original is not None
@@ -105,7 +109,15 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
 
         step.append(respond)
         client.script.append(step)
-        await client.stream_text(text, turn_context=kwargs.get("turn_context"))
+        context = kwargs.get("turn_context")
+        if case == "full":
+            from dataclasses import replace
+
+            from utils.llm_client import HumanMessage
+
+            # Leave room for reassurance and the chosen style, but not the proposal.
+            context = replace(context, ephemeral=HumanMessage(content="memory" + "x" * 5700))
+        await client.stream_text(text, turn_context=context)
 
     session.stream_text = AsyncMock(side_effect=send)
 
@@ -120,7 +132,10 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         prompt = await say(WORRY + "别帮我分析" if case == "refusal" else WORRY)
         assert "我们慢慢来。" in _saved(client)
         assert "请求私下比较" not in _saved(client)
-        assert len(PRIVATE.findall(prompt)) == int(case not in {"off", "refusal", "enough", "existing"})
+        if case == "full":
+            assert "memory" + "x" * 5700 in prompt
+            assert '"reply_length":"expanded"' in prompt and "sharing_a_worry" in prompt
+        assert len(PRIVATE.findall(prompt)) == int(case not in {"off", "refusal", "enough", "existing", "full"})
         if case not in {"accepted", "during", "existing"}:
             assert host.last is None and not calls
             if case == "refusal":
