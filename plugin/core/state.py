@@ -475,6 +475,43 @@ class GlobalState:
         """Nonwaiting plugins snapshot; see _get_snapshot_nowait semantics."""
         return self._get_snapshot_nowait("plugins", self._plugins_rwlock, self.plugins)
 
+    def _get_snapshot_cached(
+        self,
+        cache_type: str,
+        rwlock: "RWLock",
+        source: Dict[str, Any],
+        *,
+        timeout: float,
+        force: bool,
+        label: str,
+    ) -> Dict[str, Any]:
+        """Cached snapshot helper that never poisons the shared cache on lock timeout."""
+        now = time.time()
+        with self._snapshot_cache_lock:
+            cache = self._snapshot_cache[cache_type]
+            prior_cached = cache["data"]
+            if not force and prior_cached is not None and (now - cache["timestamp"]) < self._snapshot_cache_ttl:
+                return dict(prior_cached)
+            generation = self._snapshot_cache_gen[cache_type]
+
+        if not rwlock.acquire_read(timeout=timeout):
+            logger.warning(
+                "Failed to acquire {} read lock within {}s, skipping cache update",
+                label,
+                timeout,
+            )
+            if not force and prior_cached is not None:
+                return dict(prior_cached)
+            return {}
+
+        try:
+            snapshot = dict(source)
+        finally:
+            rwlock.release_read()
+
+        self._store_snapshot_cache(cache_type, snapshot, time.time(), generation)
+        return dict(snapshot)
+
     def get_plugins_snapshot_cached(self, timeout: float = 2.0, force: bool = False) -> Dict[str, Dict[str, Any]]:
         """Cached plugins snapshot reducing contention.
         
@@ -485,24 +522,14 @@ class GlobalState:
         Returns:
             Shallow copy of plugins.
         """
-        import time
-        now = time.time()
-        
-        # Check the cache
-        if not force:
-            with self._snapshot_cache_lock:
-                cache = self._snapshot_cache["plugins"]
-                if cache["data"] is not None and (now - cache["timestamp"]) < self._snapshot_cache_ttl:
-                    return dict(cache["data"])
-        
-        # Cache invalid/force refresh: obtain a fresh snapshot.
-        generation = self._snapshot_cache_generation("plugins")
-        snapshot = self.get_plugins_snapshot(timeout=timeout)
-        
-        # Update cache unless invalidated while snapshotting.
-        self._store_snapshot_cache("plugins", snapshot, now, generation)
-        
-        return snapshot
+        return self._get_snapshot_cached(
+            "plugins",
+            self._plugins_rwlock,
+            self.plugins,
+            timeout=timeout,
+            force=force,
+            label="plugins",
+        )
     
     def get_plugin_hosts_snapshot_cached(self, timeout: float = 2.0, force: bool = False) -> Dict[str, Any]:
         """Cached plugin_hosts snapshot reducing contention.
@@ -514,24 +541,14 @@ class GlobalState:
         Returns:
             Shallow copy of plugin_hosts.
         """
-        import time
-        now = time.time()
-        
-        # Check the cache
-        if not force:
-            with self._snapshot_cache_lock:
-                cache = self._snapshot_cache["hosts"]
-                if cache["data"] is not None and (now - cache["timestamp"]) < self._snapshot_cache_ttl:
-                    return dict(cache["data"])
-        
-        # Cache invalid/force refresh: obtain a fresh snapshot.
-        generation = self._snapshot_cache_generation("hosts")
-        snapshot = self.get_plugin_hosts_snapshot(timeout=timeout)
-        
-        # Update cache unless invalidated while snapshotting.
-        self._store_snapshot_cache("hosts", snapshot, now, generation)
-        
-        return snapshot
+        return self._get_snapshot_cached(
+            "hosts",
+            self._plugin_hosts_rwlock,
+            self.plugin_hosts,
+            timeout=timeout,
+            force=force,
+            label="plugin_hosts",
+        )
     
     def get_plugin_hosts_snapshot_nowait(self) -> Optional[Dict[str, Any]]:
         """Nonwaiting plugin_hosts snapshot; see _get_snapshot_nowait semantics."""
@@ -547,25 +564,14 @@ class GlobalState:
         Returns:
             Shallow copy of event_handlers.
         """
-        import time
-        now = time.time()
-        
-        # Check the cache
-        if not force:
-            with self._snapshot_cache_lock:
-                cache = self._snapshot_cache["handlers"]
-                if cache["data"] is not None and (now - cache["timestamp"]) < self._snapshot_cache_ttl:
-                    return dict(cache["data"])
-        
-        # Cache invalid/force refresh: obtain a fresh snapshot.
-        snapshot = self.get_event_handlers_snapshot(timeout=timeout)
-        
-        # Update cache.
-        with self._snapshot_cache_lock:
-            self._snapshot_cache["handlers"]["data"] = snapshot
-            self._snapshot_cache["handlers"]["timestamp"] = now
-        
-        return snapshot
+        return self._get_snapshot_cached(
+            "handlers",
+            self._event_handlers_rwlock,
+            self.event_handlers,
+            timeout=timeout,
+            force=force,
+            label="event_handlers",
+        )
     
     def invalidate_snapshot_cache(self, cache_type: Optional[str] = None) -> None:
         """Invalidate snapshot caches.
