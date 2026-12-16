@@ -105,6 +105,9 @@ class WorkDesk:
                 level = "quiet"
             elif mood == "playful":
                 level = "active"
+            # Declining more frequent openings caps the automatic level.
+            if pace == "steady" and level == "quiet":
+                pace = None
             level = "quiet" if pace == "quiet" else self._pace or pace or level
             if length == "default":
                 length = shorter or {"restful": "brief", "playful": "natural"}.get(mood, length)
@@ -141,7 +144,16 @@ class WorkDesk:
         self.revision += 1
 
     def _elapsed(self) -> None:
-        if self._closed or not self.owner.current():
+        if self._closed:
+            return
+        if not self.owner.current():
+            # A reload pauses the attached role. Only retry while the original
+            # reminder is still pending. WorkSession owns its expiry.
+            if self._wake is not None:
+                self._wake.cancel()
+                self._wake = None
+                if self.owner._attached() and self.timer.timer_in_use():
+                    self._wake = asyncio.get_running_loop().call_later(0.5, self._elapsed)
             return
         interval = self._alert_interval
         self._change()

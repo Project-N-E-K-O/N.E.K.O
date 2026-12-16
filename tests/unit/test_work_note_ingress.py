@@ -138,6 +138,20 @@ async def test_work_note_expires_on_exit_not_on_timer_completion(desk):
     await owner.aclose()
 
 
+@pytest.mark.parametrize("mode", ["leisure", "game"])
+async def test_bookmark_save_phrases_outside_work_stay_in_chat(desk, mode):
+    owner, _ = desk
+    work = owner.component("work")
+    work.select(mode)
+    try:
+        assert await send(owner, "帮我夹一下，这个菜太远了") is None
+        assert "当前无法使用思路书签" in await send(owner, "/neko bookmark save Next step: Compare results")
+        owner.manager.session.stream_text.assert_awaited_once()
+        assert work.timer.bookmark is None
+    finally:
+        await owner.aclose()
+
+
 async def test_quotes_and_unrelated_requests_stay_in_chat(desk):
     owner, _ = desk
     for text in ("请帮我翻译“刚才做到哪了”", "给我一点提示", "我卡住了", "接下来做什么"):

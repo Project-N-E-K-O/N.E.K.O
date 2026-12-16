@@ -98,6 +98,51 @@ async def test_timer_pauses_stops_and_publishes_only_one_notification(monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("phase, outcome", [
+    ("focus", "resume"), ("rest", "resume"), ("focus", "expire"), ("rest", "retire"),
+])
+async def test_deadline_during_reload_keeps_only_the_original_window(monkeypatch, phase, outcome):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(install_work, "selected", AsyncMock(return_value=True))
+    now = 0.0
+    original = install_work.WorkDesk
+    monkeypatch.setattr(install_work, "WorkDesk", lambda owner: original(owner, clock=lambda: now))
+    owner = _role()
+    desk = owner.component("work")
+    try:
+        _say(owner, "/neko " + phase)
+        await desk._pending
+        now = desk.timer.read().deadline
+        original_wake = desk._wake
+        owner.manager._reload_pending = True
+        desk._elapsed()
+        retry = desk._wake
+        assert retry is not None and retry is not original_wake
+        owner.manager.send_status.assert_not_awaited()
+        if outcome == "retire":
+            runtime.retire(owner.manager)
+            assert retry.cancelled()
+            return
+        if outcome == "expire":
+            now += 30
+            desk._elapsed()
+            assert desk._wake is None
+        else:
+            now += 10
+        owner.manager._reload_pending = False
+        desk._elapsed()
+        if outcome == "resume":
+            await desk._notify
+            desk._elapsed()
+            owner.manager.send_status.assert_awaited_once()
+        else:
+            owner.manager.send_status.assert_not_awaited()
+        assert desk._wake is None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_explicit_off_keeps_seated_work_available(monkeypatch):
     from utils import preferences
 

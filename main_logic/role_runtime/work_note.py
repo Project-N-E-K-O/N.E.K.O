@@ -207,12 +207,13 @@ def parse(text, *, working: bool, bookmarked: bool = False) -> Command | None:
         if tail.lower().startswith("save "):
             return Command("save", tail[5:].strip())
         return Command("invalid")
-    for start in _SAVE:
-        if head.startswith(start):
-            tail = text[len(start):].lstrip()
-            if tail and tail[0] in ":：,，":
-                return Command("save", tail[1:].strip())
-            return Command("invalid")
+    if working:
+        for start in _SAVE:
+            if head.startswith(start):
+                tail = text[len(start):].lstrip()
+                if tail and tail[0] in ":：,，":
+                    return Command("save", tail[1:].strip())
+                return Command("invalid")
     if len(text) <= 80:
         if head.rstrip("。.!！") in _CANCEL_REMINDER:
             return Command("cancel")

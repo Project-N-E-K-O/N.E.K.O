@@ -46,6 +46,25 @@ def test_leisure_holds_optional_openings_only(leisure):
     assert work.disposition() == "playful"
 
 
+@pytest.mark.parametrize("cause", ["restful", "distressed"])
+def test_declining_more_openings_cannot_raise_a_quiet_level(leisure, cause):
+    owner, work, _ = leisure
+    if cause == "restful":
+        work.observe("restful")
+    else:
+        owner.manager._master_emotion = SimpleNamespace(latest=SimpleNamespace(
+            valence=-0.94, arousal=0.72, confidence=0.97))
+    assert work.read()["initiative"] == "quiet"
+    _say(owner, "不要更频繁")
+    assert work.read()["initiative"] == "quiet"
+    assert not Opportunity.capture(owner.manager).allowed()
+    work.control("initiative", "active")
+    _say(owner, "不要更频繁")
+    assert work.read()["initiative"] == "active"
+    _say(owner, "先别打扰我")
+    assert work.read()["initiative"] == "quiet"
+
+
 def test_feedback_expiry_is_independent_and_manual_choice_wins(leisure):
     owner, work, now = leisure
     _say(owner, "你插话太多了")
