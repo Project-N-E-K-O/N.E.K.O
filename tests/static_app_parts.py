@@ -359,13 +359,18 @@ def add_js_parts(
             assert isinstance(raw_domains, list) and raw_domains, (
                 f"Migrated directory {rel_key!r} 'domains' must be a non-empty list."
             )
-            domains_to_init = [str(item) for item in raw_domains]
+            domains_to_init: list[str] = []
+            for item in raw_domains:
+                assert isinstance(item, str) and item.strip(), (
+                    f"Migrated directory {rel_key!r} 'domains' entries must be non-empty strings, got {item!r}."
+                )
+                domains_to_init.append(item.strip())
         else:
             single_domain = entry.get("domain")
             assert isinstance(single_domain, str) and single_domain.strip(), (
                 f"Migrated directory {rel_key!r} must specify 'domain' or 'domains'."
             )
-            domains_to_init = [single_domain]
+            domains_to_init = [single_domain.strip()]
 
         page.add_script_tag(path=str(bundle))
         for domain_name in domains_to_init:

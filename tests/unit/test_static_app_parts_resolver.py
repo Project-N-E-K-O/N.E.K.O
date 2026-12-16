@@ -514,3 +514,162 @@ def test_domain_sources_rejects_path_traversal(tmp_path: Path) -> None:
             repo_root=tmp_path,
             manifest_path=manifest_path,
         )
+
+
+@pytest.mark.parametrize("bad_domains", [[""], ["   "], [None], [123], ["valid", ""]])
+def test_add_js_parts_rejects_invalid_domains_entries(
+    tmp_path: Path, bad_domains: list[Any]
+) -> None:
+    bundle = tmp_path / "static" / "dist" / "app-shell" / "neko-pet-shell.iife.js"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("(function(){})();\n", encoding="utf-8")
+
+    ts_file = tmp_path / "frontend" / "app-shell" / "src" / "ui" / "mod.ts"
+    ts_file.parent.mkdir(parents=True)
+    ts_file.write_text("export const x = 1;\n", encoding="utf-8")
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/app-ui": {
+                        "domains": bad_domains,
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": ["frontend/app-shell/src/ui/mod.ts"],
+                    }
+                },
+                "files": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    page = _FakePlaywrightPage()
+    with pytest.raises(AssertionError, match="must be non-empty strings"):
+        add_js_parts(
+            page,
+            tmp_path / "static" / "app" / "app-ui",
+            repo_root=tmp_path,
+            manifest_path=manifest_path,
+        )
+
+
+def test_node_run_js_parts_preserves_shared_module_singleton_and_js_ext_remap_and_bounds(
+    tmp_path: Path,
+) -> None:
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
+    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
+    existing_pkg = None
+    if (app_shell_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
+    elif (react_chat_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
+    if existing_pkg is None:
+        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
+
+    ts_dir = tmp_path / "frontend" / "app-shell" / "src" / "singleton"
+    ts_dir.mkdir(parents=True)
+    (ts_dir / "shared.ts").write_text(
+        "const g = globalThis as unknown as { __sharedRuns?: number };\n"
+        "g.__sharedRuns = (g.__sharedRuns ?? 0) + 1;\n"
+        "export const sharedState = { id: g.__sharedRuns };\n",
+        encoding="utf-8",
+    )
+    # Intentionally uses TS/ESM `.js` extension pointing to `shared.ts`.
+    (ts_dir / "consumerA.ts").write_text(
+        "import { sharedState } from './shared.js';\n"
+        "(globalThis as unknown as { __refA?: unknown }).__refA = sharedState;\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "consumerB.ts").write_text(
+        "import { sharedState } from './shared';\n"
+        "(globalThis as unknown as { __refB?: unknown }).__refB = sharedState;\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "escapeImport.ts").write_text(
+        "import { secret } from '../../../../../outside.js';\n"
+        "export const leaked = secret;\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "escapeContractImport.ts").write_text(
+        "import { secret } from '@neko/shared-contracts/../../outside.js';\n"
+        "export const leaked = secret;\n",
+        encoding="utf-8",
+    )
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/singleton-domain": {
+                        "domain": "singleton",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": [
+                            "frontend/app-shell/src/singleton/consumerA.ts",
+                            "frontend/app-shell/src/singleton/shared.ts",
+                            "frontend/app-shell/src/singleton/consumerB.ts",
+                        ],
+                    }
+                },
+                "files": {
+                    "static/app/singleton-domain/escape.js": "frontend/app-shell/src/singleton/escapeImport.ts",
+                    "static/app/singleton-domain/escape-contract.js": "frontend/app-shell/src/singleton/escapeContractImport.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    node_script = (
+        """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+
+const tmpRoot = __TMP_ROOT__;
+const manifestPath = __MANIFEST__;
+const existingPkg = __EXISTING_PKG__;
+const opts = {
+  repoRoot: tmpRoot,
+  manifestPath,
+  appShellPackageJson: existingPkg,
+  reactChatPackageJson: existingPkg,
+  nodePath: '',
+};
+
+const ctx = { window: {} };
+utils.runJsPartsInNewContext(
+  path.join(tmpRoot, 'static', 'app', 'singleton-domain'),
+  ctx,
+  opts
+);
+assert.equal(ctx.__sharedRuns, 1);
+assert.strictEqual(ctx.__refA, ctx.__refB);
+assert.equal(ctx.__refA.id, 1);
+
+assert.throws(
+  () => utils.runMigratedPartInContext('static/app/singleton-domain/escape.js', { window: {} }, opts),
+  /escapes repository root/
+);
+assert.throws(
+  () => utils.runMigratedPartInContext('static/app/singleton-domain/escape-contract.js', { window: {} }, opts),
+  /escapes allowed root/
+);
+"""
+        .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
+        .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
+        .replace("__MANIFEST__", json.dumps(str(manifest_path)))
+        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
+    )
+    result = run_node_script(node_path, node_script, rerun_safe=True)
+    assert result.returncode == 0, result.stderr or result.stdout

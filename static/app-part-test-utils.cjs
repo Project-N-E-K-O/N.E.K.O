@@ -8,6 +8,12 @@ const MANIFEST_FILENAME = 'parts-manifest.json';
 const DOMAIN_SOURCES_REL_PATH = path.join('frontend', 'app-shell', 'domain-sources.json');
 const TS_EXTENSIONS = new Set(['.ts', '.tsx', '.mts', '.cts']);
 const RELATIVE_RESOLVE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.cjs', '.mjs'];
+const JS_TO_TS_EXTENSION_MAP = new Map([
+    ['.js', ['.ts', '.tsx']],
+    ['.jsx', ['.tsx']],
+    ['.mjs', ['.mts']],
+    ['.cjs', ['.cts']],
+]);
 
 let cachedDefaultEsbuild = null;
 const contextModuleCaches = new WeakMap();
@@ -36,6 +42,15 @@ function normalizeRepoRelativeKey(inputPath, repoRoot) {
         return null;
     }
     return normalized;
+}
+
+
+function assertPathInsideDir(absPath, rootDir, label) {
+    const rel = path.relative(path.resolve(rootDir), path.resolve(absPath));
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+        throw new Error(`${label} escapes allowed root (${rootDir}): ${absPath}`);
+    }
+    return absPath;
 }
 
 
@@ -298,27 +313,47 @@ function readJsParts(directory, options = {}) {
 
 function resolveRelativeModuleFile(fromFile, specifier, repoRoot) {
     let basePath;
+    let allowedRoot = repoRoot;
     if (specifier === '@neko/shared-contracts') {
-        basePath = path.join(repoRoot, 'frontend', 'shared-contracts', 'index.ts');
+        allowedRoot = path.join(repoRoot, 'frontend', 'shared-contracts');
+        basePath = path.join(allowedRoot, 'index.ts');
     } else if (specifier.startsWith('@neko/shared-contracts/')) {
+        allowedRoot = path.join(repoRoot, 'frontend', 'shared-contracts');
         const sub = specifier.slice('@neko/shared-contracts/'.length);
-        basePath = path.join(repoRoot, 'frontend', 'shared-contracts', sub);
+        basePath = path.resolve(allowedRoot, sub);
+        assertPathInsideDir(basePath, allowedRoot, `module import ${JSON.stringify(specifier)}`);
     } else if (specifier.startsWith('.')) {
         basePath = path.resolve(path.dirname(fromFile), specifier);
     } else {
         return null;
     }
 
+    // Fail early on any specifier that resolves outside the repository root.
+    assertPathInsideRepoRoot(basePath, repoRoot, `module import ${JSON.stringify(specifier)}`);
+
     const candidates = [basePath];
-    for (const ext of RELATIVE_RESOLVE_EXTENSIONS) {
-        candidates.push(basePath + ext);
+    const ext = path.extname(basePath).toLowerCase();
+    const mappedTsExts = JS_TO_TS_EXTENSION_MAP.get(ext);
+    if (mappedTsExts) {
+        const stem = basePath.slice(0, -ext.length);
+        for (const tsExt of mappedTsExts) {
+            candidates.push(stem + tsExt);
+        }
     }
-    for (const ext of RELATIVE_RESOLVE_EXTENSIONS) {
-        candidates.push(path.join(basePath, `index${ext}`));
+    for (const relExt of RELATIVE_RESOLVE_EXTENSIONS) {
+        candidates.push(basePath + relExt);
+    }
+    for (const relExt of RELATIVE_RESOLVE_EXTENSIONS) {
+        candidates.push(path.join(basePath, `index${relExt}`));
     }
     for (const candidate of candidates) {
         if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-            return candidate;
+            assertPathInsideDir(candidate, allowedRoot, `module import ${JSON.stringify(specifier)}`);
+            return assertPathInsideRepoRoot(
+                candidate,
+                repoRoot,
+                `module import ${JSON.stringify(specifier)}`
+            );
         }
     }
     throw new Error(`Unable to resolve module ${JSON.stringify(specifier)} from ${fromFile}`);
@@ -352,6 +387,9 @@ function runCjsModuleInVmContext(filePath, compiledCode, vmContext, options = {}
         contextModuleCaches.set(vmContext, cache);
     }
     const cacheKey = path.resolve(filePath);
+    if (cache.has(cacheKey)) {
+        return cache.get(cacheKey).exports;
+    }
     const moduleObj = { exports: {} };
     cache.set(cacheKey, moduleObj);
 
