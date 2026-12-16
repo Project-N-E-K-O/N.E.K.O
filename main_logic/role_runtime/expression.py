@@ -238,5 +238,11 @@ def attach(kwargs: dict, read: Reader) -> None:
     """Add this turn's reader without altering recall data or provider arguments."""
     context = kwargs.get("turn_context")
     updated = with_advice(context, read)
-    if updated is not context:
-        kwargs["turn_context"] = updated
+    if updated is context:
+        return
+    if isinstance(read, _Prepared):
+        for name, _, reader in read.readers:
+            if name == "reviews" and (signal := getattr(reader, "proposal", None)) is not None:
+                updated = replace(updated, proposal=signal)
+                break
+    kwargs["turn_context"] = updated

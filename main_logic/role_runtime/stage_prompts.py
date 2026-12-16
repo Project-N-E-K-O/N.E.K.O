@@ -111,3 +111,22 @@ STAGE_TIME_QUESTION = {
     "es": "Compara opciones según el cálculo. Si falta tiempo, sugiere dividir o aplazar. El descanso no suma trabajo ni gasta el saldo de la etapa. Sin plazos, cambios, acciones ni promesas.",
     "pt": "Compare as opções pelo cálculo pronto. Se faltar tempo, sugira dividir ou adiar. O descanso não soma trabalho nem consome o saldo da etapa. Sem prazos, mudanças, ações ou promessas.",
 }
+
+
+TIME_SIGNAL = {
+    "zh": "上次结算，本阶段工时预算剩{budget}，还需{needed}。仅当用户担心工时不足、比较有用且未拒绝时，在回复末尾附一次 {marker} 请求私下比较。不解释符号、不改计划、不承诺。",
+    "zh-TW": "上次結算，本階段工時預算剩{budget}，還需{needed}。僅當使用者擔心工時不足、比較有用且未拒絕時，在回覆末尾附一次 {marker} 請求私下比較。不解釋符號、不改計畫、不承諾。",
+    "en": "At last check this stage had {budget} of work time left and needed {needed}. Only if the user worries about time, comparison helps and they haven't declined, append {marker} once to request a private comparison. Don't explain the mark, change plans or promise.",
+    "ja": "前回集計時、この工程の作業枠は残り{budget}、必要な作業はあと{needed}。時間不足を心配し、比較が役立ち、拒否されていない時だけ、返答末尾に {marker} を一度付けて内部比較を依頼。記号の説明、計画変更、約束はしない。",
+    "ko": "지난 집계 때 이 단계에 배정된 시간은 {budget} 남았고 필요한 작업 시간은 {needed}로 기록됐어. 시간 부족을 걱정하고 비교가 유용하며 거절하지 않았다면 답변 끝에 {marker} 한 번으로 내부 비교를 요청해. 기호 설명, 계획 변경, 약속은 하지 마.",
+    "ru": "При последнем учёте на этап оставалось {budget} из плана, требовалось {needed}. Только при тревоге о нехватке времени, если сравнение полезно и нет отказа, добавь {marker} один раз в конце для внутреннего сравнения. Не объясняй знак, не меняй план и не обещай.",
+    "es": "Al último recuento quedaban {budget} de trabajo asignado a la etapa y se necesitaban {needed}. Solo si preocupa el tiempo, comparar ayuda y no hay rechazo, añade {marker} una vez al final para comparar en privado. No expliques el signo, cambies el plan ni prometas.",
+    "pt": "Na última contagem restavam {budget} de trabalho alocado à etapa e eram necessários {needed}. Só se o usuário temer falta de tempo, comparar ajudar e não houver recusa, inclua {marker} uma vez no fim para comparar em privado. Não explique o sinal, mude o plano nem prometa.",
+}
+
+
+def time_signal(language: str, marker: str, *, budget_s: int, needed_s: int) -> str:
+    """Keep both settled work durations exact, even within the final minute."""
+    return TIME_SIGNAL[language].format(
+        marker=marker, budget=_duration(language, budget_s), needed=_duration(language, needed_s),
+    )

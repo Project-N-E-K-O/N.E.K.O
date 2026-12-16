@@ -235,6 +235,25 @@ class Reviews:
             self.offer(candidate, source="brainstem")
         return self.offer(candidate, source=source)
 
+    def consider(self, issue: Issue | None, *, declined: bool) -> bool:
+        """Bind an existing review or allow one new expression candidate."""
+        existing = self._reviews.get(issue.purpose) if issue else None
+        if (not declined and existing and self.valid(existing) and existing.issue.matches(issue)):
+            self._clear(keep=existing)
+            self.last = existing
+            return False
+        self._clear()
+        if not issue:
+            return False
+        key = (issue.purpose, issue.key)
+        if key in self._withdrawn:
+            return False
+        if declined:
+            # A refusal also applies if the clock or work desk reports this version later.
+            self._withdrawn.append(key)
+            return False
+        return settings.proposals_enabled()
+
     def prepare(self, turn: expression.Turn):
         """Resolve the new input synchronously. Never await a ticket here."""
         from .review_input import _phrase, follow_up, question, render
@@ -242,6 +261,12 @@ class Reviews:
 
         if not turn.current() or not settings.deliberation_enabled():
             return None
+        if turn.source == "text":
+            from . import stage_proposal
+
+            concern = stage_proposal.prepare(self, turn)
+            if concern is not None:
+                return concern
         previous = self.last
         issue = None
         short = (stage_followup(_phrase(turn.text)) if previous and turn.source == "text"

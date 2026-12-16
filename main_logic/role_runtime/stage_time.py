@@ -10,6 +10,7 @@ from .stage_prompts import STAGE_TIME_QUESTION
 _QUESTIONS = {
     "这件作品的阶段目标来得及吗",
     "这段时间够把这件作品推进到下一阶段吗",
+    "这段时间还够完成现在这个阶段吗",
     "這件作品的階段目標來得及嗎",
     "can this project reach its next milestone in this interval",
     "この時間で作品の次の段階まで進める",

@@ -148,6 +148,8 @@ class TurnContext:
     read_advice: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
     advice_locale: str | None = field(default=None, kw_only=True)
 
+    proposal: Any = field(default=None, kw_only=True, repr=False)
+
     @property
     def empty(self) -> bool:
         return self.resident is None and self.ephemeral is None and self.read_advice is None
@@ -185,6 +187,10 @@ class TurnContext:
             advice = read.project(room) if isinstance(read, AdviceProjection) else read()
             if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
                 return self.ephemeral
+            if self.proposal is not None:
+                advice = self.proposal.supplement(advice, available=room)
+                if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
+                    return self.ephemeral
             metadata = dict(getattr(self.ephemeral, "metadata", None) or {})
             metadata[TURN_CONTEXT_MARK] = "ephemeral"
             return HumanMessage(content=before + advice + after, metadata=metadata)

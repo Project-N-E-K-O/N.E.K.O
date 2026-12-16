@@ -1839,6 +1839,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_bus_frames = overrides.pop("_tool_bus_frames", None)
         tool_frames_turn_id = overrides.pop("_tool_frames_turn_id", None)
         tool_rounds, instruction, request_view = self._turn_request_view(overrides)
+        proposal = instruction.proposal if isinstance(instruction, TurnContext) else None
         response_generation = overrides.pop("_response_generation", None)
 
         generation_is_active = _generation_check(self, response_generation)
@@ -1934,6 +1935,13 @@ class _ToolingMixin(_TurnContextMixin):
                     # chunk so they publish their own pending bus copies.
                     yield _answered_chunk()
                     return
+                if proposal is not None:
+                    if chunk.tool_call_deltas:
+                        proposal.invalidate()
+                    if getattr(chunk, "reasoning_content", None):
+                        proposal.thought(chunk.reasoning_content)
+                    if chunk.content:
+                        chunk.content = proposal.feed(chunk.content)
                 if getattr(chunk, "content", None):
                     if tool_leak_filter is not None:
                         chunk.content = self._filter_tool_leak_content(
@@ -1987,6 +1995,9 @@ class _ToolingMixin(_TurnContextMixin):
                 yield chunk
             if not generation_is_active():
                 return
+            if proposal is not None and (tail := proposal.end(finish_reason)):
+                streamed_text_buffer += tail
+                yield LLMStreamChunk(content=tail)
             # Record this attempt's final finish_reason for upstream empty-completion
             # fallback warnings: safety / length / content_filter / stop can all
             # accompany empty content, crucial evidence for Gemini-via-OpenAI-compat silent
@@ -2195,12 +2206,16 @@ class _ToolingMixin(_TurnContextMixin):
                 and not chunk.usage_metadata
             ):
                 continue
+            if proposal is not None and chunk.content:
+                chunk.content = proposal.feed(chunk.content)
             if getattr(chunk, "content", None) and tool_leak_filter is not None:
                 chunk.content = self._filter_tool_leak_content(
                     chunk.content, tool_leak_filter, provider=tool_leak_provider
                 )
                 setattr(chunk, "_tool_leak_filtered", True)
             yield chunk
+        if proposal is not None and (tail := proposal.end(final_finish_reason)):
+            yield LLMStreamChunk(content=tail)
         # Keep prompt_tokens local and always write back after stream completion, matching genai: absent
         # usage on this forced finalization writes None, never stale previous-iteration
         # values that confuse upstream empty-completion diagnostics.
