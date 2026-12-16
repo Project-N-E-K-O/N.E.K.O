@@ -933,7 +933,8 @@ assert.throws(() => utils.runJsPartsInNewContext(legacyDir, { window: {} }, badO
 def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: Path) -> None:
     """Verify Tier 4 Node built-in fallback works with zero node_modules / no esbuild."""
     node_path = shutil.which("node")
-    assert node_path, "node binary must be available for app-part-test-utils tests"
+    if not node_path:
+        pytest.skip("Node.js is required")
 
     sample_dir = tmp_path / "frontend" / "app-shell" / "src" / "tier4"
     sample_dir.mkdir(parents=True)
@@ -1014,6 +1015,8 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 "  wrapped: wrapBox(Meta.version).value,",
                 "  nsScale: helperNs.SCALE,",
                 "  destructured: [firstVal, secondVal, restObj.z],",
+                "  payloadText,",
+                "  tplText,",
                 "  regexHit,",
                 "  metaFallback,",
                 "  tagValue,",
@@ -1095,6 +1098,47 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
         + "\n",
         encoding="utf-8",
     )
+    (sample_dir / "num-dot.ts").write_text(
+        "\n".join(
+            [
+                "export const s = 1!.toString();",
+                "export const hex = 0xff!.toString(16);",
+                "export const exp = 1e+2!.toString();",
+                "export const subNum = ((a1e: number) => a1e-2!.toString())(10);",
+                "export const identNum = ((x1: number) => x1!.toString())(9);",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "obj-div-and-block-regex.ts").write_text(
+        "\n".join(
+            [
+                "export const a = +{valueOf(){return 12}} / 2, b = 8 / 2;",
+                "export const nested = { inner: { valueOf() { return 10; } } / 2 }.inner;",
+                "const flag: boolean = true;",
+                "export const ternaryDiv = flag ? { valueOf() { return 14; } } / 2 : { valueOf() { return 4; } } / 2;",
+                "export const keyWithClass = { class: 1, val: { valueOf() { return 16; } } / 2 }.val;",
+                "export const fnExprDiv = Number.isNaN(function() { return 1; } / 2), afterFnExprDiv = 10 / 2;",
+                "let blockHit = false;",
+                "if (flag) { void 0; } /; export const fake = 1/.test('; export const fake = 1') && (blockHit = true);",
+                "let bareBlockHit = false;",
+                "{ const k = 1; void k; } /import/.test('import') && (bareBlockHit = true);",
+                "let elseBlockHit = false;",
+                "if (!flag) { void 0; } else { void 0; } /abc/.test('abc') && (elseBlockHit = true);",
+                "let switchBlockHit = false;",
+                "switch (1) { case 1: { void 0; } /xyz/.test('xyz') && (switchBlockHit = true); break; }",
+                "let fnDeclHit = false;",
+                "function declFn() { return 1; }",
+                "/decl/.test('decl') && (fnDeclHit = true);",
+                "void declFn;",
+                "export const regexChecks = [blockHit, bareBlockHit, elseBlockHit, switchBlockHit, fnDeclHit];",
+                "export default { valueOf() { return 20; } } / 4;",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
     manifest_path.write_text(
@@ -1122,6 +1166,8 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                     "static/app/tier4-domain/anon-default-class-extends.js": "frontend/app-shell/src/tier4/anon-default-class-extends.ts",
                     "static/app/tier4-domain/order-entry.js": "frontend/app-shell/src/tier4/order-entry.ts",
                     "static/app/tier4-domain/type-only-elide.js": "frontend/app-shell/src/tier4/type-only-elide.ts",
+                    "static/app/tier4-domain/num-dot.js": "frontend/app-shell/src/tier4/num-dot.ts",
+                    "static/app/tier4-domain/obj-div-and-block-regex.js": "frontend/app-shell/src/tier4/obj-div-and-block-regex.ts",
                 },
             }
         ),
@@ -1165,6 +1211,7 @@ assert.ok(esmSource.includes("{ action: 'icebreaker_page_ready' }"));
 assert.ok(!esmSource.includes(': Tag'));
 
 // 4. Full directory execution without esbuild covers ESM->CJS, non-erasable TS, and module isolation.
+(async () => {
 const ctx = { window: {} };
 utils.runJsPartsInNewContext(path.join(tmpRoot, 'static', 'app', 'tier4-domain'), ctx, noEsbuildOpts);
 assert.equal(ctx.window.__sideEffectRan, true);
@@ -1175,6 +1222,8 @@ assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__tier4Result)), {
   wrapped: 7,
   nsScale: 3,
   destructured: [10, 5, 9],
+  payloadText: 'import fake from "nope"; export default 1',
+  tplText: 'head inner export const fake = 1 tail',
   regexHit: true,
   metaFallback: 'ok',
   tagValue: 'ok',
@@ -1197,6 +1246,9 @@ assert.equal(fnCtx.__ranFn, true);
 const asyncFnCtx = {};
 const anonAsyncFnExports = utils.runMigratedPartInContext('static/app/tier4-domain/anon-default-async-fn.js', asyncFnCtx, noEsbuildOpts);
 assert.equal(typeof anonAsyncFnExports.default, 'function');
+const asyncReturnVal = anonAsyncFnExports.default();
+assert.ok(asyncReturnVal && typeof asyncReturnVal.then === 'function', 'anonymous async default export must return a Promise');
+assert.equal(await asyncReturnVal, 7);
 assert.equal(asyncFnCtx.__ranAsyncFn, true);
 
 const clsCtx = { __arr1: [] };
@@ -1224,7 +1276,35 @@ assert.equal(orderExports.c, 3);
 const typeElideExports = utils.runMigratedPartInContext('static/app/tier4-domain/type-only-elide.js', {}, noEsbuildOpts);
 assert.equal(typeElideExports.kept, 40);
 
-// 9. Real migrated static/app/app-interpage executes cleanly without esbuild.
+// 9. Numeric literal + erased non-null assertion before `.` preserves token separation in both ESM and CJS.
+const numDotEsm = utils.readMigratedPartSource('static/app/tier4-domain/num-dot.js', {
+  ...noEsbuildOpts,
+  transpile: true,
+  format: 'esm',
+});
+assert.ok(numDotEsm.includes('1 .toString()'), numDotEsm);
+assert.ok(!/(?<![a-zA-Z0-9_$])1\\.toString\\(\\)/.test(numDotEsm), numDotEsm);
+assert.ok(numDotEsm.includes('x1.toString()'), numDotEsm);
+const numDotExports = utils.runMigratedPartInContext('static/app/tier4-domain/num-dot.js', {}, noEsbuildOpts);
+assert.equal(numDotExports.s, '1');
+assert.equal(numDotExports.hex, 'ff');
+assert.equal(numDotExports.exp, '100');
+assert.equal(numDotExports.subNum, 8);
+assert.equal(numDotExports.identNum, '9');
+
+// 10. Division after object expressions vs regex literals after statement blocks both lex cleanly.
+const objDivExports = utils.runMigratedPartInContext('static/app/tier4-domain/obj-div-and-block-regex.js', {}, noEsbuildOpts);
+assert.equal(objDivExports.a, 6);
+assert.equal(objDivExports.b, 4);
+assert.equal(objDivExports.nested, 5);
+assert.equal(objDivExports.ternaryDiv, 7);
+assert.equal(objDivExports.keyWithClass, 8);
+assert.equal(objDivExports.fnExprDiv, true);
+assert.equal(objDivExports.afterFnExprDiv, 5);
+assert.deepEqual(Array.from(objDivExports.regexChecks), [true, true, true, true, true]);
+assert.equal(objDivExports.default, 5);
+
+// 11. Real migrated static/app/app-interpage executes cleanly without esbuild.
 const interpageCtx = { window: {} };
 const interpageExports = utils.runMigratedPartInContext(
   'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
@@ -1239,6 +1319,10 @@ const interpageExports = utils.runMigratedPartInContext(
 assert.equal(typeof interpageExports.createInterpageRuntime, 'function');
 assert.equal(typeof interpageExports.initBootstrapResourcesAndModelReload, 'function');
 assert.deepEqual(interpageCtx.window, {});
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
 """
         .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
         .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
@@ -1254,7 +1338,8 @@ def test_domain_source_paths_resolves_relative_directory_against_repo_root_not_c
 ) -> None:
     """Verify domainSourcePaths resolves relative directories against repoRoot, never process.cwd()."""
     node_path = shutil.which("node")
-    assert node_path, "node binary must be available for app-part-test-utils tests"
+    if not node_path:
+        pytest.skip("Node.js is required")
 
     target_repo = tmp_path / "target_repo"
     stale_cwd = tmp_path / "stale_cwd"
@@ -1294,6 +1379,34 @@ def test_domain_source_paths_resolves_relative_directory_against_repo_root_not_c
         encoding="utf-8",
     )
 
+    # Target repo:
+    # (1) app-demo-manifest has its own parts-manifest.json with reverse-alphabetical order
+    #     ["z-first.js", "a-second.js"], proving relative-path resolution actually reads the
+    #     target repo's manifest (not skipped, not alphabetical fallback, and not CWD).
+    # (2) app-demo-unlisted has parts-manifest.json plus an unlisted JS file, proving the
+    #     target repo's manifest strict unlisted-file guard fires on relative paths.
+    # (3) app-demo-nomani has no on-disk directory in target repo (control against CWD files).
+    # (4) app-legacy is an unmigrated directory.
+    target_with_manifest = target_repo / "static" / "app" / "app-demo-manifest"
+    target_with_manifest.mkdir(parents=True)
+    target_z_first_js = target_with_manifest / "z-first.js"
+    target_a_second_js = target_with_manifest / "a-second.js"
+    target_z_first_js.write_text("window.__fromTargetZFirst = true;\n", encoding="utf-8")
+    target_a_second_js.write_text("window.__fromTargetASecond = true;\n", encoding="utf-8")
+    (target_with_manifest / "parts-manifest.json").write_text(
+        json.dumps({"parts": ["z-first.js", "a-second.js"]}),
+        encoding="utf-8",
+    )
+
+    target_unlisted_dir = target_repo / "static" / "app" / "app-demo-unlisted"
+    target_unlisted_dir.mkdir(parents=True)
+    (target_unlisted_dir / "listed.js").write_text("window.__listed = true;\n", encoding="utf-8")
+    (target_unlisted_dir / "extra-unlisted.js").write_text("window.__unlisted = true;\n", encoding="utf-8")
+    (target_unlisted_dir / "parts-manifest.json").write_text(
+        json.dumps({"parts": ["listed.js"]}),
+        encoding="utf-8",
+    )
+
     target_unmigrated = target_repo / "static" / "app" / "app-legacy"
     target_unmigrated.mkdir(parents=True)
     target_legacy_js = target_unmigrated / "target-only.js"
@@ -1312,6 +1425,10 @@ def test_domain_source_paths_resolves_relative_directory_against_repo_root_not_c
     stale_no_manifest = stale_cwd / "static" / "app" / "app-demo-nomani"
     stale_no_manifest.mkdir(parents=True)
     (stale_no_manifest / "stale-nomani-part.js").write_text("// stale CWD disk file\n", encoding="utf-8")
+    (stale_no_manifest / "parts-manifest.json").write_text(
+        json.dumps({"parts": ["stale-nomani-part.js"]}),
+        encoding="utf-8",
+    )
 
     stale_unmigrated = stale_cwd / "static" / "app" / "app-legacy"
     stale_unmigrated.mkdir(parents=True)
@@ -1326,13 +1443,33 @@ const utils = require(__UTILS__);
 const targetRepo = __TARGET_REPO__;
 const staleCwd = __STALE_CWD__;
 const expectedMigratedA = path.resolve(__EXPECTED_MIGRATED_A__);
+const expectedTargetZFirst = path.resolve(__EXPECTED_TARGET_Z_FIRST__);
+const expectedTargetASecond = path.resolve(__EXPECTED_TARGET_A_SECOND__);
 const expectedMigratedB = path.resolve(__EXPECTED_MIGRATED_B__);
 const expectedLegacy = path.resolve(__EXPECTED_LEGACY__);
 
 process.chdir(staleCwd);
 
 const migratedManifestPaths = utils.domainSourcePaths('static/app/app-demo-manifest', { repoRoot: targetRepo });
-assert.deepEqual(migratedManifestPaths.map((p) => path.resolve(p)), [expectedMigratedA]);
+assert.deepEqual(
+  migratedManifestPaths.map((p) => path.resolve(p)),
+  [expectedMigratedA, expectedTargetZFirst, expectedTargetASecond]
+);
+
+const readManifestParts = utils.readJsParts('static/app/app-demo-manifest', { repoRoot: targetRepo });
+assert.ok(readManifestParts.includes('fromTargetA'));
+assert.ok(readManifestParts.includes('__fromTargetZFirst'));
+assert.ok(readManifestParts.includes('__fromTargetASecond'));
+assert.ok(
+  readManifestParts.indexOf('__fromTargetZFirst') < readManifestParts.indexOf('__fromTargetASecond'),
+  'readJsParts must preserve target parts-manifest.json order'
+);
+assert.ok(!readManifestParts.includes('stale CWD'));
+
+assert.throws(
+  () => utils.domainSourcePaths('static/app/app-demo-unlisted', { repoRoot: targetRepo }),
+  /unlisted JavaScript parts/
+);
 
 const migratedDiskPaths = utils.domainSourcePaths('static/app/app-demo-nomani', { repoRoot: targetRepo });
 assert.deepEqual(migratedDiskPaths.map((p) => path.resolve(p)), [expectedMigratedB]);
@@ -1348,6 +1485,8 @@ assert.ok(!readLegacy.includes('wrong CWD'));
         .replace("__TARGET_REPO__", json.dumps(str(target_repo)))
         .replace("__STALE_CWD__", json.dumps(str(stale_cwd)))
         .replace("__EXPECTED_MIGRATED_A__", json.dumps(str(migrated_a)))
+        .replace("__EXPECTED_TARGET_Z_FIRST__", json.dumps(str(target_z_first_js)))
+        .replace("__EXPECTED_TARGET_A_SECOND__", json.dumps(str(target_a_second_js)))
         .replace("__EXPECTED_MIGRATED_B__", json.dumps(str(migrated_b)))
         .replace("__EXPECTED_LEGACY__", json.dumps(str(target_legacy_js)))
     )

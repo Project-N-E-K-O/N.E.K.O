@@ -737,6 +737,245 @@ describe('interpage app-shell domain contract', () => {
     expect(openWindowCalls).toEqual([{ source: 'tutorial' }]);
   });
 
+  it('yui_guide_click_avatar_tool_button waits for async openWindow, re-checks lifecycle, and retries when button was initially unavailable', async () => {
+    // Subcase A: button mounts only when async openWindow resolves; native duplicate in-flight & after completion must not double-click.
+    let buttonMounted = false;
+    let buttonClicks = 0;
+    const openWindowCalls: unknown[] = [];
+    let resolveOpen!: (value: unknown) => void;
+    const fakeButton = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        buttonClicks += 1;
+      },
+    };
+    const envA = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow(opts?: unknown) {
+          openWindowCalls.push(opts);
+          return new Promise((resolve) => {
+            resolveOpen = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (buttonMounted && selector === '.compact-input-tool-item-avatar button') return fakeButton;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (buttonMounted && selector === '.compact-input-tool-item-avatar button') return [fakeButton];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envA.context);
+    envA.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envA.context);
+
+    envA.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-async-1',
+      timestamp: 889000,
+    });
+
+    const cmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-async-1',
+      reason: 'async-expand',
+      timestamp: 889001,
+    };
+    envA.bus.emitIncoming('interpage', cmd);
+    // Duplicate over native relay while openWindow is still pending must not re-open or attach a second click.
+    (envA.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: cmd,
+    });
+    expect(buttonClicks).toBe(0);
+    expect(openWindowCalls).toEqual([{ source: 'tutorial' }]);
+
+    buttonMounted = true;
+    resolveOpen({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(buttonClicks).toBe(1);
+
+    // Late duplicate after successful click must be deduplicated.
+    (envA.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: cmd,
+    });
+    expect(buttonClicks).toBe(1);
+
+    // Subcase B: tutorial ends while async openWindow is still pending -> 0 clicks after resolution.
+    let resolveOpenB!: (value: unknown) => void;
+    let clicksB = 0;
+    let mountedB = false;
+    const btnB = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksB += 1;
+      },
+    };
+    const envB = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          return new Promise((resolve) => {
+            resolveOpenB = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (mountedB && selector === '.compact-input-tool-item-avatar button') return btnB;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedB && selector === '.compact-input-tool-item-avatar button') return [btnB];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envB.context);
+    envB.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envB.context);
+
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-async-end',
+      timestamp: 889100,
+    });
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-async-end',
+      reason: 'cancelled-while-opening',
+      timestamp: 889101,
+    });
+    envB.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_ended',
+      tutorialRunId: 'run-async-end',
+      reason: 'skip',
+      timestamp: 889102,
+    });
+    mountedB = true;
+    resolveOpenB({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksB).toBe(0);
+
+    // Subcase C: synchronous openWindow without button mounted does not mark command completed; retry after mount clicks once.
+    let clicksC = 0;
+    let mountedC = false;
+    const btnC = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksC += 1;
+      },
+    };
+    const envC = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          return undefined;
+        },
+      },
+      querySelector(selector) {
+        if (mountedC && selector === '.compact-input-tool-item-avatar button') return btnC;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedC && selector === '.compact-input-tool-item-avatar button') return [btnC];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envC.context);
+    envC.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envC.context);
+
+    const retryCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-retry-c',
+      reason: 'late-mount',
+      timestamp: 889201,
+    };
+    envC.bus.emitIncoming('interpage', retryCmd);
+    expect(clicksC).toBe(0);
+
+    mountedC = true;
+    (envC.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: retryCmd,
+    });
+    expect(clicksC).toBe(1);
+
+    // Now completed -> subsequent duplicate is ignored.
+    envC.bus.emitIncoming('interpage', retryCmd);
+    expect(clicksC).toBe(1);
+
+    // Subcase D: async openWindow resolving { opened: false, deferred: 'model-pending' } does not click and preserves retry.
+    let clicksD = 0;
+    let mountedD = false;
+    let openAttemptD = 0;
+    let resolveOpenD1!: (val: unknown) => void;
+    let resolveOpenD2!: (val: unknown) => void;
+    const btnD = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        clicksD += 1;
+      },
+    };
+    const envD = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow() {
+          openAttemptD += 1;
+          return new Promise((resolve) => {
+            if (openAttemptD === 1) resolveOpenD1 = resolve;
+            else resolveOpenD2 = resolve;
+          });
+        },
+      },
+      querySelector(selector) {
+        if (mountedD && selector === '.compact-input-tool-item-avatar button') return btnD;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (mountedD && selector === '.compact-input-tool-item-avatar button') return [btnD];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, envD.context);
+    envD.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, envD.context);
+
+    const deferredCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-d',
+      reason: 'deferred-open',
+      timestamp: 889301,
+    };
+    envD.bus.emitIncoming('interpage', deferredCmd);
+    mountedD = true;
+    resolveOpenD1({ opened: false, deferred: 'model-pending' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(0);
+
+    // Retry succeeds cleanly because deferred open did not mark command completed.
+    mountedD = false;
+    (envD.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: deferredCmd,
+    });
+    mountedD = true;
+    resolveOpenD2({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(1);
+  });
+
   it('replays buffered tutorial chat messages to late-opened /chat_full on yui_guide_chat_ready with zero localStorage writes', () => {
     const env = createInterpageSandbox({ pathname: '/' });
     vm.runInContext(petCode, env.context);

@@ -45,6 +45,8 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
     rt.yuiGuideCompactChatPrepareRequestId = '';
     rt.yuiGuideCompactChatPrepareWasCollapsed = false;
     rt.yuiGuideCompactChatRestoreRequestId = '';
+    const yuiGuideAvatarToolClickCompletedKeys: Record<string, true> = Object.create(null);
+    const yuiGuideAvatarToolClickInFlightKeys: Record<string, true> = Object.create(null);
 
     function isStandaloneChatPage(): boolean {
         const pathname = (window.location && window.location.pathname) || '';
@@ -638,8 +640,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                     }
                     case 'yui_guide_click_avatar_tool_button': {
                         if (!isStandaloneChatPage()) break;
-                        ensureYuiGuideExternalChatExpanded();
-                        rt.clickYuiGuideAvatarToolButton(event.data.reason || '');
+                        handleYuiGuideClickAvatarToolButtonCommand(event.data);
                         break;
                     }
                     case 'yui_guide_set_compact_tool_fan_open': {
@@ -950,18 +951,112 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
         return window.reactChatWindowHost || null;
     }
 
-    function ensureYuiGuideExternalChatExpanded(): boolean {
+    function invokeYuiGuideExternalChatOpen(): { invoked: boolean; promise: Promise<any> | null } {
         const host = getReactChatWindowHost();
         if (!host || typeof host.openWindow !== 'function') {
-            return false;
+            return { invoked: false, promise: null };
         }
         try {
-            host.openWindow({ source: 'tutorial' });
-            return true;
+            const result = host.openWindow({ source: 'tutorial' });
+            const promise = result && typeof result.then === 'function' ? result : null;
+            return { invoked: true, promise };
         } catch (error) {
             console.warn('[YuiGuide] Failed to open external chat host:', error);
+            return { invoked: false, promise: null };
+        }
+    }
+
+    function ensureYuiGuideExternalChatExpanded(): boolean {
+        return invokeYuiGuideExternalChatOpen().invoked;
+    }
+
+    function markYuiGuideAvatarToolClickCompleted(dedupKey: string): void {
+        if (!dedupKey) return;
+        yuiGuideAvatarToolClickCompletedKeys[dedupKey] = true;
+        rt.yuiGuideInterpageResources.setTimeout(function () {
+            delete yuiGuideAvatarToolClickCompletedKeys[dedupKey];
+        }, 5000);
+    }
+
+    function handleYuiGuideClickAvatarToolButtonCommand(
+        message: Record<string, any> | null | undefined,
+    ): boolean {
+        if (!isStandaloneChatPage()) {
             return false;
         }
+        let dedupKey = '';
+        if (message && message.bypassDedup !== true && message.timestamp) {
+            dedupKey = 'yui_guide_click_avatar_tool_button_' + message.timestamp;
+            const sequence = Number(message.lifecycleSequence);
+            if (Number.isSafeInteger(sequence) && sequence > 0) {
+                dedupKey += '_' + sequence;
+            }
+            if (typeof message.tutorialRunId === 'string' && message.tutorialRunId) {
+                dedupKey += '_' + message.tutorialRunId;
+            }
+        }
+        if (
+            dedupKey
+            && (yuiGuideAvatarToolClickCompletedKeys[dedupKey] || yuiGuideAvatarToolClickInFlightKeys[dedupKey])
+        ) {
+            return true;
+        }
+        const reason = message && typeof message.reason === 'string' ? message.reason : '';
+        const openResult = invokeYuiGuideExternalChatOpen();
+        if (rt.clickYuiGuideAvatarToolButton(reason)) {
+            markYuiGuideAvatarToolClickCompleted(dedupKey);
+            if (openResult.promise && typeof openResult.promise.catch === 'function') {
+                openResult.promise.catch(function () {});
+            }
+            return true;
+        }
+        if (openResult.promise) {
+            const startEpoch = typeof rt.getYuiGuidePcOverlayLifecycleEpoch === 'function'
+                ? rt.getYuiGuidePcOverlayLifecycleEpoch()
+                : 0;
+            if (dedupKey) {
+                yuiGuideAvatarToolClickInFlightKeys[dedupKey] = true;
+            }
+            openResult.promise.then(
+                function (resolved: any) {
+                    if (dedupKey) {
+                        delete yuiGuideAvatarToolClickInFlightKeys[dedupKey];
+                    }
+                    if (dedupKey && yuiGuideAvatarToolClickCompletedKeys[dedupKey]) {
+                        return;
+                    }
+                    if (
+                        resolved
+                        && typeof resolved === 'object'
+                        && (resolved.opened === false || resolved.cancelled === true || resolved.error)
+                    ) {
+                        return;
+                    }
+                    if (
+                        !isStandaloneChatPage()
+                        || (rt.yuiGuideInterpageResources
+                            && typeof rt.yuiGuideInterpageResources.isDestroyed === 'function'
+                            && rt.yuiGuideInterpageResources.isDestroyed())
+                        || rt.yuiGuidePcOverlayLifecycleClosed
+                        || (typeof rt.getYuiGuidePcOverlayLifecycleEpoch === 'function'
+                            && rt.getYuiGuidePcOverlayLifecycleEpoch() !== startEpoch)
+                        || !rt.isYuiGuideMessageForCurrentLifecycle(message)
+                        || rt.isYuiGuidePcOverlayRunEnded(message && message.tutorialRunId)
+                    ) {
+                        return;
+                    }
+                    if (rt.clickYuiGuideAvatarToolButton(reason)) {
+                        markYuiGuideAvatarToolClickCompleted(dedupKey);
+                    }
+                },
+                function () {
+                    if (dedupKey) {
+                        delete yuiGuideAvatarToolClickInFlightKeys[dedupKey];
+                    }
+                },
+            );
+        }
+        return false;
     }
 
     function prepareYuiGuideCompactChatSurface(
@@ -1381,6 +1476,7 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
 
     rt.applyYuiGuideChatLockState = applyYuiGuideChatLockState;
     rt.ensureYuiGuideExternalChatExpanded = ensureYuiGuideExternalChatExpanded;
+    rt.handleYuiGuideClickAvatarToolButtonCommand = handleYuiGuideClickAvatarToolButtonCommand;
     rt.prepareYuiGuideCompactChatSurface = prepareYuiGuideCompactChatSurface;
     rt.restoreYuiGuideCompactChatSurface = restoreYuiGuideCompactChatSurface;
     rt.applyYuiGuideChatInputLocked = applyYuiGuideChatInputLocked;

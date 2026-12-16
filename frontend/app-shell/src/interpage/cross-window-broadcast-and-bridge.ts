@@ -1401,8 +1401,7 @@ export function initCrossWindowBroadcastAndBridge(rt: InterpageRuntime): void {
             }
             case 'yui_guide_click_avatar_tool_button': {
                 if (!rt.isStandaloneChatPage()) return true;
-                rt.ensureYuiGuideExternalChatExpanded();
-                rt.clickYuiGuideAvatarToolButton(message.reason || '');
+                rt.handleYuiGuideClickAvatarToolButtonCommand(message);
                 return true;
             }
             case 'yui_guide_set_compact_history_open': {

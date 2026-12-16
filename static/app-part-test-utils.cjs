@@ -284,8 +284,48 @@ function decodeJsStringLiteral(raw) {
 
 
 const REGEX_PAREN_STATEMENT_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const EXPR_PREFIX_PUNCTS_FOR_BRACE = new Set([
+    '(', '[', ',', '?',
+    '=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=',
+    '&=', '|=', '^=', '&&=', '||=', '??=',
+    '==', '!=', '===', '!==', '<', '>', '<=', '>=',
+    '+', '-', '*', '/', '%', '**', '&&', '||', '??', '&', '|', '^',
+    '<<', '>>', '>>>', '!', '~', '...',
+]);
+const EXPR_PREFIX_KEYWORDS_FOR_BRACE = new Set([
+    'return', 'throw', 'case', 'yield', 'await', 'typeof', 'void', 'delete',
+    'in', 'instanceof', 'of', 'new', 'default',
+]);
+const ASI_EXPR_PREFIX_KEYWORDS = new Set(['return', 'throw', 'yield']);
 const COMPACT_TIGHT_FOLLOW_CHARS = new Set([',', ';', ')', ']', '.']);
 const COMPACT_WORD_CHAR_RE = /[\p{ID_Continue}$_0-9]/u;
+
+
+function isExprStartBefore(prevTok, currentLine, isForFnOrClass) {
+    if (!prevTok) return false;
+    if (prevTok.type === 'template_head' || prevTok.type === 'template_middle') {
+        return true;
+    }
+    if (prevTok.type === 'punct') {
+        if (prevTok.value === ':') {
+            return Boolean(prevTok.isExprColon);
+        }
+        if (prevTok.value === '=>') {
+            return Boolean(isForFnOrClass);
+        }
+        return EXPR_PREFIX_PUNCTS_FOR_BRACE.has(prevTok.value);
+    }
+    if (prevTok.type === 'ident' && !prevTok.isPropertyAccess) {
+        if (prevTok.value === 'default') {
+            return !isForFnOrClass;
+        }
+        if (ASI_EXPR_PREFIX_KEYWORDS.has(prevTok.value) && prevTok.endLine < currentLine) {
+            return false;
+        }
+        return EXPR_PREFIX_KEYWORDS_FOR_BRACE.has(prevTok.value);
+    }
+    return false;
+}
 
 
 function canStartRegexLiteral(prevTok) {
@@ -298,6 +338,9 @@ function canStartRegexLiteral(prevTok) {
         if (prevTok.value === ')' && prevTok.afterStatementParen) {
             return true;
         }
+        if (prevTok.value === '}' && prevTok.isExprBraceClose) {
+            return false;
+        }
         return !NON_REGEX_PREFIX_PUNCTS.has(prevTok.value);
     }
     return prevTok.type === 'template_head' || prevTok.type === 'template_middle';
@@ -308,10 +351,16 @@ function tokenizeJsForEsm(source) {
     const tokens = [];
     const len = source.length;
     const templateBraceDepths = [];
-    const parenStatementStack = [];
+    const frameStack = [{ open: 'root', kind: 'block', isExpr: false, ternaryDepth: 0 }];
+    let pendingFunctionExpr = null;
+    let pendingClassExpr = null;
     let braceDepth = 0;
     let line = 1;
     let i = 0;
+
+    function topFrame() {
+        return frameStack[frameStack.length - 1];
+    }
 
     function scanTemplateChunk(startIdx, isHead) {
         const startLine = line;
@@ -356,6 +405,7 @@ function tokenizeJsForEsm(source) {
             if (c === '$' && source[p + 1] === '{') {
                 p += 2;
                 templateBraceDepths.push(braceDepth);
+                frameStack.push({ open: '${', kind: 'block', isExpr: true, ternaryDepth: 0 });
                 braceDepth += 1;
                 tokens.push({
                     type: isHead ? 'template_head' : 'template_middle',
@@ -483,6 +533,9 @@ function tokenizeJsForEsm(source) {
             && braceDepth - 1 === templateBraceDepths[templateBraceDepths.length - 1]
         ) {
             templateBraceDepths.pop();
+            if (frameStack.length > 1 && topFrame().open === '${') {
+                frameStack.pop();
+            }
             braceDepth -= 1;
             i = scanTemplateChunk(i, false);
             continue;
@@ -572,6 +625,41 @@ function tokenizeJsForEsm(source) {
             const isPropertyAccess = Boolean(
                 prevSig && prevSig.type === 'punct' && (prevSig.value === '.' || prevSig.value === '?.')
             );
+            const currentForIdent = topFrame();
+            const isObjectPropertyKey = Boolean(
+                currentForIdent.open === '{'
+                && currentForIdent.kind === 'object'
+                && prevSig
+                && (
+                    (prevSig.type === 'punct' && (prevSig.value === '{' || prevSig.value === ',' || prevSig.value === '*'))
+                    || (
+                        prevSig.type === 'ident'
+                        && !prevSig.isPropertyAccess
+                        && (prevSig.value === 'get' || prevSig.value === 'set' || prevSig.value === 'async')
+                    )
+                )
+            );
+            if (!isPropertyAccess && !isObjectPropertyKey && val === 'function') {
+                let beforeFn = prevSig;
+                if (
+                    beforeFn
+                    && beforeFn.type === 'ident'
+                    && !beforeFn.isPropertyAccess
+                    && beforeFn.value === 'async'
+                    && beforeFn.endLine === line
+                ) {
+                    beforeFn = tokens.length >= 2 ? tokens[tokens.length - 2] : null;
+                }
+                pendingFunctionExpr = {
+                    isExpr: isExprStartBefore(beforeFn, line, true),
+                    depth: frameStack.length,
+                };
+            } else if (!isPropertyAccess && !isObjectPropertyKey && val === 'class') {
+                pendingClassExpr = {
+                    isExpr: isExprStartBefore(prevSig, line, true),
+                    depth: frameStack.length,
+                };
+            }
             tokens.push({
                 type: 'ident',
                 value: val,
@@ -599,27 +687,104 @@ function tokenizeJsForEsm(source) {
         ) {
             punct = source.slice(i, i + 2);
         }
+        const prevTok = tokens.length > 0 ? tokens[tokens.length - 1] : null;
         let afterStatementParen = false;
-        if (punct === '{') {
+        let afterFunctionExprParen = false;
+        let isExprBraceClose = false;
+        let isExprColon = false;
+        if (punct === '?') {
+            topFrame().ternaryDepth += 1;
+        } else if (punct === ':') {
+            const current = topFrame();
+            if (current.ternaryDepth > 0) {
+                current.ternaryDepth -= 1;
+                isExprColon = true;
+            } else if (current.open === '{' && current.kind === 'object') {
+                isExprColon = true;
+            }
+            if (pendingFunctionExpr && frameStack.length <= pendingFunctionExpr.depth) {
+                pendingFunctionExpr = null;
+            }
+            if (pendingClassExpr && frameStack.length <= pendingClassExpr.depth) {
+                pendingClassExpr = null;
+            }
+        } else if (punct === ';' || punct === ',') {
+            if (pendingFunctionExpr && frameStack.length <= pendingFunctionExpr.depth) {
+                pendingFunctionExpr = null;
+            }
+            if (pendingClassExpr && frameStack.length <= pendingClassExpr.depth) {
+                pendingClassExpr = null;
+            }
+        } else if (punct === '{') {
+            let kind = 'block';
+            let isExpr = false;
+            if (pendingClassExpr && frameStack.length === pendingClassExpr.depth) {
+                isExpr = pendingClassExpr.isExpr;
+                pendingClassExpr = null;
+            } else if (prevTok && prevTok.type === 'punct' && prevTok.value === ')' && prevTok.afterFunctionExprParen) {
+                isExpr = true;
+            } else if (isExprStartBefore(prevTok, startLine, false)) {
+                kind = 'object';
+                isExpr = true;
+            }
+            if (pendingFunctionExpr && frameStack.length <= pendingFunctionExpr.depth) {
+                pendingFunctionExpr = null;
+            }
+            frameStack.push({ open: '{', kind, isExpr, ternaryDepth: 0 });
             braceDepth += 1;
         } else if (punct === '}') {
+            if (frameStack.length > 1 && topFrame().open === '{') {
+                const closed = frameStack.pop();
+                isExprBraceClose = Boolean(closed.isExpr);
+            }
+            if (pendingFunctionExpr && frameStack.length < pendingFunctionExpr.depth) {
+                pendingFunctionExpr = null;
+            }
+            if (pendingClassExpr && frameStack.length < pendingClassExpr.depth) {
+                pendingClassExpr = null;
+            }
             braceDepth = Math.max(0, braceDepth - 1);
         } else if (punct === '(') {
-            const prevTok = tokens.length > 0 ? tokens[tokens.length - 1] : null;
-            parenStatementStack.push(Boolean(
+            const isStatementParen = Boolean(
                 prevTok
                 && prevTok.type === 'ident'
                 && !prevTok.isPropertyAccess
                 && REGEX_PAREN_STATEMENT_KEYWORDS.has(prevTok.value)
-            ));
+            );
+            let isFunctionExpr = false;
+            if (pendingFunctionExpr && frameStack.length === pendingFunctionExpr.depth) {
+                isFunctionExpr = pendingFunctionExpr.isExpr;
+                pendingFunctionExpr = null;
+            }
+            frameStack.push({
+                open: '(',
+                kind: 'block',
+                isExpr: false,
+                afterStatementParen: isStatementParen,
+                isFunctionExpr,
+                ternaryDepth: 0,
+            });
         } else if (punct === ')') {
-            afterStatementParen = parenStatementStack.length > 0 ? parenStatementStack.pop() : false;
+            if (frameStack.length > 1 && topFrame().open === '(') {
+                const closed = frameStack.pop();
+                afterStatementParen = Boolean(closed.afterStatementParen);
+                afterFunctionExprParen = Boolean(closed.isFunctionExpr);
+            }
+        } else if (punct === '[') {
+            frameStack.push({ open: '[', kind: 'block', isExpr: false, ternaryDepth: 0 });
+        } else if (punct === ']') {
+            if (frameStack.length > 1 && topFrame().open === '[') {
+                frameStack.pop();
+            }
         }
         i += punct.length;
         tokens.push({
             type: 'punct',
             value: punct,
             afterStatementParen,
+            afterFunctionExprParen,
+            isExprBraceClose,
+            isExprColon,
             start,
             end: i,
             startLine,
@@ -1285,6 +1450,20 @@ function transformStrippedEsmToCjs(source, filename) {
 }
 
 
+function endsWithNumericLiteral(text) {
+    if (!text) return false;
+    let idx = text.length - 1;
+    if (!/[0-9a-fA-Fn_]/i.test(text[idx])) return false;
+    while (idx >= 0 && COMPACT_WORD_CHAR_RE.test(text[idx])) {
+        idx -= 1;
+    }
+    const startIdx = idx + 1;
+    if (startIdx >= text.length) return false;
+    const firstCh = text[startIdx];
+    return firstCh >= '0' && firstCh <= '9';
+}
+
+
 function compactErasedTypeSpans(original, stripped) {
     if (original.length !== stripped.length) {
         return stripped;
@@ -1325,6 +1504,7 @@ function compactErasedTypeSpans(original, stripped) {
                 && (
                     (COMPACT_WORD_CHAR_RE.test(prevOutCh) && COMPACT_WORD_CHAR_RE.test(nextCh))
                     || (prevOutCh === nextCh && '+-/<>=&|!.'.includes(prevOutCh))
+                    || (nextCh === '.' && endsWithNumericLiteral(out))
                 )
             ) {
                 out += ' ';

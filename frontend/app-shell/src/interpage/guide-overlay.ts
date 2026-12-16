@@ -45,6 +45,9 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
     rt.yuiGuidePcOverlayRunIdOverride = '';
     rt.yuiGuidePcOverlayEndedRunId = '';
     let yuiGuidePcOverlayLifecycleEpoch = 0;
+    rt.getYuiGuidePcOverlayLifecycleEpoch = function (): number {
+        return yuiGuidePcOverlayLifecycleEpoch;
+    };
     rt.yuiGuidePcOverlayLifecycleClosed = false;
     let yuiGuidePcOverlayLifecycleRunId = '';
     let yuiGuidePcOverlaySequence = 0;

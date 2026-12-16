@@ -619,9 +619,14 @@ def test_pc_overlay_sequence_collision_retries_without_rotating_tutorial_run():
     assert "sequence = nextSequence();" in overlay_source
     assert "yuiGuidePcOverlaySequence = Math.max(yuiGuidePcOverlaySequence + 1, Date.now() * 1000);" not in interpage_source
     assert "sequence = Math.max(sequence + 1, Date.now() * 1000);" not in overlay_source
-    assert "result.reason === 'stale-sequence'" in interpage_source
+    assert "const isSameRunSequenceStale = !!(" in interpage_source
+    same_run_retry_block = interpage_source.split("const isSameRunSequenceStale = !!(", 1)[1].split(
+        "if (isSameRunSequenceStale)",
+        1,
+    )[0]
+    assert "result.reason === 'stale-sequence'" in same_run_retry_block
     assert "result.reason === 'stale-sequence'" in overlay_source
-    assert "result.activeTutorialRunId === attemptedRunId" in interpage_source
+    assert "result.activeTutorialRunId === attemptedRunId" in same_run_retry_block
     assert "result.activeTutorialRunId === attemptedRunId" in overlay_source
     assert "nextYuiGuidePcOverlaySequence(result.activeSequence)" in interpage_source
     assert "nextSequence(result.activeSequence)" in overlay_source

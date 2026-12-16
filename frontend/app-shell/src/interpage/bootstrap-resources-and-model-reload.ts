@@ -320,6 +320,8 @@ export interface InterpageRuntime {
     isStandaloneChatPage: () => boolean;
     applyYuiGuideChatLockState: (disabled?: boolean) => void;
     ensureYuiGuideExternalChatExpanded: () => boolean;
+    handleYuiGuideClickAvatarToolButtonCommand: (message: Record<string, any> | null | undefined) => boolean;
+    getYuiGuidePcOverlayLifecycleEpoch: () => number;
     prepareYuiGuideCompactChatSurface: (
         message: Record<string, any> | null | undefined,
         hostRetryAttempt?: number,
@@ -753,6 +755,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             || action === 'yui_guide_set_compact_chat_fixed_layout'
             || action === 'yui_guide_set_compact_history_open'
             || action === 'yui_guide_set_avatar_tool_menu_open'
+            || action === 'yui_guide_click_avatar_tool_button'
             || action === 'yui_guide_set_compact_tool_fan_open'
             || action === 'yui_guide_set_compact_tool_wheel_index';
     }
