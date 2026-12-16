@@ -7764,7 +7764,8 @@
         }
 
         if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.unmountOthers === 'function') {
-            await window.AvatarRuntimeHost.unmountOthers('pngtuber', 'switch', { isStale: isStaleCall });
+            const unmountReason = window.appState?.isSwitchingCatgirl ? 'switch-pending-commit' : 'switch';
+            await window.AvatarRuntimeHost.unmountOthers('pngtuber', unmountReason, { isStale: isStaleCall });
             return;
         }
 
@@ -7824,7 +7825,8 @@
             }
             const host = window.AvatarRuntimeHost;
             if (host && typeof host.unmountOthers === 'function') {
-                await host.unmountOthers('pngtuber', 'switch', {
+                const unmountReason = window.appState?.isSwitchingCatgirl ? 'switch-pending-commit' : 'switch';
+                await host.unmountOthers('pngtuber', unmountReason, {
                     guard: options.hostGuard || null,
                     isStale: () => !isCurrentLoad(),
                     forceAllOthers: false

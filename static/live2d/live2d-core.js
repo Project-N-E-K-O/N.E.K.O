@@ -5735,6 +5735,12 @@ class Live2DManager {
      */
     getCaptureDrawable() {
         if (!this.currentModel || this.currentModel.destroyed) return null;
+        const container = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('live2d-container')
+            : null;
+        if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+            return null;
+        }
         return (this.pixi_app && this.pixi_app.view) || document.getElementById('live2d-canvas') || null;
     }
 

@@ -1165,7 +1165,12 @@ function createLive2DAvatarAdapter() {
             }
         },
         isMounted() {
-            return hasMountedLive2D();
+            if (!hasMountedLive2D()) return false;
+            const container = document.getElementById('live2d-container');
+            if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+                return false;
+            }
+            return true;
         },
         mount(spec = {}, guard = null) {
             if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
@@ -1173,14 +1178,27 @@ function createLive2DAvatarAdapter() {
             }
             live2dLifecycleToken += 1;
             const mgr = getManager();
-            showContainer();
+            const ensureGovernorRunning = (targetMgr) => {
+                if (targetMgr && targetMgr.pixi_app && !targetMgr._idleFpsGovernorTimer
+                    && typeof targetMgr._startIdleFpsGovernor === 'function') {
+                    targetMgr._startIdleFpsGovernor();
+                }
+            };
             if (spec && spec.prepareOnly === true) {
-                if (mgr && mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && hasMountedLive2D()
-                    && typeof mgr.resumeRendering === 'function') {
-                    mgr.resumeRendering();
+                if (mgr && mgr._goodbyeClicked) {
+                    return { prepared: true, manager: mgr, skippedGoodbye: true };
+                }
+                showContainer();
+                if (mgr && hasMountedLive2D()) {
+                    if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started
+                        && typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                    ensureGovernorRunning(mgr);
                 }
                 return { prepared: true, manager: mgr };
             }
+            showContainer();
             return (async () => {
                 if (!mgr) {
                     return { aborted: true, reason: 'missing-manager' };
@@ -1194,11 +1212,18 @@ function createLive2DAvatarAdapter() {
                 if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
                     mgr.resumeRendering();
                 }
+                ensureGovernorRunning(mgr);
                 const targetPath = spec.modelPath || configuredInitialLive2DPath();
                 if (targetPath && typeof mgr.loadModel === 'function') {
                     const loadOptions = spec.loadOptions || {
                         isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768)
                     };
+                    // 全量切换 B 到达时若旧 Live2D 加载 A 仍在途，通过推进 _activeLoadToken 令 A 失权并释放锁，
+                    // 避免 B 因 _isLoadingModel 被拒绝（与 VRM/MMD 无队列单调令牌抢占语义对偶）。
+                    if (mgr._isLoadingModel) {
+                        mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                        mgr._isLoadingModel = false;
+                    }
                     await mgr.loadModel(targetPath, loadOptions);
                     if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                         return { stale: true };
@@ -1214,6 +1239,7 @@ function createLive2DAvatarAdapter() {
                     if (mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && typeof mgr.resumeRendering === 'function') {
                         mgr.resumeRendering();
                     }
+                    ensureGovernorRunning(mgr);
                 }
                 return {
                     mounted: hasMountedLive2D(),
@@ -1255,6 +1281,12 @@ function createLive2DAvatarAdapter() {
             const finalizeTicker = (fromAsync) => {
                 if (isSuperseded(fromAsync)) return;
                 if (reason === 'dispose') {
+                    // 先 pauseRendering() 停掉 pixi_app.ticker（退出定时器模式且不拉起 app.ticker），
+                    // 再 _stopIdleFpsGovernor() 清掉守护定时器并释放全局 PIXI.Ticker.shared/system，
+                    // 既避免隐藏画布继续空转，又防止销毁重建后全局 ticker 被冻住。
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
                     if (typeof mgr._stopIdleFpsGovernor === 'function') {
                         mgr._stopIdleFpsGovernor();
                     }
@@ -1266,7 +1298,7 @@ function createLive2DAvatarAdapter() {
             };
             if (hasMountedLive2D() && typeof mgr.removeModel === 'function') {
                 const removal = mgr.removeModel({ skipCloseWindows: true });
-                if (removal && typeof removal.then === 'function') {
+                if (typeof removal?.then === 'function') {
                     return removal
                         .catch((err) => {
                             console.warn('[Live2D Adapter] removeModel failed:', err);

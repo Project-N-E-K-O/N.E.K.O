@@ -789,7 +789,7 @@ async function autoInitMMDOnMainPage() {
                 && hostForMmd.getLatestRequestedKind()
                 && hostForMmd.getLatestRequestedKind() !== 'mmd'
             );
-            if (!hostSwitchedAwayFromMmd && manager && !manager._isDisposed && manager.currentModel?.mesh) {
+            if (!hostSwitchedAwayFromMmd && !manager._isDisposed && manager.currentModel?.mesh) {
                 hostForMmd?.markActive?.('mmd', { modelPath: resolvedPath, source: 'mmd-init' });
             }
             console.log('[MMD Init] MMD 模型自动加载完成');
@@ -825,6 +825,7 @@ autoInitMMDOnMainPage();
 let _mmdIdleTimer = null;
 let _mmdIdleLastUrl = null;
 let _mmdIdleLoopCleanup = null;
+let _mmdIdleRotationGeneration = 0;
 
 function _clearMmdIdleSchedule() {
     if (_mmdIdleTimer) {
@@ -839,6 +840,8 @@ function _clearMmdIdleSchedule() {
 
 function _startMmdIdleRotation(urls) {
     _stopMmdIdleRotation();
+    const generation = _mmdIdleRotationGeneration;
+    const isRotationCurrent = () => generation === _mmdIdleRotationGeneration;
     if (!Array.isArray(urls) || urls.length < 2) return;
 
     function pickRandom() {
@@ -847,6 +850,7 @@ function _startMmdIdleRotation(urls) {
     }
 
     async function switchToNext() {
+        if (!isRotationCurrent()) return;
         _clearMmdIdleSchedule();
 
         // Jukebox 舞蹈播放中：不打断，续期定时器等舞蹈结束后再轮换
@@ -856,7 +860,7 @@ function _startMmdIdleRotation(urls) {
         }
 
         const mgr = window.mmdManager;
-        if (!mgr || !mgr.currentModel) return;
+        if (!mgr || mgr._isDisposed || !mgr.currentModel) return;
 
         try {
             const url = pickRandom();
@@ -868,6 +872,7 @@ function _startMmdIdleRotation(urls) {
                 // 所以旧动画会一直播放到新动画加载完成那一刻，无 T-pose 闪烁。
                 // 与 model_manager/page-controller.js 的 _playIdleAnimation 保持一致的切换策略。
                 await mgr.loadAnimation(url);
+                if (!isRotationCurrent() || window.mmdManager !== mgr || mgr._isDisposed || !mgr.currentModel) return;
                 mgr.playAnimation();
                 _mmdIdleLastUrl = url;
                 console.debug('[MMD IdleRotation] 切换待机动作:', url.split('/').pop());
@@ -876,6 +881,7 @@ function _startMmdIdleRotation(urls) {
                 const mixer = mgr.animationModule?.mixer;
                 if (mixer) {
                     const handler = () => {
+                        if (!isRotationCurrent()) return;
                         console.debug('[MMD IdleRotation] 动画循环完成，切换下一个');
                         switchToNext();
                     };
@@ -886,13 +892,16 @@ function _startMmdIdleRotation(urls) {
         } catch (e) {
             console.warn('[MMD IdleRotation] 切换失败:', e);
         }
+        if (!isRotationCurrent()) return;
         scheduleFallback();
     }
 
     /** 设置回退定时器 */
     function scheduleFallback() {
+        if (!isRotationCurrent()) return;
         if (_mmdIdleTimer) clearTimeout(_mmdIdleTimer);
         _mmdIdleTimer = setTimeout(() => {
+            if (!isRotationCurrent()) return;
             console.debug('[MMD IdleRotation] 回退定时器触发，强制切换');
             switchToNext();
         }, 20000);
@@ -905,6 +914,7 @@ function _startMmdIdleRotation(urls) {
     const mixer = window.mmdManager?.animationModule?.mixer;
     if (mixer) {
         const handler = () => {
+            if (!isRotationCurrent()) return;
             console.debug('[MMD IdleRotation] 初始动画循环完成，切换下一个');
             switchToNext();
         };
@@ -914,6 +924,7 @@ function _startMmdIdleRotation(urls) {
 }
 
 function _stopMmdIdleRotation() {
+    _mmdIdleRotationGeneration += 1;
     _clearMmdIdleSchedule();
     _mmdIdleLastUrl = null;
 }
@@ -1054,6 +1065,12 @@ function createMMDAvatarAdapter() {
                 }
             });
     };
+    const restoreFloatingButtonsIfNeeded = (mgr) => {
+        if (!mgr || mgr._isDisposed || !mgr.currentModel?.mesh) return;
+        if (typeof mgr.setupFloatingButtons !== 'function') return;
+        if (document.getElementById('mmd-floating-buttons')) return;
+        mgr.setupFloatingButtons();
+    };
 
     return {
         kind: 'mmd',
@@ -1113,9 +1130,18 @@ function createMMDAvatarAdapter() {
             showContainer();
             if (spec && spec.prepareOnly === true) {
                 const existingMgr = getManager();
-                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.mesh
-                    && typeof existingMgr.resumeRendering === 'function') {
-                    existingMgr.resumeRendering();
+                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.mesh) {
+                    const requestedPath = spec.modelPath
+                        ? (window._mmdConvertPath ? window._mmdConvertPath(spec.modelPath) : spec.modelPath)
+                        : '';
+                    const currentUrl = existingMgr.currentModel.url || '';
+                    const sameModel = !requestedPath || !currentUrl || requestedPath === currentUrl;
+                    if (sameModel) {
+                        if (typeof existingMgr.resumeRendering === 'function') {
+                            existingMgr.resumeRendering();
+                        }
+                        restoreFloatingButtonsIfNeeded(existingMgr);
+                    }
                 }
                 return { prepared: true, manager: existingMgr };
             }
@@ -1142,13 +1168,16 @@ function createMMDAvatarAdapter() {
                         canvas.style.visibility = 'visible';
                     }
                 }
-                if (mgr && !mgr._isDisposed && mgr.currentModel?.mesh && typeof mgr.resumeRendering === 'function') {
-                    mgr.resumeRendering();
+                if (!mgr._isDisposed && mgr.currentModel?.mesh) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                    restoreFloatingButtonsIfNeeded(mgr);
                 }
                 return {
-                    mounted: Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh && mgr._shouldRender !== false),
+                    mounted: Boolean(!mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh && mgr._shouldRender !== false),
                     manager: mgr,
-                    model: mgr ? mgr.currentModel : null
+                    model: mgr.currentModel
                 };
             })();
         },

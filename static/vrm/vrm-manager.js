@@ -2201,12 +2201,16 @@ class VRMManager {
             }
         }
 
+        // 仅当本实例仍是当前共享画布与 UI 所有者时才隐藏共享 #vrm-canvas 或清理共享 UI/init 监听；
+        // 防止异步 dispose 跨越让出点后误伤已接管画布的新 VRMManager 实例。
+        const stillOwnsSharedSurface = !window.vrmManager || window.vrmManager === this;
+
         // 9. 清理渲染器（但不销毁 canvas，因为后续可能还要用）
         if (this.renderer) {
             // 清理所有纹理
             this.renderer.dispose();
-            // 重置 canvas 样式
-            if (this.renderer.domElement) {
+            // 重置 canvas 样式（仅在未被新实例接管时执行）
+            if (stillOwnsSharedSurface && this.renderer.domElement) {
                 this.renderer.domElement.style.display = 'none';
                 this.renderer.domElement.style.opacity = '0';
             }
@@ -2220,18 +2224,18 @@ class VRMManager {
             this.controls = null;
         }
 
-        // 11. 清理 UI 元素（浮动按钮、锁图标等）
-        if (typeof this.cleanupUI === 'function') {
+        // 11. 清理 UI 元素（浮动按钮、锁图标等；仅在未被新实例接管时操作共享 DOM）
+        if (stillOwnsSharedSurface && typeof this.cleanupUI === 'function') {
             this.cleanupUI();
         }
 
         // 11.5. 关闭所有设置窗口并清理定时器（防止定时器泄漏）
-        if (typeof this.closeAllSettingsWindows === 'function') {
+        if (stillOwnsSharedSurface && typeof this.closeAllSettingsWindows === 'function') {
             this.closeAllSettingsWindows();
         }
 
         // 清理 vrm-init.js 中的 visibilitychange 监听器
-        if (typeof window.cleanupVRMInit === 'function') {
+        if (stillOwnsSharedSurface && typeof window.cleanupVRMInit === 'function') {
             window.cleanupVRMInit();
         }
 
@@ -2495,10 +2499,10 @@ class VRMManager {
 
     setLocked(locked) {
         const nextLocked = Boolean(locked);
-        if (this.interaction && typeof this.interaction.setLocked === 'function') {
-            this.interaction.setLocked(nextLocked);
-        } else if (this.core && typeof this.core.setLocked === 'function') {
+        if (this.core && typeof this.core.setLocked === 'function') {
             this.core.setLocked(nextLocked);
+        } else if (this.interaction && typeof this.interaction.setLocked === 'function') {
+            this.interaction.setLocked(nextLocked);
         } else {
             this.isLocked = nextLocked;
         }

@@ -645,7 +645,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                     window.cubism4Model = "";
 
                     // 尽早切换容器可见性，避免空白 live2d-container 闪烁
-                    if (avatarHost) {
+                    if (avatarHost && avatarHost.hasAdapter(renderer)) {
                         Promise.resolve(avatarHost.activate({
                             kind: renderer,
                             modelPath,
@@ -654,8 +654,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                         })).catch((err) => {
                             console.warn(`[主页] AvatarRuntimeHost 预切换 ${renderer} 失败:`, err);
                         });
-                    }
-                    if (!avatarHost || !avatarHost.hasAdapter(renderer)) {
+                    } else {
                         const live2dC = document.getElementById('live2d-container');
                         if (live2dC) { live2dC.style.display = 'none'; }
                         if (renderer === 'mmd') {

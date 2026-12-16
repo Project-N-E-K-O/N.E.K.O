@@ -131,6 +131,7 @@
         let activeKind = null;
         let activeMeta = null;
         let latestRequestedKind = null;
+        let isDestroyed = false;
         let suppressLegacyBridge = false;
         const pendingExternalLegacySuppressTokens = [];
 
@@ -177,7 +178,18 @@
 
         function getActiveKind() {
             if (activeKind && adapters.has(activeKind)) {
-                return activeKind;
+                const activeAdapter = adapters.get(activeKind);
+                if (safeCall(() => activeAdapter.isMounted(), `${activeKind}.isMounted`)) {
+                    return activeKind;
+                }
+                const mountedKind = resolveMountedKind();
+                if (mountedKind) {
+                    return mountedKind;
+                }
+                if (activeMeta && activeMeta.prepareOnly === true) {
+                    return activeKind;
+                }
+                return null;
             }
             return resolveMountedKind();
         }
@@ -194,7 +206,12 @@
 
         function registerAdapter(adapter) {
             validateAdapter(adapter);
+            const previousAdapter = adapters.get(adapter.kind);
             adapters.set(adapter.kind, adapter);
+            if (previousAdapter && previousAdapter !== adapter && activeKind === adapter.kind) {
+                activeKind = null;
+                activeMeta = null;
+            }
             emit({
                 type: 'adapter-registered',
                 kind: adapter.kind,
@@ -288,6 +305,7 @@
                         });
                     } catch (err) {
                         console.warn(`[AvatarRuntimeHost] unmount("${adapter.kind}", "${reason}") failed:`, err);
+                        throw err;
                     }
                     const finalizeItem = () => {
                         const staleNow = checkStale(unmountOptions);
@@ -306,21 +324,19 @@
                         }
                     };
                     if (isThenable(res)) {
-                        if (!checkStale(unmountOptions) && activeKind === adapter.kind) {
-                            activeKind = null;
-                            activeMeta = null;
-                        }
-                        return res
-                            .catch((err) => {
-                                console.warn(`[AvatarRuntimeHost] async unmount("${adapter.kind}", "${reason}") failed:`, err);
-                            })
-                            .then(() => {
+                        return res.then(
+                            () => {
                                 finalizeItem();
                                 if (checkStale(unmountOptions)) {
                                     return { stale: true };
                                 }
                                 return runStep(i + 1);
-                            });
+                            },
+                            (err) => {
+                                console.warn(`[AvatarRuntimeHost] async unmount("${adapter.kind}", "${reason}") failed:`, err);
+                                throw err;
+                            }
+                        );
                     }
                     finalizeItem();
                 }
@@ -330,15 +346,16 @@
             return runStep(0);
         }
 
-        function createGuard(token, kind) {
+        function createGuard(token, kind, expectedAdapter) {
+            const isAdapterCurrent = () => !expectedAdapter || adapters.get(kind) === expectedAdapter;
             return Object.freeze({
                 token,
                 kind,
                 isStale() {
-                    return token !== switchToken;
+                    return isDestroyed || token !== switchToken || !isAdapterCurrent();
                 },
                 assertCurrent() {
-                    if (token !== switchToken) {
+                    if (isDestroyed || token !== switchToken || !isAdapterCurrent()) {
                         const err = new Error(`Avatar switch ${token} superseded by ${switchToken}`);
                         err.name = 'AvatarSwitchSuperseded';
                         throw err;
@@ -348,7 +365,11 @@
         }
 
         function cleanupStaleWinner(adapter, token, targetKind) {
-            if (latestRequestedKind === targetKind) {
+            const currentAdapter = adapters.get(targetKind) || null;
+            if (currentAdapter === adapter && latestRequestedKind === targetKind) {
+                return;
+            }
+            if (currentAdapter && currentAdapter !== adapter) {
                 return;
             }
             try {
@@ -356,7 +377,11 @@
                     token,
                     supersededBy: switchToken,
                     nextKind: latestRequestedKind,
-                    isStale: () => latestRequestedKind === targetKind
+                    isStale: () => {
+                        const activeNow = adapters.get(targetKind) || null;
+                        return (activeNow === adapter && latestRequestedKind === targetKind)
+                            || Boolean(activeNow && activeNow !== adapter);
+                    }
                 });
                 if (isThenable(res)) {
                     res.catch((err) => {
@@ -370,21 +395,20 @@
 
         function activate(spec = {}) {
             const targetKind = normalizeAvatarKind(spec.kind || spec.modelType, spec.subType || spec.live3dSubType);
-            const token = ++switchToken;
-            latestRequestedKind = targetKind;
-            const guard = createGuard(token, targetKind);
-
             if (!targetKind) {
                 return Promise.resolve({
                     ok: false,
                     stale: false,
-                    token,
+                    token: switchToken,
                     kind: null,
                     reason: 'invalid-kind'
                 });
             }
 
+            const token = ++switchToken;
+            latestRequestedKind = targetKind;
             const adapter = adapters.get(targetKind) || null;
+            const guard = createGuard(token, targetKind, adapter);
             const previousKind = getActiveKind();
             const unmountReason = spec.unmountReason || 'switch';
 
@@ -397,10 +421,39 @@
             });
 
             if (!adapter) {
-                const unmountRes = unmountOthers(targetKind, unmountReason, {
-                    guard,
-                    forceAllOthers: spec.forceUnmountOthers !== false
-                });
+                const handleMissingUnmountError = (err) => {
+                    if (guard.isStale()) {
+                        return {
+                            ok: false,
+                            stale: true,
+                            token,
+                            kind: targetKind,
+                            error: err
+                        };
+                    }
+                    emit({
+                        type: 'switch-error',
+                        token,
+                        kind: targetKind,
+                        phase: 'unmount',
+                        error: err,
+                        spec
+                    });
+                    throw err;
+                };
+                let unmountRes;
+                try {
+                    unmountRes = unmountOthers(targetKind, unmountReason, {
+                        guard,
+                        forceAllOthers: spec.forceUnmountOthers !== false
+                    });
+                } catch (err) {
+                    try {
+                        return Promise.resolve(handleMissingUnmountError(err));
+                    } catch (rethrown) {
+                        return Promise.reject(rethrown);
+                    }
+                }
                 const finishMissing = () => ({
                     ok: false,
                     stale: guard.isStale(),
@@ -409,7 +462,7 @@
                     reason: 'unregistered-adapter'
                 });
                 return isThenable(unmountRes)
-                    ? unmountRes.then(finishMissing)
+                    ? unmountRes.then(finishMissing, handleMissingUnmountError)
                     : Promise.resolve(finishMissing());
             }
 
@@ -559,12 +612,43 @@
                 return Promise.resolve(commitMountResult(mountRes));
             };
 
-            const unmountStep = unmountOthers(targetKind, unmountReason, {
-                guard,
-                forceAllOthers: spec.forceUnmountOthers !== false
-            });
+            const handleUnmountError = (err) => {
+                removeInFlight(targetKind, token);
+                if (guard.isStale()) {
+                    return {
+                        ok: false,
+                        stale: true,
+                        token,
+                        kind: targetKind,
+                        error: err
+                    };
+                }
+                emit({
+                    type: 'switch-error',
+                    token,
+                    kind: targetKind,
+                    phase: 'unmount',
+                    error: err,
+                    spec
+                });
+                throw err;
+            };
+
+            let unmountStep;
+            try {
+                unmountStep = unmountOthers(targetKind, unmountReason, {
+                    guard,
+                    forceAllOthers: spec.forceUnmountOthers !== false
+                });
+            } catch (err) {
+                try {
+                    return Promise.resolve(handleUnmountError(err));
+                } catch (rethrown) {
+                    return Promise.reject(rethrown);
+                }
+            }
             if (isThenable(unmountStep)) {
-                return unmountStep.then(() => runMount());
+                return unmountStep.then(() => runMount(), handleUnmountError);
             }
             return runMount();
         }
@@ -578,21 +662,21 @@
             if (latestRequestedKind === targetKind) {
                 latestRequestedKind = null;
             }
-            if (activeKind === targetKind) {
-                activeKind = null;
-                activeMeta = null;
-            }
             try {
                 const res = adapter.unmount(reason, {
                     token,
                     nextKind: null,
-                    isStale: () => switchToken !== token
+                    isStale: () => isDestroyed || switchToken !== token
                 });
                 if (isThenable(res)) await res;
             } catch (err) {
+                if (!isDestroyed && switchToken === token && activeKind === targetKind && latestRequestedKind === null) {
+                    latestRequestedKind = targetKind;
+                }
                 console.warn(`[AvatarRuntimeHost] deactivate("${targetKind}", "${reason}") failed:`, err);
+                throw err;
             }
-            const isCurrent = switchToken === token;
+            const isCurrent = !isDestroyed && switchToken === token;
             if (isCurrent && activeKind === targetKind) {
                 activeKind = null;
                 activeMeta = null;
@@ -610,7 +694,7 @@
 
         function markActive(kind, meta = {}) {
             const normalized = normalizeAvatarKind(kind);
-            if (!normalized || !adapters.has(normalized)) return false;
+            if (isDestroyed || !normalized || !adapters.has(normalized)) return false;
             const previousKind = activeKind;
             const token = ++switchToken;
             activeKind = normalized;
@@ -770,6 +854,8 @@
         }
 
         function destroy() {
+            isDestroyed = true;
+            switchToken += 1;
             if (win && typeof win.removeEventListener === 'function') {
                 win.removeEventListener('live2d-floating-buttons-ready', handleLegacyFloatingButtonsReady);
             }

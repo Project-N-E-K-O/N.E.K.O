@@ -1165,6 +1165,12 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
         const preparedModel = options.preparedModel || (options.preservePreviousUntilLoaded
             ? await Live2DModel.from(modelPath, { autoFocus: false }) : null);
         requireCurrentRole(preparedModel);
+        if (!this._isLoadTokenActive(loadToken)) {
+            try { preparedModel && preparedModel.destroy && preparedModel.destroy({ children: true }); } catch (_) {}
+            const cancelError = new Error('Live2D load superseded by a newer model request.');
+            cancelError.name = 'LoadSuperseded';
+            throw cancelError;
+        }
         if (preserving) {
             this._modelLoadState = 'preparing';
             this._isModelReadyForInteraction = false;
@@ -1175,6 +1181,12 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
             await this.removeModel({
                 skipCloseWindows: !!options.skipCloseWindows
             });
+            if (!this._isLoadTokenActive(loadToken)) {
+                try { preparedModel && preparedModel.destroy && preparedModel.destroy({ children: true }); } catch (_) {}
+                const cancelError = new Error('Live2D load superseded by a newer model request.');
+                cancelError.name = 'LoadSuperseded';
+                throw cancelError;
+            }
         }
 
         const model = preparedModel || await Live2DModel.from(modelPath, { autoFocus: false });
@@ -1187,6 +1199,7 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
         }
         if ((window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber' && !isModelManagerPage) {
             try { model && model.destroy && model.destroy({ children: true }); } catch (_) {}
+            this._isLoadingModel = false;
             this._activeLoadToken = (this._activeLoadToken || 0) + 1;
             this.currentModel = null;
             this._modelLoadState = 'idle';
@@ -1208,6 +1221,11 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
         if (error && error.name === 'PNGTuberActiveLive2DSkip') {
             console.log('[Live2D] PNGTuber 模式已接管，取消 Live2D 加载且不回退默认模型');
             throw error;
+        }
+        if (!this._isLoadTokenActive(loadToken)) {
+            const cancelError = new Error('Live2D load superseded by a newer model request.');
+            cancelError.name = 'LoadSuperseded';
+            throw cancelError;
         }
         console.error('加载模型失败:', error);
         if (preserving) {
@@ -1233,6 +1251,23 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
                 // 回退加载前先清空，避免默认模型继承失败模型的元数据。
                 this._resetDerivedModelMetadata();
                 const model = await Live2DModel.from(defaultModelPath, { autoFocus: false });
+                if (!this._isLoadTokenActive(loadToken)) {
+                    try { model && model.destroy && model.destroy({ children: true }); } catch (_) {}
+                    const cancelError = new Error('Live2D fallback load superseded by a newer model request.');
+                    cancelError.name = 'LoadSuperseded';
+                    throw cancelError;
+                }
+                if ((window.lanlan_config?.model_type || '').toLowerCase() === 'pngtuber' && !isModelManagerPage) {
+                    try { model && model.destroy && model.destroy({ children: true }); } catch (_) {}
+                    this._isLoadingModel = false;
+                    this._activeLoadToken = (this._activeLoadToken || 0) + 1;
+                    this.currentModel = null;
+                    this._modelLoadState = 'idle';
+                    this._isModelReadyForInteraction = false;
+                    const cancelError = new Error('Live2D fallback load cancelled because PNGTuber mode became active.');
+                    cancelError.name = 'PNGTuberActiveLive2DSkip';
+                    throw cancelError;
+                }
                 this._resetDerivedModelMetadata();
                 this.currentModel = model;
 
@@ -1242,6 +1277,9 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
                 console.log('成功回退到默认模型: yui-lolita');
                 return model;
             } catch (fallbackError) {
+                if (fallbackError && (fallbackError.name === 'LoadSuperseded' || fallbackError.name === 'PNGTuberActiveLive2DSkip')) {
+                    throw fallbackError;
+                }
                 console.error('回退到默认模型也失败:', fallbackError);
                 throw new Error(`原始模型加载失败: ${error.message}，且回退模型也失败: ${fallbackError.message}`);
             }
@@ -1250,20 +1288,22 @@ Live2DManager.prototype.loadModel = async function(modelPath, options = {}) {
             throw error;
         }
     } finally {
-        // 无论成功还是失败，都要释放加载锁
-        this._isLoadingModel = false;
-        if (!(preserving && this.currentModel === previousModel)
-                && this._activeLoadToken === loadToken && this._modelLoadState !== 'ready') {
-            this._modelLoadState = 'idle';
-            this._isModelReadyForInteraction = false;
-        }
-        // 安全网：如果加载失败导致画布仍处于 CSS 隐藏状态，强制恢复可见性
-        try {
-            if (this.pixi_app && this.pixi_app.view && this.pixi_app.view.style.opacity === '0') {
-                this.pixi_app.view.style.transition = '';
-                this.pixi_app.view.style.opacity = '';
+        // 仅当前活跃加载拥有者负责释放加载锁与恢复画布，避免过期加载误清较新加载的锁或画布状态
+        if (this._activeLoadToken === loadToken) {
+            this._isLoadingModel = false;
+            if (!(preserving && this.currentModel === previousModel)
+                    && this._modelLoadState !== 'ready') {
+                this._modelLoadState = 'idle';
+                this._isModelReadyForInteraction = false;
             }
-        } catch (_) {}
+            // 安全网：如果加载失败导致画布仍处于 CSS 隐藏状态，强制恢复可见性
+            try {
+                if (this.pixi_app && this.pixi_app.view && this.pixi_app.view.style.opacity === '0') {
+                    this.pixi_app.view.style.transition = '';
+                    this.pixi_app.view.style.opacity = '';
+                }
+            } catch (_) {}
+        }
     }
 };
 

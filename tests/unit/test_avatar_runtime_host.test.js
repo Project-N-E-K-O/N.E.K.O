@@ -211,6 +211,9 @@ function makeValidAdapter(kind, overrides = {}) {
         isMounted() { return state.mounted; },
         mount(spec, guard) {
             state.mountCalls.push({ spec, token: guard?.token });
+            if (spec && spec.prepareOnly === true) {
+                return { prepared: true };
+            }
             state.mounted = true;
             state.paused = false;
             return { mounted: true };
@@ -603,10 +606,10 @@ test('3. Counterexample #8: hung VRM GLTFLoader superseded by switch back to Liv
         return l2d.currentModel;
     };
     let stopGovernorCalls = 0;
+    const origStopGovernor = l2d._stopIdleFpsGovernor.bind(l2d);
     l2d._stopIdleFpsGovernor = () => {
         stopGovernorCalls += 1;
-        l2d._idleTickMode = false;
-        l2d._idleTickFps = null;
+        origStopGovernor();
         if (globalsHeld) {
             globalsHeld = false;
             sharedTicker.start();
@@ -690,13 +693,17 @@ test('3. Counterexample #8: hung VRM GLTFLoader superseded by switch back to Liv
         assert.equal(doc.getElementById('live2d-container').style.display, 'block');
         assert.equal(doc.getElementById('vrm-container').style.display, 'none');
 
-        // Step 4: Deactivating Live2D with 'dispose' must release global PIXI tickers (never leave frozen).
+        // Step 4: Deactivating Live2D with 'dispose' must stop app ticker, call _stopIdleFpsGovernor(),
+        // and release global PIXI tickers (never leave frozen), and remounting must restore governor.
         appTicker.stop(); // Simulate stopped ticker before dispose.
         assert.equal(sharedTicker.started, false);
+        const stopCallsBeforeDispose = stopGovernorCalls;
         await host.deactivate('live2d', 'dispose');
-        assert.equal(stopGovernorCalls, 1, 'dispose unmount must call _stopIdleFpsGovernor()');
+        assert.equal(stopGovernorCalls, stopCallsBeforeDispose + 1, 'dispose unmount must call _stopIdleFpsGovernor()');
+        assert.equal(appTicker.started, false, 'dispose unmount must stop pixi_app.ticker');
         assert.equal(sharedTicker.started, true, 'dispose must release PIXI.Ticker.shared');
         assert.equal(systemTicker.started, true, 'dispose must release PIXI.Ticker.system');
+        assert.equal(win.live2dManager._idleFpsGovernorTimer, null, 'dispose must clear governor timer');
     } finally {
         host.destroy();
         for (const id of sandboxTimers) clearTimeout(id);
@@ -726,14 +733,19 @@ test('4. Monotonic switchToken isolates concurrent same-kind and async-unmount r
     const slowUnmount = createDeferred();
     let slowUnmountPending = slowUnmount;
     const mmd = makeValidAdapter('mmd', {
-        unmount(reason) {
+        unmount(reason, ctx) {
             mmd.state.unmountReasons.push(reason);
             const currentDeferred = slowUnmountPending;
             if (!currentDeferred) {
-                mmd.state.mounted = false;
+                if (!ctx || typeof ctx.isStale !== 'function' || !ctx.isStale()) {
+                    mmd.state.mounted = false;
+                }
                 return;
             }
             return currentDeferred.promise.then(() => {
+                if (ctx && typeof ctx.isStale === 'function' && ctx.isStale()) {
+                    return;
+                }
                 mmd.state.mounted = false;
             });
         },
@@ -791,6 +803,8 @@ test('4. Monotonic switchToken isolates concurrent same-kind and async-unmount r
     const staleOutRes = await staleSwitchOut;
     assert.equal(staleOutRes.stale, true);
     assert.equal(host.getActiveKind(), 'mmd', 'stale async unmountOthers must not clear newer same-kind activeKind');
+    assert.equal(mmd.isMounted(), true, 'stale async unmountOthers must leave newer MMD mounted');
+    assert.equal(host.getCaptureDrawable()?.kind, 'mmd', 'newer MMD must remain capturable after stale unmountOthers');
 
     // Race during async deactivate: deactivate('mmd') awaits while newer activate('mmd') wins -> must not clear activeKind.
     const slowDeactivate = createDeferred();
@@ -804,6 +818,8 @@ test('4. Monotonic switchToken isolates concurrent same-kind and async-unmount r
     const deactivateResult = await staleDeactivatePromise;
     assert.equal(deactivateResult, false);
     assert.equal(host.getActiveKind(), 'mmd', 'stale async deactivate must not clear newer activeKind');
+    assert.equal(mmd.isMounted(), true, 'stale async deactivate must leave newer MMD mounted');
+    assert.equal(host.getCaptureDrawable()?.kind, 'mmd', 'newer MMD must remain capturable after stale deactivate');
 
     host.destroy();
 });
@@ -1065,10 +1081,15 @@ test('7. Same-tick Live2D->VRM->Live2D bounce-back guards async finalizeTicker A
         l2d.getCurrentModel = () => l2d.currentModel;
         l2d.ensurePIXIReady = async () => {};
         const removeDeferred = createDeferred();
-        l2d.removeModel = () => removeDeferred.promise.then(() => {
-            appTicker.start();
-            l2d.currentModel = null;
-        });
+        l2d.removeModel = () => {
+            const modelToRemove = l2d.currentModel;
+            return removeDeferred.promise.then(() => {
+                appTicker.start();
+                if (l2d.currentModel === modelToRemove) {
+                    l2d.currentModel = null;
+                }
+            });
+        };
         l2d.loadModel = async (p) => {
             l2d.currentModel = { name: p, destroyed: false };
             appTicker.start();
@@ -1093,6 +1114,11 @@ test('7. Same-tick Live2D->VRM->Live2D bounce-back guards async finalizeTicker A
 
         assert.equal(vrmRes.stale, true);
         assert.equal(host.getActiveKind(), 'live2d');
+        assert.equal(l2d.currentModel?.name, 'mao-2.model3.json', 'stale async removeModel must NOT null newer mounted model');
+        assert.equal(host.getAdapter('live2d').isMounted(), true, 'live2d adapter must remain mounted after bounce-back');
+        const live2dCapture = host.getCaptureDrawable();
+        assert.equal(live2dCapture?.kind, 'live2d', 'newer Live2D must remain capturable after stale removeModel');
+        assert.equal(live2dCapture?.element, doc.getElementById('live2d-canvas'));
         assert.equal(appTicker.started, true, 'stale async Live2D unmount must NOT pause newer Live2D ticker');
         assert.equal(sharedTicker.started, true, 'stale async Live2D unmount must NOT re-hold PIXI.Ticker.shared');
         assert.equal(systemTicker.started, true, 'stale async Live2D unmount must NOT re-hold PIXI.Ticker.system');
@@ -1187,6 +1213,7 @@ test('8. Host commitMountResult rejects stale/failed mounts, markActive bumps sw
     // 3) markActive() during hung activate({ kind: 'vrm' }) must bump switchToken so late VRM resolve bails as stale.
     const hungVrm = host.activate({ kind: 'vrm', modelPath: '/user_vrm/slow.vrm' });
     const tokenBeforeMark = host.getSwitchToken();
+    live2d.state.mounted = true;
     assert.equal(host.markActive('live2d', { source: 'legacy-takeover' }), true);
     assert.ok(host.getSwitchToken() > tokenBeforeMark, 'markActive must increment switchToken');
     vrmDeferred.resolve({ mounted: true });
@@ -1731,5 +1758,716 @@ test('13. Live2D prepareOnly mount preserves in-flight _activeLoadToken AND PNGT
         assert.equal(mgr._idleTickMode, true);
     } finally {
         pngHarness.cleanup();
+    }
+});
+
+test('14. getActiveKind falls back to mounted adapter on direct legacy switch, returns null on blank stage, and hidden Live2D matches 4-way symmetry', async () => {
+    const win = makeEventBusWindow();
+    const doc = makeFakeDocument();
+    const host = createAvatarRuntimeHost({ window: win, document: doc });
+
+    const live2d = makeValidAdapter('live2d');
+    const vrm = makeValidAdapter('vrm');
+    const pngtuber = makeValidAdapter('pngtuber');
+    host.registerAdapter(live2d);
+    host.registerAdapter(vrm);
+    host.registerAdapter(pngtuber);
+
+    // Activate PNGTuber through host.
+    await host.activate({ kind: 'pngtuber', modelPath: '/png/a.png' });
+    assert.equal(host.getActiveKind(), 'pngtuber');
+
+    // Direct legacy switch (app-character.js) unmounts PNGTuber and mounts Live2D without calling host.markActive().
+    pngtuber.state.mounted = false;
+    live2d.state.mounted = true;
+    assert.equal(host.getActiveKind(), 'live2d', 'getActiveKind must resolve newly mounted Live2D instead of stale PNGTuber');
+    assert.equal(host.getCaptureDrawable()?.kind, 'live2d');
+    assert.equal(host.forActive((a) => a.kind), 'live2d');
+
+    // Blank stage (neither recorded activeKind nor any other adapter is mounted, non-prepareOnly): must return null.
+    live2d.state.mounted = false;
+    assert.equal(host.getActiveKind(), null, 'getActiveKind must return null when no adapter is mounted');
+    assert.equal(host.getCaptureDrawable(), null);
+
+    // prepareOnly keeps prepared target until another adapter actually mounts.
+    await host.activate({ kind: 'vrm', prepareOnly: true });
+    assert.equal(host.getActiveKind(), 'vrm');
+    live2d.state.mounted = true;
+    assert.equal(host.getActiveKind(), 'live2d', 'mounted adapter takes precedence over prepareOnly activeKind');
+    host.destroy();
+
+    // Real Live2D adapter & Live2DManager hidden container symmetry.
+    const l2dHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-init.js',
+        ],
+    });
+    try {
+        const l2dHost = l2dHarness.win.AvatarRuntimeHost;
+        const l2dMgr = l2dHarness.win.live2dManager;
+        const container = l2dHarness.doc.getElementById('live2d-container');
+        l2dMgr.pixi_app = { view: l2dHarness.doc.getElementById('live2d-canvas'), ticker: { started: true, stop() {}, start() {} } };
+        l2dMgr.currentModel = { name: 'mao', destroyed: false };
+        l2dMgr.getCurrentModel = () => l2dMgr.currentModel;
+
+        container.style.display = 'block';
+        container.classList.remove('hidden');
+        assert.equal(l2dHost.getAdapter('live2d').isMounted(), true);
+        assert.equal(l2dMgr.getCaptureDrawable(), l2dHarness.doc.getElementById('live2d-canvas'));
+
+        container.style.display = 'none';
+        assert.equal(l2dHost.getAdapter('live2d').isMounted(), false, 'hidden #live2d-container must report isMounted() === false');
+        assert.equal(l2dMgr.getCaptureDrawable(), null, 'hidden #live2d-container must report getCaptureDrawable() === null');
+    } finally {
+        l2dHarness.cleanup();
+    }
+});
+
+test('15. Host invalid-kind preserves switchToken, unmount errors propagate cleanly, destroy/replacement guard identity, and index.js branch is mutually exclusive', async () => {
+    const win = makeEventBusWindow();
+    const doc = makeFakeDocument();
+    const host = createAvatarRuntimeHost({ window: win, document: doc });
+    const events = [];
+    host.subscribe((e) => events.push(e));
+
+    const vrmDeferred = createDeferred();
+    const vrm = makeValidAdapter('vrm', {
+        mount() {
+            return vrmDeferred.promise.then(() => {
+                vrm.state.mounted = true;
+                return { mounted: true };
+            });
+        },
+    });
+    const live2d = makeValidAdapter('live2d');
+    host.registerAdapter(vrm);
+    host.registerAdapter(live2d);
+
+    // 1) Invalid kind must NOT bump switchToken or clobber latestRequestedKind / supersede in-flight VRM.
+    const inFlightVrm = host.activate({ kind: 'vrm', modelPath: '/a.vrm', forceUnmountOthers: false });
+    const tokenBeforeInvalid = host.getSwitchToken();
+    const invalidRes = await host.activate({ kind: 'not-a-valid-avatar' });
+    assert.equal(invalidRes.ok, false);
+    assert.equal(invalidRes.reason, 'invalid-kind');
+    assert.equal(invalidRes.token, tokenBeforeInvalid);
+    assert.equal(host.getSwitchToken(), tokenBeforeInvalid, 'invalid kind must not increment switchToken');
+    assert.equal(host.getLatestRequestedKind(), 'vrm', 'invalid kind must not overwrite latestRequestedKind');
+    vrmDeferred.resolve();
+    const vrmDone = await inFlightVrm;
+    assert.equal(vrmDone.ok, true, 'in-flight valid switch must not be superseded by invalid-kind activate');
+    assert.equal(host.getActiveKind(), 'vrm');
+
+    // 2) Sync throw AND async rejection during unmountOthers / deactivate must propagate without clearing activeKind or emitting unmounted.
+    let failMode = 'sync';
+    const flakyVrm = makeValidAdapter('vrm', {
+        unmount() {
+            if (failMode === 'sync') throw new Error('vrm-unmount-sync-boom');
+            if (failMode === 'async') return Promise.reject(new Error('vrm-unmount-async-boom'));
+            flakyVrm.state.mounted = false;
+        },
+    });
+    host.registerAdapter(flakyVrm);
+    await host.activate({ kind: 'vrm', forceUnmountOthers: false });
+    assert.equal(host.getActiveKind(), 'vrm');
+
+    events.length = 0;
+    await assert.rejects(() => host.activate({ kind: 'live2d' }), /vrm-unmount-sync-boom/);
+    assert.equal(host.getActiveKind(), 'vrm', 'sync unmount failure must keep activeKind intact');
+    assert.equal(live2d.state.mountCalls.length, 0, 'target mount must NOT run after sync unmount failure');
+    assert.equal(events.some((e) => e.type === 'unmounted'), false, 'sync unmount failure must NOT emit unmounted');
+    assert.equal(events.some((e) => e.type === 'switch-error' && e.phase === 'unmount'), true);
+
+    failMode = 'async';
+    events.length = 0;
+    await assert.rejects(() => host.activate({ kind: 'live2d' }), /vrm-unmount-async-boom/);
+    assert.equal(host.getActiveKind(), 'vrm', 'async unmount rejection must keep activeKind intact');
+    assert.equal(live2d.state.mountCalls.length, 0, 'target mount must NOT run after async unmount rejection');
+    assert.equal(events.some((e) => e.type === 'unmounted'), false, 'async unmount rejection must NOT emit unmounted');
+
+    events.length = 0;
+    await assert.rejects(() => host.deactivate('vrm', 'dispose'), /vrm-unmount-async-boom/);
+    assert.equal(host.getActiveKind(), 'vrm', 'failed deactivate must keep activeKind intact');
+    assert.equal(events.some((e) => e.type === 'unmounted'), false, 'failed deactivate must NOT emit unmounted');
+
+    // 3) Adapter replacement & host.destroy() invalidate in-flight tokens and prevent stale commit.
+    failMode = 'ok';
+    const slowOldMmd = createDeferred();
+    const oldMmd = makeValidAdapter('mmd', {
+        mount() {
+            return slowOldMmd.promise.then(() => {
+                oldMmd.state.mounted = true;
+                return { mounted: true };
+            });
+        },
+    });
+    const newMmd = makeValidAdapter('mmd');
+    host.registerAdapter(oldMmd);
+    const oldMmdPromise = host.activate({ kind: 'mmd', modelPath: '/old.pmx', forceUnmountOthers: false });
+    host.registerAdapter(newMmd); // Replaces oldMmd while in flight.
+    slowOldMmd.resolve();
+    const oldMmdRes = await oldMmdPromise;
+    assert.equal(oldMmdRes.ok, false);
+    assert.equal(oldMmdRes.stale, true, 'replaced adapter must resolve stale and not commit activeKind');
+    assert.equal(oldMmd.state.unmountReasons.length, 0, 'stale replaced adapter must NOT call unmount on shared DOM owned by replacement');
+
+    const beforeDestroyDeferred = createDeferred();
+    const destroyAdapter = makeValidAdapter('pngtuber', {
+        mount() {
+            return beforeDestroyDeferred.promise.then(() => ({ mounted: true }));
+        },
+    });
+    host.registerAdapter(destroyAdapter);
+    const destroyRace = host.activate({ kind: 'pngtuber', forceUnmountOthers: false });
+    host.destroy();
+    beforeDestroyDeferred.resolve();
+    const afterDestroyRes = await destroyRace;
+    assert.equal(afterDestroyRes.ok, false);
+    assert.equal(afterDestroyRes.stale, true, 'host.destroy() must invalidate in-flight switch tokens');
+    assert.equal(host.getActiveKind(), null);
+
+    // 4) Static check: index.js VRM/MMD pre-switch uses mutually exclusive if/else on hasAdapter(renderer).
+    const indexJsSrc = readRepoFile('static/js/index.js');
+    assert.ok(
+        indexJsSrc.includes('if (avatarHost && avatarHost.hasAdapter(renderer))'),
+        'static/js/index.js must gate VRM/MMD activate with avatarHost.hasAdapter(renderer)'
+    );
+});
+
+test('16. Real live2d-model.js + live2d-init.js: full switch preempts in-flight load, stale fallback cannot overwrite newer model, and dispose stops ticker + remount restores governor', async () => {
+    const sharedTicker = { started: true, stop() { this.started = false; }, start() { this.started = true; } };
+    const systemTicker = { started: true, stop() { this.started = false; }, start() { this.started = true; } };
+
+    const modelADeferred = createDeferred();
+    const modelBDeferred = createDeferred();
+    const fallbackDeferred = createDeferred();
+    const destroyedModels = [];
+    const fromCalls = [];
+
+    const makeFakeLive2DModel = (name) => ({
+        name,
+        destroyed: false,
+        alpha: 1,
+        x: 0,
+        y: 0,
+        scale: { x: 1, y: 1, set(v) { this.x = v; this.y = v; } },
+        removeAllListeners() {},
+        destroy() {
+            this.destroyed = true;
+            destroyedModels.push(name);
+        },
+    });
+
+    const live2dModelApi = {
+        registerTicker() {},
+        from(path) {
+            fromCalls.push(path);
+            if (path === '/model-A.model3.json') return modelADeferred.promise;
+            if (path === '/model-B.model3.json') return modelBDeferred.promise;
+            if (path === '/static/yui-lolita/yui-lolita.model3.json') return fallbackDeferred.promise;
+            return Promise.resolve(makeFakeLive2DModel(path));
+        },
+    };
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-model.js',
+            'static/live2d/live2d-init.js',
+        ],
+        winExtra: {
+            __LANLAN_IS_ELECTRON_PET__: true,
+            lanlan_config: { model_type: 'live2d', live3d_sub_type: '', lanlan_name: 'lan' },
+        },
+        sandboxExtra: {
+            PIXI: {
+                live2d: { Live2DModel: live2dModelApi },
+                Ticker: { shared: sharedTicker, system: systemTicker },
+            },
+        },
+    });
+
+    const { win, doc } = harness;
+    try {
+        const host = win.AvatarRuntimeHost;
+        const l2d = win.live2dManager;
+        const canvas = doc.getElementById('live2d-canvas');
+        const origStop = () => { appTicker.started = false; };
+        const origStart = () => { appTicker.started = true; };
+        const appTicker = {
+            started: true,
+            maxFPS: 60,
+            stop() {
+                l2d._exitIdleTickMode({ restartGlobals: false });
+                if (l2d._resolveGlobalTickers()) l2d._holdGlobalTickers();
+                origStop();
+            },
+            start() {
+                l2d._exitIdleTickMode();
+                l2d._releaseGlobalTickers();
+                origStart();
+            },
+            remove() {},
+        };
+        l2d._tickerOrigStop = origStop;
+        l2d._tickerOrigStart = origStart;
+        l2d.pixi_app = {
+            ticker: appTicker,
+            view: canvas,
+            stage: { children: [], removeAllListeners() {}, removeChild() {}, removeChildren() {} },
+        };
+        l2d.isInitialized = true;
+        l2d.ensurePIXIReady = async () => l2d.pixi_app;
+        l2d._configureLoadedModel = async (model, _path, _opts, token) => {
+            if (!l2d._isLoadTokenActive(token)) return;
+            l2d._modelLoadState = 'ready';
+            l2d._isModelReadyForInteraction = true;
+        };
+
+        // Part A: Start slow load A, then supersede with full switch B before A finishes.
+        const switchA = host.activate({ kind: 'live2d', modelPath: '/model-A.model3.json', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(l2d._isLoadingModel, true, 'load A should hold _isLoadingModel while awaiting Live2DModel.from');
+
+        const switchB = host.activate({ kind: 'live2d', modelPath: '/model-B.model3.json', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(fromCalls.includes('/model-B.model3.json'), true, 'full switch B must preempt in-flight load A instead of rejecting');
+
+        // Reject superseded load A while B is still loading: A must NOT enter default fallback or clear B's _isLoadingModel!
+        modelADeferred.reject(new Error('network-404-for-A'));
+        const resA = await switchA;
+        assert.equal(resA.ok, false);
+        assert.equal(resA.stale, true);
+        assert.equal(fromCalls.includes('/static/yui-lolita/yui-lolita.model3.json'), false, 'superseded load A must NOT trigger yui-lolita fallback');
+        assert.equal(l2d._isLoadingModel, true, 'superseded load A finally must NOT clear newer load B lock');
+
+        // Resolve load B -> B mounts cleanly.
+        const modelB = makeFakeLive2DModel('model-B');
+        modelBDeferred.resolve(modelB);
+        const resB = await switchB;
+        assert.equal(resB.ok, true);
+        assert.equal(l2d.currentModel, modelB);
+        assert.equal(l2d._isLoadingModel, false);
+
+        // Part B: Load C fails and enters yui-lolita fallback, then switch D preempts during fallback await.
+        const modelCDeferred = createDeferred();
+        const modelDDeferred = createDeferred();
+        live2dModelApi.from = (path) => {
+            fromCalls.push(path);
+            if (path === '/model-C.model3.json') return modelCDeferred.promise;
+            if (path === '/model-D.model3.json') return modelDDeferred.promise;
+            if (path === '/static/yui-lolita/yui-lolita.model3.json') return fallbackDeferred.promise;
+            return Promise.resolve(makeFakeLive2DModel(path));
+        };
+        const switchC = host.activate({ kind: 'live2d', modelPath: '/model-C.model3.json', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        modelCDeferred.reject(new Error('C-corrupt'));
+        await new Promise((r) => setImmediate(r));
+        assert.equal(fromCalls.includes('/static/yui-lolita/yui-lolita.model3.json'), true, 'active load C should enter fallback before D arrives');
+
+        const switchD = host.activate({ kind: 'live2d', modelPath: '/model-D.model3.json', forceUnmountOthers: false });
+        await new Promise((r) => setImmediate(r));
+        const modelD = makeFakeLive2DModel('model-D');
+        modelDDeferred.resolve(modelD);
+        const resD = await switchD;
+        assert.equal(resD.ok, true);
+        assert.equal(l2d.currentModel, modelD);
+
+        // Stale yui-lolita fallback resolves late -> must destroy fallback model and NOT clobber modelD!
+        const staleFallbackModel = makeFakeLive2DModel('yui-fallback-stale');
+        fallbackDeferred.resolve(staleFallbackModel);
+        const resC = await switchC;
+        assert.equal(resC.stale, true);
+        assert.equal(staleFallbackModel.destroyed, true, 'stale fallback model must be destroyed');
+        assert.equal(l2d.currentModel, modelD, 'stale fallback must NOT overwrite newer model D');
+
+        // Part C: unmount('dispose') stops appTicker, clears governor, releases globals; remount restores both!
+        l2d._startIdleFpsGovernor();
+        assert.ok(l2d._idleFpsGovernorTimer !== null);
+        await host.deactivate('live2d', 'dispose');
+        assert.equal(appTicker.started, false, 'dispose must stop pixi_app.ticker');
+        assert.equal(l2d._idleFpsGovernorTimer, null, 'dispose must stop idle FPS governor');
+        assert.equal(sharedTicker.started, true, 'dispose must release PIXI.Ticker.shared');
+        assert.equal(systemTicker.started, true, 'dispose must release PIXI.Ticker.system');
+
+        const remountModel = makeFakeLive2DModel('model-E');
+        live2dModelApi.from = async () => remountModel;
+        const remountRes = await host.activate({ kind: 'live2d', modelPath: '/model-E.model3.json', forceUnmountOthers: false });
+        assert.equal(remountRes.ok, true);
+        assert.equal(appTicker.started, true, 'remounting Live2D must restart pixi_app.ticker');
+        assert.ok(l2d._idleFpsGovernorTimer !== null, 'remounting Live2D on reused pixi_app must restore idle FPS governor');
+
+        // Part D (cloud-pr-review optional #1): prepareOnly respects _goodbyeClicked without forcing container visible.
+        l2d._goodbyeClicked = true;
+        doc.getElementById('live2d-container').style.display = 'none';
+        const goodbyePrep = await host.activate({ kind: 'live2d', prepareOnly: true, forceUnmountOthers: false });
+        assert.equal(goodbyePrep.ok, true);
+        assert.equal(goodbyePrep.result.skippedGoodbye, true);
+        assert.equal(doc.getElementById('live2d-container').style.display, 'none', 'prepareOnly must not force showContainer when _goodbyeClicked is true');
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('17. Real mmd-init.js + vrm-init.js: reuse restores floating buttons AND _stopIdleRotation cancels in-flight async switches', async () => {
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/mmd/mmd-init.js',
+            'static/vrm/vrm-init.js',
+        ],
+    });
+    const { win, doc, pendingTimeouts } = harness;
+    try {
+        const host = win.AvatarRuntimeHost;
+
+        // Part A: MMD reuse restores floating buttons in both prepareOnly and no-rawPath mount.
+        let mmdSetupCalls = 0;
+        let mmdPlayCalls = 0;
+        const mmdLoadAnimDeferred = createDeferred();
+        const mmdLoopListeners = [];
+        win.mmdManager = {
+            _isDisposed: false,
+            _shouldRender: true,
+            currentModel: { mesh: {} },
+            animationModule: {
+                mixer: {
+                    addEventListener(type, fn) { if (type === 'loop') mmdLoopListeners.push(fn); },
+                    removeEventListener(type, fn) {
+                        const idx = mmdLoopListeners.indexOf(fn);
+                        if (idx >= 0) mmdLoopListeners.splice(idx, 1);
+                    },
+                },
+            },
+            pauseRendering() { this._shouldRender = false; },
+            resumeRendering() { this._shouldRender = true; },
+            cleanupUI() { doc._elements.delete('mmd-floating-buttons'); },
+            setupFloatingButtons() {
+                mmdSetupCalls += 1;
+                doc._elements.set('mmd-floating-buttons', makeFakeElement('mmd-floating-buttons'));
+            },
+            loadAnimation() { return mmdLoadAnimDeferred.promise; },
+            playAnimation() { mmdPlayCalls += 1; },
+        };
+
+        // Trigger MMD unmount (cleans UI), then prepareOnly reuse -> must restore floating buttons.
+        doc._elements.set('mmd-floating-buttons', makeFakeElement('mmd-floating-buttons'));
+        await host.deactivate('mmd', 'switch');
+        assert.equal(doc.getElementById('mmd-floating-buttons'), null);
+        await host.activate({ kind: 'mmd', prepareOnly: true, forceUnmountOthers: false });
+        assert.equal(mmdSetupCalls, 1, 'MMD prepareOnly reuse must recreate floating buttons');
+        assert.ok(doc.getElementById('mmd-floating-buttons'));
+
+        // Calling prepareOnly again while buttons already exist must NOT duplicate setupFloatingButtons.
+        await host.activate({ kind: 'mmd', prepareOnly: true, forceUnmountOthers: false });
+        assert.equal(mmdSetupCalls, 1);
+
+        // Unmount again, then prepareOnly with a DIFFERENT modelPath must NOT resume stale model rendering.
+        win.mmdManager.currentModel.url = '/user_mmd/old.pmx';
+        let mmdResumeCallsMismatch = 0;
+        win.mmdManager.resumeRendering = function () { mmdResumeCallsMismatch += 1; this._shouldRender = true; };
+        await host.deactivate('mmd', 'switch');
+        await host.activate({ kind: 'mmd', modelPath: '/user_mmd/new.pmx', prepareOnly: true, forceUnmountOthers: false });
+        assert.equal(mmdResumeCallsMismatch, 0, 'MMD prepareOnly with mismatched modelPath must not flash-resume stale model');
+
+        // Unmount again, then mount without rawPath -> must restore floating buttons.
+        win.mmdModel = '';
+        await host.deactivate('mmd', 'switch');
+        const mmdReuseRes = await host.activate({ kind: 'mmd', forceUnmountOthers: false });
+        assert.equal(mmdReuseRes.ok, true);
+        assert.equal(mmdSetupCalls, 2, 'MMD no-rawPath mount reuse must recreate floating buttons');
+
+        // Part B: MMD in-flight idle rotation loadAnimation cancelled by _stopMmdIdleRotation / unmount.
+        pendingTimeouts.clear();
+        win._startMmdIdleRotation(['/idle1.vmd', '/idle2.vmd']);
+        assert.equal(mmdLoopListeners.length, 1);
+        // Fire initial loop callback -> enters await mgr.loadAnimation(url).
+        mmdLoopListeners[0]();
+        assert.equal(mmdLoopListeners.length, 0);
+        const timeoutsAfterStopBefore = pendingTimeouts.size;
+        assert.equal(timeoutsAfterStopBefore, 0);
+        // Stop rotation via unmount while loadAnimation is still in flight.
+        await host.deactivate('mmd', 'switch');
+        mmdLoadAnimDeferred.resolve();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(mmdPlayCalls, 0, 'cancelled MMD idle rotation must NOT call playAnimation() after resolve');
+        assert.equal(mmdLoopListeners.length, 0, 'cancelled MMD idle rotation must NOT attach new loop listener');
+        assert.equal(pendingTimeouts.size, 0, 'cancelled MMD idle rotation must NOT schedule new fallback timeout');
+
+        // Part C: Symmetric VRM reuse floating buttons + VRM in-flight idle rotation cancellation.
+        let vrmSetupCalls = 0;
+        const vrmPlayDeferred = createDeferred();
+        const vrmLoopListeners = [];
+        win.vrmManager = {
+            _isDisposed: false,
+            _isInitialized: true,
+            scene: {},
+            camera: {},
+            renderer: {},
+            currentModel: { vrm: { scene: {} } },
+            animation: {
+                vrmaMixer: {
+                    addEventListener(type, fn) { if (type === 'loop') vrmLoopListeners.push(fn); },
+                    removeEventListener(type, fn) {
+                        const idx = vrmLoopListeners.indexOf(fn);
+                        if (idx >= 0) vrmLoopListeners.splice(idx, 1);
+                    },
+                },
+            },
+            pauseRendering() {},
+            resumeRendering() {},
+            cleanupUI() { doc._elements.delete('vrm-floating-buttons'); },
+            setupFloatingButtons() {
+                vrmSetupCalls += 1;
+                doc._elements.set('vrm-floating-buttons', makeFakeElement('vrm-floating-buttons'));
+            },
+            playVRMAAnimation() { return vrmPlayDeferred.promise; },
+        };
+        await host.activate({ kind: 'vrm', prepareOnly: true, forceUnmountOthers: false });
+        assert.equal(vrmSetupCalls, 1, 'VRM prepareOnly reuse must recreate floating buttons');
+
+        pendingTimeouts.clear();
+        win._startVrmIdleRotation(['/vrm1.vrma', '/vrm2.vrma']);
+        assert.equal(vrmLoopListeners.length, 1);
+        vrmLoopListeners[0]();
+        win._stopVrmIdleRotation();
+        vrmPlayDeferred.resolve(true);
+        await new Promise((r) => setImmediate(r));
+        assert.equal(vrmLoopListeners.length, 0, 'cancelled VRM idle rotation must NOT attach loop listener');
+        assert.equal(pendingTimeouts.size, 0, 'cancelled VRM idle rotation must NOT schedule fallback timeout');
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('18. Real vrm-init.js + vrm-manager.js: same-kind checkAndLoadVRM abort, VRMCore readiness gating, and concurrent dispose canvas/UI isolation', async () => {
+    // Part A: Same-kind host.activate('vrm', B) supersedes in-flight checkAndLoadVRM(A).
+    const fetchDeferred = createDeferred();
+    const checkLoads = [];
+    const checkHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+        ],
+        winExtra: {
+            _cardExportPage: false,
+            __nekoPageModelConfigPending: false,
+            lanlan_config: { lanlan_name: 'lan', model_type: 'vrm', vrm: '/user_vrm/A.vrm' },
+            convertVRMModelPath: (p) => p,
+        },
+        sandboxExtra: {
+            fetch: () => fetchDeferred.promise,
+        },
+    });
+    try {
+        const host = checkHarness.win.AvatarRuntimeHost;
+        checkHarness.win.VRM_PATHS.isLoaded = true;
+        checkHarness.win.vrmManager = {
+            _isDisposed: false,
+            _isInitialized: true,
+            scene: {},
+            camera: {},
+            renderer: {},
+            _activeLoadToken: 0,
+            currentModel: { url: '/user_vrm/old.vrm', vrm: { scene: {} } },
+            async loadModel(url) {
+                this._activeLoadToken += 1;
+                checkLoads.push(url);
+                this.currentModel = { url, vrm: { scene: {} } };
+            },
+            resumeRendering() {},
+        };
+        const checkPromise = checkHarness.win.checkAndLoadVRM();
+        // Same-kind newer VRM activation supersedes checkAndLoadVRM before fetch resolves.
+        await host.activate({ kind: 'vrm', modelPath: '/user_vrm/B.vrm', forceUnmountOthers: false });
+        assert.deepEqual(checkLoads, ['/user_vrm/B.vrm']);
+
+        fetchDeferred.resolve({
+            ok: true,
+            json: async () => ({ 猫娘: { lan: { model_type: 'vrm', vrm: '/user_vrm/A.vrm', lighting: {} } } }),
+        });
+        await checkPromise;
+        assert.deepEqual(checkLoads, ['/user_vrm/B.vrm'], 'superseded checkAndLoadVRM must NOT reload old VRM A after same-kind host switch');
+
+        // Cross-type fallback (cloud-pr-review #5): local lanlan_config is still live2d, server switched same character to vrm,
+        // and no switch occurred during flight -> checkAndLoadVRM MUST still load the VRM model!
+        checkHarness.win.lanlan_config.model_type = 'live2d';
+        checkHarness.sandbox.fetch = async () => ({
+            ok: true,
+            json: async () => ({ 猫娘: { lan: { model_type: 'vrm', vrm: '/user_vrm/C.vrm', lighting: {} } } }),
+        });
+        await checkHarness.win.checkAndLoadVRM();
+        assert.deepEqual(checkLoads, ['/user_vrm/B.vrm', '/user_vrm/C.vrm'], 'checkAndLoadVRM must preserve cross-type fallback when local model_type was still live2d');
+    } finally {
+        checkHarness.cleanup();
+    }
+
+    // Part B: VRMManager defined WITHOUT VRMCore/vrmModuleLoaded must wait for vrm-modules-ready instead of throwing.
+    const gateHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+        ],
+        winExtra: {
+            vrmModuleLoaded: false,
+            VRMManager: class StubVrmManager {
+                constructor() {
+                    if (typeof gateHarness.win.VRMCore !== 'function') {
+                        throw new Error('VRMCore 尚未加载');
+                    }
+                    this._isInitialized = true;
+                    this.scene = {};
+                    this.camera = {};
+                    this.renderer = {};
+                    this.currentModel = { vrm: { scene: {} } };
+                }
+                async loadModel() { this.currentModel = { vrm: { scene: {} } }; }
+                resumeRendering() {}
+            },
+        },
+    });
+    try {
+        const host = gateHarness.win.AvatarRuntimeHost;
+        // Timeout branch when VRMCore never arrives -> clean abort, no throw.
+        const abortPromise = host.activate({ kind: 'vrm', modelPath: '/a.vrm', moduleTimeoutMs: 50, forceUnmountOthers: false });
+        // Trigger the registered waitForVRMModules timeout deterministically.
+        const timeoutEntries = Array.from(gateHarness.pendingTimeouts.entries());
+        assert.equal(timeoutEntries.length, 1, 'waitForVRMModules must wait when VRMCore/vrmModuleLoaded are missing');
+        const [tid, entry] = timeoutEntries[0];
+        gateHarness.pendingTimeouts.delete(tid);
+        entry.fn();
+        const abortRes = await abortPromise;
+        assert.equal(abortRes.ok, false);
+        assert.equal(abortRes.aborted, true);
+        assert.equal(abortRes.result.reason, 'vrm-modules-unavailable');
+
+        // Ready event branch: fire vrm-modules-ready after VRMCore becomes available -> mounts cleanly!
+        const waitPromise = host.activate({ kind: 'vrm', modelPath: '/b.vrm', moduleTimeoutMs: 500, forceUnmountOthers: false });
+        gateHarness.win.VRMCore = function FakeVRMCore() {};
+        gateHarness.win.vrmModuleLoaded = true;
+        gateHarness.win.dispatchEvent(new gateHarness.win.CustomEvent('vrm-modules-ready'));
+        const okRes = await waitPromise;
+        assert.equal(okRes.ok, true);
+        assert.equal(host.getActiveKind(), 'vrm');
+    } finally {
+        gateHarness.cleanup();
+    }
+
+    // Part C: Real VRMManager.prototype.dispose() isolates shared #vrm-canvas & UI when newer window.vrmManager took over.
+    const disposeHarness = createProductionVmHarness({
+        scripts: ['static/vrm/vrm-manager.js'],
+        winExtra: {
+            VRMCore: class FakeCore { constructor() {} },
+            VRMAnimation: class FakeAnim { constructor() {} dispose() {} },
+            VRMInteraction: class FakeInter { constructor() {} },
+            VRMExpression: class FakeExpr { constructor() {} },
+        },
+    });
+    try {
+        const { win, doc } = disposeHarness;
+        const canvas = doc.getElementById('vrm-canvas');
+        canvas.style.display = 'block';
+        canvas.style.opacity = '1';
+
+        const disposeVrmDeferred = createDeferred();
+        let rendererDisposed = 0;
+        let cleanupUiCalls = 0;
+        let closeSettingsCalls = 0;
+        let cleanupVrmInitCalls = 0;
+        let removedCoreListeners = 0;
+
+        win.cleanupVRMInit = () => { cleanupVrmInitCalls += 1; };
+        const origRemoveListener = win.removeEventListener.bind(win);
+        win.removeEventListener = (type, fn) => {
+            if (type === 'resize') removedCoreListeners += 1;
+            return origRemoveListener(type, fn);
+        };
+
+        const oldMgr = new win.VRMManager();
+        oldMgr.core = { disposeVRM: () => disposeVrmDeferred.promise };
+        oldMgr.renderer = {
+            domElement: canvas,
+            dispose() { rendererDisposed += 1; },
+        };
+        oldMgr.cleanupUI = () => { cleanupUiCalls += 1; };
+        oldMgr.closeAllSettingsWindows = () => { closeSettingsCalls += 1; };
+        oldMgr._coreWindowHandlers = [{ event: 'resize', handler: () => {} }];
+        win.vrmManager = oldMgr;
+
+        const disposePromise = oldMgr.dispose();
+        // While oldMgr awaits core.disposeVRM(), a newer manager takes over window.vrmManager & #vrm-canvas!
+        const newMgr = { _isDisposed: false, currentModel: { vrm: { scene: {} } } };
+        win.vrmManager = newMgr;
+
+        disposeVrmDeferred.resolve();
+        await disposePromise;
+
+        assert.equal(rendererDisposed, 1, 'old renderer.dispose() must still free WebGL resources');
+        assert.equal(removedCoreListeners, 1, 'old instance window handlers must still be detached');
+        assert.equal(canvas.style.display, 'block', 'superseded VRMManager.dispose() must NOT hide shared #vrm-canvas');
+        assert.equal(canvas.style.opacity, '1', 'superseded VRMManager.dispose() must NOT zero opacity on shared #vrm-canvas');
+        assert.equal(cleanupUiCalls, 0, 'superseded VRMManager.dispose() must NOT run shared cleanupUI()');
+        assert.equal(closeSettingsCalls, 0, 'superseded VRMManager.dispose() must NOT close newer settings windows');
+        assert.equal(cleanupVrmInitCalls, 0, 'superseded VRMManager.dispose() must NOT remove global visibilitychange listener');
+
+        // Part D (cloud-pr-review #4): VRMManager.setLocked prefers core.setLocked over interaction.setLocked (symmetric with MMDManager).
+        const lockMgr = new win.VRMManager();
+        const lockCallOrder = [];
+        lockMgr.core = { setLocked(v) { lockCallOrder.push(['core', v]); } };
+        lockMgr.interaction = { setLocked(v) { lockCallOrder.push(['interaction', v]); } };
+        lockMgr.setLocked(true);
+        assert.deepEqual(lockCallOrder, [['core', true]], 'VRMManager.setLocked must delegate to core.setLocked first to sync UI/controls');
+    } finally {
+        disposeHarness.cleanup();
+    }
+});
+
+test('19. Real pngtuber-core.js + vrm-init.js: VRM->PNGTuber during isSwitchingCatgirl preserves VRM model for rollback until commit', async () => {
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+            'static/pngtuber-core.js',
+        ],
+        winExtra: {
+            appState: { isSwitchingCatgirl: true },
+        },
+    });
+    const { win, doc } = harness;
+    try {
+        let retireCalls = 0;
+        let pauseCalls = 0;
+        let cleanupUiCalls = 0;
+        const vrmModelRef = { url: '/user_vrm/keep-for-rollback.vrm', vrm: { scene: {} } };
+        win.vrmManager = {
+            _isDisposed: false,
+            _activeLoadToken: 1,
+            currentModel: vrmModelRef,
+            retireAfterNonVrmCommit() {
+                retireCalls += 1;
+                this.currentModel = null;
+            },
+            pauseRendering() { pauseCalls += 1; },
+            cleanupUI() { cleanupUiCalls += 1; },
+        };
+        const pngMgr = new win.PNGTuberManager();
+        win.pngtuberManager = pngMgr;
+        pngMgr.load = async () => false; // Simulate failed PNGTuber load during switch -> rollback needed!
+
+        await win.loadPNGTuberAvatar({ idle_image: '/broken.png' });
+        assert.equal(retireCalls, 0, 'VRM must NOT be retired before switch commits while isSwitchingCatgirl is true');
+        assert.equal(win.vrmManager.currentModel, vrmModelRef, 'VRM currentModel must remain intact for rollback');
+        assert.equal(pauseCalls, 1, 'VRM rendering should still pause while hidden');
+        assert.equal(cleanupUiCalls, 1, 'VRM floating UI should still clean up while hidden');
+        assert.equal(doc.getElementById('vrm-container').style.display, 'none');
+
+        // Outside isSwitchingCatgirl (normal committed switch), VRM IS retired.
+        win.appState.isSwitchingCatgirl = false;
+        await win.loadPNGTuberAvatar({ idle_image: '/ok.png' });
+        assert.equal(retireCalls, 1, 'VRM must be retired when not in uncommitted isSwitchingCatgirl transition');
+        assert.equal(win.vrmManager.currentModel, null);
+    } finally {
+        harness.cleanup();
     }
 });

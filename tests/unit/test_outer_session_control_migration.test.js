@@ -528,8 +528,9 @@ test('4. live2d-core _syncButtonStatesWithGlobalState reads canonical isScreenSh
     res = runSync(store, false);
     assert.deepEqual(res.activeCalls, [['mic', false], ['screen', false]]);
 
-    // Partial stub without canonical isScreenSharing() degrades safely to false.
-    res = runSync({ getState: () => ({ screen: { active: false }, stop: { disabled: false } }) }, false);
+    // Partial stub without canonical isScreenSharing() degrades safely to false
+    // even when raw state reports screen.active === true (no legacy getState fallback).
+    res = runSync({ getState: () => ({ screen: { active: true }, stop: { disabled: false } }) }, false);
     assert.deepEqual(res.activeCalls, [['mic', false], ['screen', false]]);
 
     // Isolated environment without store degrades safely to false.

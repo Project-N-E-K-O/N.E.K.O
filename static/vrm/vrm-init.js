@@ -812,6 +812,7 @@ window.initVRMModel = initVRMModel;
 let _vrmIdleTimer = null;
 let _vrmIdleLastUrl = null;
 let _vrmIdleLoopCleanup = null;
+let _vrmIdleRotationGeneration = 0;
 
 function _clearVrmIdleSchedule() {
     if (_vrmIdleTimer) {
@@ -826,6 +827,8 @@ function _clearVrmIdleSchedule() {
 
 function _startVrmIdleRotation(urls) {
     _stopVrmIdleRotation();
+    const generation = _vrmIdleRotationGeneration;
+    const isRotationCurrent = () => generation === _vrmIdleRotationGeneration;
     // The semantic motion state machine owns VRMA transitions on the main 3D
     // surface. Keep the currently loaded idle, but never schedule another idle
     // clip behind the state machine's back.
@@ -841,6 +844,7 @@ function _startVrmIdleRotation(urls) {
     }
 
     async function switchToNext() {
+        if (!isRotationCurrent()) return;
         _clearVrmIdleSchedule();
 
         // Jukebox 舞蹈播放中：不打断，续期定时器等舞蹈结束后再轮换
@@ -850,7 +854,7 @@ function _startVrmIdleRotation(urls) {
         }
 
         const mgr = window.vrmManager;
-        if (!mgr || !mgr.currentModel || !mgr.animation) return;
+        if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.animation) return;
 
         try {
             const url = pickRandom();
@@ -861,6 +865,7 @@ function _startVrmIdleRotation(urls) {
                     immediate: true,
                     isIdle: true
                 });
+                if (!isRotationCurrent() || window.vrmManager !== mgr || mgr._isDisposed || !mgr.currentModel) return;
                 if (played !== true) return;
                 _vrmIdleLastUrl = url;
                 console.debug('[VRM IdleRotation] 切换待机动作:', url.split('/').pop());
@@ -869,6 +874,7 @@ function _startVrmIdleRotation(urls) {
                 const mixer = mgr.animation?.vrmaMixer;
                 if (mixer) {
                     const handler = () => {
+                        if (!isRotationCurrent()) return;
                         console.debug('[VRM IdleRotation] 动画循环完成，切换下一个');
                         switchToNext();
                     };
@@ -879,13 +885,16 @@ function _startVrmIdleRotation(urls) {
         } catch (e) {
             console.warn('[VRM IdleRotation] 切换失败:', e);
         }
+        if (!isRotationCurrent()) return;
         scheduleFallback();
     }
 
     /** 设置回退定时器 */
     function scheduleFallback() {
+        if (!isRotationCurrent()) return;
         if (_vrmIdleTimer) clearTimeout(_vrmIdleTimer);
         _vrmIdleTimer = setTimeout(() => {
+            if (!isRotationCurrent()) return;
             console.debug('[VRM IdleRotation] 回退定时器触发，强制切换');
             switchToNext();
         }, 20000);
@@ -898,6 +907,7 @@ function _startVrmIdleRotation(urls) {
     const mixer = window.vrmManager?.animation?.vrmaMixer;
     if (mixer) {
         const handler = () => {
+            if (!isRotationCurrent()) return;
             console.debug('[VRM IdleRotation] 初始动画循环完成，切换下一个');
             switchToNext();
         };
@@ -907,6 +917,7 @@ function _startVrmIdleRotation(urls) {
 }
 
 function _stopVrmIdleRotation() {
+    _vrmIdleRotationGeneration += 1;
     _clearVrmIdleSchedule();
     _vrmIdleLastUrl = null;
 }
@@ -934,6 +945,13 @@ window.checkAndLoadVRM = async function () {
     // 使用共享锁，避免与 initVRMModel 并发
     if (window._isVRMLoading) return;
     window._isVRMLoading = true;
+    const getLocalRenderer = () => {
+        const currentType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
+        const currentSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
+        return currentType === 'live3d' ? (currentSub || 'vrm') : currentType;
+    };
+    const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
+    const initialLocalRenderer = getLocalRenderer();
     try {
         // 确保配置已同步 (防止直接调用此函数时配置还没加载) 
         if (!window.VRM_PATHS.isLoaded) {
@@ -946,25 +964,22 @@ window.checkAndLoadVRM = async function () {
             console.debug('[VRM Check] 未找到当前角色名称，跳过检查');
             return;
         }
-        const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
         const isStillCurrentVrmCheck = () => {
             if (window._cardExportPage || window.__nekoPageModelConfigPending) return false;
             if (window.appState?.isSwitchingCatgirl) return false;
             if (currentLanlanName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentLanlanName) {
                 return false;
             }
-            const currentType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
-            const currentSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
-            const currentRenderer = currentType === 'live3d' ? (currentSub || 'vrm') : currentType;
-            if (currentRenderer && currentRenderer !== 'vrm') return false;
+            // 允许跨类型兜底（本地仍为 live2d/mmd/pngtuber、服务端已切到 vrm），
+            // 仅在异步检查期间本地渲染类型发生变化且变为非 vrm 时判为过期。
+            const currentRenderer = getLocalRenderer();
+            if (currentRenderer && currentRenderer !== 'vrm' && currentRenderer !== initialLocalRenderer) {
+                return false;
+            }
             const host = window.AvatarRuntimeHost;
             if (host && initialHostToken !== null && typeof host.getSwitchToken === 'function'
                 && host.getSwitchToken() !== initialHostToken) {
-                const active = typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
-                const requested = typeof host.getLatestRequestedKind === 'function' ? host.getLatestRequestedKind() : null;
-                if ((active && active !== 'vrm') || (requested && requested !== 'vrm')) {
-                    return false;
-                }
+                return false;
             }
             return true;
         };
@@ -1081,21 +1096,21 @@ window.checkAndLoadVRM = async function () {
             }
         }
 
+        let checkLoadToken = null;
         if (needReload) {
-            const loadingPromise = checkVrmManager.loadModel(modelUrl);
-            const loadToken = checkVrmManager._activeLoadToken;
+            const loadingPromise = window.vrmManager.loadModel(modelUrl);
+            checkLoadToken = window.vrmManager?._activeLoadToken;
             await loadingPromise;
-            if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed
-                || (loadToken != null && checkVrmManager._activeLoadToken !== loadToken)) {
-                return;
-            }
-        }
-        if (isStillCurrentVrmCheck() && window.vrmManager === checkVrmManager
-            && !checkVrmManager._isDisposed && checkVrmManager.currentModel?.vrm) {
-            window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
         }
 
         // 直接使用刚刚拉取的 catgirlConfig 中的 lighting
+        if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed
+            || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)) {
+            return;
+        }
+        if (checkVrmManager.currentModel?.vrm) {
+            window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
+        }
         const lighting = catgirlConfig.lighting;
 
         // 应用打光配置
@@ -1170,8 +1185,28 @@ function createVRMAvatarAdapter() {
                 }
             });
     };
+    const restoreFloatingButtonsIfNeeded = (mgr) => {
+        if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return;
+        if (typeof mgr.setupFloatingButtons !== 'function') return;
+        if (document.getElementById('vrm-floating-buttons')) return;
+        mgr.setupFloatingButtons();
+    };
+    const hasRequiredVRMModules = () => {
+        const existingMgr = getManager();
+        if (
+            existingMgr
+            && !existingMgr._isDisposed
+            && (existingMgr._isInitialized || existingMgr.core || window.vrmModuleLoaded === true || typeof window.VRMCore === 'function')
+        ) {
+            return true;
+        }
+        return Boolean(
+            typeof window.VRMManager === 'function'
+            && (window.vrmModuleLoaded === true || typeof window.VRMCore === 'function')
+        );
+    };
     const waitForVRMModules = (timeoutMs = 10000) => {
-        if (window.vrmModuleLoaded || typeof window.VRMManager === 'function') {
+        if (hasRequiredVRMModules()) {
             return Promise.resolve(true);
         }
         return new Promise((resolve) => {
@@ -1249,9 +1284,18 @@ function createVRMAvatarAdapter() {
             showContainer();
             if (spec && spec.prepareOnly === true) {
                 const existingMgr = getManager();
-                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.vrm
-                    && typeof existingMgr.resumeRendering === 'function') {
-                    existingMgr.resumeRendering();
+                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.vrm) {
+                    const requestedPath = spec.modelPath
+                        ? encodeLocalVRMAssetPath(window.convertVRMModelPath ? window.convertVRMModelPath(spec.modelPath) : spec.modelPath)
+                        : '';
+                    const currentUrl = existingMgr.currentModel.url || '';
+                    const sameModel = !requestedPath || !currentUrl || requestedPath === currentUrl;
+                    if (sameModel) {
+                        if (typeof existingMgr.resumeRendering === 'function') {
+                            existingMgr.resumeRendering();
+                        }
+                        restoreFloatingButtonsIfNeeded(existingMgr);
+                    }
                 }
                 return { prepared: true, manager: existingMgr };
             }
@@ -1260,7 +1304,7 @@ function createVRMAvatarAdapter() {
                 if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                     return { stale: true };
                 }
-                if (!ready && typeof window.VRMManager !== 'function') {
+                if (!ready || !hasRequiredVRMModules()) {
                     return { aborted: true, reason: 'vrm-modules-unavailable' };
                 }
                 if (!window.vrmManager || window.vrmManager._isDisposed) {
@@ -1284,13 +1328,16 @@ function createVRMAvatarAdapter() {
                         return { stale: true };
                     }
                 }
-                if (mgr && !mgr._isDisposed && mgr.currentModel?.vrm && typeof mgr.resumeRendering === 'function') {
-                    mgr.resumeRendering();
+                if (!mgr._isDisposed && mgr.currentModel?.vrm) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                    restoreFloatingButtonsIfNeeded(mgr);
                 }
                 return {
-                    mounted: Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.vrm),
+                    mounted: Boolean(!mgr._isDisposed && mgr.currentModel && mgr.currentModel.vrm),
                     manager: mgr,
-                    model: mgr ? mgr.currentModel : null
+                    model: mgr.currentModel
                 };
             })();
         },
@@ -1322,7 +1369,7 @@ function createVRMAvatarAdapter() {
                             finalizeDispose(false);
                             throw err;
                         }
-                        if (disposeRes && typeof disposeRes.then === 'function') {
+                        if (typeof disposeRes?.then === 'function') {
                             return disposeRes.then(
                                 (val) => {
                                     finalizeDispose(true);
@@ -1337,6 +1384,16 @@ function createVRMAvatarAdapter() {
                     }
                     finalizeDispose(false);
                     return;
+                } else if (reason === 'switch-pending-commit') {
+                    // 角色切换尚未提交时保留当前 VRM 模型实例，确保目标形象加载失败后 app-character.js 可完整回滚；
+                    // 提交成功后再由 retireAfterNonVrmCommit() 销毁旧模型。
+                    mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
+                    if (typeof mgr.cleanupUI === 'function') {
+                        mgr.cleanupUI();
+                    }
                 } else {
                     if (typeof mgr.retireAfterNonVrmCommit === 'function') {
                         mgr.retireAfterNonVrmCommit();
@@ -1378,6 +1435,8 @@ function createVRMAvatarAdapter() {
             if (!mgr) return;
             if (typeof mgr.setLocked === 'function') {
                 mgr.setLocked(Boolean(locked));
+            } else if (mgr.core && typeof mgr.core.setLocked === 'function') {
+                mgr.core.setLocked(Boolean(locked));
             } else if (mgr.interaction && typeof mgr.interaction.setLocked === 'function') {
                 mgr.interaction.setLocked(Boolean(locked));
             } else {
