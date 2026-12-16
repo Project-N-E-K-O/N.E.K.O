@@ -261,13 +261,16 @@
            对同名 @keyframes 做二次解析，且 !important 阻止 prefers-reduced-motion
            等未来覆盖，已移除。 */
 
+        /* 这一段高度都是给「聊天自己一扇窗」留的。同窗（body.neko-same-window-chat，桌面端加的）时视图按内容
+           开大小，几乎总比 494 矮，收成球时只有球那么大，都不套。用 :where() 排除，不改变选择器的权重：
+           桌面端收起独立窗口时要盖过这几条。 */
         /* GalGame 模式：撑高窗口和外壳，预留 A/B/C 一来就有位置，避免
            jump-resize；输入壳本身不再硬撑 min-height，由 .composer-galgame-slot
            的 max-height 过渡驱动自然长高，参见 react-neko-chat styles.css。 */
-        body.galgame-mode-enabled #react-chat-window-shell {
+        body.galgame-mode-enabled:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
             min-height: 320px !important;
         }
-        body.galgame-mode-enabled {
+        body.galgame-mode-enabled:where(:not(.neko-same-window-chat)) {
             min-height: 385px !important;
         }
 
@@ -276,43 +279,43 @@
            之上。窗口偏小时 input-shell 整块被推出可视区，用户点不到也敲不了字。
            身上贴 composer-has-attachments 时直接抬高 shell/body 兜住附件 + input
            的总高度（385 ≈ chat-body 留白 + 90 附件 + ~190 输入区）。 */
-        body.composer-has-attachments #react-chat-window-shell {
+        body.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
             min-height: 320px !important;
         }
-        body.composer-has-attachments {
+        body.composer-has-attachments:where(:not(.neko-same-window-chat)) {
             min-height: 385px !important;
         }
         /* GalGame + 附件并存的极端情况：两个兜底叠加，否则 attachments 仍能
            吃掉 galgame slot 的 ~110px 预算把输入区顶出。直接拉到 495px 让
            A/B/C + 附件 + 输入框三件套同屏可见。 */
-        body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell {
+        body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
             min-height: 430px !important;
         }
-        body.galgame-mode-enabled.composer-has-attachments {
+        body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) {
             min-height: 495px !important;
         }
         /* 屏幕小、窗口撑不到那么高（1366×768 放大到 150% 最多 430）：外壳不再比窗口高，
            选项、图片、输入框各让一点，发送和那排工具留在窗口里 */
         @media (max-height: 494px) {
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell {
                 min-height: calc(100vh - 60px) !important;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-galgame-slot.is-open {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .composer-galgame-slot.is-open {
                 max-height: 68px;
                 overflow-y: auto;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-attachment-card {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .composer-attachment-card {
                 width: 40px;
                 height: 40px;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .full-visit-bar {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .full-visit-bar {
                 flex-wrap: nowrap;
                 overflow-x: auto;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .full-visit-bar > * {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .full-visit-bar > * {
                 flex: none;
             }
-            body.galgame-mode-enabled.composer-has-attachments #react-chat-window-shell .composer-input {
+            body.galgame-mode-enabled.composer-has-attachments:where(:not(.neko-same-window-chat)) #react-chat-window-shell .composer-input {
                 min-height: 36px;
             }
         }
@@ -798,6 +801,13 @@
         var W = window.nekoChatWindow;
         if (!W) return;
 
+        // 同窗：本页是叠在形象窗里的一块视图，位置大小由桌面端按聊天内容排。下面按「独立窗口」
+        // 写的撑高、出屏回弹、缩成 83×83 的球都不适用。
+        function isSameWindowChat() {
+            var flag = window.__NEKO_SAME_WINDOW_CHAT__;
+            return !!(flag && flag.enabled === true);
+        }
+
         var box = document.getElementById('chat-container');
         var hdr = document.getElementById('chat-header');
         var btn = document.getElementById('toggle-chat-btn');
@@ -857,6 +867,7 @@
         // GalGame 模式开/关、或附件 0↔N 切换时，若当前窗口高度小于新最小值，
         // 主动 setBounds 撑高，否则切到 ON / 贴上附件后会看到内容被窗口裁掉。
         function syncWindowToMinH() {
+            if (isSameWindowChat()) return;
             if (collapsed || resizing || animating || isReactElectronCollapsed()) return;
             var minH = currentMinH();
             try {
@@ -1270,7 +1281,85 @@
             });
         }
 
+        // 同窗：让聊天面自己收成球、自己放开。用户本来就收着的不动；开着游戏时用户自己点开了，
+        // 以后收不收都由用户，关游戏时不用再放。
+        var _gameCollapsedSameWindowChat = false;
+        // 正开着的是哪一局，以及哪一局已经收过（null = 没收过）。断线重连会把「游戏开着」再报一遍，
+        // 同一局不能因此把用户点开的聊天又收起来；断线期间换了一局的话收不到上一局的关闭，按局号认出来。
+        var _gameRoundKey = '';
+        var _gameHandledRoundKey = null;
+
+        window.addEventListener('react-chat-window:chat-surface-mode-change', function(ev) {
+            if (ev && ev.detail && ev.detail.mode !== 'minimized') _gameCollapsedSameWindowChat = false;
+        });
+        // 关掉聊天会直接换回条，不发上面那个事件；之后再收起就是用户自己收的。
+        window.addEventListener('react-chat-window:closed', function() {
+            _gameCollapsedSameWindowChat = false;
+        });
+        var _gameRestoreTimer = 0;
+
+        // 聊天现在是不是亮着。桌面端关聊天、全部隐藏都是把视图藏起来：页面照常跑，document.hidden 不变，
+        // 也没有事件，只能问桌面端。
+        function _isSameWindowChatShown() {
+            return _drawingGuessChatVisibilitySnapshot().visible;
+        }
+
+        // 隔两帧再收：条画出来以后，球才能落在条上那颗球的位置。你画我猜期间整个聊天都藏着，不用收。
+        // 到这里聊天刚亮出来、或者刚要求亮出来（桌面端的回话可能还在路上），不再问它亮没亮。
+        function _minimizeSameWindowChatAfterPaint() {
+            requestAnimationFrame(function() {
+                requestAnimationFrame(function() {
+                    if (_gameWindowActive && !_drawingGuessChatHideActive) _minimizeSameWindowChatForGame();
+                });
+            });
+        }
+
+        // 聊天第一次打开时，游戏可能已经开着了（见下面 _minimizeSameWindowChatForGame 的第一个判断）。
+        window.addEventListener('react-chat-window:opened', function() {
+            if (isSameWindowChat()) _minimizeSameWindowChatAfterPaint();
+        });
+
+        function _minimizeSameWindowChatForGame() {
+            var host = window.reactChatWindowHost;
+            // 页面刚加载、聊天还没挂出来：先不收，也不算收过，等它打开。
+            if (!host || !host.isMounted() || _gameHandledRoundKey === _gameRoundKey) return;
+            _gameHandledRoundKey = _gameRoundKey;
+            var overlay = document.getElementById('react-chat-window-overlay');
+            if (!overlay || overlay.hidden || _isSameWindowChatCollapsing(host)) return;
+            host.setChatSurfaceMode('minimized');
+            // 正在放语音消息时它不收，那就不算我们收的。
+            _gameCollapsedSameWindowChat = _isSameWindowChatCollapsing(host);
+        }
+
+        // 已经是球，或者展开动画还没放完、收起的请求正排着。
+        function _isSameWindowChatCollapsing(host) {
+            return host.getChatSurfaceMode() === 'minimized' || host.getPendingChatSurfaceMode() === 'minimized';
+        }
+
+        function _restoreSameWindowChatAfterGame() {
+            clearTimeout(_gameRestoreTimer);
+            _gameHandledRoundKey = null;
+            if (!_gameCollapsedSameWindowChat) return;
+            // 藏着时先不放开，亮出来再放。用户关掉后再打开的，桌面端会直接按条打开，标记随之清掉。
+            if (!_isSameWindowChatShown()) {
+                _gameRestoreTimer = setTimeout(_restoreSameWindowChatAfterGame, 300);
+                return;
+            }
+            _gameCollapsedSameWindowChat = false;
+            var host = window.reactChatWindowHost;
+            // 请求还排着时，再要一次「条」会把它撤掉，不会在关了游戏以后才收起来。
+            if (host && _isSameWindowChatCollapsing(host)) host.setChatSurfaceMode('compact');
+        }
+
         function _gameMinimizeForGame() {
+            if (isSameWindowChat()) {
+                if (!_gameWindowActive) return;
+                // 关着、藏着的不收：桌面端这时已经不记条的位置了，收起再放开会把条放到别处。
+                // 这一局里再打开就是用户自己要看，也不收。
+                if (_isSameWindowChatShown()) _minimizeSameWindowChatForGame();
+                else _gameHandledRoundKey = _gameRoundKey;
+                return;
+            }
             if (!_gameWindowActive || _gameMinimizeSnap) return;
             if (animating) {
                 // 正在收/展过程中 → 等下一帧重试；rAF callback 自身仍 re-check
@@ -1305,6 +1394,10 @@
         }
 
         function _gameRestoreAfterGame() {
+            if (isSameWindowChat()) {
+                if (!_gameWindowActive) _restoreSameWindowChatAfterGame();
+                return;
+            }
             if (_gameWindowActive || !_gameMinimizeSnap) return;
             if (animating) {
                 // collapseChat / expandChat 进行中时不能立刻消费快照——doCollapse
@@ -1366,6 +1459,8 @@
         var _drawingGuessChatHideGeneration = 0;
         var _drawingGuessChatDocumentVisibilityEpoch = 0;
         var _drawingGuessChatPendingShow = null;
+        // 同窗：球是不是由这里藏起来的。聊天本来就关着、或者球正被猫拿去玩的，不去动它。
+        var _drawingGuessBallHidden = false;
 
         document.addEventListener('visibilitychange', function() {
             _drawingGuessChatDocumentVisibilityEpoch += 1;
@@ -1421,8 +1516,10 @@
                 _drawingGuessChatHideActive = true;
                 _drawingGuessChatHideGeneration += 1;
             }
-            if (typeof W.setCompactChatBallTemporarilyHidden === 'function') {
+            if (typeof W.setCompactChatBallTemporarilyHidden === 'function'
+                && (!isSameWindowChat() || _drawingGuessChatWasVisible === true)) {
                 W.setCompactChatBallTemporarilyHidden(true);
+                _drawingGuessBallHidden = true;
             }
             if (_drawingGuessChatHiddenSnap) {
                 if (_drawingGuessChatHiddenSnap.wasVisible) W.hide();
@@ -1464,16 +1561,19 @@
                 _gameRestoreAfterGame();
                 return;
             }
-            if (typeof W.setCompactChatBallTemporarilyHidden === 'function') {
+            if (typeof W.setCompactChatBallTemporarilyHidden === 'function'
+                && (!isSameWindowChat() || _drawingGuessBallHidden)) {
                 W.setCompactChatBallTemporarilyHidden(false);
             }
+            _drawingGuessBallHidden = false;
             if (snap && snap.wasVisible) {
                 var visibilityBeforeShow = _drawingGuessChatVisibilitySnapshot();
                 _drawingGuessChatPendingShow = { epoch: visibilityBeforeShow.epoch };
                 W.show();
             }
             if (!snap) return;
-            if (snap.bounds && typeof W.setBounds === 'function') {
+            // 同窗：藏着的时候视图没动过，桌面端记着位置，不用写回。
+            if (snap.bounds && typeof W.setBounds === 'function' && !isSameWindowChat()) {
                 W.setBounds(snap.bounds.x, snap.bounds.y, snap.bounds.width, snap.bounds.height);
             }
             if (snap.savedWHBefore) savedWH = { w: snap.savedWHBefore.w, h: snap.savedWHBefore.h };
@@ -1483,15 +1583,25 @@
             var detail = ev && ev.detail ? ev.detail : {};
             if (detail.action === 'opened') {
                 _gameWindowActive = true;
+                clearTimeout(_gameRestoreTimer);
+                _gameRoundKey = String(detail.routeInstanceId || detail.sessionId || '');
                 if (_isDrawingGuessGame(detail)) {
                     _hideChatForDrawingGuess();
+                } else if (isSameWindowChat() && _drawingGuessChatHiddenSnap && _drawingGuessChatHiddenSnap.wasVisible) {
+                    // 你画我猜没等到关闭就换成了别的游戏：先把藏起来的聊天亮出来，画好了再收成球。
+                    _restoreChatAfterDrawingGuess();
+                    _minimizeSameWindowChatAfterPaint();
                 } else {
+                    // 同窗：本来就没亮着、或者还没来得及藏的，只清掉你画我猜的记录。
+                    if (isSameWindowChat() && _drawingGuessChatHideActive) _restoreChatAfterDrawingGuess();
                     _gameMinimizeForGame();
                 }
             } else if (detail.action === 'closed') {
                 _gameWindowActive = false;
                 if (_drawingGuessChatHideActive || _drawingGuessChatHiddenSnap) {
                     _restoreChatAfterDrawingGuess();
+                    // 断线时丢了上一局普通游戏的关闭、接着开的是你画我猜：上一局收起的聊天也在这里放开。
+                    if (isSameWindowChat()) _gameRestoreAfterGame();
                 } else {
                     _gameRestoreAfterGame();
                 }
@@ -1617,6 +1727,8 @@
             // 只有桌面端接管了完整窗的全部边界入口，才停用页面回弹。
             if (W.managesFullChatWorkArea === true
                 && document.body.matches('.neko-electron-runtime[data-chat-host-kind="full"]')) return;
+            // 同窗的视图由桌面端收在工作区里，每次挪完都来一遍回弹只会和它抢。
+            if (isSameWindowChat()) return;
             var lastX = window.screenX, lastY = window.screenY;
             var wasMoving = false;
             var stableFrames = 0;

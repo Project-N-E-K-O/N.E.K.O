@@ -109,7 +109,8 @@
 
     // 光标是不是已经离开视图所在那块屏的工作区（本页挪视图时桌面端就夹在这里面，出了它视图跟不上）。
     // 不看宿主窗的范围：游戏模式下宿主窗是跟着视图走的小窗，只有视图那么大。
-    // 视图里事件的 screenX 按宿主窗原点算、不含视图偏移，所以用视图的屏幕原点加页面坐标。
+    // 用视图的屏幕原点加页面坐标，不用事件的 screenX：它在 Windows 上实测已经含视图偏移
+    // （Electron 41.2.0），在 macOS 上没测过。
     function isPointerOffSameWindowHost(api, clientX, clientY) {
         if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return false;
         var view = typeof api.getBounds === 'function' ? api.getBounds() : null;
@@ -162,11 +163,13 @@
                 return;
             }
             if (api) {
+                // 大小按视图现在的：拖动途中气泡收完，视图只变小、原点没动时没有通知，按起拖时的会又撑回去。
+                var viewNow = typeof api.getBounds === 'function' ? api.getBounds() : null;
                 api.setBounds({
                     x: Math.round(sameWindowView.x + sdx),
                     y: Math.round(sameWindowView.y + sdy),
-                    width: sameWindowView.width,
-                    height: sameWindowView.height
+                    width: (viewNow || sameWindowView).width,
+                    height: (viewNow || sameWindowView).height
                 }, { shift: false, reason: 'ball-drag' });
             }
             dispatchMinimizedYarnDragPhase('move', I.dragState, I.getShell());
@@ -761,6 +764,8 @@
             I.setHomeTutorialInputLocked(true, 'tutorial-startup');
         }
         I.lastRestorableChatSurfaceMode = I.state.chatSurfaceMode;
+        // 同窗：桌面端打开聊天不等存储位置确认，走到这里时可能已经收成球了，形态要跟着是球。
+        if (I.minimized && I.isSameWindowChatHost()) I.state.chatSurfaceMode = 'minimized';
         I.resetCompactChatState();
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), {
             chatSurfaceMode: I.getCurrentChatSurfaceMode(),
@@ -865,7 +870,10 @@
             I.scheduleCompactMinimizeBallTracking();
             var overlay = I.getOverlay();
             if (overlay && !overlay.hidden) {
-                if (I.minimized) {
+                if (I.minimized && I.isSameWindowChatHost()) {
+                    // 同窗：视图是贴着球（和气泡）开的，球不会在外面。视口比视图晚一拍，
+                    // 按旧视口夹反而把球挪离桌面端记着的位置。
+                } else if (I.minimized) {
                     // 最小化态下，根据当前布局（桌面圆球 / 手机胶囊）重新贴到视口内。
                     // 手机胶囊宽度由 CSS !important 控制（width: calc(100vw - 12px)），
                     // 这里只需修正左上角坐标，避免旋转屏或拖窗后溢出。
@@ -1231,6 +1239,8 @@
         },
         isGalgameModeEnabled: function () { return !!I.state.galgameModeEnabled; },
         getChatSurfaceMode: function () { return I.getCurrentChatSurfaceMode(); },
+        // 收放动画没放完时，新的模式请求先排着、放完才生效；没有排着的返回 null。
+        getPendingChatSurfaceMode: function () { return I.pendingChatSurfaceMode ? I.pendingChatSurfaceMode.mode : null; },
         isDesktopHomeCompactSurfaceRoute: I.isDesktopHomeCompactSurfaceRoute,
         getCompactSurfaceBaseRect: I.getCompactSurfaceBaseRect,
         republishCompactSurfaceLayoutChange: I.republishCompactSurfaceLayoutChange,

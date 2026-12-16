@@ -2063,6 +2063,12 @@
         var surfaceModeChanged = false;
         if (Object.prototype.hasOwnProperty.call(nextProps, 'chatSurfaceMode')) {
             var normalizedChatSurfaceMode = I.coerceChatSurfaceModeForHost(nextProps.chatSurfaceMode);
+            // 同窗：收成球时只记住要回到哪种形态，不改现在的形态。小剧场每次渲染都带着「紧凑」，改了的话
+            // 外壳还是球、形态却是条，接着要打开会被当成已经打开，点球也要点两次。
+            if (I.minimized && normalizedChatSurfaceMode !== 'minimized' && I.isSameWindowChatHost()) {
+                I.lastRestorableChatSurfaceMode = normalizedChatSurfaceMode;
+                normalizedChatSurfaceMode = 'minimized';
+            }
             var previousChatSurfaceMode = I.getCurrentChatSurfaceMode();
             surfaceModeChanged = normalizedChatSurfaceMode !== previousChatSurfaceMode;
             if (surfaceModeChanged
