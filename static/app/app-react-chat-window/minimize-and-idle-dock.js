@@ -225,7 +225,6 @@
                 pendingMinimizedSurfaceCommit = pendingSurfaceCommit;
             }
             shellMinimizedApplied = true;
-            commitSurfaceMode('minimized', { source: 'idle-dock-fallback', preserveRestorable: true });
             latestShell.classList.remove('is-collapsing', 'is-expanding');
             latestShell.style.transform = 'none';
             latestShell.style.removeProperty('width');
@@ -236,7 +235,11 @@
             I.syncChatSurfaceModeUI();
             commitPendingMinimizedSurfaceMode();
             flushPendingChatSurfaceModeIfNeeded();
+            commitPendingMinimizedSurfaceMode();
             if (!isSurfaceMinimized() || I.getCurrentChatSurfaceMode() !== 'minimized') {
+                shellMinimizedApplied = false;
+                latestShell.classList.remove('is-minimized');
+                I.syncChatSurfaceModeUI();
                 I.clearIdleDockState();
                 return;
             }
@@ -2845,6 +2848,15 @@
         I.applyMinimizedBallSkin(ballIcon);
     }
 
+    I.isShellMinimized = function isShellMinimized() {
+        var shell = I.getShell();
+        return !!(
+            shellMinimizedApplied
+            || pendingMinimizedSurfaceCommit
+            || (shell && shell.classList && typeof shell.classList.contains === 'function' && shell.classList.contains('is-minimized'))
+        );
+    };
+
     I.applyMinimizedShellState = function applyMinimizedShellState(nextMinimized, options) {
         var opts = options && typeof options === 'object' ? options : null;
         if (opts && opts.forceReconcile === true) {
@@ -2972,7 +2984,7 @@
 
     I.toggleMinimized = function toggleMinimized() {
         if (I.isMinimizeTransitioning) return false;
-        var wasMinimized = isSurfaceMinimized();
+        var wasMinimized = isSurfaceMinimized() || shellMinimizedApplied;
         if (wasMinimized && I.idleDockActive && I.idleDockSavedPosition) {
             var shell = I.getShell();
             if (shell) {
@@ -2984,6 +2996,10 @@
             I.idleDockSavedPosition = null;
             I.idleDockTier = I.IDLE_DOCK_TIER_NONE;
             stopIdleDockMinimizeObserver();
+        }
+        if (wasMinimized && !isSurfaceMinimized() && shellMinimizedApplied) {
+            I.applyMinimizedShellState(false);
+            return true;
         }
         I.cycleChatSurfaceMode();
         return wasMinimized !== isSurfaceMinimized() || I.isMinimizeTransitioning || !!I.pendingChatSurfaceMode;

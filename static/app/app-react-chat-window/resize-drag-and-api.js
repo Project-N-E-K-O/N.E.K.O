@@ -228,6 +228,7 @@
         var shell = I.getShell();
         var currentSurfaceMode = I.getCurrentChatSurfaceMode();
         var isMinimized = currentSurfaceMode === 'minimized';
+        var isShellBall = typeof I.isShellMinimized === 'function' && I.isShellMinimized();
         if (shell) {
             shell.classList.remove('is-dragging');
             var rect = shell.getBoundingClientRect();
@@ -235,7 +236,7 @@
             // 否则 restorePosition 会把完整窗口放到悬浮球位置
             // 移动端坐标也不持久化，避免污染桌面端保存的位置
             // full 是可拖动的完整窗口：拖完记住位置，刷新/展开后回到这里（不再每次居中）。
-            if (!isMinimized && !I.isMobileWidth() && currentSurfaceMode === 'full') {
+            if (!isMinimized && !isShellBall && !I.isMobileWidth() && currentSurfaceMode === 'full') {
                 I.rememberExpandedShellPosition(rect.left, rect.top);
                 I.persistPosition(rect.left, rect.top);
             }

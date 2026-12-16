@@ -359,6 +359,16 @@
             }
         }
 
+        function isShellMinimized() {
+            if (typeof opts.isShellMinimized === 'function') return !!opts.isShellMinimized();
+            return typeof I.isShellMinimized === 'function' ? !!I.isShellMinimized() : false;
+        }
+
+        function isTheaterPresentationActive() {
+            if (typeof opts.isTheaterPresentationActive === 'function') return !!opts.isTheaterPresentationActive();
+            return typeof I.isTheaterPresentationActive === 'function' ? !!I.isTheaterPresentationActive() : false;
+        }
+
         function setSameWindowMinimizedTargetOverride(target) {
             if (typeof opts.setSameWindowMinimizedTargetOverride === 'function') {
                 opts.setSameWindowMinimizedTargetOverride(target);
@@ -486,7 +496,7 @@
             }
 
             var wasHidden = !!overlay.hidden;
-            var wasMinimized = !!(machine ? machine.isMinimized() : false);
+            var wasMinimized = !!((machine && machine.isMinimized()) || isShellMinimized());
             var authoritative = !!(machine && machine.isAuthoritativeSnapshotDriven());
 
             if (authoritative) {
@@ -564,7 +574,7 @@
                 }
                 if (intent.desiredCompactState && restoredMode === 'compact') {
                     setCompactChatState(intent.desiredCompactState);
-                } else {
+                } else if (!(restoredMode === 'compact' && isTheaterPresentationActive())) {
                     resetCompactChatState();
                 }
             } else if (
@@ -629,11 +639,15 @@
                 pendingDeferredIntent = mergeLaunchIntents(pendingDeferredIntent, intent);
                 return Promise.resolve({ opened: false, deferred: 'model-manager-hidden', intent: pendingDeferredIntent });
             }
-            pendingDeferredIntent = null;
 
             var overlay = getOverlay();
             if (!overlay) {
                 return Promise.resolve({ opened: false, reason: 'no-overlay', intent: intent });
+            }
+
+            if (pendingDeferredIntent) {
+                intent = mergeLaunchIntents(pendingDeferredIntent, intent);
+                pendingDeferredIntent = null;
             }
 
             if (bootPhase === 'booting' && bootPromise) {
@@ -651,6 +665,9 @@
                     && machine
                     && machine.isMinimized()
                 );
+                // `auto` is strictly a one-shot page-startup trigger (app-chat-adapter.js on load
+                // + Electron preload _tryAutoOpen on DOMContentLoaded). Once `bootPhase === 'ready'`,
+                // any late `auto` is an idempotent no-op and must not reopen a chat the user already closed.
                 if (intent.auto && !legacySeparateWindowMinimized) {
                     return Promise.resolve({
                         opened: false,

@@ -1094,3 +1094,176 @@ test('authoritative closeWindow while request-open is in flight dispatches order
   assert.equal(host.getShellState().lastSnapshotSeq, 41);
   assert.deepEqual(host.getShellState().suppressions, ['user-closed']);
 });
+
+test('Web folded ball opened via theater setViewProps + openWindow unfolds shell and keeps input state', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
+  const host = page.w.reactChatWindowHost;
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+
+  // Fold chat to ball on Web homepage.
+  host.setChatSurfaceMode('minimized');
+  await page.clock.advance(1000);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+  assert.equal(page.shell.classList.contains('is-minimized'), true);
+
+  // Theater starts (app-theater-runtime.js:747-759): setViewProps({chatSurfaceMode:'compact', compactChatState:'input'}) then openWindow().
+  const theaterProps = {
+    theaterPresentation: { active: true, phase: 'performing', history: [], suggestedInputs: [] },
+    chatSurfaceMode: 'compact',
+    compactChatState: 'input',
+  };
+  host.setViewProps(theaterProps);
+  // Before openWindow(), shell is still a ball so logical surfaceMode stays minimized (no shell/state split).
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+  assert.equal(page.shell.classList.contains('is-minimized'), true);
+
+  await host.openWindow();
+  await page.clock.advance(1000);
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(page.shell.classList.contains('is-minimized'), false, 'Web shell must unfold out of is-minimized');
+  assert.equal(host.getState().minimized, false);
+  assert.equal(page.props.compactChatState, 'input');
+
+  // If user folds back to ball while theater ticks setViewProps every character, clicking ball (toggleMinimized) still unfolds cleanly.
+  host.setChatSurfaceMode('minimized');
+  await page.clock.advance(1000);
+  host.setViewProps(theaterProps);
+  host.setViewProps(theaterProps);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+  assert.equal(page.shell.classList.contains('is-minimized'), true);
+  assert.equal(page.parts.toggleMinimized(), true);
+  await page.clock.advance(1000);
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(page.shell.classList.contains('is-minimized'), false);
+});
+
+test('idle-dock 460ms fallback executes queued pending minimize side effects and reverts shell if higher-priority lease blocks it', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
+  const host = page.w.reactChatWindowHost;
+  const I = page.parts;
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+
+  // Case 1: expand animation stalled past 460ms while idle-dock queued pendingChatSurfaceMode={mode:'minimized'}.
+  I.isMinimizeTransitioning = true;
+  I.idleDockTier = I.IDLE_DOCK_TIER_CAT2;
+  page.modes.length = 0;
+  I.enterIdleDock();
+  assert.equal(I.pendingChatSurfaceMode.mode, 'minimized');
+  assert.equal(I.pendingChatSurfaceMode.transitionOptions.owner, 'idle-dock');
+
+  // 460ms fallback fires directly while pendingChatSurfaceMode is still queued -> must run full setChatSurfaceMode side effects!
+  await page.clock.advance(470);
+  assert.equal(host.getChatSurfaceMode(), 'minimized');
+  assert.equal(page.props.chatSurfaceMode, 'minimized');
+  assert.ok(page.modes.includes('minimized'), 'chat-surface-mode-change event must be emitted');
+  assert.equal(I.lastRestorableChatSurfaceMode, 'compact');
+  assert.equal(page.shell.classList.contains('is-minimized'), true);
+
+  // Case 2: if theater lease activates before the 460ms fallback flushes the queued idle-dock minimize,
+  // fallback must reject and revert .is-minimized instead of leaving shell split as a ball.
+  I.idleDockActive = false;
+  I.idleDockTriggeredMinimize = false;
+  I.idleDockTier = I.IDLE_DOCK_TIER_NONE;
+  host.setChatSurfaceMode('compact');
+  await page.clock.advance(500);
+  I.isMinimizeTransitioning = true;
+  I.idleDockTier = I.IDLE_DOCK_TIER_CAT2;
+  I.enterIdleDock();
+  I.shellStateMachine.acquireLease({ owner: 'theater', desiredPresentation: 'expanded' });
+  await page.clock.advance(470);
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(page.shell.classList.contains('is-minimized'), false, 'rejected idle-dock fallback must not leave shell stuck minimized');
+  I.shellStateMachine.releaseLease('theater');
+});
+
+test('authoritative snapshot hostSession/epoch change resets seq monotonicity and pre-first-frame /chat_full preserves initial mode', async (t) => {
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => null,
+      dispatchCommand: async () => ({ accepted: true }),
+    },
+  };
+  const page = await createHostPage(t, { sameWindow: false, dataInitialMode: 'full', desktopHost });
+  const host = page.w.reactChatWindowHost;
+  const machine = page.parts.shellStateMachine;
+
+  // Before first snapshot arrives (lastSnapshotSeq === -1), pre-snapshot bootstrap default seeds /chat_full as 'full'.
+  assert.equal(host.getShellState().lastSnapshotSeq, -1);
+  const initRes = machine.applyInitialSurfaceMode('full');
+  assert.equal(initRes.preSnapshotDefault, true);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+  assert.equal(host.getShellState().lastRestorableSurfaceMode, 'full');
+
+  // First authoritative snapshot from epoch-1 arrives with seq=50.
+  const s1 = host.applyAuthoritativeSurfaceSnapshot({
+    protocolVersion: 1,
+    hostSession: 'host-epoch-1',
+    seq: 50,
+    visible: true,
+    renderActive: true,
+    surfaceMode: 'full',
+    effectiveSurfaceMode: 'full',
+    suppressions: [],
+    hostKind: 'standalone',
+  });
+  assert.equal(s1.applied, true);
+  assert.equal(host.getShellState().lastSnapshotEpoch, 'host-epoch-1');
+  assert.equal(host.getShellState().lastSnapshotSeq, 50);
+
+  // Same epoch with lower seq is still rejected as stale.
+  const stale = host.applyAuthoritativeSurfaceSnapshot({
+    protocolVersion: 1,
+    hostSession: 'host-epoch-1',
+    seq: 1,
+    visible: true,
+    surfaceMode: 'compact',
+    effectiveSurfaceMode: 'compact',
+    suppressions: [],
+  });
+  assert.equal(stale.applied, false);
+  assert.equal(stale.reason, 'stale-seq');
+
+  // Main-process controller restart with new hostSession epoch-2 and seq=1 resets monotonicity and converges!
+  const reset = host.applyAuthoritativeSurfaceSnapshot({
+    protocolVersion: 1,
+    hostSession: 'host-epoch-2',
+    seq: 1,
+    visible: true,
+    renderActive: true,
+    surfaceMode: 'compact',
+    effectiveSurfaceMode: 'compact',
+    suppressions: [],
+    hostKind: 'standalone',
+  });
+  assert.equal(reset.applied, true);
+  assert.equal(host.getShellState().lastSnapshotEpoch, 'host-epoch-2');
+  assert.equal(host.getShellState().lastSnapshotSeq, 1);
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+});
+
+test('deferred explicit open under model-manager hidden is not dropped by a subsequent late auto open', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'compact' });
+  const host = page.w.reactChatWindowHost;
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+  host.closeWindow();
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+  assert.equal(page.overlay.hidden, true);
+
+  // Model manager hides main UI; theater tries to open with input state -> deferred.
+  page.w.document.body.classList.add('neko-main-ui-hidden-by-model-manager');
+  const deferredRes = await host.openWindow({ source: 'theater', desiredCompactState: 'input' });
+  assert.equal(deferredRes.deferred, 'model-manager-hidden');
+  assert.equal(host.getLaunchCoordinatorState().pendingDeferredIntent.source, 'theater');
+
+  // Model manager unhides; before the hidden-changed event runs, a late auto open arrives first.
+  page.w.document.body.classList.remove('neko-main-ui-hidden-by-model-manager');
+  const resumed = await host.openWindow({ auto: true, source: 'auto' });
+  await page.clock.advance(50);
+  assert.equal(resumed.opened, true, 'merged deferred theater open must execute instead of being dropped by auto');
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(page.props.compactChatState, 'input');
+  assert.equal(host.getLaunchCoordinatorState().pendingDeferredIntent, null);
+});

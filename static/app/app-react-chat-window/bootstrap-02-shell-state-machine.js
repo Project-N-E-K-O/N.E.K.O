@@ -208,6 +208,7 @@
             userOverriddenGameRoundKey: null,
             authoritativeSnapshotActive: false,
             lastSnapshotSeq: -1,
+            lastSnapshotEpoch: null,
             lastSnapshot: null,
             initialMinimized: false,
             hostKind: 'standalone',
@@ -372,6 +373,7 @@
                 userOverriddenGameRoundKey: state.userOverriddenGameRoundKey,
                 authoritativeSnapshotActive: isAuthoritativeSnapshotDriven(),
                 lastSnapshotSeq: state.lastSnapshotSeq,
+                lastSnapshotEpoch: state.lastSnapshotEpoch,
                 initialMinimized: state.initialMinimized,
                 hostKind: state.hostKind,
                 minimizedImplementation: state.minimizedImplementation,
@@ -385,13 +387,20 @@
                 return { applied: false, reason: 'invalid-snapshot', state: getState() };
             }
             var seq = Number(snapshot.seq);
-            if (!Number.isFinite(seq) || seq <= state.lastSnapshotSeq) {
+            var incomingEpoch = snapshot.hostSession !== undefined && snapshot.hostSession !== null
+                ? String(snapshot.hostSession)
+                : (snapshot.epoch !== undefined && snapshot.epoch !== null ? String(snapshot.epoch) : null);
+            var epochChanged = !!(incomingEpoch && state.lastSnapshotEpoch && incomingEpoch !== state.lastSnapshotEpoch);
+            if (!Number.isFinite(seq) || (!epochChanged && seq <= state.lastSnapshotSeq)) {
                 return { applied: false, reason: 'stale-seq', state: getState() };
             }
 
             var previousMode = getSurfaceMode();
             var previousVisible = state.visible;
             state.lastSnapshotSeq = seq;
+            if (incomingEpoch) {
+                state.lastSnapshotEpoch = incomingEpoch;
+            }
             state.lastSnapshot = clonePlainObject(snapshot);
             state.authoritativeSnapshotActive = true;
 
@@ -612,15 +621,28 @@
         }
 
         function applyInitialSurfaceMode(initialMode) {
+            var coercedRestorable = coerceRestorable(initialMode);
             if (isAuthoritativeSnapshotDriven()) {
+                // Once an authoritative snapshot has arrived, never overwrite locally.
+                if (state.lastSnapshotSeq >= 0) {
+                    return {
+                        applied: false,
+                        delegatedToHost: true,
+                        mode: getSurfaceMode(),
+                        lastRestorableSurfaceMode: getLastRestorableSurfaceMode()
+                    };
+                }
+                // Pre-first-frame bootstrap default (e.g. /chat_full with data-initial-chat-surface-mode="full")
+                // before the first authoritative snapshot arrives; unconditionally overwritten on first snapshot.
+                state.lastRestorableSurfaceMode = coercedRestorable;
+                state.surfaceMode = coercedRestorable;
                 return {
-                    applied: false,
-                    delegatedToHost: true,
-                    mode: getSurfaceMode(),
-                    lastRestorableSurfaceMode: getLastRestorableSurfaceMode()
+                    applied: true,
+                    preSnapshotDefault: true,
+                    mode: coercedRestorable,
+                    lastRestorableSurfaceMode: coercedRestorable
                 };
             }
-            var coercedRestorable = coerceRestorable(initialMode);
             state.lastRestorableSurfaceMode = coercedRestorable;
             // If same-window auto-open already folded the surface before a late storage barrier
             // settled, preserve the folded state instead of forcing it back to bar mode.
@@ -651,9 +673,14 @@
                     mode: previousMode
                 };
             }
-            // Same-window ball: external viewProps updates (e.g. theater performing ticks) remember
-            // the target restorable surface without breaking minimized ball state.
-            if (previousMode === 'minimized' && normalized !== 'minimized' && viewOpts.isSameWindowHost === true) {
+            // Page-ball hosts (same-window Electron or Web minimized ball): external viewProps updates
+            // (e.g. theater performing ticks) remember the target restorable surface without splitting
+            // logical surfaceMode away from the minimized DOM shell.
+            if (
+                previousMode === 'minimized'
+                && normalized !== 'minimized'
+                && (viewOpts.isSameWindowHost === true || viewOpts.preserveMinimizedShell === true)
+            ) {
                 state.lastRestorableSurfaceMode = normalized;
                 return {
                     surfaceModeChanged: false,

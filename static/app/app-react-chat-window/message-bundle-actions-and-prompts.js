@@ -2070,8 +2070,14 @@
         if (Object.prototype.hasOwnProperty.call(nextProps, 'chatSurfaceMode')) {
             var normalizedChatSurfaceMode;
             if (I.shellStateMachine && typeof I.shellStateMachine.applyViewPropsSurfaceMode === 'function') {
+                var sameWindowHost = typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost();
+                var pageBallMinimized = typeof I.usesPageMinimizedBall === 'function'
+                    && I.usesPageMinimizedBall()
+                    && typeof I.isShellMinimized === 'function'
+                    && I.isShellMinimized();
                 var viewModeResult = I.shellStateMachine.applyViewPropsSurfaceMode(nextProps.chatSurfaceMode, {
-                    isSameWindowHost: typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost()
+                    isSameWindowHost: sameWindowHost,
+                    preserveMinimizedShell: sameWindowHost || pageBallMinimized
                 });
                 normalizedChatSurfaceMode = viewModeResult.mode;
                 surfaceModeChanged = viewModeResult.surfaceModeChanged === true;
