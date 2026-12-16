@@ -9,8 +9,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from unicodedata import normalize
 
+from config.prompts.prompts_stage_time import stage_time_result, time_signal
+
 from . import stage_time
-from .stage_prompts import stage_time_result, time_signal
 
 if TYPE_CHECKING:
     from main_logic.omni_offline_client._expression_proposal import ExpressionProposal
@@ -75,7 +76,8 @@ def prepare(host, turn):
     settled = stage_time.stage_settlement(facts)
     if not refusal and not (settled and settled.get("stage_shortfall_s")):
         issue = None
-    if not host.consider(issue, declined=bool(refusal)):
+    issue = host.consider(issue, declined=bool(refusal))
+    if issue is None:
         return concern
 
     from main_logic.omni_offline_client._expression_proposal import ExpressionProposal

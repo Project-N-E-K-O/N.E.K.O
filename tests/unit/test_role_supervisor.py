@@ -82,6 +82,63 @@ async def test_unconsumed_voice_observation_does_not_request_a_judgment(create):
     reason.assert_awaited_once()
 
 
+@pytest.mark.parametrize("stage", ["queued", "running", "ready"])
+async def test_transcript_follow_up_keeps_the_same_review(create, stage):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def respond(question, facts):
+        started.set()
+        await release.wait()
+        return reply(question, facts)
+
+    owner, host, reason = create(reasoner=respond)
+    first = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    item = host.last
+    assert item is not None
+    if stage == "ready":
+        release.set()
+        await collect(host)
+    elif stage == "running":
+        await asyncio.wait_for(started.wait(), 1)
+
+    readers = []
+    expression.observe_voice(owner.manager, "刚才的建议呢？", on_role_advice=readers.append)
+    follow, = readers
+    assert first() is None and follow() is None
+    await asyncio.sleep(0)
+    assert host.last is item
+    if stage != "ready":
+        assert "advice" not in json.loads(follow())
+        release.set()
+    await collect(host)
+    assert json.loads(follow())["advice"]["suggestion"] == "Wait"
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
+    reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("case", ["bare", "other", "superseded"])
+async def test_unclaimed_review_expires_on_the_next_tick(create, case):
+    owner, host, reason = create()
+    first = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    await collect(host)
+    item = host.last
+    assert host.read(item)["suggestion"] == "Wait"
+
+    readers = []
+    if case != "bare":
+        text = "刚才的建议呢？" if case == "superseded" else "不玩了"
+        expression.observe_voice(owner.manager, text, on_role_advice=readers.append)
+    if case != "other":
+        runtime.interrupt(owner.manager)
+    assert first() is None
+    await asyncio.sleep(0)
+    assert host.last is None and host.read(item) is None
+    assert all(read() is None for read in readers)
+    assert say(owner, "刚才的建议呢？") is None
+    reason.assert_awaited_once()
+
+
 @pytest.mark.parametrize("first", ["expression", "specialist", "brainstem"])
 async def test_fork_one_shared_judgment_and_read_current_only(create, first):
     owner, host, reason = create()
@@ -220,6 +277,7 @@ async def test_explicit_appointment_user_has_no_side_effect_from_unrelated_text(
 
 async def test_model_reuse_opt_in_is_stateless_and_does_not_replace_dedicated_settings(create, monkeypatch):
     from main_logic.role_runtime import review_input
+    from utils.llm_client import _normalize_messages, _normalize_messages_to_anthropic
 
     owner, _, _ = create()
     invoke = AsyncMock(return_value=SimpleNamespace(content="{}"))
@@ -238,8 +296,21 @@ async def test_model_reuse_opt_in_is_stateless_and_does_not_replace_dedicated_se
     assert review_input.configured_reasoner(owner) is None
     del env["NEKO_OFFLINE_REVIEW"]
     bridge = review_input.configured_reasoner(owner)
-    assert await bridge.invoke("instruction", "question") == "{}"
-    invoke.assert_awaited_once_with([("system", "instruction"), ("human", "question")])
+    data = json.dumps({"question": "还来得及吗？", "facts": {"limit": "5 min"}}, ensure_ascii=False)
+    instruction = "instruction".ljust(4096 - len(data.encode("utf-8")), ".")
+    with pytest.raises(ValueError, match="budget"):
+        await bridge.invoke(instruction + "!", data)
+    invoke.assert_not_called()
+    assert await bridge.invoke(instruction, data) == "{}"
+    invoke.assert_awaited_once()
+    messages, = invoke.await_args.args
+    assert _normalize_messages(messages) == [
+        {"role": "system", "content": instruction},
+        {"role": "user", "content": data},
+    ]
+    assert _normalize_messages_to_anthropic(messages) == (
+        instruction, [{"role": "user", "content": [{"type": "text", "text": data}]}],
+    )
     owner.manager.session.model = "different"
     with pytest.raises(RuntimeError):
         await bridge.invoke("instruction", "question")
@@ -273,6 +344,8 @@ class _BrokenReceipt(dict):
 async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, metadata, expected):
     from main_logic.role_runtime import review_input
     from main_logic.role_runtime.deliberation import MessageReasoner
+    from main_logic.role_runtime.reasoning_schema import INSTRUCTION
+    from utils.llm_client import _normalize_messages
     from utils.token_tracker import hooks
 
     # Only a local settings view and an in-memory session object participate.
@@ -299,8 +372,10 @@ async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, me
         return reply("", chosen[-1]["facts"])
 
     async def invoke(messages):
-        assert [role for role, _ in messages] == ["system", "human"]
-        return SimpleNamespace(content=await answer(messages[0][1], messages[1][1]), **metadata)
+        system, user = _normalize_messages(messages)
+        assert system == {"role": "system", "content": INSTRUCTION}
+        assert user["role"] == "user"
+        return SimpleNamespace(content=await answer(system["content"], user["content"]), **metadata)
 
     if mode in {"off", "offline", "declined", "host"}:
         def factory():

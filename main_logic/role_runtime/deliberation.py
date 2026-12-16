@@ -10,9 +10,19 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from uuid import uuid4
 
 from .reasoning_schema import INSTRUCTION, Advice as Advice, bounded_text, parse_advice
+
+# Keep the queue's existing byte limit. As in utils.tokenize's byte-level
+# fallback, each UTF-8 byte costs at most one content token. This bounds the
+# intact pair without loading a tokenizer or estimating billable usage.
+DELIBERATION_INPUT_MAX_TOKENS = 4096
+
+
+def message_token_bound(instruction: str, data: str) -> int:
+    return len(instruction.encode("utf-8")) + len(data.encode("utf-8"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,7 +131,7 @@ class _Job:
     timer: asyncio.TimerHandle | None = None
     task: asyncio.Task | None = None
     result: DeliberationResult | None = None
-    messages: tuple[str, str] | None = field(default=None, repr=False)
+    call: Callable[[], Awaitable[str]] | None = field(default=None, repr=False)
     reuse_until: float = 0
     withdraw: Callable[[], None] | None = None
     dispatched: bool = False
@@ -233,11 +243,17 @@ class DeliberationService:
             return self._reject("busy")
         try:
             messages = req.serialize_messages()
+            bound = message_token_bound(*messages)
         except ValueError:
             return self._reject("invalid")
-        if sum(len(part.encode("utf8")) for part in messages) > 4096:
+        if bound > DELIBERATION_INPUT_MAX_TOKENS:
             return self._reject("budget")
-        job = _Job(req, now + req.ttl, now + self._timeout, messages=messages)
+        # Bind only the admitted inputs. No coroutine or model call before dispatch.
+        if isinstance(self._reasoner, MessageReasoner):
+            call = partial(self._reasoner.invoke, *messages)
+        else:
+            call = partial(self._reasoner, req.question, req._facts())
+        job = _Job(req, now + req.ttl, now + self._timeout, call=call)
         self._live[job.request_id] = job
         if req.explicit:
             self.prioritize_pending(job.request_id)
@@ -303,7 +319,7 @@ class DeliberationService:
         if job.timer:
             job.timer.cancel()
             job.timer = None
-        job.messages = None
+        job.call = None
         job.result = DeliberationResult(status)
         job.done.set()
         if job.task and not job.task.done() and job.task is not asyncio.current_task():
@@ -371,10 +387,7 @@ class DeliberationService:
                     return
                 job.dispatched = True
                 self._calls.append((now, None if priority or req.explicit else req.intent_revision))
-                if isinstance(self._reasoner, MessageReasoner):
-                    raw = await self._reasoner.invoke(*job.messages)
-                else:
-                    raw = await self._reasoner(req.question, req._facts())
+                raw = await job.call()
             try:
                 advice = parse_advice(raw, set(req._facts()))
                 if req.require_all and len(advice.depends_on) != len(req.facts):
@@ -395,7 +408,7 @@ class DeliberationService:
         self._check(job)
         if job.done.is_set():
             return
-        job.messages = None
+        job.call = None
         job.result = result
         job.done.set()
         assert job.timer is not None

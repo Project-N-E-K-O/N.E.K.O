@@ -113,8 +113,10 @@ class Expression:
 
     def __init__(self):
         self.sources: dict[str, _Source] = {}
+        self.pending_voice: Turn | None = None
 
     def revoke(self) -> None:
+        self.pending_voice = None
         self.sources.clear()
 
     def prepare(self, turn: Turn, pending: _Prepared | None = None) -> Reader | None:
@@ -211,7 +213,18 @@ def observe_voice(
         turn = Turn(owner, text, "voice", owner.input_revision, can_read_advice=on_role_advice is not None)
         # Bind this turn now. The reader remains empty until the next tick.
         pending = _Prepared(turn, expression.sources, []) if on_role_advice is not None else None
-        asyncio.get_running_loop().call_soon(expression.prepare, turn, pending)
+        # A reader can claim an existing subject while preparation is deferred.
+        # A native observation has no such claim.
+        expression.pending_voice = turn if pending is not None else None
+
+        def prepare():
+            try:
+                expression.prepare(turn, pending)
+            finally:
+                if expression.pending_voice is turn:
+                    expression.pending_voice = None
+
+        asyncio.get_running_loop().call_soon(prepare)
         if pending is not None and on_role_advice is not None:
             on_role_advice(pending)
 

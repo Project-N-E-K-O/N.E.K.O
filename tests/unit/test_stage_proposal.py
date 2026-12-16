@@ -5,7 +5,7 @@ import json
 import re
 from collections import namedtuple
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -16,8 +16,9 @@ from tests.unit.test_core_game_route_memory_contract import (
     _make_callback_media_manager,
     _make_offline_session_for_callback_media,
 )
-from tests.unit.test_role_supervisor import collect, reply
+from tests.unit.test_role_supervisor import collect, create as create, reply
 from tests.unit.test_turn_context_request_view import _client, _handler, _saved, _text_step, _view
+from utils.llm_client import HumanMessage, SystemMessage
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 WORRY = "我有点担心这件作品的阶段工时不够。"
@@ -102,10 +103,46 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
         await owner.aclose()
 
 
+@pytest.mark.parametrize("replace", [False, True])
+async def test_deferred_stage_proposal_expires_with_its_registration(create, monkeypatch, replace):
+    from main_logic.role_runtime import expression, stage_proposal, supervisor
+
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+    owner, host, reasoner = create(domains=())
+    owner.manager.session = object()
+    _work(owner)
+    policy = supervisor.Policy(prepare=stage_proposal.prepare)
+
+    def resolve(turn):
+        return None
+
+    remove = supervisor.register(owner, "stage_time", resolve, policy=policy)
+    turn = expression.Turn(owner, WORRY, "text", owner.input_revision)
+    concern = host.prepare(turn)
+    proposal = concern.proposal
+    assert proposal.read()
+
+    # The stream already saw the marker. Even identical callbacks are a new registration.
+    remove()
+    if replace:
+        supervisor.register(owner, "stage_time", resolve, policy=policy)
+    proposal.submit()
+    await collect(host)
+    reasoner.assert_not_called()
+    assert host.last is None and concern() is None and proposal.read() is None
+
+    if not replace:
+        supervisor.register(owner, "stage_time", resolve, policy=policy)
+    host.prepare(turn).proposal.submit()
+    await collect(host)
+    reasoner.assert_awaited_once()
+    assert host.read(host.last)["suggestion"] == "Wait"
+
+
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 @pytest.mark.parametrize("case", [
     "accepted", "during", "existing", "refusal", "omitted", "off", "not_stop", "copy", "changed", "enough", "full",
-    "exhausted",
+    "exhausted", "spaced", "newline", "after_marker",
 ])
 async def test_typed_work_proposal(monkeypatch, provider, case):
     env = {
@@ -125,8 +162,9 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
     calls = []
 
     async def review(messages):
-        assert [role for role, _ in messages] == ["system", "human"]
-        calls.append((messages[0][1], json.loads(messages[1][1])))
+        instruction, query = messages
+        assert isinstance(instruction, SystemMessage) and isinstance(query, HumanMessage)
+        calls.append((instruction.content, json.loads(query.content)))
         return SimpleNamespace(content=reply("", calls[-1][1]["facts"]))
 
     session = _make_offline_session_for_callback_media()
@@ -150,6 +188,11 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
     if case == "enough":
         budget.remaining_s = 1200
     client = _client(provider, handler=_handler())
+    if case == "accepted" and provider == "openai":
+        # A past image request disabled tools only for requests carrying images.
+        client._openai_tools_unsupported_with_images = True
+        assert client._openai_tools_payload()
+    chunks = ["我们", " ", "慢慢来。"] if case == "spaced" else ["我们慢慢来。"]
     prompts = []
     memory = None
 
@@ -169,9 +212,14 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
             suffix = "" if case == "omitted" else marker
             if marker and case == "copy":
                 suffix += " 请求私下比较。不解释符号、不改计划、不承诺。"
-            step.extend(_text_step(provider, "我们慢慢来。")[:1])
+            for chunk in chunks:
+                step.extend(_text_step(provider, chunk)[:1])
             if suffix:
+                if case == "newline":
+                    suffix = "\n" + suffix
                 step.extend(_text_step(provider, suffix)[:1])
+                if case == "after_marker":
+                    step.extend(_text_step(provider, " ")[:1])
             if case != "not_stop":
                 if provider == "gemini":
                     step[-1].candidates[0].finish_reason = "STOP"
@@ -184,15 +232,22 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         if remaining is not None:
             from dataclasses import replace
 
-            from utils.llm_client import HumanMessage
-
             # Fill the recall slice first, then charge the localized envelope before padding.
             seed = "memory".ljust(6144 - 1536, "x")
             probe = replace(context, ephemeral=HumanMessage(content=seed))
             memory = seed + "x" * (probe.advice_room() - remaining)
             context = replace(context, ephemeral=HumanMessage(content=memory))
             assert context.advice_room() == remaining
-        await client.stream_text(text, turn_context=context)
+        if case == "accepted" and not prompts:
+            from main_logic.omni_offline_client import TurnContext
+
+            with patch.object(
+                TurnContext, "request_ephemeral", autospec=True, side_effect=TurnContext.request_ephemeral,
+            ) as read:
+                await client.stream_text(text, turn_context=context)
+                read.assert_called_once()
+        else:
+            await client.stream_text(text, turn_context=context)
 
     session.stream_text = AsyncMock(side_effect=send)
 
@@ -204,7 +259,18 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         return prompts[-1]
 
     try:
-        prompt = await say(WORRY + "别帮我分析" if case == "refusal" else WORRY)
+        if case in {"spaced", "newline", "after_marker"}:
+            from main_logic.omni_offline_client._expression_proposal import ExpressionProposal
+
+            # The ordinary stream discards whitespace-only chunks before display.
+            with patch.object(
+                ExpressionProposal, "confirm", autospec=True, side_effect=ExpressionProposal.confirm,
+            ) as confirm:
+                prompt = await say(WORRY)
+                confirm.assert_called_once()
+                assert confirm.call_args.args[1] == "我们慢慢来。"
+        else:
+            prompt = await say(WORRY + "别帮我分析" if case == "refusal" else WORRY)
         assert "我们慢慢来。" in _saved(client)
         assert "请求私下比较" not in _saved(client)
         if remaining is not None:
@@ -214,7 +280,7 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         if case == "exhausted":
             assert '"reply_length"' not in prompt and "sharing_a_worry" not in prompt
         assert len(PRIVATE.findall(prompt)) == int(case not in {"off", "refusal", "enough", "existing", "full", "exhausted"})
-        if case not in {"accepted", "during", "existing"}:
+        if case not in {"accepted", "during", "existing", "spaced", "newline"}:
             assert host.last is None and not calls
             if case == "refusal":
                 assert "declined_analysis" in prompt and "上次结算" not in prompt

@@ -7,7 +7,7 @@ import os
 from contextlib import suppress
 
 from . import settings
-from .deliberation import MessageReasoner
+from .deliberation import DELIBERATION_INPUT_MAX_TOKENS, MessageReasoner, message_token_bound
 
 _FOLLOW_UP = frozenset({
     "刚才的建议呢", "剛才的建議呢", "what was your suggestion", "さっきの提案は", "아까 제안은",
@@ -90,8 +90,13 @@ def _session_reasoner(owner):
                 or os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip() != model
                 or os.environ.get("NEKO_DELIBERATION_MODEL") or getattr(session, "model", None) != model):
             raise RuntimeError("No selected judgment instance")
+        # The adapter can also be invoked directly, outside the queued service.
+        if message_token_bound(instruction, data) > DELIBERATION_INPUT_MAX_TOKENS:
+            raise ValueError("Judgment input exceeds token budget")
+        from utils.llm_client import HumanMessage, SystemMessage
+
         llm = session.llm
-        response = await llm.ainvoke([("system", instruction), ("human", data)])
+        response = await llm.ainvoke([SystemMessage(content=instruction), HumanMessage(content=data)])
         # Still inside the original admission. Accounting cannot veto a valid answer.
         with suppress(Exception):
             _record_receipt(inference_budget, role_id, response)

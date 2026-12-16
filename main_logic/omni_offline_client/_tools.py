@@ -199,9 +199,12 @@ class _ToolingMixin(_TurnContextMixin):
             tool_rounds = []
         instruction = overrides.pop("_instruction", None)
 
-        def request_view(messages):
+        def request_view(messages, *, images_only=False):
+            # Role advice is text-only. Image preflight needs the original instruction
+            # but must not read live advice or consume a single-use proposal.
+            current = instruction.ephemeral if images_only and isinstance(instruction, TurnContext) else instruction
             return self._dialog_messages_for_provider(
-                messages, instruction=instruction, own_rounds=tool_rounds,
+                messages, instruction=current, own_rounds=tool_rounds,
             )
         return tool_rounds, instruction, request_view
 
@@ -1859,7 +1862,7 @@ class _ToolingMixin(_TurnContextMixin):
             # Judge the request actually sent: it carries a proactive turn's
             # instruction images, and earlier turns' screen evidence is
             # already projected to receipts there.
-            and self._messages_carry_images(request_view(messages))
+            and self._messages_carry_images(request_view(messages, images_only=True))
         ):
             tools_payload = None
         if tools_payload:

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import math
 
+from config.prompts.prompts_stage_time import STAGE_TIME_QUESTION, stage_time_result
+
 from .issues import Issue
 from .reasoning_schema import INSTRUCTION_TEMPLATE
-from .stage_prompts import STAGE_TIME_QUESTION, stage_time_result
 
 _QUESTIONS = {
     "这件作品的阶段目标来得及吗",

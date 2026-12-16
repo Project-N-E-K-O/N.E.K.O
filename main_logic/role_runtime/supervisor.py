@@ -6,7 +6,7 @@ import asyncio
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from itertools import count
 
 from . import expression, resources, settings
@@ -90,11 +90,28 @@ class Reviews:
         self._closed = False
         self._interrupt_marker = None
 
+    def _follow_up(self, turn):
+        from .review_input import follow_up
+
+        item = self.last
+        if item is not None and follow_up(turn.text) and self.valid(item):
+            return item
+        return None
+
+    def _pending_follow_up(self):
+        adapter = self.owner.component("expression")
+        turn = adapter.pending_voice if adapter is not None else None
+        if turn is not None and turn.current():
+            return self._follow_up(turn)
+        return None
+
     def _valid_request(self, request: DeliberationRequest) -> bool:
-        if self._interrupt_marker is not None:
-            return False
         item = self._reviews.get(request.purpose)
-        return item is not None and item.serial == request.intent_revision and self.valid(item)
+        if item is None or item.serial != request.intent_revision:
+            return False
+        if self._interrupt_marker is not None:
+            return self._pending_follow_up() is item
+        return self.valid(item)
 
     def valid(self, item: Review) -> bool:
         return (
@@ -256,28 +273,36 @@ class Reviews:
         observe = binding.policy.observe if binding else None
         return observe(source) if observe else None
 
-    def consider(self, issue: Issue | None, *, declined: bool) -> bool:
-        """Bind an existing review or allow one new expression candidate."""
+    def consider(self, issue: Issue | None, *, declined: bool) -> Issue | None:
+        """Reuse a review or bind a new expression candidate to its registration."""
         existing = self._reviews.get(issue.purpose) if issue else None
         if (not declined and existing and self.valid(existing) and existing.issue.matches(issue)):
             self._clear(keep=existing)
             self.last = existing
-            return False
+            return None
         self._clear()
         if not issue:
-            return False
+            return None
         key = (issue.purpose, issue.key)
         if key in self._withdrawn:
-            return False
+            return None
         if declined:
             # A refusal also applies if the clock or work desk reports this version later.
             self._withdrawn.append(key)
-            return False
-        return settings.proposals_enabled()
+            return None
+        binding = self.resolvers.get(issue.purpose)
+        if binding is None or not settings.proposals_enabled():
+            return None
+
+        # The stream may submit after unregister, before there is a Review to drop.
+        def current():
+            return self.resolvers.get(issue.purpose) is binding and issue.current()
+
+        return replace(issue, current=current)
 
     def prepare(self, turn: expression.Turn):
         """Resolve the new input synchronously. Never await a ticket here."""
-        from .review_input import follow_up, render
+        from .review_input import render
 
         # A native observation has no reader. The ordinary input interrupt
         # still retires unclaimed work, without opening a fresh judgment here.
@@ -290,10 +315,10 @@ class Reviews:
                     reader = binding.policy.prepare(self, turn)
                     if reader is not None:
                         return reader
-        previous = self.last
+        previous = self._follow_up(turn)
         match = None
         resolved_by = None
-        if follow_up(turn.text) and previous is not None and self.valid(previous):
+        if previous is not None:
             match = previous.issue
         else:
             for binding in bindings:
@@ -331,14 +356,14 @@ class Reviews:
                 self._drop(item)
 
     def interrupt(self):
-        # The expression adapter can claim the same subject synchronously, on
-        # this input stack. A bare interruption or different input retires it.
+        # Typed input claims its subject synchronously. An independent transcript
+        # identifies its live follow-up now, but prepares its reader on the loop.
         if not self._reviews:
             return
         token = self._interrupt_marker = object()
 
         def retire_unclaimed():
-            if self._interrupt_marker is token:
+            if self._interrupt_marker is token and self._pending_follow_up() is None:
                 self._clear()
 
         asyncio.get_running_loop().call_soon(retire_unclaimed)
