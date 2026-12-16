@@ -385,9 +385,13 @@
                     // 按钮卡在 active 但未真正录音时，通过原子 prePatch+forceEnable 在
                     // 门控放行后再清状态重试，避免被 readonly/handover 拒绝时脏改状态或空等 5s。
                     const startResult = !sessionControl.isMicActive()
-                        ? sessionControl.startVoice({ reason: 'floating-mic-toggle' })
+                        ? sessionControl.startVoice({
+                            reason: 'floating-mic-toggle',
+                            requestControlOnReadonly: true
+                        })
                         : sessionControl.startVoice({
                             reason: 'floating-mic-stale-recovery',
+                            requestControlOnReadonly: true,
                             forceEnable: true,
                             prePatch: { mic: { active: false, recording: false, disabled: false } }
                         });

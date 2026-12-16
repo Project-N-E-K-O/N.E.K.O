@@ -281,6 +281,7 @@
             if (!updates || typeof updates !== 'object') {
                 return false;
             }
+            var metaObj = normalizeMeta(meta);
 
             var prevSnapshot = null;
             var changedFields = [];
@@ -319,7 +320,7 @@
 
             seq += 1;
             var nextSnapshot = snapshotState(state, seq);
-            enqueueNotification(nextSnapshot, prevSnapshot, changedFields, normalizeMeta(meta));
+            enqueueNotification(nextSnapshot, prevSnapshot, changedFields, metaObj);
             return true;
         }
 
@@ -390,9 +391,10 @@
             if (typeof handler !== 'function') {
                 throw new Error('Session control action handler must be a function: ' + String(actionName));
             }
-            actions[actionName] = handler;
+            var entry = { handler: handler };
+            actions[actionName] = entry;
             return function unregister() {
-                if (actions[actionName] === handler) {
+                if (actions[actionName] === entry) {
                     delete actions[actionName];
                 }
             };
@@ -402,10 +404,11 @@
             if (!Object.prototype.hasOwnProperty.call(ACTION_TO_CONTROL, actionName)) {
                 return false;
             }
-            if (handler !== undefined && actions[actionName] !== handler) {
+            var entry = actions[actionName];
+            if (!entry) {
                 return false;
             }
-            if (!actions[actionName]) {
+            if (handler !== undefined && entry.handler !== handler) {
                 return false;
             }
             delete actions[actionName];
@@ -413,7 +416,7 @@
         }
 
         function hasAction(actionName) {
-            return typeof actions[actionName] === 'function';
+            return !!(actions[actionName] && typeof actions[actionName].handler === 'function');
         }
 
         function addActionGuard(guard) {
@@ -502,7 +505,8 @@
                 return false;
             }
             var triggerOpts = triggerOptions && typeof triggerOptions === 'object' ? triggerOptions : {};
-            var handler = actions[actionName];
+            var entry = actions[actionName];
+            var handler = entry && entry.handler;
             if (typeof handler !== 'function') {
                 return false;
             }
@@ -523,7 +527,8 @@
             }
             if (preUpdates) {
                 patch(preUpdates, triggerOpts.reason || (actionName + ':force-enable'));
-                handler = actions[actionName];
+                entry = actions[actionName];
+                handler = entry && entry.handler;
                 if (typeof handler !== 'function') {
                     return false;
                 }

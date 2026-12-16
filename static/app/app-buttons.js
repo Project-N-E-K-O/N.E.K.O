@@ -3289,9 +3289,9 @@
             }
         }
 
-        function handleStopScreenShareAction() {
+        function handleStopScreenShareAction(triggerOpts) {
             if (typeof window.stopScreenSharing === 'function') {
-                return window.stopScreenSharing();
+                return window.stopScreenSharing(!!(triggerOpts && triggerOpts.forceRelease === true));
             }
         }
 
@@ -3719,7 +3719,12 @@
         // Transition bridge: keep legacy #sidebar click listeners wired when DOM exists
         if (micButton) micButton.addEventListener('click', handleStartVoiceAction);
         if (screenButton) screenButton.addEventListener('click', handleStartScreenShareAction);
-        if (stopButton) stopButton.addEventListener('click', handleStopScreenShareAction);
+        if (stopButton) stopButton.addEventListener('click', function () {
+            // Preserve baseline legacy #stopButton click behavior (truthy event arg forced stream release).
+            if (typeof window.stopScreenSharing === 'function') {
+                return window.stopScreenSharing(true);
+            }
+        });
         if (muteButton) muteButton.addEventListener('click', handleStopVoiceAction);
         if (resetSessionButton) resetSessionButton.addEventListener('click', handleResetSessionAction);
         if (returnSessionButton) returnSessionButton.addEventListener('click', handleReturnSessionAction);

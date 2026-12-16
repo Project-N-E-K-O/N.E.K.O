@@ -228,10 +228,18 @@
     // so JS-triggered actions (`startVoice`, `resetSession`, `returnSession`, ...)
     // cannot bypass readonly lock or handover-pending protection. Programmatic
     // callers are refused silently while read-only (never auto-calling
-    // requestControl(false) to avoid hijacking focus from the active terminal).
+    // requestControl(false) to avoid hijacking focus from the active terminal),
+    // while explicit user-initiated voice triggers (e.g. Electron global hotkey
+    // toggleVoiceSession -> live2d-mic-toggle) opt in via
+    // `requestControlOnReadonly: true` to preserve baseline control-request UX.
     function canExecuteSessionAction(actionName, options) {
         var silent = !!(options && options.silent === true);
-        if (role === 'readonly') return false;
+        if (role === 'readonly') {
+            if (actionName === 'startVoice' && options && options.requestControlOnReadonly === true) {
+                requestControl(false);
+            }
+            return false;
+        }
         if (!handoverPending) return true;
         if (actionName === 'startVoice') {
             if (!voiceActive()) {

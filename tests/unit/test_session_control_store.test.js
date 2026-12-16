@@ -196,16 +196,22 @@ test('explicit action registration, disabled gating, forceEnable, and repeat-tri
     assert.equal(store.isMicActive(), true);
     assert.equal(store.isMicDisabled(), true);
 
-    // Re-registering replaces the handler; calling the stale unregister must not clear the newer handler.
+    // Re-registering replaces the handler; calling the stale unregister must not clear the newer handler,
+    // even when the exact same function reference is re-registered.
     let secondCalls = 0;
-    store.registerAction(ACTIONS.START_VOICE, () => {
+    const secondHandler = () => {
         secondCalls += 1;
-    });
+    };
+    const unregisterSecondA = store.registerAction(ACTIONS.START_VOICE, secondHandler);
+    const unregisterSecondB = store.registerAction(ACTIONS.START_VOICE, secondHandler);
     unregisterFirst();
+    unregisterSecondA();
     assert.equal(store.hasAction(ACTIONS.START_VOICE), true);
     store.setMicState({ disabled: false, active: false }, 're-enable');
     assert.equal(store.startVoice(), true);
     assert.equal(secondCalls, 1);
+    unregisterSecondB();
+    assert.equal(store.hasAction(ACTIONS.START_VOICE), false);
 
     // resetSession honors disabled gating unless forceEnable: true is explicitly requested.
     let resetCalls = 0;
@@ -641,6 +647,21 @@ test('synchronous re-entrant patch delivers snapshots in strict monotonic FIFO s
         { sharing: true, seq: 2 },
         { sharing: false, seq: 3 }
     ]);
+
+    // A getter on `meta` that re-entrantly patches must still emit monotonic seq order.
+    const metaStore = createSessionControlStore({ document: null });
+    const metaSeqs = [];
+    metaStore.subscribe((next) => metaSeqs.push({ seq: next.seq, reason: next.seq }));
+    const getterMeta = {};
+    Object.defineProperty(getterMeta, 'reason', {
+        enumerable: true,
+        get() {
+            metaStore.patch({ screen: { active: true } }, 'inner-from-meta-getter');
+            return 'outer-with-getter';
+        }
+    });
+    assert.equal(metaStore.patch({ mic: { active: true } }, getterMeta), true);
+    assert.deepEqual(metaSeqs.map((e) => e.seq), [1, 2]);
 });
 
 test('multi-terminal readonly and handoverPending gate all SessionControlStore programmatic actions', () => {
@@ -734,6 +755,19 @@ test('multi-terminal readonly and handoverPending gate all SessionControlStore p
         assert.equal(tc.canExecuteSessionAction('startVoice'), false);
         assert.equal(tc.canExecuteSessionAction('resetSession'), false);
 
+        // User-initiated voice toggle (e.g. Electron hotkey toggleVoiceSession -> live2d-mic-toggle)
+        // opts into requestControlOnReadonly: true — still refuses voice start, but requests control.
+        assert.equal(
+            store.startVoice({ reason: 'floating-mic-toggle', requestControlOnReadonly: true }),
+            false
+        );
+        assert.deepEqual(called, []);
+        assert.deepEqual(
+            sent.map((m) => m.op),
+            ['request'],
+            'user-initiated readonly voice toggle must request control while keeping startVoice blocked'
+        );
+
         // 2) Promotion back to controller restores actions; handoverPending blocks new turns with toast.
         tc.receive({ event: 'role', role: 'controller' });
         store.patch({
@@ -808,13 +842,17 @@ test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty sta
     const listeners = new Map();
     const waitCalls = [];
     const syncedMicStates = [];
+    const guardOptionsSeen = [];
     let allowAction = false;
     let voiceHandlerCalls = 0;
 
     const win = {
         isMicStarting: false,
         nekoTerminalControl: {
-            canExecuteSessionAction: () => allowAction
+            canExecuteSessionAction: (_action, opts) => {
+                guardOptionsSeen.push(opts || {});
+                return allowAction;
+            }
         },
         syncFloatingMicButtonState: (active) => syncedMicStates.push(active),
         addEventListener(type, fn) {
@@ -850,12 +888,14 @@ test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty sta
     assert.equal(micToggleListeners.length, 1);
     const fireMicToggle = (active) => micToggleListeners[0]({ detail: { active } });
 
-    // 1) Normal branch rejected by guard: zero 5s wait, zero handler calls, immediate reconcile.
+    // 1) Normal branch rejected by guard: zero 5s wait, zero handler calls, immediate reconcile,
+    // and passes requestControlOnReadonly: true so readonly hotkey can request control.
     allowAction = false;
     await fireMicToggle(true);
     assert.equal(voiceHandlerCalls, 0);
     assert.deepEqual(waitCalls, []);
     assert.deepEqual(syncedMicStates, [false]);
+    assert.equal(guardOptionsSeen[0].requestControlOnReadonly, true);
 
     // 2) Stale-active branch rejected by guard: zero 5s wait AND mic state is NOT dirtied.
     store.setMicState({ active: true, recording: false, disabled: true }, 'stale-active');
@@ -969,4 +1009,16 @@ test('early <head> patches reconcile into late-mounted #sidebar DOM when appButt
     assert.equal(buttons.get('stopButton').disabled, false);
     assert.equal(buttons.get('resetSessionButton').disabled, true);
     assert.equal(buttons.get('returnSessionButton').disabled, true);
+
+    // Phase 4: legacy #stopButton transition click listener preserves forceRelease=true,
+    // while store.stopScreenShare() defaults to false and supports explicit forceRelease: true.
+    const stopArgs = [];
+    win.stopScreenSharing = (forceRelease) => stopArgs.push(forceRelease);
+    store.setStopState({ disabled: false }, 'enable-stop-for-check');
+    assert.equal(store.stopScreenShare(), true);
+    assert.equal(store.stopScreenShare({ forceRelease: true }), true);
+    const stopClickListeners = buttons.get('stopButton').listeners.get('click') || [];
+    assert.equal(stopClickListeners.length, 1);
+    stopClickListeners[0]({});
+    assert.deepEqual(stopArgs, [false, true, true]);
 });
