@@ -226,6 +226,69 @@ def test_prompt_without_translation_loader_does_not_block_future_dialogs():
     """)
 
 
+def test_open_dialog_rolls_back_state_when_show_modal_fails():
+    run_script(r"""
+        (async()=>{
+            let remainingFailures=1;
+            const create=document.createElement;
+            document.createElement=tag=>{
+                const node=create(tag);
+                if(tag==='dialog'){
+                    const originalShowModal=node.showModal;
+                    node.showModal=function(){
+                        if(remainingFailures>0){remainingFailures-=1;throw new Error('modal_unavailable');}
+                        return originalShowModal.call(this);
+                    };
+                }
+                return node;
+            };
+            await assert.rejects(()=>window.nekoCharacterProfileSync.review(uid,candidate),/modal_unavailable/);
+            assert.equal(body.children.length,0);
+            const opened=await window.nekoCharacterProfileSync.review(uid,candidate);
+            assert.equal(opened,true);
+            assert.equal(body.children[0]?.id,'character-profile-sync-dialog');
+            assert.equal(body.children[0]?.open,true);
+            await choice(body.children[0],'close').events.click();
+            assert.equal(body.children.length,0);
+            response=()=>({characters:[]});
+            await window.nekoCharacterProfileSync.cloudImport();
+            assert.equal(body.children[0]?.id,'character-profile-sync-dialog');
+            assert.equal(body.children[0]?.open,true);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
+def test_after_save_swallows_fallback_prompt_failure_and_preserves_local_save():
+    run_script(r"""
+        (async()=>{
+            const warnings=[];
+            window.showMessage=(message,type)=>warnings.push({message,type});
+            const create=document.createElement;
+            document.createElement=tag=>{
+                const node=create(tag);
+                if(tag==='dialog'){
+                    node.showModal=()=>{throw new Error('modal_unavailable');};
+                }
+                return node;
+            };
+            response=()=>{throw new Error('Offline');};
+            await window.nekoCharacterProfileSync.afterSave('Synthetic');
+            assert.equal(body.children.length,0);
+            assert.deepEqual(warnings,[{message:'chatSync.profileSaveFailed',type:'warning'}]);
+
+            response=path=>path.endsWith('/status')?{characters:[{displayName:'Synthetic',characterSyncId:uid,binding:{}}]}:
+                {...candidate,conflict:true};
+            await window.nekoCharacterProfileSync.afterSave('Synthetic');
+            assert.equal(body.children.length,0);
+            assert.equal(warnings.length,2);
+
+            window.showMessage=()=>{throw new Error('toast_unavailable');};
+            await window.nekoCharacterProfileSync.afterSave('Synthetic');
+            assert.equal(body.children.length,0);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+    """)
+
+
 @pytest.mark.parametrize('theme,hover', [('light', False), ('light', True), ('dark', False), ('dark', True)])
 def test_primary_sync_buttons_have_readable_text_across_the_gradient(theme, hover):
     from playwright.sync_api import sync_playwright
@@ -314,8 +377,9 @@ def test_sync_prompts_share_the_served_skin_and_keep_keyboard_and_consent(theme,
                 window.setInterval=()=>1;
                 window.writes=[];
                 window.fetch=async(path,init)=>{
-                    if(init?.method==='POST')window.writes.push({path,body:JSON.parse(init.body)});
-                    if(path==='/api/chat-sync/status')return {ok:true,json:async()=>({characters:[{displayName:'Local',binding:null}]})};
+                    if(init?.method==='POST'&&!path.endsWith('/profile/local'))window.writes.push({path,body:JSON.parse(init.body)});
+                    if(path==='/api/chat-sync/status')return {ok:true,json:async()=>({characters:[{displayName:'Local',characterSyncId:'a'.repeat(32),binding:{bindingId:'binding',generation:1,enabled:true}}]})};
+                    if(path.endsWith('/profile/local'))return {ok:true,json:async()=>({dirty:true,conflict:false,renameRequired:false,local_hash:'b'.repeat(64),head_revision:1})};
                     return {ok:!path.endsWith('/cloud/characters'),json:async()=>({detail:'chat_sync_unavailable'})};
                 };
             }""", labels)

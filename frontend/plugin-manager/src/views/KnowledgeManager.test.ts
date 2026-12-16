@@ -465,6 +465,58 @@ describe('KnowledgeManager overview', () => {
     expect(api.installUpdates).not.toHaveBeenCalled()
   })
 
+  it.each(['other batch failed', 'other batch failed, update gone', 'target batch failed'])('decides follow-up per pack when manual retry joins an incomplete check (%s)', async mode => {
+    vi.useFakeTimers()
+    const info = vi.spyOn(ElMessage, 'info').mockImplementation(() => ({ close: () => {} }) as never)
+    const packs = ['imp.retry', 'imp.other'].map(key => ({
+      ...pack(false, key), subscription: { provider: 'plugin-market', artifact_sha256: 'a' },
+    }))
+    const retry = { pack_id: 'imp.retry', title: 'Retry target', installed_sha256: 'a', sha256: 'b', unread: false }
+    api.packs.mockResolvedValue({ packs })
+    api.updateProgress.mockResolvedValue({ running: {}, installed: { 'imp.retry': 'a' }, failures: {} })
+    api.notices.mockResolvedValue({ pack_ids: ['imp.retry'] })
+    let finish!: () => void
+    api.updates.mockResolvedValueOnce({ items: [], running: { 'imp.retry': 'b' } })
+      .mockResolvedValueOnce({ items: [retry], incomplete: false })
+      .mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({
+          items: [],
+          incomplete: true,
+          unchecked: [mode === 'target batch failed' ? 'imp.retry' : 'imp.other'],
+          running: {},
+        })
+      }))
+      .mockResolvedValue({
+        items: mode === 'other batch failed' ? [retry] : [],
+        incomplete: true,
+        unchecked: ['imp.other'],
+        running: {},
+      })
+    const root = await mount('packs')
+    await vi.advanceTimersByTimeAsync(1300)
+    vi.setSystemTime(Date.now() + 2000)
+    await refresh()
+    root.querySelector<HTMLButtonElement>('[data-pack-id="imp.retry"] .pack-row__meta button')!.click()
+    finish()
+    await flush()
+    if (mode === 'other batch failed') {
+      expect(api.updates).toHaveBeenCalledTimes(4)
+      expect(document.querySelector('.releases')?.textContent).toContain('Retry target')
+      expect(info).not.toHaveBeenCalled()
+    } else if (mode === 'other batch failed, update gone') {
+      expect(api.updates).toHaveBeenCalledTimes(4)
+      expect(document.querySelector('.releases')).toBeNull()
+      expect(info).toHaveBeenCalledWith(enUS.knowledge.reasons.market_update_conflict)
+    } else {
+      expect(api.updates).toHaveBeenCalledTimes(3)
+      expect(document.querySelector('.releases')).toBeNull()
+      expect(info).not.toHaveBeenCalled()
+      expect(root.textContent).toContain(enUS.knowledge.checkIncomplete)
+      expect(root.querySelector('[data-pack-id="imp.retry"] .pack-row__meta button')).toBeTruthy()
+    }
+    expect(api.installUpdates).not.toHaveBeenCalled()
+  })
+
   it.each(['hidden', 'in flight', 'late failure'])('prioritizes a job retry over a pending notice (%s)', async mode => {
     vi.useFakeTimers()
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(mode === 'hidden')

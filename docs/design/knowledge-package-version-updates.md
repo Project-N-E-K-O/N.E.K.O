@@ -51,6 +51,7 @@
 | --- | --- | --- |
 | 本地作者匹配与提交 | `knowledge_publish.py` 中的 `/market/knowledge/publication-targets` 和 `/market/knowledge/publish` | 从冻结导出记录取类型。旧记录缺少类型时读取原成品。只有明确同意才能提交文件 |
 | 市场作者查询及上传 | `GET /api/v1/me/knowledge-packages`、`PUT /api/v1/shares/{id}/file` | 查询本人作品，绑定作品修订号及独立的 `submission_revision`。新建仍走原有 POST。两个作者入口共用文件替换服务 |
+| 市场待审新作品状态核查 | `GET /api/v1/shares/{id}` | 作者凭据查本人未公开作品须返回 200，真被删除才返回 `404 share_not_found`。`publication-targets` 在已提交新作品不在公开列表时补查此接口，仅 `rejected`、`withdrawn` 或确认 `share_not_found` 解锁重提 |
 | 更新审批和撤回 | `POST /api/v1/admin/shares/{id}/review`、`POST /api/v1/shares/{id}/updates/{update_id}/withdraw` | 审批请求附带独立更新 ID。拒绝保留原因，重新提交产生新 ID。公开下载只读当前正式文件 |
 | 正式版本与说明 | `POST /api/v1/knowledge/packages/latest-versions`、`GET /api/v1/knowledge/packages/{id}/history` | 批查请求仅含作品编号和原始 ZIP 摘要。历史按序号倒序，每页 50 条，排除上下界 |
 | 知识库页面 | `KnowledgeManager.vue`、`useKnowledgeUpdates.ts`、`KnowledgeUpdateDialog.vue` | 本机 `/market/knowledge/updates` 下的查询、`history`、`notices`、`install` 和 `progress` 由 `knowledge_updates.py` 提供 |
