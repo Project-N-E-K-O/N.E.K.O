@@ -322,6 +322,16 @@ class ToolCallingMixin:
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
             arrival_owner = self._toolkit_turn_owner(arrival_turn)
+        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+
+        use_runtime = role_runtime_enabled()
+        invoke_plugin = None
+        if use_runtime:
+            from main_logic.role_runtime.plugin_call import capture
+
+            initial_tool = self.tool_registry.get(call.name)
+            invoke_plugin = capture(self, turn_session, call)
+        # Outside a captured plugin, keep the legacy action accounting.
         # Marked before any await, so the turn end of this reply carries it
         # and a turn started meanwhile does not. For self_settings / toolkit
         # held by another source the mark is this call's own provisional
@@ -332,7 +342,11 @@ class ToolCallingMixin:
         # acting outcome; other calls' marks are untouched.
         self_marking_names = (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
         provisional_entry = None
-        if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
+        if invoke_plugin is not None:
+            # Even a provisional entry counts at turn close. Keep only the
+            # turn identity until the partition admits this particular call.
+            plugin_turn = getattr(self, "_turn_provisional_acts", None)
+        elif not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             if call.name in self_marking_names:
                 provisional_entry = object()
                 provisional = getattr(self, "_turn_provisional_acts", None)
@@ -363,13 +377,6 @@ class ToolCallingMixin:
                 outcomes = []
                 self._turn_toolkit_outcomes = outcomes
             outcomes.append(toolkit_entry)
-        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
-
-        invoke_plugin = None
-        if role_runtime_enabled():
-            from main_logic.role_runtime.plugin_call import capture
-
-            invoke_plugin = capture(self, turn_session, call)
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
             # She called a tool before saying anything this turn: the chat
@@ -389,6 +396,20 @@ class ToolCallingMixin:
                 raise
             except Exception:
                 logger.debug("[%s] lighting the tool-wait bubble failed", self.lanlan_name, exc_info=True)
+        if use_runtime and invoke_plugin is None:
+            # A built-in or missing entry cannot hand off to a plugin that
+            # registered while the wait bubble was being sent.
+            current_tool = self.tool_registry.get(call.name)
+            if current_tool is not initial_tool and current_tool is not None and str(
+                (current_tool.metadata or {}).get("source", "")
+            ).startswith("plugin:"):
+                from main_logic.role_runtime.plugin_call import unavailable
+
+                if provisional_entry is not None:
+                    provisional.discard(provisional_entry)
+                if toolkit_entry is not None and toolkit_entry[1] == PENDING:
+                    toolkit_entry[1] = NOT_COUNTED
+                return unavailable(call)
         if call.reply_owner is not None:
             from main_logic.reply_tail import reply_tail_registry
 
@@ -459,21 +480,14 @@ class ToolCallingMixin:
 
                 invoking_session.screen_capture_still_valid = screen_capture_still_valid
         if invoke_plugin is not None:
-            if provisional_entry is not None:
-                provisional.discard(provisional_entry)
+            def mark_plugin_action():
+                same_turn = fallback_turn_id in self._toolkit_turn_lineage(
+                    str(getattr(self, "current_speech_id", "") or "")
+                )
+                if same_turn and plugin_turn is getattr(self, "_turn_provisional_acts", None):
+                    self._turn_acted_through_tools = True
 
-                def mark_plugin_action():
-                    # A declined call never runs this hook. A continued reply
-                    # can carry the same turn under a new speech id.
-                    same_turn = fallback_turn_id in self._toolkit_turn_lineage(
-                        str(getattr(self, "current_speech_id", "") or "")
-                    )
-                    if same_turn and provisional is getattr(self, "_turn_provisional_acts", None):
-                        self._turn_acted_through_tools = True
-
-                result = await invoke_plugin(on_attempt=mark_plugin_action)
-            else:
-                result = await invoke_plugin()
+            result = await invoke_plugin(on_attempt=mark_plugin_action)
             if screen_toolkit_call:
                 result.not_screen_evidence = True
             return result

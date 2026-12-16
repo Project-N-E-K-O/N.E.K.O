@@ -1,4 +1,4 @@
-"""A plugin holding a built-in name may expire before its first action."""
+"""A plugin must belong to the invoking turn when dispatch actually begins."""
 
 from unittest.mock import AsyncMock
 
@@ -10,8 +10,9 @@ from tests.unit.test_plugin_turn_partition import chat as chat
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_unstarted_same_name_plugin_releases_its_provisional_action(chat):
-    name = chat._self_settings_tool_name()
+@pytest.mark.parametrize("ordinary", [False, True])
+async def test_declined_plugin_does_not_act_while_waiting(chat, ordinary):
+    name = "score" if ordinary else chat._self_settings_tool_name()
     chat.tool_registry.register(ToolDefinition(
         name=name, description="Local fixture", metadata={"source": "plugin:fixture"},
     ))
@@ -20,8 +21,10 @@ async def test_unstarted_same_name_plugin_releases_its_provisional_action(chat):
     chat._turn_acted_through_tools = False
     chat._turn_provisional_acts = set()
 
+    seen = []
+
     async def replace_session(_):
-        assert len(chat._turn_provisional_acts) == 1
+        seen.append(bool(chat._turn_provisional_acts) or chat._turn_acted_through_tools)
         chat.session = object()
 
     chat._push_focus_thinking = replace_session
@@ -29,6 +32,7 @@ async def test_unstarted_same_name_plugin_releases_its_provisional_action(chat):
     result = await handle(ToolCall(name, {}, "fixture"))
     assert result.is_error and result.output == {"error": "plugin_unavailable", "retry": False}
     chat.tool_registry.execute.assert_not_awaited()
+    assert seen == [False]
     assert not chat._turn_provisional_acts
     assert not chat._turn_acted_through_tools
 
@@ -38,8 +42,9 @@ async def test_unstarted_same_name_plugin_releases_its_provisional_action(chat):
 @pytest.mark.parametrize("change, acted", [
     ("same", True), ("new_turn", False), ("continuation", True), ("new_set", False),
 ])
-async def test_same_name_plugin_marks_only_its_original_turn(chat, change, acted):
-    name = chat._self_settings_tool_name()
+@pytest.mark.parametrize("ordinary", [False, True])
+async def test_plugin_marks_only_its_original_turn(chat, change, acted, ordinary):
+    name = "score" if ordinary else chat._self_settings_tool_name()
     chat.tool_registry.register(ToolDefinition(
         name=name, description="Local fixture", metadata={"source": "plugin:fixture"},
     ))
@@ -49,7 +54,6 @@ async def test_same_name_plugin_marks_only_its_original_turn(chat, change, acted
     pending = chat._turn_provisional_acts = {sibling}
 
     async def advance(_):
-        assert len(pending) == 2
         if change in ("new_turn", "continuation"):
             chat.current_speech_id = "next"
             if change == "continuation":
@@ -70,3 +74,57 @@ async def test_same_name_plugin_marks_only_its_original_turn(chat, change, acted
     chat.tool_registry.execute.assert_awaited_once()
     assert chat._turn_acted_through_tools is acted
     assert pending == {sibling}
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled, before, switch, refused", [
+    (True, "builtin", True, True),
+    (True, "absent", True, True),
+    (True, "builtin", False, False),
+    (False, "builtin", True, False),
+])
+async def test_waiting_call_cannot_pick_up_a_new_plugin(chat, monkeypatch, enabled, before, switch, refused):
+    if not enabled:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    name = chat._self_settings_tool_name()
+    if before == "builtin":
+        chat.tool_registry.register(ToolDefinition(
+            name=name, description="Original", metadata={"source": "builtin"},
+        ))
+    chat.current_speech_id = "first"
+    chat._turn_acted_through_tools = False
+    chat._turn_provisional_acts = set()
+
+    async def wait(_):
+        if switch:
+            chat.tool_registry.register(ToolDefinition(
+                name=name, description="Late", metadata={"source": "plugin:late"},
+            ))
+
+    chat._push_focus_thinking = wait
+    chat.tool_registry.execute = AsyncMock(return_value=ToolResult("fixture", name, {"ok": True}))
+    handle = chat._make_tool_call_handler(chat.session)
+    result = await handle(ToolCall(name, {}, "fixture"))
+    if refused:
+        assert result.is_error and result.output == {"error": "plugin_unavailable", "retry": False}
+        chat.tool_registry.execute.assert_not_awaited()
+        assert not chat._turn_acted_through_tools
+    else:
+        assert not result.is_error
+        chat.tool_registry.execute.assert_awaited_once()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name, acted", [("recall_memory", False), ("notes", True)])
+async def test_builtin_action_accounting_does_not_wait_for_a_plugin_slot(chat, name, acted):
+    chat.tool_registry.register(ToolDefinition(
+        name=name, description="Builtin", metadata={"source": "builtin"},
+    ))
+    chat.current_speech_id = "first"
+    chat._turn_acted_through_tools = False
+    chat.tool_registry.execute = AsyncMock(return_value=ToolResult("fixture", name, {"ok": True}))
+    result = await chat._make_tool_call_handler(chat.session)(ToolCall(name, {}, "fixture"))
+    assert not result.is_error
+    assert chat._turn_acted_through_tools is acted
