@@ -750,7 +750,11 @@ test('failed character switch rollback restores turnId and compact captions with
     // Waiter on the cancelled realistic queue
     const cancelledWaiter = pipeline.whenDrained('turn-old-socket');
 
-    // Step 1: app-character.js snapshots only the 5 display fields
+    // Step 1: emitAssistantSpeechCancel('character_switch') clears S.assistantTurnId BEFORE
+    // _resetReactChatSwitchState() runs (app-character.js:1097 -> 521 -> 1472)
+    h.window.appState.assistantTurnId = null;
+
+    // Step 2: app-character.js snapshots only the 5 display fields
     const previousChatTurnState = {
         currentGeminiMessage: h.window.currentGeminiMessage,
         _geminiTurnFullText: h.window._geminiTurnFullText,
@@ -759,26 +763,31 @@ test('failed character switch rollback restores turnId and compact captions with
         currentTurnGeminiAttachments: h.window.currentTurnGeminiAttachments.slice(),
     };
 
-    // Step 2: app-character.js runs pre-switch reset (clears turnId & cancels queue)
+    // Step 3: app-character.js runs pre-switch reset & global clear (app-character.js:1471-1487)
     h.window._resetReactChatSwitchState();
     h.window.currentGeminiMessage = null;
     h.window._geminiTurnFullText = '';
     h.window._geminiTurnEndSealed = false;
     h.window.currentTurnGeminiBubbles = [];
     h.window.currentTurnGeminiAttachments = [];
+    h.window._realisticGeminiQueue = [];
+    h.window._realisticGeminiBuffer = '';
+    h.window._pendingMusicCommand = '';
+    h.window._realisticGeminiVersion = (h.window._realisticGeminiVersion || 0) + 1;
+    h.window._isProcessingRealisticQueue = false;
     assert.equal(h.window._nekoAssistantTurnId, null);
     const waiterRes = await cancelledWaiter;
     assert.equal(waiterRes.drained, false);
     assert.equal(waiterRes.cancelled, true);
 
-    // Step 3: switch fails before socket teardown -> app-character.js rolls back only the 5 fields
+    // Step 4: switch fails before socket teardown -> app-character.js rolls back only the 5 fields
     h.window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
     h.window._geminiTurnFullText = previousChatTurnState._geminiTurnFullText;
     h.window._geminiTurnEndSealed = previousChatTurnState._geminiTurnEndSealed;
     h.window.currentTurnGeminiBubbles = previousChatTurnState.currentTurnGeminiBubbles;
     h.window.currentTurnGeminiAttachments = previousChatTurnState.currentTurnGeminiAttachments;
 
-    // turnId is restored automatically while cancelled queue stays empty
+    // turnId is restored even though emitAssistantSpeechCancel already set appState.assistantTurnId = null
     assert.equal(h.window._nekoAssistantTurnId, 'turn-old-socket');
     assert.equal(h.window._realisticGeminiQueue.length, 0);
 
@@ -794,11 +803,11 @@ test('failed character switch rollback restores turnId and compact captions with
     assert.equal(h.captionEvents[h.captionEvents.length - 1].turnId, 'turn-old-socket');
     assert.equal(h.messages[h.messages.length - 1].turnId, 'turn-old-socket');
 
-    // Negative check: if switch succeeded and cleared S.assistantTurnId, rollback must NOT resurrect stale turnId
+    // Negative check: if a DIFFERENT new turn is already active on appState, rollback must NOT resurrect stale turnId
     h.window._resetReactChatSwitchState();
-    h.window.appState.assistantTurnId = null;
+    h.window.appState.assistantTurnId = 'turn-new-character';
     h.window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
-    assert.equal(h.window._nekoAssistantTurnId, null, 'cleared S.assistantTurnId must not resurrect old turnId');
+    assert.equal(h.window._nekoAssistantTurnId, null, 'conflicting active appState.assistantTurnId must block old turnId resurrection');
 });
 
 test('beginTurn version stays valid across isNewMessage:true first chunk and subsequent chunks for text and spoken streams', () => {

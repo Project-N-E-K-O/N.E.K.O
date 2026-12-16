@@ -70,17 +70,22 @@
     var _suspendedSwitchTurnId = null;
 
     function _maybeRestoreSuspendedSwitchTurnId(hasRestoredTurnData) {
-        if (!_suspendedSwitchTurnId || _state.turnId || !hasRestoredTurnData) return;
+        if (!_suspendedSwitchTurnId || _state.turnId || !hasRestoredTurnData) return false;
         var appState = window.appState;
-        if (appState && Object.prototype.hasOwnProperty.call(appState, 'assistantTurnId')) {
-            var activeAppTurnId = appState.assistantTurnId ? String(appState.assistantTurnId) : '';
-            if (activeAppTurnId !== _suspendedSwitchTurnId) {
-                _suspendedSwitchTurnId = null;
-                return;
-            }
+        var activeAppTurnId = (appState && appState.assistantTurnId)
+            ? String(appState.assistantTurnId).trim()
+            : '';
+        // app-character.js runs emitAssistantSpeechCancel('character_switch')
+        // (which sets appState.assistantTurnId = null) BEFORE calling
+        // _resetReactChatSwitchState(). Only discard the stashed turnId when
+        // a different non-empty turn is already active.
+        if (activeAppTurnId && activeAppTurnId !== _suspendedSwitchTurnId) {
+            _suspendedSwitchTurnId = null;
+            return false;
         }
         _state.turnId = _suspendedSwitchTurnId;
         _suspendedSwitchTurnId = null;
+        return true;
     }
 
     function _isQueueDrained() {
@@ -1673,11 +1678,7 @@
                             window.beginSubtitleTurn();
                         }
                     }
-                } else if (!_state.turnId && _suspendedSwitchTurnId
-                    && window.appState && window.appState.assistantTurnId
-                    && String(window.appState.assistantTurnId) === _suspendedSwitchTurnId) {
-                    _state.turnId = _suspendedSwitchTurnId;
-                    _suspendedSwitchTurnId = null;
+                } else if (_maybeRestoreSuspendedSwitchTurnId(true)) {
                     if (!resolvedTurnId) resolvedTurnId = _state.turnId;
                 }
                 _state.spokenSplit = true;
@@ -1763,11 +1764,7 @@
                 if (!reuseFreshTurnVersion && typeof window.beginSubtitleTurn === 'function') {
                     window.beginSubtitleTurn();
                 }
-            } else if (!_state.turnId && _suspendedSwitchTurnId
-                && window.appState && window.appState.assistantTurnId
-                && String(window.appState.assistantTurnId) === _suspendedSwitchTurnId) {
-                _state.turnId = _suspendedSwitchTurnId;
-                _suspendedSwitchTurnId = null;
+            } else if (_maybeRestoreSuspendedSwitchTurnId(true)) {
                 if (!resolvedTurnId) resolvedTurnId = _state.turnId;
             }
             var prevFull = typeof _state.fullText === 'string' ? _state.fullText : '';
