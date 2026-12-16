@@ -269,7 +269,7 @@ appearanceTest('old links to the plugins land where their things are now', async
   await expect(page.locator('.market-panel')).toBeVisible()
 })
 
-async function desktopHandoffs(page: Page) {
+async function desktopHandoffs(page: Page, stallFirstPreferences = false) {
   const { plugins } = await installedFixture(page, { latest: '1.0.0' })
   const items = await installMarketCatalogFixture(page, 3)
   const lookups: number[] = []
@@ -304,6 +304,10 @@ async function desktopHandoffs(page: Page) {
     })
   }
   await page.route('**/market/download-preferences', route => route.fulfill({ json: DOWNLOAD_PREFERENCES }))
+  if (stallFirstPreferences) {
+    // Leave the first GET unanswered until the client aborts it.
+    await page.route('**/market/download-preferences', () => {}, { times: 1 })
+  }
   await page.route('**/market/install', route => {
     const { plugin_id, version } = route.request().postDataJSON()
     installs.push(`${plugin_id}@${version}`)
@@ -331,6 +335,19 @@ async function desktopHandoffs(page: Page) {
   }
   return { open, confirm, expectPrompt, installs, lookups, running, failed }
 }
+
+appearanceTest('stalled download preferences release the next link without starting the first install', async ({ page }) => {
+  const { open, confirm, expectPrompt, installs } = await desktopHandoffs(page, true)
+  await open([101], [102, '0.9.0'])
+  await expectPrompt('Quick translate')
+  await confirm.click()
+  await expect(page.getByText(/Could not save download settings/)).toBeVisible({ timeout: 12000 })
+  await expectPrompt('Tea timer', '0.9.0')
+  expect(installs).toEqual([])
+  await confirm.click()
+  await expect(card(page, 'tea_timer')).toBeVisible({ timeout: 10000 })
+  expect(installs).toEqual(['102@0.9.0'])
+})
 
 appearanceTest('an invalid version cannot open the latest release or block the next link', async ({ page }) => {
   const { open, expectPrompt, lookups, installs } = await desktopHandoffs(page)

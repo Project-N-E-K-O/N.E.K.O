@@ -5,6 +5,7 @@ import { messageKeyReady } from '@/i18n'
 import type { MarketPlugin } from '@/api/market'
 import { fetchBridge, readErrorCode } from '@/api/marketBridge'
 import { useGithubMirrorSource } from '@/composables/useGithubMirrorSource'
+import { waitForSharedRequest } from '@/utils/waitForSharedRequest'
 import {
   useMarketInstallTaskStore,
   type MarketInstallContext,
@@ -192,7 +193,8 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         return
       }
       try {
-        await ensureDownloadPreferences()
+        // Bound the whole queue of pending writes as well as each preference request.
+        await waitForSharedRequest(ensureDownloadPreferences(), AbortSignal.timeout(8000))
       } catch {
         ElMessage.error(t('mirrorSource.saveFailed'))
         return
@@ -225,7 +227,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
       const data = await res.json()
       if (!res.ok) {
         const code = readErrorCode(data)
-        if (code === 'plugin_upgrade_plan_changed') {
+        if (code === 'plugin_upgrade_plan_changed' || code === 'manual_takeover_plan_changed') {
           ElMessage.warning(t('market.confirmationChanged'))
           options.onPlanChanged(context)
         } else {
@@ -256,7 +258,9 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         installTaskDialogVisible.value = false
         ElMessage.warning(t('market.installAlreadyRunning'))
       } else if (!result.canceled && !result.aborted) {
-        if (result.errorCode === 'plugin_upgrade_plan_changed') options.onPlanChanged(context)
+        if (result.errorCode === 'plugin_upgrade_plan_changed' || result.errorCode === 'manual_takeover_plan_changed') {
+          options.onPlanChanged(context)
+        }
         installTaskDialogVisible.value = true
       }
     } catch {

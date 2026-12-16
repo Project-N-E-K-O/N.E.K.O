@@ -52,7 +52,7 @@ async def test_invalid_versions_do_not_queue_a_market_install(version):
 
 
 @pytest.mark.asyncio
-async def test_concurrent_install_shares_one_worker_and_rejects_conflicting_intents(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_concurrent_install_keeps_cancel_control_in_the_first_window(monkeypatch: pytest.MonkeyPatch) -> None:
     workers = {}
     tasks = {}
     execute = AsyncMock()
@@ -63,16 +63,23 @@ async def test_concurrent_install_shares_one_worker_and_rejects_conflicting_inte
         plugin_id="41", version="1.0", package_sha256="a" * 64,
         package_url="https://example.invalid/demo.neko-plugin",
     )
-    first, retry = await asyncio.gather(*(market_bridge._queue_market_install(payload) for _ in range(2)))
+    first, retry = await asyncio.gather(
+        *(market_bridge._queue_market_install(payload) for _ in range(2)), return_exceptions=True,
+    )
     await asyncio.gather(*workers.values())
-    assert retry.task_id == first.task_id
+    assert isinstance(first, market_bridge.MarketInstallResponse)
+    assert isinstance(retry, HTTPException) and retry.status_code == 409
+    assert retry.detail["code"] == "market_install_conflict"
+    assert first.task_id not in str(retry.detail)
+    assert not tasks[first.task_id]["cancel_requested"]
     execute.assert_awaited_once()
-    for changes in ({"version": "2.0"}, {"package_sha256": "b" * 64}, {"channel": "stable"}):
+    tasks[first.task_id]["cancel_requested"] = True
+    for changes in ({}, {"version": "2.0"}, {"package_sha256": "b" * 64}, {"channel": "stable"}):
         with pytest.raises(HTTPException) as conflict:
             await market_bridge._queue_market_install(payload.model_copy(update=changes))
         assert conflict.value.status_code == 409
     assert len(tasks) == 1
-    tasks[first.task_id].update(status="completed")
+    tasks[first.task_id].update(status="canceled")
     new = await market_bridge._queue_market_install(payload)
     await asyncio.gather(*workers.values())
     assert new.task_id != first.task_id
@@ -448,13 +455,27 @@ async def test_market_manual_takeover_requires_current_bound_confirmation(
     )
     await market_bridge._task_workers[accepted.task_id]
     market_bridge._task_workers.pop(accepted.task_id, None)
-    market_bridge._tasks.pop(accepted.task_id, None)
+    task = market_bridge._tasks.pop(accepted.task_id)
 
     assert len(dispatched_payloads) == 1
     assert (
         getattr(dispatched_payloads[0], "verified_manual_snapshot_sha256", None)
         == fresh.manual_snapshot_sha256
     )
+
+    # Another window finished taking ownership after this window confirmed.
+    entry = _entry("demo", version="3.0.0", channel="market")
+    with pytest.raises(market_bridge._TaskError) as changed:
+        await market_bridge._do_upgrade(task, dispatched_payloads[0], {})
+    assert changed.value.code == "plugin_upgrade_plan_changed"
+    with pytest.raises(HTTPException) as stale:
+        await market_bridge.market_install(
+            payload.model_copy(update={"confirmation_token": fresh.confirmation_token}),
+            token=bridge_token,
+        )
+    assert stale.value.status_code == 409
+    assert stale.value.detail["code"] == "manual_takeover_plan_changed"
+    assert len(dispatched_payloads) == 1
 
 
 @pytest.mark.asyncio

@@ -1151,6 +1151,12 @@ async def _queue_market_install(
         mgr = get_install_source_manager()
         expected_plugin_id = payload.expected_plugin_toml_id or payload.plugin_id or ""
         entry = _find_active_user_entry(mgr, expected_plugin_id) if mgr is not None else None
+        supplied_token = (payload.confirmation_token or "").strip()
+        if supplied_token and (entry is None or not is_manual_takeover_entry(entry)):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "manual_takeover_plan_changed", "message": "Plugin ownership changed"},
+            )
         if expected_current_version is not None:
             recorded_version = getattr(getattr(entry, "source_detail", None), "version", None)
             if (
@@ -1175,7 +1181,6 @@ async def _queue_market_install(
                 },
             )
         if is_manual_takeover_entry(entry):
-            supplied_token = (payload.confirmation_token or "").strip()
             if not supplied_token:
                 raise HTTPException(
                     status_code=409,
@@ -1184,10 +1189,14 @@ async def _queue_market_install(
                         "message": "confirm ownership transfer before replacing the manual plugin",
                     },
                 )
+            # Bind the worker to the same ownership snapshot as the confirmation.
+            base_fingerprint = _market_entry_fingerprint(entry)
             rebuilt = await _build_market_manual_takeover_confirmation(payload)
-            if not secrets.compare_digest(
-                supplied_token,
-                rebuilt.confirmation_token,
+            current = _find_active_user_entry(mgr, expected_plugin_id)
+            if (
+                current is None
+                or _market_entry_fingerprint(current) != base_fingerprint
+                or not secrets.compare_digest(supplied_token, rebuilt.confirmation_token)
             ):
                 raise HTTPException(
                     status_code=409,
@@ -1213,25 +1222,20 @@ async def _queue_market_install(
     # Another submission can win the slot during an awaited confirmation.
     # Recheck immediately before insertion, with no intervening await.
     _cleanup_tasks()
-    intent = (
-        str(payload.plugin_id).strip(), payload.version, (payload.channel or "").strip(), payload.mode,
-        payload.package_sha256, payload.payload_hash, payload.expected_plugin_toml_id,
-        expected_current_version, preview,
-    )
+    market_plugin_id = str(payload.plugin_id).strip()
     for existing in _tasks.values():
-        previous = existing.get("_install_intent")
-        if not previous or previous[0] != intent[0] or existing["status"] in {"completed", "failed", "canceled"}:
+        if existing.get("_market_plugin_id") != market_plugin_id:
             continue
-        # An upgrade preview owns an independent confirm/cancel decision.
-        if not preview and previous == intent:
-            return MarketInstallResponse(task_id=existing["task_id"], status=existing["status"])
+        if existing["status"] in {"completed", "failed", "canceled"}:
+            continue
+        # A task ID grants cancellation control, including while cancellation is pending.
         raise HTTPException(
             status_code=409,
             detail={"code": "market_install_conflict", "message": "Conflicting Market install request"},
         )
     task_id = secrets.token_urlsafe(16)
     _tasks[task_id] = {
-        "_install_intent": intent,
+        "_market_plugin_id": market_plugin_id,
         "task_id": task_id,
         "status": "pending",
         "stage": "pending",

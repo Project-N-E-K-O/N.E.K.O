@@ -159,7 +159,10 @@ function apply(preferences: DownloadPreferences) {
 }
 
 async function requestPreferences(init?: RequestInit): Promise<ServerDownloadPreferences> {
-  const response = await fetchBridge('/market/download-preferences', init, {
+  const response = await fetchBridge('/market/download-preferences', {
+    ...init,
+    signal: init?.signal ?? AbortSignal.timeout(8000),
+  }, {
     throwOnTransportError: true,
   })
   if (!response?.ok) {
