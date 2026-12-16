@@ -503,3 +503,388 @@ test('a notice without a type is dropped, and a listener that throws does not st
     // Something that is not a function cannot listen; asking to stop it is harmless.
     assert.doesNotThrow(() => p.store.onNotice(null)());
 });
+
+// ── 1B-B1a: screenshotLocalSave, monotonic per-key seq optimistic lock, hydration barrier, shims ──
+
+test('screenshotLocalSave starts unavailable until /api/screenshot/available confirms loopback, writes via POST, and hides on 403', async () => {
+    const storage = new Map();
+    const requests = [];
+    let availableAnswer = { available: true, enabled: false };
+    let postAnswer = [200, { success: true, enabled: true }];
+    const sandboxEvents = [];
+
+    const p = page((window) => {
+        window.fetch = (url, options = {}) => {
+            const method = options.method || 'GET';
+            requests.push(method + ' ' + url + (options.body ? ' ' + options.body : ''));
+            if (url === '/api/screenshot/available') {
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(availableAnswer) });
+            }
+            if (url === '/api/screenshot/settings') {
+                const [status, body] = postAnswer;
+                return Promise.resolve({ ok: status >= 200 && status < 300, status, json: () => Promise.resolve(body) });
+            }
+            return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+        };
+        const origDispatch = window.dispatchEvent;
+        window.dispatchEvent = (ev) => {
+            if (ev.type === 'neko-screenshot-local-save-changed') {
+                sandboxEvents.push(plain(ev.detail));
+            }
+            return origDispatch(ev);
+        };
+    });
+
+    // Fail-closed before probing /api/screenshot/available.
+    assert.equal(p.store.settlesLater('screenshotLocalSave'), true);
+    assert.equal(p.store.isAvailable('screenshotLocalSave'), false);
+    assert.deepEqual(plain(await p.store.set('screenshotLocalSave', true)), { ok: false });
+    assert.equal(requests.length, 0);
+
+    // Probing via read() makes it available.
+    const snap = await p.store.read();
+    assert.equal(p.store.isAvailable('screenshotLocalSave'), true);
+    assert.equal(p.store.get('screenshotLocalSave'), false);
+    assert.equal(snap.screenshotLocalSave, false);
+
+    // Turning it on dispatches neko-screenshot-local-save-changed once and notifies subscribers once.
+    const seen = [];
+    p.store.subscribe((detail) => seen.push([detail.key, detail.value, detail.ok]));
+    const res = await p.store.set('screenshotLocalSave', true);
+    assert.deepEqual(plain(res), { ok: true });
+    assert.equal(p.store.get('screenshotLocalSave'), true);
+    assert.deepEqual(sandboxEvents, [{ enabled: true }]);
+    assert.deepEqual(seen, [['screenshotLocalSave', true, true]]);
+    assert.ok(requests.includes('POST /api/screenshot/settings {"enabled":true}'));
+
+    // 403 local_access_required hides the setting again (remote/proxy deployment).
+    postAnswer = [403, { success: false, error: 'local_access_required' }];
+    const failed = await p.store.set('screenshotLocalSave', false);
+    assert.deepEqual(plain(failed), { ok: false });
+    assert.equal(p.store.isAvailable('screenshotLocalSave'), false);
+    assert.equal(p.store.get('screenshotLocalSave'), false);
+    assert.equal(storage.size, 0);
+});
+
+test('rapid async toggle (OFF -> ON) uses per-key monotonic seq so late reject/resolve of click 1 never rolls back click 2', async () => {
+    const pendingPosts = [];
+    let availablePayload = { available: true, enabled: true };
+    const p = page((window) => {
+        window.fetch = (url, options = {}) => {
+            if (url === '/api/screenshot/available') {
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(availablePayload) });
+            }
+            if (url === '/api/screenshot/settings') {
+                return new Promise((resolve, reject) => {
+                    pendingPosts.push({ body: JSON.parse(options.body), resolve, reject });
+                });
+            }
+            return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+        };
+    });
+
+    // Hydrate initial settled state: screenshotLocalSave = true (ON).
+    await p.store.read();
+    assert.equal(p.store.get('screenshotLocalSave'), true);
+
+    const notifications = [];
+    p.store.subscribe((detail) => notifications.push(plain(detail)));
+
+    // Click 1: turn OFF (seq 1).
+    const p1 = p.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, 1);
+    assert.deepEqual(plain(p.store.getDisplayState('screenshotLocalSave')), {
+        value: false,
+        pending: true,
+        available: true,
+    });
+    const op1 = plain(p.store.getPendingOp('screenshotLocalSave'));
+    assert.equal(op1.baseValue, true);
+    assert.equal(op1.optimisticValue, false);
+
+    // Click 2: rapidly turn ON (seq 2) before click 1 settles!
+    const p2 = p.store.set('screenshotLocalSave', true);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, 2);
+    const op2 = plain(p.store.getPendingOp('screenshotLocalSave'));
+    assert.ok(op2.seq > op1.seq, 'per-key seq must be strictly monotonic');
+    assert.equal(op2.baseValue, true, 'baseValue must preserve pre-burst settled truth');
+    assert.equal(op2.optimisticValue, true);
+    assert.deepEqual(plain(p.store.getDisplayState('screenshotLocalSave')), {
+        value: true,
+        pending: true,
+        available: true,
+    });
+
+    // Concurrent panel refresh (read()) mid-flight must NOT snap back to stale backend value.
+    availablePayload = { available: true, enabled: false };
+    const midRead = await p.store.read();
+    assert.equal(midRead.screenshotLocalSave, true);
+    assert.deepEqual(plain(p.store.getDisplayState('screenshotLocalSave')), {
+        value: true,
+        pending: true,
+        available: true,
+    });
+
+    // Click 1 (stale seq 1) rejects late! Must NOT roll back click 2, clear pending, or emit notify.
+    pendingPosts[0].reject(new Error('network timeout for click 1'));
+    const r1 = plain(await p1);
+    assert.equal(r1.stale, true);
+    assert.equal(p.store.isPending('screenshotLocalSave'), true, 'stale reject must not clear pending for click 2');
+    assert.deepEqual(plain(p.store.getDisplayState('screenshotLocalSave')), {
+        value: true,
+        pending: true,
+        available: true,
+    });
+    assert.equal(notifications.length, 0, 'stale reject must not emit rollback notification');
+
+    // Click 2 (latest seq 2) resolves OK -> commits true, clears pending, notifies once.
+    pendingPosts[1].resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ success: true, enabled: true }),
+    });
+    const r2 = plain(await p2);
+    assert.deepEqual(r2, { ok: true });
+    assert.equal(p.store.isPending('screenshotLocalSave'), false);
+    assert.equal(p.store.get('screenshotLocalSave'), true);
+    assert.deepEqual(plain(p.store.getDisplayState('screenshotLocalSave')), {
+        value: true,
+        pending: false,
+        available: true,
+    });
+    assert.equal(notifications.length, 1);
+    assert.deepEqual([notifications[0].key, notifications[0].value, notifications[0].ok], ['screenshotLocalSave', true, true]);
+});
+
+test('async visitEnabled rapid clicks (OFF -> ON and out-of-order completion) never let stale request clobber newer intent, and single failure rolls back cleanly', async () => {
+    const p = page();
+    const values = { visitEnabled: true };
+    const inFlight = [];
+    p.store.use({
+        name: 'async-test',
+        keys: () => ['visitEnabled'],
+        has: (k) => k === 'visitEnabled',
+        isAvailable: (k) => k === 'visitEnabled',
+        settlesLater: () => true,
+        get: (k) => values[k],
+        set: (k, v, ctx) => new Promise((resolve, reject) => {
+            inFlight.push({ k, v, ctx, resolve, reject });
+        }),
+        read: () => Promise.resolve(Object.assign({ provider: 'async-test' }, values)),
+    });
+
+    const notes = [];
+    p.store.subscribe((d) => notes.push(plain(d)));
+
+    // Rapid click 1 (OFF) then click 2 (ON); click 2 finishes FIRST, then click 1 resolves stale false LATER.
+    const c1 = p.store.set('visitEnabled', false);
+    const c2 = p.store.set('visitEnabled', true);
+    assert.equal(inFlight.length, 2);
+
+    // Click 2 wins first.
+    values.visitEnabled = true;
+    inFlight[1].resolve(true);
+    assert.deepEqual(plain(await c2), { ok: true });
+    assert.equal(p.store.isPending('visitEnabled'), false);
+    assert.equal(notes.length, 1);
+
+    // Late click 1 resolves false AFTER click 2 already settled -> ignored as stale!
+    inFlight[0].resolve(false);
+    assert.equal(plain(await c1).stale, true);
+    assert.equal(p.store.get('visitEnabled'), true);
+    assert.equal(p.store.getDisplayState('visitEnabled').value, true);
+    assert.equal(notes.length, 1, 'late completion after newer op settled must not emit rollback');
+
+    // Single async click that fails must roll back cleanly and emit one failure notification.
+    const c3 = p.store.set('visitEnabled', false);
+    assert.deepEqual(plain(p.store.getDisplayState('visitEnabled')), {
+        value: false,
+        pending: true,
+        available: true,
+    });
+    inFlight[2].reject(new Error('backend unavailable'));
+    assert.deepEqual(plain(await c3), { ok: false });
+    assert.deepEqual(plain(p.store.getDisplayState('visitEnabled')), {
+        value: true,
+        pending: false,
+        available: true,
+    });
+    assert.equal(notes.length, 2);
+    assert.deepEqual([notes[1].key, notes[1].value, notes[1].ok], ['visitEnabled', true, false]);
+});
+
+test('hydration barrier: unhydrated window broadcasts only explicitDirtyKeys and hydrated receiver rejects untouched defaults from unhydrated peer', async () => {
+    // Window A: unhydrated boot defaults.
+    const winA = page((window) => {
+        window.proactiveChatEnabled = true;
+        window.focusModeEnabled = false;
+        window.mergeMessagesEnabled = false;
+    });
+    assert.equal(winA.store.isHydrated(), false);
+
+    // Before any explicit edit, unhydrated window exports NO values at all.
+    const emptyPayload = plain(winA.store.buildSyncPayload());
+    assert.equal(emptyPayload.hydrated, false);
+    assert.deepEqual(emptyPayload.explicitDirtyKeys, []);
+    assert.deepEqual(emptyPayload.values, {});
+
+    // User toggles ONE key in unhydrated window A.
+    await winA.store.set('mergeMessagesEnabled', true);
+    const partialPayload = plain(winA.store.buildSyncPayload());
+    assert.equal(partialPayload.hydrated, false);
+    assert.deepEqual(partialPayload.explicitDirtyKeys, ['mergeMessagesEnabled']);
+    assert.deepEqual(partialPayload.values, { mergeMessagesEnabled: true });
+    assert.equal('proactiveChatEnabled' in partialPayload.values, false, 'untouched boot default must never be broadcast');
+    assert.equal('focusModeEnabled' in partialPayload.values, false, 'untouched boot default must never be broadcast');
+
+    // Window B: already hydrated with distinct server truth.
+    const winB = page((window) => {
+        window.proactiveChatEnabled = false;
+        window.focusModeEnabled = true;
+        window.mergeMessagesEnabled = false;
+    });
+    winB.fire('neko:conversation-settings-hydrated');
+    assert.equal(winB.store.isHydrated(), true);
+
+    // Even if an unhydrated peer illegally stuffs boot defaults into values, receiver B only accepts explicitDirtyKeys.
+    const tamperedUnhydratedPacket = {
+        hydrated: false,
+        explicitDirtyKeys: ['mergeMessagesEnabled'],
+        values: {
+            mergeMessagesEnabled: true,
+            proactiveChatEnabled: true,
+            focusModeEnabled: false,
+        },
+    };
+    const applied = plain(winB.store.applyExternalSync(tamperedUnhydratedPacket));
+    assert.deepEqual(applied.appliedKeys, ['mergeMessagesEnabled']);
+    assert.deepEqual(applied.skippedKeys.sort(), ['focusModeEnabled', 'proactiveChatEnabled']);
+    assert.equal(winB.store.get('mergeMessagesEnabled'), true);
+    assert.equal(winB.store.get('proactiveChatEnabled'), false, 'hydrated receiver value must not be overwritten by unhydrated default');
+    assert.equal(winB.window.focusModeEnabled, true, 'hydrated receiver window shim must not be overwritten by unhydrated default');
+    assert.equal(winB.store.get('allowInterrupt'), false, 'hydrated receiver allowInterrupt must stay inverted from focusModeEnabled=true');
+
+    // Once hydrated, buildSyncPayload exports full canonical state.
+    const fullPayload = plain(winB.store.buildSyncPayload());
+    assert.equal(fullPayload.hydrated, true);
+    assert.equal(fullPayload.values.proactiveChatEnabled, false);
+    assert.equal(fullPayload.values.focusModeEnabled, true);
+    assert.equal(fullPayload.values.mergeMessagesEnabled, true);
+});
+
+test('window.* two-way shims unify NekoSettingsStore, app-state.js, and app-settings.js without duplicate bridges or periodic intervals', async () => {
+    const appStateSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-state.js'), 'utf8');
+    const appSettingsSource = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-settings.js'), 'utf8');
+    const storage = new Map();
+    const intervals = [];
+    const postBodies = [];
+    const events = [];
+    const timers = [];
+    const listeners = new Map();
+
+    const sandbox = {
+        console: { log() {}, warn() {}, error() {} },
+        navigator: { userAgent: 'node', language: 'en-US' },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        AbortController,
+        setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+        clearInterval: () => {},
+        setTimeout: (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length; },
+        clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; },
+        localStorage: {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => { storage.set(k, String(v)); },
+            removeItem: (k) => { storage.delete(k); },
+        },
+        document: { getElementById: () => null },
+        fetch: (url, opts = {}) => {
+            if (opts.method === 'POST' && url === '/api/config/conversation-settings') {
+                postBodies.push(JSON.parse(opts.body));
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    headers: { get: () => '"conversation-settings-2"' },
+                    json: async () => ({ success: true, revision: 2, settings: JSON.parse(opts.body), decisions: {} }),
+                });
+            }
+            return Promise.resolve({
+                ok: true,
+                status: 200,
+                headers: { get: () => '"conversation-settings-1"' },
+                json: async () => ({ success: true, revision: 1, settings: { mergeMessagesEnabled: false }, decisions: {} }),
+            });
+        },
+    };
+    sandbox.window = {
+        addEventListener: (type, fn) => { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+        removeEventListener: () => {},
+        dispatchEvent: (ev) => { events.push(ev.type); (listeners.get(ev.type) || []).forEach((fn) => fn(ev)); return true; },
+    };
+    vm.createContext(sandbox);
+    // Load in exact index.html order: app-settings-store -> app-state -> app-settings.
+    vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+    vm.runInContext(appStateSource, sandbox, { filename: 'app-state.js' });
+    vm.runInContext(appSettingsSource, sandbox, { filename: 'app-settings.js' });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    const win = sandbox.window;
+    const S = win.appState;
+    const store = win.NekoSettingsStore;
+
+    // Zero periodic setInterval timers armed.
+    assert.equal(intervals.length, 0, 'app-settings.js must not arm setInterval periodic sync');
+    assert.equal(store.isHydrated(), true, 'server boot GET merge must mark NekoSettingsStore hydrated');
+    assert.ok(store.WINDOW_SHIM_KEYS.length >= 25, 'must expose 20+ legacy window.* shims');
+
+    // Single memory backing slot across window.*, appState.*, and NekoSettingsStore.get().
+    win.mergeMessagesEnabled = true;
+    assert.equal(S.mergeMessagesEnabled, true);
+    assert.equal(store.get('mergeMessagesEnabled'), true);
+    S.mergeMessagesEnabled = false;
+    assert.equal(win.mergeMessagesEnabled, false);
+    assert.equal(store.get('mergeMessagesEnabled'), false);
+
+    // isRecording remains owned by app-state.js.
+    win.isRecording = true;
+    assert.equal(S.isRecording, true);
+
+    // cursorFollowPerformanceLevel derives from renderQuality through the unified slot.
+    await store.set('renderQuality', 'high');
+    assert.equal(S.renderQuality, 'high');
+    assert.equal(win.renderQuality, 'high');
+    assert.equal(win.cursorFollowPerformanceLevel, 'medium');
+
+    // targetFrameRate dispatches neko-frame-rate-changed strictly before saveNEKOSettings.
+    const order = [];
+    const origSave = win.saveNEKOSettings;
+    win.saveNEKOSettings = (...args) => { order.push('save'); return origSave(...args); };
+    win.addEventListener('neko-frame-rate-changed', () => order.push('neko-frame-rate-changed'));
+    await store.set('targetFrameRate', 45);
+    assert.deepEqual(order.slice(0, 2), ['neko-frame-rate-changed', 'save']);
+    assert.equal(win.targetFrameRate, 45);
+    assert.equal(S.targetFrameRate, 45);
+    // Let previously queued immediate POSTs settle before measuring debounced coalescing.
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+
+    // Change-driven debounced save coalesces rapid edits into a single POST.
+    win.saveNEKOSettings = origSave;
+    const postsBefore = postBodies.length;
+    win.focusModeEnabled = true;
+    win.appSettings.saveSettings({ debounce: true, debounceMs: 50 });
+    win.mergeMessagesEnabled = true;
+    win.appSettings.saveSettings({ debounce: true, debounceMs: 50 });
+    assert.equal(postBodies.length, postsBefore, 'debounced saves must wait until timer fires');
+    const activeDebounceTimers = timers.filter((t) => !t.cleared && t.ms === 50);
+    assert.equal(activeDebounceTimers.length, 1, 'rapid debounced saves must coalesce into one timer');
+    activeDebounceTimers[0].fn();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(postBodies.length, postsBefore + 1, 'coalesced debounce must issue one POST');
+    assert.equal(postBodies[postBodies.length - 1].focusModeEnabled, true);
+    assert.equal(postBodies[postBodies.length - 1].mergeMessagesEnabled, true);
+});

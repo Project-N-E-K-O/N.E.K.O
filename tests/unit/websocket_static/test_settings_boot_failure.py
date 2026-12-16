@@ -90,14 +90,11 @@ def test_failed_boot_get_keeps_posts_dirty_only_harness():
             S: sandbox.window.appState,
             win: sandbox.window,
             mod: sandbox.window.appSettings,
+            intervals,
             fireGateTimeout() {
               assert(timers.length === 1, 'exactly one bounded gate timer must be armed');
               assert(timers[0].ms === 3000, 'the gate bound must stay the 3s constant');
               timers.shift().fn();
-            },
-            firePeriodicTick() {
-              assert(intervals.length === 1, 'exactly one periodic sync timer must be armed');
-              intervals[0].fn();
             },
           };
         }
@@ -190,11 +187,13 @@ def test_failed_boot_get_keeps_posts_dirty_only_harness():
           ctx2.postCalls[0].resolve(okPost);
           await p2;
 
-          // ---- Scenario 3: network-error GET; the periodic timer only POSTs.
+          // ---- Scenario 3: network-error GET; no periodic interval is armed,
+          // and a non-user sync neither re-fetches nor resends an acknowledged key.
           const ctx3 = makeContext();
           ctx3.getCalls[0].reject(new Error('offline'));
           await tick();
           await tick();
+          assert(ctx3.intervals.length === 0, 'no periodic setInterval timer may be armed after boot GET failure');
           ctx3.win.mergeMessagesEnabled = true;
           ctx3.mod.saveSettings();
           await tick();
@@ -206,7 +205,7 @@ def test_failed_boot_get_keeps_posts_dirty_only_harness():
           );
           ctx3.postCalls[0].resolve(okPost);
           await tick();
-          ctx3.firePeriodicTick();
+          await ctx3.mod.syncSettingsToServer();
           await tick();
           await tick();
           assert(
@@ -214,7 +213,7 @@ def test_failed_boot_get_keeps_posts_dirty_only_harness():
             'no path re-fetches the settings GET, so dirty-only must be permanently safe '
               + 'rather than a temporary state (recovery is a fresh page load)'
           );
-          assert(ctx3.postCalls.length === 1, 'the periodic tick does not resend an acknowledged key');
+          assert(ctx3.postCalls.length === 1, 'a non-user sync does not resend an acknowledged key');
 
           // ---- Scenario 4 (recovery): the bound elapses, the POST goes out
           // dirty-only, and the GET LATER succeeds -> full snapshots resume.

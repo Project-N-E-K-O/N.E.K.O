@@ -624,8 +624,10 @@
     window.appUtils = { dbToLinear, linearToDb, mapRenderQualityToFollowPerf, isMobile, kneeTrackToValue, valueToKneeTrack };
 
     // ======================== 向后兼容的全局双向绑定 ========================
-    // 使用 defineProperty 使 window.xxx 始终和 S.xxx 同步
-    const proactiveKeys = [
+    // 设置键优先委托给权威 NekoSettingsStore（单一内存真相源，由 app-settings-store.js 提供
+    // window.* 双向 shim）；未加载 app-settings-store.js 的页面（如迁移前的 chat.html 或
+    // 独立单测沙箱）降级保留 S <-> window 双向桥。运行时状态（isRecording）仍由 app-state 自管。
+    const settingsBridgeKeys = [
         'activityContextPromptEnabled',
         'proactiveChatEnabled', 'proactiveVisionEnabled', 'proactiveVisionChatEnabled',
         'proactiveNewsChatEnabled', 'proactiveCommunityChatEnabled', 'proactiveVideoChatEnabled', 'proactivePersonalChatEnabled',
@@ -633,19 +635,37 @@
         'mergeMessagesEnabled', 'focusModeEnabled', 'focusCognitionEnabled', 'autoMemoryRecallEnabled',
         'proactiveChatInterval', 'proactiveVisionInterval', 'avatarReactionBubbleEnabled',
         'slopFilterEnabled', 'captureSelfUiMaskEnabled', 'visitEnabled', 'visitVoiceEnabled',
-        'renderQuality', 'targetFrameRate', 'isRecording',
+        'renderQuality', 'targetFrameRate',
+    ];
+    const storeBackedStateOnlyKeys = [
+        'noiseReductionEnabled',
+        'independentAsrEnabled',
+        'voiceInputResourceOptimizationEnabled',
+        'independentAsrProviderPreference',
     ];
 
-    proactiveKeys.forEach(function (key) {
-        // 先删除已有的简单赋值（如 window.proactiveChatEnabled = false）
-        // 再用 getter/setter 桥接
-        try { delete window[key]; } catch (_) { /* noop */ }
-        Object.defineProperty(window, key, {
-            get: function () { return S[key]; },
-            set: function (v) { S[key] = v; },
-            configurable: true,
-            enumerable: true,
+    const settingsStore = window.NekoSettingsStore;
+    if (settingsStore && typeof settingsStore.bindAppState === 'function') {
+        settingsStore.bindAppState(S, settingsBridgeKeys.concat(storeBackedStateOnlyKeys));
+    } else {
+        settingsBridgeKeys.forEach(function (key) {
+            try { delete window[key]; } catch (_) { /* noop */ }
+            Object.defineProperty(window, key, {
+                get: function () { return S[key]; },
+                set: function (v) { S[key] = v; },
+                configurable: true,
+                enumerable: true,
+            });
         });
+    }
+
+    // isRecording 属于会话运行时状态而非设置项，继续由 app-state.js 桥接
+    try { delete window.isRecording; } catch (_) { /* noop */ }
+    Object.defineProperty(window, 'isRecording', {
+        get: function () { return S.isRecording; },
+        set: function (v) { S.isRecording = v; },
+        configurable: true,
+        enumerable: true,
     });
 
     // cursorFollowPerformanceLevel 由 renderQuality 派生

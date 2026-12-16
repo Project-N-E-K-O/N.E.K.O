@@ -32,14 +32,16 @@ def test_asr_authority_is_per_key_not_granted_by_unrelated_setting_change():
         "S.independentAsrAuthoritative = true;" in user_gate
     ), "ASR authority must be granted only when the user change touched that key"
 
-    # (1) A merged server GET grants authority.
+    # (1) A merged server GET grants authority before load completion.
     merge_block = settings_source.split(
         "const mergeSettled = loadSettingsFromServer().then(serverResult => {",
         1,
     )[1]
     assert "S.independentAsrAuthoritative = true;" in merge_block.split(
-        "startPeriodicSync();", 1
+        "}).finally(() => {", 1
     )[0]
+    assert "startPeriodicSync" not in settings_source
+    assert "setInterval(" not in settings_source
 
     # (2) A full snapshot from a successful partial POST or 412 grants the same
     # server authority when the boot GET was unavailable.

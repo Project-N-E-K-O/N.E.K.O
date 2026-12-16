@@ -13,10 +13,30 @@
 
     // ======================== 内部辅助 ========================
 
-    // 定时同步到服务器的 timer ID
-    let _syncTimerId = null;
-    // 周期同步因「设置未水合」被跳过时只 log 一次，避免 GET 持续失败刷屏
-    let _periodicSyncSkippedUnhydratedLogged = false;
+    // 变更驱动防抖落盘状态（已彻底移除周期 setInterval 盲推）
+    const SAVE_DEBOUNCE_MS = 250;
+    let _debouncedSaveTimerId = null;
+    let _debouncedSaveOptions = null;
+
+    function _settingsStore() {
+        return (window.NekoSettingsStore && typeof window.NekoSettingsStore === 'object')
+            ? window.NekoSettingsStore
+            : null;
+    }
+
+    function _syncStoreHydrated(flag) {
+        const store = _settingsStore();
+        if (store && typeof store.markHydrated === 'function') {
+            store.markHydrated(flag === true);
+        }
+    }
+
+    function _syncStoreExplicitDirty(key) {
+        const store = _settingsStore();
+        if (store && typeof store.markExplicitDirty === 'function') {
+            store.markExplicitDirty(key);
+        }
+    }
     // Field-level user authority (Codex P2): _dirtySettingsKeys records which
     // conversation-settings keys the user explicitly changed since boot.
     // _pendingSettingsKeys is narrower: it contains only changes not yet
@@ -470,6 +490,7 @@
         }
         _settingsMergedFromServer = true;
         S.settingsHydrated = true;
+        _syncStoreHydrated(true);
         S.independentAsrAuthoritative = true;
         S.voiceInputResourceOptimizationAuthoritative = true;
         S.independentAsrProviderPreferenceAuthoritative = true;
@@ -576,8 +597,6 @@
     const _conversationSettingsEtagKeyMutationVersions = Object.create(null);
     const _CONVERSATION_SETTINGS_MAX_ATTEMPTS = 3;
     const _CONVERSATION_SETTINGS_REQUEST_TIMEOUT_MS = 15000;
-    // 同步间隔（毫秒）：60秒
-    const SYNC_INTERVAL_MS = 60000;
     // 「首启等 settings/telemetry 决议」专属 marker：只有 localStorage 走过首启分支才会写
     // 「1」，branch 决议后清掉。用 marker 在不在判断「是否仍在等待首次决议」，避免拿
     // 「没见过 branch 」当首启代名——升级用户也都没见过 branch，那个口径会误伤他们的
@@ -761,6 +780,7 @@
                 if (cur !== base) {
                     _dirtySettingsKeys.add(key);
                     _pendingSettingsKeys.add(key);
+                    _syncStoreExplicitDirty(key);
                 }
             });
         }
@@ -1576,23 +1596,21 @@
 
     /**
      * 将对话设置同步到服务器（异步，不阻塞）
-     * 用于定期备份和跨会话持久化
+     * 仅由变更驱动触发，不设周期定时器盲推。
      *
      * @param {{ userInitiated?: boolean }} [options] 用户显式改设置的路径必须传
      *   userInitiated: true——只有这类调用才把设置标记为已水合（S.settingsHydrated）。
-     *   周期同步 startPeriodicSync 不传，永远不标记。
+     *   非用户发起的调用不传 userInitiated，永远不标记。
      */
     async function syncSettingsToServer(options) {
         const userInitiated = !!(options && options.userInitiated);
         // 只有用户显式改设置的路径（saveSettings 完整路径、app-audio-capture.js 的独立
         // ASR 开关 handler，均传 userInitiated: true）才标记设置已水合
         // （S.settingsHydrated，见 app-state.js）：用户动作即使发生在 server GET 之前
-        // 也是权威值，且本 POST 会把完整本地设置对象覆写到服务器；POST 失败也要立刻
+        // 也是权威值，且本 POST 会把本地变更持久化到服务器；POST 失败也要立刻
         // 算权威，否则 start_session 握手退回省略字段、后端读到的还是用户刚改掉的旧
         // 持久化值，握手兜底（attachStartSessionHandshake）就失效了，所以在 await 前
-        // 同步标记。周期同步 startPeriodicSync 不传 userInitiated、不标记——GET 持续
-        // 失败（catch/finally 也会启动 periodic）时它跑的是未水合的启动默认值，标记
-        // 会让握手把 boot 默认 false 盖掉后端持久化的 true。
+        // 同步标记。非 userInitiated 调用绝不标记，防止未水合启动默认值污染握手。
         // 首启初始化那次 saveSettings 走 skipServerSync 不进这里，不会误标记。
         if (userInitiated) {
             S.settingsHydrated = true;
@@ -1847,46 +1865,54 @@
     }
 
     /**
-     * 启动定期同步到服务器
-     *
-     * 首启 settings/telemetry 决议未完成（_FIRST_LAUNCH_PENDING_KEY 还在）时跳过 periodic
-     * POST：否则会把首启本地默认值抢先推到服务器，下次 GET 读到自家 echo 误判「云端已有
-     * 偏好」、干扰设置合并与首启决议时序。用户主动改设置走的 saveSettings 不受影响（那条
-     * 路径就是要持久化用户显式选择）。
-     *
-     * 设置未水合（S.settingsHydrated 为 false：GET 从没成功、用户也没改过设置）时同样
-     * 跳过：GET 持续失败时 catch/finally 也会启动 periodic，若照常 POST 会把 boot 默认
-     * 值（如 independentAsrEnabled=false）覆写掉服务器持久化的用户偏好。水合后（任一
-     * 来源）恢复正常同步。
+     * 取消尚未触发的变更防抖落盘定时器
      */
-    function startPeriodicSync() {
-        if (_syncTimerId !== null) return; // 防止重复启动
-        _syncTimerId = setInterval(() => {
-            if (S.settingsHydrated !== true) {
-                if (!_periodicSyncSkippedUnhydratedLogged) {
-                    _periodicSyncSkippedUnhydratedLogged = true;
-                    console.log('[app-settings] 设置尚未水合（server GET 未成功且用户未改过设置），跳过周期同步，避免用启动默认值覆盖服务器设置');
-                }
-                return;
-            }
-            try {
-                if (localStorage.getItem(_FIRST_LAUNCH_PENDING_KEY) === '1') {
-                    return;
-                }
-            } catch (_) { /* localStorage 不可用就当 pending 没 set，照常 sync */ }
-            syncSettingsToServer();
-        }, SYNC_INTERVAL_MS);
-        console.log('[app-settings] 已启动定期同步到服务器，间隔', SYNC_INTERVAL_MS / 1000, '秒');
+    function cancelDebouncedSave() {
+        if (_debouncedSaveTimerId !== null) {
+            clearTimeout(_debouncedSaveTimerId);
+            _debouncedSaveTimerId = null;
+        }
+        _debouncedSaveOptions = null;
     }
 
     /**
-     * 停止定期同步到服务器
+     * 立即执行排队的防抖落盘（若当前有待落盘变更）
      */
-    function stopPeriodicSync() {
-        if (_syncTimerId !== null) {
-            clearInterval(_syncTimerId);
-            _syncTimerId = null;
-            console.log('[app-settings] 已停止定期同步到服务器');
+    function flushDebouncedSave() {
+        if (_debouncedSaveTimerId === null) return false;
+        const options = _debouncedSaveOptions;
+        cancelDebouncedSave();
+        saveSettings(options || undefined);
+        return true;
+    }
+
+    /**
+     * 变更驱动的防抖落盘：仅在发生真实设置变更时触发，合并短时间内的连续写入。
+     * 不再使用周期性 setInterval 盲推，彻底避免未水合默认值定时覆盖服务端。
+     */
+    function scheduleDebouncedSave(options) {
+        const opts = options && typeof options === 'object' ? options : {};
+        const delayMs = Number.isFinite(Number(opts.debounceMs)) && Number(opts.debounceMs) >= 0
+            ? Number(opts.debounceMs)
+            : SAVE_DEBOUNCE_MS;
+        const saveOpts = Object.assign({}, opts);
+        delete saveOpts.debounce;
+        delete saveOpts.debounceMs;
+        if (_debouncedSaveOptions && !_debouncedSaveOptions.skipServerSync) {
+            saveOpts.skipServerSync = false;
+        }
+        _debouncedSaveOptions = saveOpts;
+        if (_debouncedSaveTimerId !== null) {
+            clearTimeout(_debouncedSaveTimerId);
+        }
+        _debouncedSaveTimerId = setTimeout(() => {
+            const pendingOpts = _debouncedSaveOptions;
+            _debouncedSaveTimerId = null;
+            _debouncedSaveOptions = null;
+            saveSettings(pendingOpts || undefined);
+        }, delayMs);
+        if (_debouncedSaveTimerId && typeof _debouncedSaveTimerId.unref === 'function') {
+            _debouncedSaveTimerId.unref();
         }
     }
 
@@ -2001,6 +2027,11 @@
      *   默认值写到服务器、回头被自己的 GET 当成「云端已有偏好」，干扰首启决议时序
      */
     function saveSettings(options) {
+        if (options && options.debounce === true) {
+            scheduleDebouncedSave(options);
+            return;
+        }
+        cancelDebouncedSave();
         const skipServerSync = !!(options && options.skipServerSync);
         const serverMerged = !!(options && options.serverMerged);
         const pendingRecovery = !!(options && options.pendingRecovery);
@@ -2606,6 +2637,7 @@
                 // nothing a full write could clobber (and the first-launch
                 // forced push below depends on it).
                 _settingsMergedFromServer = true;
+                _syncStoreHydrated(true);
                 const serverSnapshotOlderThanCurrent =
                     Number.isInteger(serverResult.revision)
                     && Number.isInteger(_conversationSettingsRevision)
@@ -2844,10 +2876,6 @@
                 // untouched persisted preference. The merged path already set
                 // the flag inside the callback above, before mergeSettled
                 // resolves, so a sync woken by the gate observes it.
-                // 必须等 GET 解析后再起 periodic sync：否则 60s 间隔的 POST 可能比 GET 先到，
-                // 把首启本地默认值写到服务器；GET 回来读到自家 echo 误判「云端已有偏好」、干扰
-                // 设置合并，marker 也可能错误留存。GET 走 finally 后周期同步才安全
-                startPeriodicSync();
                 // Settings are now final (merged, or local on a failed GET), and
                 // a merge without changes saves nothing: give the switch
                 // reconcile its baseline here, so the first switch-off in this
@@ -2868,9 +2896,6 @@
             // (No in-flight read can be clobbered here, but the local snapshot
             // is still pre-merge, so a full write would overwrite server-side
             // preferences with this boot's values just the same.)
-            // GET 链路本身就挂了，至少把 periodic sync 起来兜底，
-            // 避免用户的本地修改永远上不了服务器
-            startPeriodicSync();
             syncSpeechVisionWithSwitches(); // baseline, as in the finally above
         }
     }
@@ -3445,6 +3470,9 @@
     // ======================== 导出 ========================
 
     mod.saveSettings = saveSettings;
+    mod.scheduleDebouncedSave = scheduleDebouncedSave;
+    mod.flushDebouncedSave = flushDebouncedSave;
+    mod.cancelDebouncedSave = cancelDebouncedSave;
     mod.visionConsentForBackend = visionConsentForBackend;
     mod.sharedSwitchRevokedElsewhere = sharedSwitchRevokedElsewhere;
     mod.loadSettings = loadSettings;
@@ -3453,9 +3481,24 @@
     mod.getConversationSettings = getConversationSettings;
     mod.initProactiveChatScheduler = initProactiveChatScheduler;
     mod._isUserRegionChina = _isUserRegionChina;
-    mod.stopPeriodicSync = stopPeriodicSync;
 
     window.appSettings = mod;
+
+    // 与权威 NekoSettingsStore 共享持久化与水合状态桥接（未加载 store 的页面安全跳过）
+    const store = _settingsStore();
+    if (store && typeof store.bindPersistenceBridge === 'function') {
+        store.bindPersistenceBridge({
+            isServerMerged: () => _settingsMergedFromServer === true,
+            isHydrated: () => S.settingsHydrated === true,
+            getDirtyKeys: () => Array.from(_dirtySettingsKeys),
+            getPendingPersistenceKeys: () => Array.from(_pendingSettingsKeys),
+            save: (options) => saveSettings(options),
+            scheduleDebouncedSave,
+            flushDebouncedSave,
+            cancelDebouncedSave,
+            syncToServer: (options) => syncSettingsToServer(options)
+        });
+    }
 
     // 暴露到全局作用域，供 live2d.js 等其他模块调用（向后兼容）
     window.saveNEKOSettings = saveSettings;

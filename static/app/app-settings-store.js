@@ -24,6 +24,8 @@
     if (typeof window === 'undefined' || window.NekoSettingsStore) return;
 
     const CHANGE_EVENT = 'neko:settings-changed';
+    const SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY = 'nekoScreenshotLocalSaveSync';
+    const hasOwn = (obj, key) => !!obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
 
     const appState = () => window.appState || {};
     const bool = (value, fallback) => (typeof value === 'boolean' ? value : fallback);
@@ -34,6 +36,168 @@
     const has = (owner, name) => !!owner && typeof owner[name] === 'function';
     const call = (name, ...args) => (typeof window[name] === 'function' ? window[name](...args) : undefined);
     const emit = (name, detail) => window.dispatchEvent(new CustomEvent(name, { detail }));
+
+    // 权威内存状态源：所有设置键（含 31 个旧 window.* 双向 shim 与 appState 共享键）的单一内存槽。
+    // canonicalState 仅记录已被显式初始化、加载或写入的键，未写入的键在旧 window.* getter 上保持 undefined，
+    // 避免独立设置窗（shellProvider）等裸页误以为页面全局已被写入。
+    const WINDOW_SHIM_KEYS = Object.freeze([
+        'activityContextPromptEnabled',
+        'proactiveChatEnabled',
+        'proactiveVisionEnabled',
+        'proactiveVisionChatEnabled',
+        'proactiveNewsChatEnabled',
+        'proactiveCommunityChatEnabled',
+        'proactiveVideoChatEnabled',
+        'proactivePersonalChatEnabled',
+        'proactiveMusicEnabled',
+        'proactiveMemeEnabled',
+        'proactiveTheaterInviteEnabled',
+        'mergeMessagesEnabled',
+        'focusModeEnabled',
+        'focusCognitionEnabled',
+        'autoMemoryRecallEnabled',
+        'proactiveChatInterval',
+        'proactiveVisionInterval',
+        'avatarReactionBubbleEnabled',
+        'slopFilterEnabled',
+        'captureSelfUiMaskEnabled',
+        'visitEnabled',
+        'visitVoiceEnabled',
+        'renderQuality',
+        'targetFrameRate',
+        'textGuardMaxLength',
+        'mouseTrackingEnabled',
+        'live2dFullscreenTrackingEnabled',
+        'humanoidLocalTrackingEnabled',
+        'lockedHoverFadeEnabled',
+        'forgeDropEffectsEnabled',
+        'modelClickShakeEnabled'
+    ]);
+
+    const WINDOW_STATE_SYNC_KEYS = new Set([
+        'activityContextPromptEnabled',
+        'proactiveChatEnabled',
+        'proactiveVisionEnabled',
+        'proactiveVisionChatEnabled',
+        'proactiveNewsChatEnabled',
+        'proactiveCommunityChatEnabled',
+        'proactiveVideoChatEnabled',
+        'proactivePersonalChatEnabled',
+        'proactiveMusicEnabled',
+        'proactiveMemeEnabled',
+        'proactiveTheaterInviteEnabled',
+        'mergeMessagesEnabled',
+        'focusModeEnabled',
+        'focusCognitionEnabled',
+        'autoMemoryRecallEnabled',
+        'proactiveChatInterval',
+        'proactiveVisionInterval',
+        'avatarReactionBubbleEnabled',
+        'slopFilterEnabled',
+        'captureSelfUiMaskEnabled',
+        'visitEnabled',
+        'visitVoiceEnabled',
+        'renderQuality',
+        'targetFrameRate',
+        'textGuardMaxLength'
+    ]);
+
+    const canonicalState = Object.create(null);
+    let boundAppState = null;
+    const boundAppStateKeys = new Set();
+
+    function readCanonical(key) {
+        if (hasOwn(canonicalState, key)) return canonicalState[key];
+        const S = window.appState;
+        if (S && !(S === boundAppState && boundAppStateKeys.has(key)) && hasOwn(S, key)) {
+            return S[key];
+        }
+        return undefined;
+    }
+
+    function writeCanonical(key, value, syncAppState) {
+        canonicalState[key] = value;
+        if (syncAppState) {
+            const S = window.appState;
+            if (S && !(S === boundAppState && boundAppStateKeys.has(key))) {
+                S[key] = value;
+            }
+        }
+    }
+
+    function installWindowShims() {
+        WINDOW_SHIM_KEYS.forEach((key) => {
+            const desc = Object.getOwnPropertyDescriptor(window, key);
+            if (desc && desc.configurable === false) return;
+            if (hasOwn(window, key)) {
+                const existing = window[key];
+                if (existing !== undefined && !hasOwn(canonicalState, key)) {
+                    canonicalState[key] = existing;
+                }
+                try { delete window[key]; } catch (_) {}
+            }
+            const syncToAppState = WINDOW_STATE_SYNC_KEYS.has(key);
+            Object.defineProperty(window, key, {
+                get: () => readCanonical(key),
+                set: (value) => { writeCanonical(key, value, syncToAppState); },
+                configurable: true,
+                enumerable: true
+            });
+        });
+    }
+
+    function bindAppState(stateObj, keys) {
+        if (!stateObj || typeof stateObj !== 'object' || !Array.isArray(keys)) return false;
+        boundAppState = stateObj;
+        boundAppStateKeys.clear();
+        keys.forEach((key) => {
+            if (typeof key !== 'string' || !key) return;
+            const desc = Object.getOwnPropertyDescriptor(stateObj, key);
+            if (desc && desc.configurable === false) return;
+            if (!hasOwn(canonicalState, key) && hasOwn(stateObj, key)) {
+                canonicalState[key] = stateObj[key];
+            }
+            boundAppStateKeys.add(key);
+            Object.defineProperty(stateObj, key, {
+                get: () => canonicalState[key],
+                set: (value) => { canonicalState[key] = value; },
+                configurable: true,
+                enumerable: true
+            });
+        });
+        return true;
+    }
+
+    installWindowShims();
+
+    // 水合闸门 + 显式脏键集：未水合窗口只广播 explicitDirtyKeys，绝不用启动默认值整包覆盖服务端或他窗。
+    let hydrated = false;
+    const explicitDirtyKeys = new Set();
+    let persistenceBridge = null;
+
+    // 每键单调乐观锁：严禁使用裸 pendingKeys: Set，避免快速连点（关→开）时旧 Promise 迟到误回滚第 2 次点击。
+    const pendingOps = new Map();
+    const keySeqCounters = new Map();
+    let providerGeneration = 0;
+
+    function nextOpSeq(key) {
+        const next = (keySeqCounters.get(key) || 0) + 1;
+        keySeqCounters.set(key, next);
+        return next;
+    }
+
+    function isCurrentOp(key, seq, gen) {
+        if (gen !== providerGeneration) return false;
+        const current = pendingOps.get(key);
+        return !!current && current.seq === seq;
+    }
+
+    function markExplicitDirty(key) {
+        if (typeof key !== 'string' || !key) return;
+        explicitDirtyKeys.add(key);
+        if (key === 'allowInterrupt') explicitDirtyKeys.add('focusModeEnabled');
+        else if (key === 'privacyMode') explicitDirtyKeys.add('proactiveVisionEnabled');
+    }
 
     // 她现在是哪种形象：和 live2d-init.js 的 _getActiveModelType 同一套判断，只是认不出来时给空串（不硬猜成 Live2D）
     function avatarKind() {
@@ -50,6 +214,84 @@
     // 串门的发布总闸：visit-settings.js 探过后端、明确说开着才算。没加载那个模块的页面一律不可用
     const visitReleased = () => has(window.nekoVisitSettings, 'isReleased') && window.nekoVisitSettings.isReleased() === true;
 
+    // 本地截图保存：远端 / 代理部署保持隐藏（available=false），仅在后端 /api/screenshot/available 确认本机直连后显示
+    const screenshotLocalSaveCache = {
+        available: false,
+        enabled: false,
+        hydrated: false,
+        refreshSeq: 0
+    };
+    let emittingScreenshotEvent = false;
+
+    function readLegacyScreenshotLocalSaveState() {
+        const legacy = window.nekoScreenshotLocalSaveSettings;
+        if (!has(legacy, 'getState')) return null;
+        try {
+            const state = legacy.getState();
+            return state && typeof state === 'object' ? state : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function isScreenshotLocalSaveAvailable() {
+        if (screenshotLocalSaveCache.hydrated) {
+            return screenshotLocalSaveCache.available === true;
+        }
+        const legacy = readLegacyScreenshotLocalSaveState();
+        return !!(legacy && legacy.available === true);
+    }
+
+    function getScreenshotLocalSaveEnabled() {
+        if (screenshotLocalSaveCache.hydrated) {
+            return screenshotLocalSaveCache.available === true && screenshotLocalSaveCache.enabled === true;
+        }
+        const legacy = readLegacyScreenshotLocalSaveState();
+        return !!(legacy && legacy.available === true && legacy.enabled === true);
+    }
+
+    function emitScreenshotLocalSaveChanged(enabled) {
+        const normalized = enabled === true;
+        emittingScreenshotEvent = true;
+        try {
+            emit('neko-screenshot-local-save-changed', { enabled: normalized });
+        } finally {
+            emittingScreenshotEvent = false;
+        }
+        try {
+            if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.setItem === 'function') {
+                localStorage.setItem(
+                    SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY,
+                    JSON.stringify({ enabled: normalized, ts: Date.now() })
+                );
+            }
+        } catch (_) {}
+    }
+
+    function refreshScreenshotLocalSave() {
+        const reqSeq = ++screenshotLocalSaveCache.refreshSeq;
+        const opSeqAtStart = keySeqCounters.get('screenshotLocalSave') || 0;
+        return getJson('/api/screenshot/available', 5000, {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        }).then((result) => {
+            if (!result.ok || !result.data || typeof result.data !== 'object') {
+                return getScreenshotLocalSaveEnabled();
+            }
+            if (
+                pendingOps.has('screenshotLocalSave')
+                || (keySeqCounters.get('screenshotLocalSave') || 0) !== opSeqAtStart
+                || screenshotLocalSaveCache.refreshSeq !== reqSeq
+            ) {
+                return getScreenshotLocalSaveEnabled();
+            }
+            screenshotLocalSaveCache.available = result.data.available === true;
+            screenshotLocalSaveCache.enabled = screenshotLocalSaveCache.available && result.data.enabled === true;
+            screenshotLocalSaveCache.hydrated = true;
+            return screenshotLocalSaveCache.enabled;
+        });
+    }
+
     // 存盘。页面还没准备好（没有 saveNEKOSettings）时，写入只改了内存，不能报成功
     function save() {
         if (typeof window.saveNEKOSettings !== 'function') return false;
@@ -60,14 +302,13 @@
     // 设置窗口打开时把当前形象的管理器交进来：画质、跟踪鼠标这两项要通知它。没交（独立窗口里）就只发事件
     let boundManager = null;
 
-    // 一个布尔值同时放在 window 和 appState 上、改完存盘的那一类
+    // 一个布尔值统一落在 canonicalState 并通过 window.* / appState 双向同步、改完存盘的那一类
     function flag(name, defaultOn, afterSet) {
         return {
-            get: () => bool(window[name], defaultOn ? appState()[name] !== false : appState()[name] === true),
+            get: () => bool(readCanonical(name), defaultOn ? appState()[name] !== false : appState()[name] === true),
             set: (value) => {
                 const next = value === true;
-                window[name] = next;
-                appState()[name] = next;
+                writeCanonical(name, next, true);
                 const saved = save();
                 if (typeof afterSet === 'function') afterSet(next);
                 return saved;
@@ -78,18 +319,17 @@
     // 她可以聊的话题：开着的那一项刚打开时，重排一次搭话的计时
     function chatMode(name, defaultOn) {
         return flag(name, defaultOn, (next) => {
-            if (next && window.proactiveChatEnabled) call('resetProactiveChatBackoff');
+            if (next && readCanonical('proactiveChatEnabled')) call('resetProactiveChatBackoff');
         });
     }
 
     function interval(name, fallback, afterSet) {
         return {
-            get: () => num(window[name], num(appState()[name], fallback)),
+            get: () => num(readCanonical(name), num(appState()[name], fallback)),
             set: (value) => {
                 const next = Number(value);
                 if (!Number.isFinite(next)) return false;
-                window[name] = next;
-                appState()[name] = next;
+                writeCanonical(name, next, true);
                 const saved = save();
                 if (typeof afterSet === 'function') afterSet(next);
                 return saved;
@@ -215,23 +455,21 @@
         mergeMessagesEnabled: flag('mergeMessagesEnabled', false),
         // 「允许打断」存的是反过来的那个值（专注模式 = 不许打断）
         allowInterrupt: {
-            get: () => !bool(window.focusModeEnabled, appState().focusModeEnabled === true),
+            get: () => !bool(readCanonical('focusModeEnabled'), appState().focusModeEnabled === true),
             set: (value) => {
                 const focus = value !== true;
-                window.focusModeEnabled = focus;
-                appState().focusModeEnabled = focus;
+                writeCanonical('focusModeEnabled', focus, true);
                 return save();
             }
         },
         textGuardMaxLength: {
             get: () => {
-                const value = window.textGuardMaxLength;
+                const value = readCanonical('textGuardMaxLength');
                 return (value === null || value === undefined) ? num(appState().textGuardMaxLength, 300) : num(value, 300);
             },
             set: (value) => {
                 const next = Number(value) || 0;
-                window.textGuardMaxLength = next;
-                appState().textGuardMaxLength = next;
+                writeCanonical('textGuardMaxLength', next, true);
                 return save();
             }
         },
@@ -243,11 +481,10 @@
         // ── 隐私 ──
         // 「看屏幕」。壳那边叫 privacyMode，是反过来的同一个值，两个键都认
         proactiveVisionEnabled: {
-            get: () => bool(window.proactiveVisionEnabled, appState().proactiveVisionEnabled !== false),
+            get: () => bool(readCanonical('proactiveVisionEnabled'), appState().proactiveVisionEnabled !== false),
             set: (value) => {
                 const enabled = value === true;
-                window.proactiveVisionEnabled = enabled;
-                appState().proactiveVisionEnabled = enabled;
+                writeCanonical('proactiveVisionEnabled', enabled, true);
                 const saved = save();
                 if (enabled) {
                     call('acquireProactiveVisionAfterUserEnable');
@@ -255,7 +492,7 @@
                     if (window.isRecording && call('canProactiveVisionRunDuringSpeech') === true) call('startProactiveVisionDuringSpeech');
                 } else {
                     call('releaseProactiveVisionStream');
-                    if (!window.proactiveChatEnabled) call('stopProactiveChatSchedule');
+                    if (!readCanonical('proactiveChatEnabled')) call('stopProactiveChatSchedule');
                     call('stopProactiveVisionDuringSpeech');
                 }
                 return saved;
@@ -267,6 +504,34 @@
         },
         proactiveVisionInterval: interval('proactiveVisionInterval', 15),
         captureSelfUiMaskEnabled: flag('captureSelfUiMaskEnabled', true),
+        screenshotLocalSave: {
+            settlesLater: true,
+            available: () => isScreenshotLocalSaveAvailable(),
+            get: () => getScreenshotLocalSaveEnabled(),
+            set: (value, ctx) => {
+                if (!isScreenshotLocalSaveAvailable()) return false;
+                const targetEnabled = value === true;
+                const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
+                return postJson('/api/screenshot/settings', { enabled: targetEnabled }, true).then((result) => {
+                    if (!isCurrent()) return false;
+                    if (result.ok) {
+                        screenshotLocalSaveCache.available = true;
+                        screenshotLocalSaveCache.enabled = (result.data && typeof result.data.enabled === 'boolean')
+                            ? result.data.enabled
+                            : targetEnabled;
+                        screenshotLocalSaveCache.hydrated = true;
+                        emitScreenshotLocalSaveChanged(screenshotLocalSaveCache.enabled);
+                        return true;
+                    }
+                    if (result.status === 403 && result.data && result.data.error === 'local_access_required') {
+                        screenshotLocalSaveCache.available = false;
+                        screenshotLocalSaveCache.enabled = false;
+                        screenshotLocalSaveCache.hydrated = true;
+                    }
+                    return false;
+                });
+            }
+        },
         rememberScreenWindow: {
             available: () => typeof window.setScreenSourceTitleMatchEnabled === 'function',
             get: () => call('isScreenSourceTitleMatchEnabled') === true,
@@ -291,14 +556,14 @@
         mouseTrackingEnabled: {
             get: () => (has(boundManager, '_getMouseTrackingState')
                 ? boundManager._getMouseTrackingState() !== false
-                : window.mouseTrackingEnabled !== false),
+                : readCanonical('mouseTrackingEnabled') !== false),
             set: (value) => {
                 const enabled = value === true;
                 if (has(boundManager, '_onMouseTrackingToggle')) {
                     // 各形象自己的回调负责写全局变量、通知模型
                     boundManager._onMouseTrackingToggle(enabled);
                 } else {
-                    window.mouseTrackingEnabled = enabled;
+                    writeCanonical('mouseTrackingEnabled', enabled, false);
                     if (has(window.live2dManager, 'setMouseTrackingEnabled')) window.live2dManager.setMouseTrackingEnabled(enabled);
                     if (has(window.vrmManager, 'setMouseTrackingEnabled')) window.vrmManager.setMouseTrackingEnabled(enabled);
                     const mmdFollow = window.mmdManager && window.mmdManager.cursorFollow;
@@ -308,19 +573,19 @@
             }
         },
         live2dFullscreenTrackingEnabled: {
-            get: () => window.live2dFullscreenTrackingEnabled === true,
+            get: () => readCanonical('live2dFullscreenTrackingEnabled') === true,
             set: (value) => {
                 const enabled = value === true;
-                window.live2dFullscreenTrackingEnabled = enabled;
+                writeCanonical('live2dFullscreenTrackingEnabled', enabled, false);
                 if (has(window.live2dManager, 'setFullscreenTrackingEnabled')) window.live2dManager.setFullscreenTrackingEnabled(enabled);
                 return save();
             }
         },
         humanoidLocalTrackingEnabled: {
-            get: () => window.humanoidLocalTrackingEnabled === true,
+            get: () => readCanonical('humanoidLocalTrackingEnabled') === true,
             set: (value) => {
                 const enabled = value === true;
-                window.humanoidLocalTrackingEnabled = enabled;
+                writeCanonical('humanoidLocalTrackingEnabled', enabled, false);
                 const vrmFollow = window.vrmManager && window.vrmManager._cursorFollow;
                 const mmdFollow = window.mmdManager && window.mmdManager.cursorFollow;
                 if (has(vrmFollow, 'setLocalTrackingEnabled')) vrmFollow.setLocalTrackingEnabled(enabled);
@@ -329,10 +594,10 @@
             }
         },
         lockedHoverFadeEnabled: {
-            get: () => window.lockedHoverFadeEnabled !== false,
+            get: () => readCanonical('lockedHoverFadeEnabled') !== false,
             set: (value) => {
                 const enabled = value === true;
-                window.lockedHoverFadeEnabled = enabled;
+                writeCanonical('lockedHoverFadeEnabled', enabled, false);
                 const saved = save();
                 // 关掉时马上让正淡着的她恢复；打开不用通知，下次悬停自然生效
                 if (!enabled) emit('neko-locked-hover-fade-changed', { enabled });
@@ -342,35 +607,34 @@
         modelClickShakeEnabled: {
             get: () => (has(window.NekoAvatarClickShake, 'isEnabled')
                 ? window.NekoAvatarClickShake.isEnabled() !== false
-                : window.modelClickShakeEnabled !== false),
+                : readCanonical('modelClickShakeEnabled') !== false),
             set: (value) => {
-                window.modelClickShakeEnabled = value === true;
+                writeCanonical('modelClickShakeEnabled', value === true, false);
                 return save();
             }
         },
         renderQuality: {
-            get: () => window.renderQuality || appState().renderQuality || 'medium',
+            get: () => readCanonical('renderQuality') || appState().renderQuality || 'medium',
             set: (value) => {
-                window.renderQuality = value;
-                appState().renderQuality = value;
+                writeCanonical('renderQuality', value, true);
                 const saved = save();
                 // 防抖：连续切换画质只重载一次模型
                 if (qualityTimer) clearTimeout(qualityTimer);
                 qualityTimer = setTimeout(() => {
                     qualityTimer = null;
-                    emit('neko-render-quality-changed', { quality: window.renderQuality });
-                    if (has(boundManager, '_onQualityChange')) boundManager._onQualityChange(window.renderQuality);
+                    const currentQuality = readCanonical('renderQuality');
+                    emit('neko-render-quality-changed', { quality: currentQuality });
+                    if (has(boundManager, '_onQualityChange')) boundManager._onQualityChange(currentQuality);
                 }, 300);
                 return saved;
             }
         },
         targetFrameRate: {
-            get: () => num(window.targetFrameRate, num(appState().targetFrameRate, 60)),
+            get: () => num(readCanonical('targetFrameRate'), num(appState().targetFrameRate, 60)),
             set: (value) => {
                 const fps = Number(value);
                 if (!Number.isFinite(fps)) return false;
-                window.targetFrameRate = fps;
-                appState().targetFrameRate = fps;
+                writeCanonical('targetFrameRate', fps, true);
                 // 先派发再保存：串门取帧期间的临时帧率由这个事件撤掉，保存时才存用户新选的值
                 emit('neko-frame-rate-changed', { fps });
                 return save();
@@ -510,10 +774,13 @@
 
         // ── 字幕 ──
         subtitleEnabled: {
-            get: () => bool(appState().subtitleEnabled, subtitleSettings().subtitleEnabled === true),
+            get: () => bool(
+                hasOwn(appState(), 'subtitleEnabled') ? appState().subtitleEnabled : readCanonical('subtitleEnabled'),
+                subtitleSettings().subtitleEnabled === true
+            ),
             set: (value) => {
                 const enabled = value === true;
-                appState().subtitleEnabled = enabled;
+                writeCanonical('subtitleEnabled', enabled, true);
                 if (has(subtitle(), 'updateSettings')) subtitle().updateSettings({ subtitleEnabled: enabled });
                 if (has(window.subtitleBridge, 'setSubtitleEnabled')) window.subtitleBridge.setSubtitleEnabled(enabled);
                 return save();
@@ -521,9 +788,11 @@
         },
         // 字幕翻译成哪种语言
         userLanguage: {
-            get: () => appState().userLanguage || subtitleSettings().userLanguage || 'zh',
+            get: () => (hasOwn(appState(), 'userLanguage') ? appState().userLanguage : readCanonical('userLanguage'))
+                || subtitleSettings().userLanguage
+                || 'zh',
             set: (value) => {
-                appState().userLanguage = value;
+                writeCanonical('userLanguage', value, true);
                 if (has(subtitle(), 'updateSettings')) subtitle().updateSettings({ userLanguage: value });
                 if (has(window.subtitleBridge, 'setUserLanguage')) window.subtitleBridge.setUserLanguage(value);
                 return save();
@@ -567,10 +836,10 @@
         // ── 喵宇宙 ──
         communityEntryHidden: moduleFlag(() => window.nekoCommunityEntry, 'isHidden', 'setHidden', false),
         forgeDropEffectsEnabled: {
-            get: () => window.forgeDropEffectsEnabled !== false,
+            get: () => readCanonical('forgeDropEffectsEnabled') !== false,
             set: (value) => {
                 const enabled = value === true;
-                window.forgeDropEffectsEnabled = enabled;
+                writeCanonical('forgeDropEffectsEnabled', enabled, false);
                 const saved = save();
                 emit('neko-forge-drop-effects-changed', { enabled });
                 return saved;
@@ -617,15 +886,29 @@
         // 关闭语音播报：读要等 read()；写优先走不重置页面的那个接口，后端还没有它时退回整份配置的接口
         disableTts: {
             get: () => backendCache.disableTts,
-            set: (value) => postTtsMute(value === true)
+            set: (value, ctx) => postTtsMute(value === true, ctx)
         },
         memoryAutoReview: {
             get: () => backendCache.memoryAutoReview,
-            set: (value) => postJson('/api/memory/review_config', { enabled: value === true }, true)
+            set: (value, ctx) => {
+                const next = value === true;
+                const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
+                return postJson('/api/memory/review_config', { enabled: next }, true).then((result) => {
+                    if (result.ok && isCurrent()) backendCache.memoryAutoReview = next;
+                    return result;
+                });
+            }
         },
         memoryStrong: {
             get: () => backendCache.memoryStrong,
-            set: (value) => postJson('/api/memory/powerful_memory_config', { enabled: value === true }, true)
+            set: (value, ctx) => {
+                const next = value === true;
+                const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
+                return postJson('/api/memory/powerful_memory_config', { enabled: next }, true).then((result) => {
+                    if (result.ok && isCurrent()) backendCache.memoryStrong = next;
+                    return result;
+                });
+            }
         }
     };
 
@@ -652,14 +935,15 @@
             body: JSON.stringify(body),
             signal: guard.signal
         })).then((response) => response.json().catch(() => ({})).then((data) => {
-            if (!response.ok || !data) return { ok: false, status: response.status };
+            if (!response.ok || !data) return { ok: false, status: response.status, data };
             return { ok: requireSuccess ? data.success === true : data.success !== false, status: response.status, data };
-        })).catch(() => ({ ok: false, status: 0 })).finally(guard.done);
+        })).catch(() => ({ ok: false, status: 0, data: null })).finally(guard.done);
     }
 
-    function getJson(url, ms) {
+    function getJson(url, ms, extraOptions) {
         const guard = withTimeout(ms || 3000);
-        return fetch(url, { headers: { Accept: 'application/json' }, signal: guard.signal })
+        const options = Object.assign({ headers: { Accept: 'application/json' }, signal: guard.signal }, extraOptions || {});
+        return Promise.resolve().then(() => fetch(url, options))
             .then((response) => response.json().catch(() => null).then((data) => ({ ok: response.ok, status: response.status, data })))
             .catch(() => ({ ok: false, status: 0, data: null }))
             .finally(guard.done);
@@ -678,13 +962,17 @@
         S.asrSlotAvailability = S.asrSlotActive && typeof data.asrSlotAvailability === 'string' ? data.asrSlotAvailability : '';
     }
 
-    function postTtsMute(mutedNow) {
+    function postTtsMute(mutedNow, ctx) {
+        const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
         return postJson('/api/config/tts_mute', { muted: mutedNow }, true).then((result) => {
-            if (result.ok) { backendCache.disableTts = mutedNow; return true; }
+            if (result.ok) {
+                if (isCurrent()) backendCache.disableTts = mutedNow;
+                return true;
+            }
             // 404、405：后端还没有这个接口。别的失败（校验没过、存不进去）不换路，如实报失败
             if (result.status !== 404 && result.status !== 405) return false;
             return postJson('/api/config/core_api', { disableTts: mutedNow }, false).then((fallback) => {
-                if (fallback.ok) backendCache.disableTts = mutedNow;
+                if (fallback.ok && isCurrent()) backendCache.disableTts = mutedNow;
                 return fallback.ok;
             });
         });
@@ -711,11 +999,11 @@
             const def = DEFS[key];
             if (def && typeof def.preview === 'function') def.preview(value);
         },
-        set: (key, value) => {
+        set: (key, value, ctx) => {
             const def = DEFS[key];
             if (!def || def.readOnly || typeof def.set !== 'function') return Promise.resolve(false);
             let result;
-            try { result = def.set(value); } catch (_) { return Promise.resolve(false); }
+            try { result = def.set(value, ctx); } catch (_) { return Promise.resolve(false); }
             // 各项的写法返回三种东西：true / false；一个 Promise；或者和后端说话的 { ok }。只有明确的 false 算失败
             const succeeded = (outcome) => (outcome && typeof outcome === 'object' ? outcome.ok !== false : outcome !== false);
             return Promise.resolve(result).then(succeeded, () => false);
@@ -723,22 +1011,34 @@
         read: () => {
             const snapshot = { available: typeof window.saveNEKOSettings === 'function', provider: 'page' };
             Object.keys(DEFS).forEach((key) => { snapshot[key] = pageProvider.get(key); });
-            const memory = (key, url) => getJson(url).then((result) => {
-                if (result.ok && result.data && typeof result.data.enabled === 'boolean') {
-                    backendCache[key] = result.data.enabled;
-                    snapshot[key] = result.data.enabled;
-                } else {
-                    snapshot[key] = null;
-                }
-            });
+            const memory = (key, url) => {
+                const opSeqAtStart = keySeqCounters.get(key) || 0;
+                return getJson(url).then((result) => {
+                    if (pendingOps.has(key) || (keySeqCounters.get(key) || 0) !== opSeqAtStart) {
+                        snapshot[key] = getDisplayValue(key);
+                        return;
+                    }
+                    if (result.ok && result.data && typeof result.data.enabled === 'boolean') {
+                        backendCache[key] = result.data.enabled;
+                        snapshot[key] = result.data.enabled;
+                    } else {
+                        snapshot[key] = null;
+                    }
+                });
+            };
             // 识别能力（线路支不支持独立识别、本地识别装没装、AI 服务里的识别槽位）整份强制刷新一次，
             // 和原来打开识别面板时一样：初次探测失败、或者这个窗口错过了一次配置重载，打开设置就能补回来
             const refreshesCapability = typeof window.refreshCoreApiCapability === 'function';
+            const ttsOpSeqAtStart = keySeqCounters.get('disableTts') || 0;
             const core = getJson('/api/config/core_api').then((result) => {
                 if (!result.ok || !result.data) return;
                 if (typeof result.data.disableTts === 'boolean') {
-                    backendCache.disableTts = result.data.disableTts;
-                    snapshot.disableTts = result.data.disableTts;
+                    if (!pendingOps.has('disableTts') && (keySeqCounters.get('disableTts') || 0) === ttsOpSeqAtStart) {
+                        backendCache.disableTts = result.data.disableTts;
+                        snapshot.disableTts = result.data.disableTts;
+                    } else {
+                        snapshot.disableTts = getDisplayValue('disableTts');
+                    }
                 }
                 // 页面有统一的能力刷新（app-websocket.js）时由它管识别那几样；没有才自己把答复里相关的都落进去
                 if (!refreshesCapability) hydrateAsrCapability(result.data);
@@ -751,15 +1051,19 @@
             }, () => {});
             const startup = autostart()
                 ? Promise.resolve(autostart().getStatus()).then(() => {
-                    snapshot.autostartEnabled = pageProvider.get('autostartEnabled');
+                    snapshot.autostartEnabled = getDisplayValue('autostartEnabled');
                     snapshot.autostartSupported = pageProvider.get('autostartSupported');
                 }).catch(() => {})
                 : Promise.resolve();
+            const screenshot = refreshScreenshotLocalSave().then(() => {
+                snapshot.screenshotLocalSave = getDisplayValue('screenshotLocalSave');
+            }, () => {});
             return Promise.all([
                 memory('memoryAutoReview', '/api/memory/review_config'),
                 memory('memoryStrong', '/api/memory/powerful_memory_config'),
                 asr,
-                startup
+                startup,
+                screenshot
             ]).then(() => snapshot, () => snapshot);
         }
     };
@@ -770,20 +1074,207 @@
     const listeners = new Set();
     const noticeListeners = new Set();
 
+    function rawGet(key) {
+        return provider.get(key);
+    }
+
+    function get(key) {
+        return rawGet(key);
+    }
+
+    function getDisplayValue(key) {
+        const pendingOp = pendingOps.get(key);
+        return pendingOp ? pendingOp.optimisticValue : rawGet(key);
+    }
+
+    function getDisplayState(key) {
+        const pendingOp = pendingOps.get(key);
+        return {
+            value: pendingOp ? pendingOp.optimisticValue : rawGet(key),
+            pending: !!pendingOp,
+            available: provider.isAvailable(key)
+        };
+    }
+
     function notify(detail) {
         listeners.forEach((listener) => { try { listener(detail); } catch (_) {} });
         emit(CHANGE_EVENT, detail);
     }
 
     function set(key, value) {
-        return Promise.resolve(provider.set(key, value)).then((ok) => {
-            const result = { ok: ok === true };
-            notify({ key, value: provider.get(key), requested: value, ok: result.ok });
+        const activeProvider = provider;
+        const gen = providerGeneration;
+        const def = activeProvider === pageProvider ? DEFS[key] : null;
+        const writable = activeProvider === pageProvider
+            ? (!!def && !def.readOnly && typeof def.set === 'function' && activeProvider.isAvailable(key))
+            : (typeof activeProvider.has !== 'function' || activeProvider.has(key));
+
+        if (!writable) {
+            return Promise.resolve(false).then(() => {
+                notify({ key, value: get(key), requested: value, ok: false });
+                return { ok: false };
+            });
+        }
+
+        const seq = nextOpSeq(key);
+        const existingOp = pendingOps.get(key);
+        const baseValue = existingOp ? existingOp.baseValue : rawGet(key);
+        const addedDirtyKeys = existingOp ? existingOp.addedDirtyKeys : [];
+        const op = { seq, optimisticValue: value, baseValue, addedDirtyKeys };
+        pendingOps.set(key, op);
+
+        if (activeProvider === pageProvider) {
+            const keysToMark = [key];
+            if (key === 'allowInterrupt') keysToMark.push('focusModeEnabled');
+            else if (key === 'privacyMode') keysToMark.push('proactiveVisionEnabled');
+            keysToMark.forEach((dirtyKey) => {
+                if (!explicitDirtyKeys.has(dirtyKey)) {
+                    explicitDirtyKeys.add(dirtyKey);
+                    addedDirtyKeys.push(dirtyKey);
+                }
+            });
+        }
+
+        const opContext = {
+            seq,
+            baseValue,
+            isCurrent: () => isCurrentOp(key, seq, gen)
+        };
+
+        let rawOutcome;
+        try {
+            rawOutcome = activeProvider.set(key, value, opContext);
+        } catch (_) {
+            rawOutcome = Promise.resolve(false);
+        }
+
+        const settle = (succeeded) => {
+            if (!isCurrentOp(key, seq, gen)) {
+                return { ok: false, stale: true };
+            }
+            pendingOps.delete(key);
+            if (!succeeded && activeProvider === pageProvider && op.addedDirtyKeys.length > 0) {
+                op.addedDirtyKeys.forEach((dirtyKey) => explicitDirtyKeys.delete(dirtyKey));
+            }
+            const result = { ok: succeeded };
+            notify({ key, value: rawGet(key), requested: value, ok: result.ok });
             return result;
-        }, () => {
-            notify({ key, value: provider.get(key), requested: value, ok: false });
-            return { ok: false };
+        };
+
+        return Promise.resolve(rawOutcome).then(
+            (ok) => settle(ok === true),
+            () => settle(false)
+        );
+    }
+
+    // 跨窗同步出站水合闸门：未水合窗只广播 explicitDirtyKeys，绝不带启动默认值整包覆盖服务端或他窗
+    function buildSyncPayload(requestedKeys) {
+        const candidateKeys = Array.isArray(requestedKeys)
+            ? requestedKeys
+            : WINDOW_SHIM_KEYS.concat([
+                'noiseReductionEnabled',
+                'independentAsrEnabled',
+                'voiceInputResourceOptimizationEnabled',
+                'independentAsrProviderPreference',
+                'subtitleEnabled',
+                'userLanguage'
+            ]);
+        const values = {};
+        const dirtyList = Array.from(explicitDirtyKeys);
+        candidateKeys.forEach((key) => {
+            if (typeof key !== 'string' || !key) return;
+            if (!hydrated && !explicitDirtyKeys.has(key)) return;
+            if (hasOwn(canonicalState, key)) {
+                values[key] = canonicalState[key];
+            } else if (provider === pageProvider && pageProvider.has(key) && !(DEFS[key] && DEFS[key].readOnly)) {
+                const current = get(key);
+                if (current !== undefined) values[key] = current;
+            }
         });
+        return {
+            hydrated: hydrated === true,
+            explicitDirtyKeys: dirtyList,
+            values
+        };
+    }
+
+    // 跨窗同步入站水合闸门：源窗未水合时仅采纳其 explicitDirtyKeys，且绝不覆盖本窗 pendingOps 在途键
+    function applyExternalSync(packet) {
+        const appliedKeys = [];
+        const skippedKeys = [];
+        if (!packet || typeof packet !== 'object' || !packet.values || typeof packet.values !== 'object') {
+            return { appliedKeys, skippedKeys };
+        }
+        const sourceHydrated = packet.hydrated === true;
+        const allowedKeys = sourceHydrated
+            ? null
+            : new Set(Array.isArray(packet.explicitDirtyKeys) ? packet.explicitDirtyKeys : []);
+        const incomingKeys = Object.keys(packet.values);
+        incomingKeys.forEach((key) => {
+            if (!sourceHydrated && !allowedKeys.has(key)) {
+                skippedKeys.push(key);
+                return;
+            }
+            if (pendingOps.has(key)) {
+                skippedKeys.push(key);
+                return;
+            }
+            if (key === 'allowInterrupt') {
+                if (pendingOps.has('focusModeEnabled')) {
+                    skippedKeys.push(key);
+                    return;
+                }
+                writeCanonical('focusModeEnabled', packet.values[key] !== true, true);
+                appliedKeys.push(key);
+                return;
+            }
+            if (key === 'privacyMode') {
+                if (pendingOps.has('proactiveVisionEnabled')) {
+                    skippedKeys.push(key);
+                    return;
+                }
+                writeCanonical('proactiveVisionEnabled', packet.values[key] !== true, true);
+                appliedKeys.push(key);
+                return;
+            }
+            if (key === 'focusModeEnabled' && pendingOps.has('allowInterrupt')) {
+                skippedKeys.push(key);
+                return;
+            }
+            if (key === 'proactiveVisionEnabled' && pendingOps.has('privacyMode')) {
+                skippedKeys.push(key);
+                return;
+            }
+            const def = DEFS[key];
+            if (def && def.readOnly) {
+                skippedKeys.push(key);
+                return;
+            }
+            const isCanonicalWindowKey = WINDOW_SHIM_KEYS.indexOf(key) !== -1;
+            const isStateKey = boundAppStateKeys.has(key)
+                || key === 'noiseReductionEnabled'
+                || key === 'independentAsrEnabled'
+                || key === 'voiceInputResourceOptimizationEnabled'
+                || key === 'independentAsrProviderPreference'
+                || key === 'subtitleEnabled'
+                || key === 'userLanguage';
+            if (!isCanonicalWindowKey && !isStateKey) {
+                skippedKeys.push(key);
+                return;
+            }
+            writeCanonical(key, packet.values[key], WINDOW_STATE_SYNC_KEYS.has(key) || isStateKey);
+            appliedKeys.push(key);
+        });
+        if (provider === pageProvider && appliedKeys.length > 0) {
+            appliedKeys.forEach((key) => {
+                const notifyKey = key === 'focusModeEnabled' ? 'allowInterrupt' : key;
+                notify({ key: notifyKey, value: getDisplayValue(notifyKey), ok: true, external: true });
+                if (key === 'proactiveVisionEnabled') {
+                    notify({ key: 'privacyMode', value: getDisplayValue('privacyMode'), ok: true, external: true });
+                }
+            });
+        }
+        return { appliedKeys, skippedKeys };
     }
 
     // 有几项的值是别的模块管的，它们变了会发自己的事件：转成读写层的「变了」，界面只用听一处。
@@ -800,22 +1291,77 @@
         ['neko:conversation-settings-hydrated', [null]]
     ].forEach(([type, keys]) => {
         window.addEventListener(type, () => {
+            if (type === 'neko:conversation-settings-hydrated') {
+                hydrated = true;
+            }
             if (provider !== pageProvider) return;
-            keys.forEach((key) => notify({ key, value: key ? provider.get(key) : undefined, ok: true, external: true }));
+            keys.forEach((key) => notify({ key, value: key ? getDisplayValue(key) : undefined, ok: true, external: true }));
         });
+    });
+
+    window.addEventListener('neko-screenshot-local-save-changed', (event) => {
+        if (provider !== pageProvider || emittingScreenshotEvent) return;
+        const detail = event && event.detail;
+        if (detail && typeof detail.enabled === 'boolean' && !pendingOps.has('screenshotLocalSave')) {
+            screenshotLocalSaveCache.available = true;
+            screenshotLocalSaveCache.enabled = detail.enabled === true;
+            screenshotLocalSaveCache.hydrated = true;
+        }
+        notify({ key: 'screenshotLocalSave', value: getDisplayValue('screenshotLocalSave'), ok: true, external: true });
     });
 
     window.NekoSettingsStore = {
         CHANGE_EVENT,
+        WINDOW_SHIM_KEYS,
         get provider() { return provider.name; },
+        get hydrated() { return hydrated; },
         keys: () => provider.keys(),
         has: (key) => provider.has(key),
         isAvailable: (key) => provider.isAvailable(key),
         settlesLater: (key) => (typeof provider.settlesLater === 'function' ? provider.settlesLater(key) === true : false),
-        get: (key) => provider.get(key),
+        get,
+        getDisplayState,
+        isPending: (key) => pendingOps.has(key),
+        getPendingKeys: () => Array.from(pendingOps.keys()),
+        getPendingOp: (key) => {
+            const op = pendingOps.get(key);
+            return op ? { seq: op.seq, optimisticValue: op.optimisticValue, baseValue: op.baseValue } : null;
+        },
+        isHydrated: () => hydrated === true,
+        markHydrated: (flag) => { hydrated = flag !== false; },
+        getExplicitDirtyKeys: () => Array.from(explicitDirtyKeys),
+        markExplicitDirty,
+        clearExplicitDirtyKeys: (keys) => {
+            if (Array.isArray(keys)) keys.forEach((k) => explicitDirtyKeys.delete(k));
+            else explicitDirtyKeys.clear();
+        },
+        buildSyncPayload,
+        applyExternalSync,
+        refreshScreenshotLocalSave,
+        bindAppState,
+        bindPersistenceBridge: (bridge) => { persistenceBridge = bridge || null; },
+        getPersistenceBridge: () => persistenceBridge,
+        requestDebouncedSave: (options) => {
+            if (persistenceBridge && typeof persistenceBridge.scheduleDebouncedSave === 'function') {
+                persistenceBridge.scheduleDebouncedSave(options);
+                return true;
+            }
+            return save();
+        },
+        flushSave: () => {
+            if (persistenceBridge && typeof persistenceBridge.flushDebouncedSave === 'function') {
+                return persistenceBridge.flushDebouncedSave();
+            }
+            return false;
+        },
         preview: (key, value) => { if (typeof provider.preview === 'function') provider.preview(key, value); },
         set,
-        read: () => Promise.resolve(provider.read()),
+        read: () => Promise.resolve(provider.read()).then((snapshot) => {
+            if (snapshot && typeof snapshot === 'object') {
+                pendingOps.forEach((op, key) => { snapshot[key] = op.optimisticValue; });
+            }
+            return snapshot;
+        }),
         subscribe: (listener) => {
             listeners.add(listener);
             return () => listeners.delete(listener);
@@ -844,11 +1390,13 @@
             return () => { noticeListeners.delete(listener); };
         },
         // 别处改了值（别的窗口、她自己改的设置），告诉界面重画
-        notifyExternalChange: (key) => notify({ key: key || null, value: key ? provider.get(key) : undefined, ok: true, external: true }),
+        notifyExternalChange: (key) => notify({ key: key || null, value: key ? getDisplayValue(key) : undefined, ok: true, external: true }),
         bindManager: (manager) => { boundManager = manager || null; },
         // 换一种「值从哪来」。next 的样子和上面的 pageProvider 一样：name、keys、has、isAvailable、get、set、read
         //（preview、settlesLater 可以没有；canRun、run 有了才能做「不是改一个值」的那些事）
         use: (next) => {
+            providerGeneration += 1;
+            pendingOps.clear();
             provider = next || pageProvider;
             notify({ key: null, ok: true, external: true });
         },

@@ -1182,3 +1182,92 @@ test('subtitle getUserLanguage does not overwrite a newer explicit setUserLangua
     { patch: { userLanguage: 'es' }, opts: { source: 'server-settings-refresh', persist: false } },
   ]);
 });
+
+test('app-settings deletes periodic setInterval blind sync and coalesces change-driven debounced saves with flush support', async () => {
+  const intervals = [];
+  const debounceTimers = [];
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false })],
+  ]);
+  const postCalls = [];
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+    setInterval(fn, ms) { intervals.push({ fn, ms }); return intervals.length; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms < 1000) {
+        const entry = { fn, ms, cleared: false };
+        debounceTimers.push(entry);
+        return { _debounceEntry: entry, unref() {} };
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(handle) {
+      if (handle && handle._debounceEntry) {
+        handle._debounceEntry.cleared = true;
+      } else {
+        clearTimeout(handle);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        postCalls.push(body);
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+          success: true,
+          revision: 2,
+          settings: body,
+          decisions: {},
+        }));
+      }
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+        success: true,
+        revision: 1,
+        settings: { subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { subtitleEnabled: false, focusModeEnabled: false, mergeMessagesEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(intervals.length, 0, 'no periodic setInterval may be registered by app-settings.js');
+  assert.equal(typeof sandbox.window.appSettings.scheduleDebouncedSave, 'function');
+  assert.equal(typeof sandbox.window.appSettings.flushDebouncedSave, 'function');
+  assert.equal(typeof sandbox.window.appSettings.cancelDebouncedSave, 'function');
+
+  // Coalesce rapid debounced edits into one POST via flushDebouncedSave().
+  sandbox.window.appState.focusModeEnabled = true;
+  sandbox.window.appSettings.scheduleDebouncedSave({ debounceMs: 120 });
+  sandbox.window.appState.mergeMessagesEnabled = true;
+  sandbox.window.appSettings.scheduleDebouncedSave({ debounceMs: 120 });
+  assert.equal(postCalls.length, 0);
+  assert.equal(debounceTimers.filter((t) => !t.cleared).length, 1);
+  assert.equal(sandbox.window.appSettings.flushDebouncedSave(), true);
+  assert.equal(sandbox.window.appSettings.flushDebouncedSave(), false);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 1);
+  assert.equal(postCalls[0].focusModeEnabled, true);
+  assert.equal(postCalls[0].mergeMessagesEnabled, true);
+});
