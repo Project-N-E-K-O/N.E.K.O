@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { ChatStore, ChatStoreSlices } from './chat-store';
 
 export function shallowEqualObject<T extends Record<string, unknown>>(a: T, b: T): boolean {
@@ -20,66 +20,68 @@ export function useChatStoreSelector<T>(
   selector: (slices: ChatStoreSlices) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
 ): T {
-  const selectorRef = useRef(selector);
-  const isEqualRef = useRef(isEqual);
-  selectorRef.current = selector;
-  isEqualRef.current = isEqual;
-
-  const cacheRef = useRef<{
-    store: ChatStore;
-    hasValue: boolean;
-    selection: T;
-  }>({
-    store,
-    hasValue: false,
-    selection: undefined as T,
-  });
-
+  // Only updated inside useLayoutEffect (post-commit) so speculative / suspended
+  // concurrent renders never hijack the active committed subscription.
   const committedRef = useRef<{
     store: ChatStore;
+    selector: (slices: ChatStoreSlices) => T;
+    isEqual: (a: T, b: T) => boolean;
     hasValue: boolean;
     value: T;
   }>({
     store,
+    selector,
+    isEqual,
     hasValue: false,
     value: undefined as T,
   });
 
-  if (cacheRef.current.store !== store) {
-    cacheRef.current = {
-      store,
-      hasValue: false,
-      selection: undefined as T,
-    };
-    committedRef.current = {
-      store,
-      hasValue: false,
-      value: undefined as T,
-    };
-  }
+  const getSelection = useMemo(() => {
+    let hasMemo = false;
+    let memoizedSnapshot: ChatStoreSlices | null = null;
+    let memoizedSelection: T;
 
-  const getSelection = useCallback((): T => {
-    const nextSelection = selectorRef.current(store.getSnapshot());
-    const cache = cacheRef.current;
-    if (cache.store === store && cache.hasValue && isEqualRef.current(cache.selection, nextSelection)) {
-      return cache.selection;
-    }
-    cache.store = store;
-    cache.hasValue = true;
-    cache.selection = nextSelection;
-    return nextSelection;
-  }, [store]);
+    return (): T => {
+      const nextSnapshot = store.getSnapshot();
+      if (hasMemo && Object.is(memoizedSnapshot, nextSnapshot)) {
+        return memoizedSelection;
+      }
+
+      const nextSelection = selector(nextSnapshot);
+      const committed = committedRef.current;
+
+      if (hasMemo && isEqual(memoizedSelection, nextSelection)) {
+        memoizedSnapshot = nextSnapshot;
+        return memoizedSelection;
+      }
+
+      if (committed.hasValue && committed.store === store && isEqual(committed.value, nextSelection)) {
+        hasMemo = true;
+        memoizedSnapshot = nextSnapshot;
+        memoizedSelection = committed.value;
+        return committed.value;
+      }
+
+      hasMemo = true;
+      memoizedSnapshot = nextSnapshot;
+      memoizedSelection = nextSelection;
+      return nextSelection;
+    };
+  }, [store, selector, isEqual]);
 
   const subscribe = useCallback(
     (onStoreChange: () => void) =>
       store.subscribeSlice(
-        (slices) => selectorRef.current(slices),
+        (slices) => {
+          const committed = committedRef.current;
+          return committed.store === store ? committed.selector(slices) : undefined;
+        },
         onStoreChange,
         (_prevEntryValue, next) => {
           const committed = committedRef.current;
           return committed.store === store
             && committed.hasValue
-            && isEqualRef.current(committed.value, next);
+            && committed.isEqual(committed.value, next as T);
         },
       ),
     [store],
@@ -90,6 +92,8 @@ export function useChatStoreSelector<T>(
   useLayoutEffect(() => {
     committedRef.current = {
       store,
+      selector,
+      isEqual,
       hasValue: true,
       value: selection,
     };

@@ -174,12 +174,59 @@ describe('ChatStore ingress validation and WeakMap cache', () => {
     expect(safeParseSpy).toHaveBeenCalledTimes(1);
     expect(store.getSnapshot().messages[0]?.reaction?.emoji).toBe('🔥');
 
-    // 7. In-place defensive text/timestamp/reactions mutations must bust cache.
+    // 7. In-place nested mutations: middle block text, image url, button disabled, action disabled.
+    const nestedMutable: Record<string, unknown> = {
+      ...makeTextMessage('nested-1', 'first'),
+      blocks: [
+        { type: 'text', text: 'first' },
+        { type: 'text', text: 'middle-before' },
+        { type: 'image', url: 'https://example.com/a.png' },
+        { type: 'buttons', buttons: [{ id: 'btn-1', label: 'Go', action: 'go', disabled: false }] },
+      ],
+      actions: [{ id: 'act-1', label: 'Retry', action: 'retry', disabled: false }],
+    };
+    safeParseSpy.mockClear();
+    store.ingestLegacyProps({ messages: [nestedMutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+
+    safeParseSpy.mockClear();
+    store.ingestLegacyProps({ messages: [nestedMutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(0);
+
+    // Mutate middle block text in place
+    (nestedMutable.blocks as Array<Record<string, unknown>>)[1].text = 'middle-after';
+    store.ingestLegacyProps({ messages: [nestedMutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.blocks[1]).toEqual({ type: 'text', text: 'middle-after' });
+
+    // Mutate image url in place
+    safeParseSpy.mockClear();
+    (nestedMutable.blocks as Array<Record<string, unknown>>)[2].url = 'https://example.com/b.png';
+    store.ingestLegacyProps({ messages: [nestedMutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.blocks[2]).toEqual({ type: 'image', url: 'https://example.com/b.png' });
+
+    // Mutate button disabled flag in place
+    safeParseSpy.mockClear();
+    ((nestedMutable.blocks as Array<Record<string, unknown>>)[3].buttons as Array<Record<string, unknown>>)[0].disabled = true;
+    store.ingestLegacyProps({ messages: [nestedMutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect((store.getSnapshot().messages[0]?.blocks[3] as { buttons: Array<{ disabled?: boolean }> }).buttons[0]?.disabled).toBe(true);
+
+    // Mutate action disabled flag in place
+    safeParseSpy.mockClear();
+    (nestedMutable.actions as Array<Record<string, unknown>>)[0].disabled = true;
+    store.ingestLegacyProps({ messages: [nestedMutable] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.actions?.[0]?.disabled).toBe(true);
+
+    // 8. In-place defensive text/timestamp/reactions mutations must bust cache.
     for (const mutate of [
       () => { mutable.text = 'legacy-text-b'; },
       () => { mutable.timestamp = 2000; },
       () => { mutable.reactions = ['b']; },
     ]) {
+      store.ingestLegacyProps({ messages: [mutable] });
       safeParseSpy.mockClear();
       mutate();
       store.ingestLegacyProps({ messages: [mutable] });
@@ -235,6 +282,17 @@ describe('ChatStore ingress validation and WeakMap cache', () => {
     });
     expect(patched?.turnId).toBe('turn-99');
     expect(patched?.blocks).toEqual([{ type: 'text', text: 'updated' }]);
+
+    // No-op patchMessage must return the existing object without committing or bumping errorResetSeq.
+    const beforeNoOpPatchSeq = store.getErrorResetSeq();
+    const beforeNoOpPatchMessages = store.getSnapshot().messages;
+    const noOpListener = vi.fn();
+    store.subscribeSlice(s => s.messages, noOpListener);
+    const sameRef = store.patchMessage('a-1', {});
+    expect(sameRef).toBe(patched);
+    expect(store.getSnapshot().messages).toBe(beforeNoOpPatchMessages);
+    expect(store.getErrorResetSeq()).toBe(beforeNoOpPatchSeq);
+    expect(noOpListener).not.toHaveBeenCalled();
 
     store.removeMessages(['yui-guide-step-1']);
     expect(store.getSnapshot().messages.map(m => m.id)).toEqual(['a-1']);
@@ -314,6 +372,46 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     store.replaceMessages([]);
     expect(store.getErrorResetSeq()).toBe(seqAfterRecovery);
 
+    // Replacing a failed store with a fresh healthy store that has the exact same
+    // errorResetSeq === 1 must immediately reset ChatErrorBoundary and render.
+    const failedStore = createChatStore({ chatSurfaceMode: 'full', messages: [makeTextMessage('bad', 'boom')] });
+    const replacementStore = createChatStore({ chatSurfaceMode: 'full', messages: [makeTextMessage('good', 'healthy')] });
+    expect(failedStore.getErrorResetSeq()).toBe(1);
+    expect(replacementStore.getErrorResetSeq()).toBe(1);
+
+    function StoreAwareChild({ activeStore }: { activeStore: ChatStore }) {
+      const firstId = useChatStoreSelector(activeStore, s => s.messages[0]?.id ?? '');
+      if (firstId === 'bad') {
+        throw new Error('storeA render crash');
+      }
+      return React.createElement('p', null, `healthy:${firstId}`);
+    }
+
+    const swapContainer = makeContainer();
+    const swapRoot = ReactDOM.createRoot(swapContainer);
+    act(() => {
+      swapRoot.render(
+        React.createElement(
+          StoreErrorBoundaryHost,
+          { store: failedStore },
+          React.createElement(StoreAwareChild, { activeStore: failedStore }),
+        ),
+      );
+    });
+    expect(swapContainer.textContent).toBe('');
+
+    act(() => {
+      swapRoot.render(
+        React.createElement(
+          StoreErrorBoundaryHost,
+          { store: replacementStore },
+          React.createElement(StoreAwareChild, { activeStore: replacementStore }),
+        ),
+      );
+    });
+    expect(swapContainer.textContent).toBe('healthy:good');
+    act(() => swapRoot.unmount());
+
     act(() => root.unmount());
   });
 
@@ -348,17 +446,24 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     expect(createdOwnedStores).toHaveLength(1);
     const ownedStore = createdOwnedStores[0];
     expect(ownedStore.getSubscriberCount()).toBeGreaterThan(0);
+    // Register a manual listener on the owned store to distinguish store.dispose()
+    // from React's own component unmount cleanup.
+    const ownedManualListener = vi.fn();
+    ownedStore.subscribeSlice(s => s.messages, ownedManualListener);
 
     act(() => {
       mount(container, { chatSurfaceMode: 'full', messages: [makeTextMessage('m1', 'first line'), makeTextMessage('m2', 'second line')] } as ChatWindowProps);
     });
     expect(renderCalls).toBe(1);
     expect(container.textContent).toContain('second line');
+    expect(ownedManualListener).toHaveBeenCalledTimes(1);
 
     act(() => {
       unmount(container);
     });
     expect(ownedStore.getSubscriberCount()).toBe(0);
+    ownedStore.appendMessage(makeTextMessage('after-owned-unmount', 'ignored'));
+    expect(ownedManualListener).toHaveBeenCalledTimes(1);
 
     // 2. External store path via mountWithStore(): unmounting one container clears only that
     // container's React subscribers and must NOT dispose external listeners or a second container.
@@ -405,6 +510,79 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     expect(externalStore.getSubscriberCount()).toBe(0);
     externalStore.appendMessage(makeTextMessage('after-dispose', 'ignored'));
     expect(manualListener).toHaveBeenCalledTimes(2);
+
+    // 3. Replacing a container's store via mountWithStore() remounts the subtree so
+    // draft text typed against storeA cannot leak into storeB's submit handler.
+    const submitA = vi.fn();
+    const submitB = vi.fn();
+    const storeA = originalCreateChatStore({
+      chatSurfaceMode: 'full',
+      messages: [makeTextMessage('a1', 'session A')],
+      onComposerSubmit: submitA,
+    });
+    const storeB = originalCreateChatStore({
+      chatSurfaceMode: 'full',
+      messages: [makeTextMessage('b1', 'session B')],
+      onComposerSubmit: submitB,
+    });
+    const swapDraftContainer = makeContainer();
+    act(() => {
+      mountWithStore(swapDraftContainer, storeA);
+    });
+    const draftBoxA = swapDraftContainer.querySelector('textarea') as HTMLTextAreaElement | null;
+    expect(draftBoxA).not.toBeNull();
+    act(() => {
+      fireEvent.change(draftBoxA!, { target: { value: 'draft for store A' } });
+    });
+    expect(draftBoxA!.value).toBe('draft for store A');
+
+    act(() => {
+      mountWithStore(swapDraftContainer, storeB);
+    });
+    const draftBoxB = swapDraftContainer.querySelector('textarea') as HTMLTextAreaElement | null;
+    expect(draftBoxB).not.toBeNull();
+    expect(draftBoxB!.value).toBe('');
+    expect(swapDraftContainer.textContent).toContain('session B');
+  });
+
+  it('isolates subscriber selector/listener/errorReset exceptions without aborting commits or skipping other subscribers', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const store = createChatStore();
+
+    const healthyListener = vi.fn();
+    const healthyResetListener = vi.fn();
+
+    let shouldSelectorThrow = false;
+    store.subscribeSlice(
+      (s) => {
+        if (shouldSelectorThrow) throw new Error('bad selector with private secret');
+        return s.messages.length;
+      },
+      vi.fn(),
+    );
+    store.subscribeSlice(
+      s => s.messages,
+      () => { throw new TypeError('bad listener with private secret'); },
+    );
+    store.subscribeSlice(s => s.messages, healthyListener);
+
+    store.subscribeErrorReset(() => { throw new RangeError('bad reset with private secret'); });
+    store.subscribeErrorReset(healthyResetListener);
+    shouldSelectorThrow = true;
+
+    // Must not throw back to the writer and must still deliver to healthy subscribers.
+    let appended = null;
+    expect(() => {
+      appended = store.appendMessage(makeTextMessage('m1', 'hello'));
+    }).not.toThrow();
+
+    expect(appended).not.toBeNull();
+    expect(store.getSnapshot().messages).toHaveLength(1);
+    expect(healthyListener).toHaveBeenCalledTimes(1);
+    expect(healthyResetListener).toHaveBeenCalledTimes(1);
+    // Warnings must only record sanitized error names, never private error messages.
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private secret');
   });
 
   it('keeps useChatStoreSelector synchronized when selector props or store identity change', () => {
@@ -472,6 +650,72 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     expect(container.textContent).toBe('m3:yes');
 
     act(() => root.unmount());
+  });
+
+  it('does not let a suspended concurrent transition selector hijack the active committed subscription', () => {
+    const store = createChatStore({
+      title: 'Shared',
+      assistantName: 'Shared',
+    });
+
+    const suspendRef: { resolve: (() => void) | null } = { resolve: null };
+    const pendingPromise = new Promise<void>((resolve) => {
+      suspendRef.resolve = resolve;
+    });
+    let suspended = false;
+
+    function MaybeSuspend({ shouldSuspend }: { shouldSuspend: boolean }) {
+      if (shouldSuspend && !suspended) {
+        throw pendingPromise;
+      }
+      return null;
+    }
+
+    const triggerRef: { start: (() => void) | null } = { start: null };
+    function TransitionHarness() {
+      const [mode, setMode] = React.useState<'title' | 'assistant'>('title');
+      triggerRef.start = () => {
+        React.startTransition(() => {
+          setMode('assistant');
+        });
+      };
+      const label = useChatStoreSelector(
+        store,
+        mode === 'title' ? (s => s.chrome.title ?? '') : (s => s.chrome.assistantName ?? ''),
+      );
+      return React.createElement(
+        React.Suspense,
+        { fallback: React.createElement('span', null, 'loading') },
+        React.createElement('span', null, `${mode}:${label}`),
+        React.createElement(MaybeSuspend, { shouldSuspend: mode === 'assistant' }),
+      );
+    }
+
+    const container = makeContainer();
+    const root = ReactDOM.createRoot(container);
+    act(() => {
+      root.render(React.createElement(TransitionHarness));
+    });
+    expect(container.textContent).toBe('title:Shared');
+
+    // Start a transition to the assistantName selector that suspends before commit.
+    act(() => {
+      triggerRef.start?.();
+    });
+    expect(container.textContent).toBe('title:Shared');
+
+    // While the transition is suspended, updating the still-committed title slice
+    // MUST immediately update the visible UI.
+    act(() => {
+      store.patchChrome({ title: 'Updated Title' });
+    });
+    expect(container.textContent).toBe('title:Updated Title');
+
+    act(() => {
+      suspended = true;
+      suspendRef.resolve?.();
+      root.unmount();
+    });
   });
 
   it('isolates slice subscriptions so message and caption churn do not wake unrelated slice subscribers', () => {

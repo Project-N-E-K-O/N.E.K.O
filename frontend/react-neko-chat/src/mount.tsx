@@ -15,6 +15,18 @@ type MountedEntry = {
 };
 
 const mountedContainers = new WeakMap<HTMLElement, MountedEntry>();
+const storeBoundaryKeys = new WeakMap<ChatStore, number>();
+let nextStoreBoundaryKey = 0;
+
+function getStoreBoundaryKey(store: ChatStore): number {
+  let key = storeBoundaryKeys.get(store);
+  if (key === undefined) {
+    nextStoreBoundaryKey += 1;
+    key = nextStoreBoundaryKey;
+    storeBoundaryKeys.set(store, key);
+  }
+  return key;
+}
 
 export function StoreErrorBoundaryHost({
   store,
@@ -24,7 +36,12 @@ export function StoreErrorBoundaryHost({
   children?: React.ReactNode;
 }) {
   const resetKey = useChatStoreErrorResetSeq(store);
-  return <ChatErrorBoundary resetKey={resetKey}>{children}</ChatErrorBoundary>;
+  const storeKey = getStoreBoundaryKey(store);
+  return (
+    <ChatErrorBoundary key={storeKey} resetKey={resetKey}>
+      {children}
+    </ChatErrorBoundary>
+  );
 }
 
 function renderStoreTree(

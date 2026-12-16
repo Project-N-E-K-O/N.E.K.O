@@ -145,7 +145,11 @@ export type ChatExtensionsPatch = Partial<Omit<ChatExtensionsSlice, 'avatarToolR
 export interface ChatStoreSlices {
   /** High-frequency message list: every entry is validated at the ingress boundary. */
   messages: readonly ChatMessage[];
-  /** Lightweight streaming caption state for compact surface subscribers. */
+  /**
+   * Lightweight streaming caption slice reserved for upcoming host/pipeline
+   * caption migration (1B-A3a). CompactChatApp currently continues reading
+   * legacy window caption events and streaming message fallback until wired.
+   */
   caption: ChatCaptionSlice | null;
   /** Surface and layout mode slice projected from host shell state. */
   surface: ChatSurfaceSlice;
@@ -286,6 +290,35 @@ const HANDLER_KEYS = [
   'onStickerBatchSubmit',
 ] as const satisfies readonly (keyof ChatWindowHandlers)[];
 
+type HasDuplicate<T extends readonly unknown[]> =
+  T extends readonly [infer Head, ...infer Tail]
+    ? Head extends Tail[number]
+      ? true
+      : HasDuplicate<Tail>
+    : false;
+
+type ProjectedSchemaKeys =
+  | (typeof SURFACE_KEYS)[number]
+  | (typeof COMPOSER_KEYS)[number]
+  | (typeof AVATAR_TOOL_REQUEST_KEYS)[number]
+  | (typeof EXTENSION_TOP_KEYS)[number]
+  | (typeof CHROME_KEYS)[number]
+  | (typeof HANDLER_KEYS)[number];
+type MissingProjectedKeys = Exclude<keyof ChatWindowNonMessageSchemaProps, ProjectedSchemaKeys>;
+type ExtraProjectedKeys = Exclude<ProjectedSchemaKeys, keyof ChatWindowNonMessageSchemaProps>;
+const _runtimeKeyProjectionGuard: [MissingProjectedKeys, ExtraProjectedKeys] extends [never, never] ? true : never = true;
+void _runtimeKeyProjectionGuard;
+
+const _noDuplicateKeyListsGuard: [
+  HasDuplicate<typeof SURFACE_KEYS>,
+  HasDuplicate<typeof COMPOSER_KEYS>,
+  HasDuplicate<typeof AVATAR_TOOL_REQUEST_KEYS>,
+  HasDuplicate<typeof EXTENSION_TOP_KEYS>,
+  HasDuplicate<typeof CHROME_KEYS>,
+  HasDuplicate<typeof HANDLER_KEYS>,
+] extends [false, false, false, false, false, false] ? true : never = true;
+void _noDuplicateKeyListsGuard;
+
 function makePickMask<const K extends readonly (keyof ChatWindowNonMessageSchemaProps)[]>(
   keys: K,
 ): Record<K[number], true> {
@@ -314,126 +347,56 @@ const EMPTY_EXTENSIONS: ChatExtensionsSlice = Object.freeze({
 const EMPTY_CHROME: ChatChromeLabelsSlice = Object.freeze({});
 const EMPTY_HANDLERS: ChatWindowHandlers = Object.freeze({});
 
-interface MessageShallowFingerprint {
-  id: unknown;
-  role: unknown;
-  author: unknown;
-  time: unknown;
-  createdAt: unknown;
-  turnId: unknown;
-  spokenStreamText: unknown;
-  avatarLabel: unknown;
-  avatarUrl: unknown;
-  status: unknown;
-  sortKey: unknown;
-  blocks: unknown;
-  blocksLength: number;
-  firstBlock: unknown;
-  firstBlockText: unknown;
-  lastBlock: unknown;
-  lastBlockText: unknown;
-  actions: unknown;
-  actionsLength: number;
-  reaction: unknown;
-  reactionEmoji: unknown;
-  reactionAuthor: unknown;
-  // Defensive fields explicitly checked for external / test in-place mutations.
-  text: unknown;
-  timestamp: unknown;
-  reactions: unknown;
-  reactionsLength: number;
-}
+const UNSNAPSHOTABLE = Symbol('unsnapshotable');
 
 interface CachedValidatedMessage {
-  fingerprint: MessageShallowFingerprint;
+  rawSnapshot: unknown;
   validated: ChatMessage | null;
 }
 
-function readBlockText(block: unknown): unknown {
-  return block && typeof block === 'object' ? (block as { text?: unknown }).text : undefined;
+function cloneSnapshotValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (depth > 8 || seen.has(value)) {
+    return UNSNAPSHOTABLE;
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const cloned = new Array<unknown>(value.length);
+      for (let i = 0; i < value.length; i += 1) {
+        const item = cloneSnapshotValue(value[i], depth + 1, seen);
+        if (item === UNSNAPSHOTABLE) return UNSNAPSHOTABLE;
+        cloned[i] = item;
+      }
+      return cloned;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      return UNSNAPSHOTABLE;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record);
+    const cloned: Record<string, unknown> = {};
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      const item = cloneSnapshotValue(record[key], depth + 1, seen);
+      if (item === UNSNAPSHOTABLE) return UNSNAPSHOTABLE;
+      cloned[key] = item;
+    }
+    return cloned;
+  } finally {
+    seen.delete(value);
+  }
 }
 
-function captureShallowFingerprint(raw: Record<string, unknown>): MessageShallowFingerprint {
-  const blocks = raw.blocks;
-  const blocksArr = Array.isArray(blocks) ? blocks : null;
-  const firstBlock = blocksArr && blocksArr.length > 0 ? blocksArr[0] : undefined;
-  const lastBlock = blocksArr && blocksArr.length > 0 ? blocksArr[blocksArr.length - 1] : undefined;
-  const actions = raw.actions;
-  const reaction = raw.reaction;
-  const reactionObj = reaction && typeof reaction === 'object' ? (reaction as Record<string, unknown>) : null;
-  const reactions = raw.reactions;
-
-  return {
-    id: raw.id,
-    role: raw.role,
-    author: raw.author,
-    time: raw.time,
-    createdAt: raw.createdAt,
-    turnId: raw.turnId,
-    spokenStreamText: raw.spokenStreamText,
-    avatarLabel: raw.avatarLabel,
-    avatarUrl: raw.avatarUrl,
-    status: raw.status,
-    sortKey: raw.sortKey,
-    blocks,
-    blocksLength: blocksArr ? blocksArr.length : -1,
-    firstBlock,
-    firstBlockText: readBlockText(firstBlock),
-    lastBlock,
-    lastBlockText: readBlockText(lastBlock),
-    actions,
-    actionsLength: Array.isArray(actions) ? actions.length : -1,
-    reaction,
-    reactionEmoji: reactionObj ? reactionObj.emoji : undefined,
-    reactionAuthor: reactionObj ? reactionObj.author : undefined,
-    text: raw.text,
-    timestamp: raw.timestamp,
-    reactions,
-    reactionsLength: Array.isArray(reactions) ? reactions.length : -1,
-  };
+function captureMessageSnapshot(raw: Record<string, unknown>): unknown {
+  return cloneSnapshotValue(raw, 0, new WeakSet<object>());
 }
 
-function matchesShallowFingerprint(raw: Record<string, unknown>, fp: MessageShallowFingerprint): boolean {
-  const blocks = raw.blocks;
-  const blocksArr = Array.isArray(blocks) ? blocks : null;
-  const blocksLength = blocksArr ? blocksArr.length : -1;
-  if (!Object.is(raw.id, fp.id)
-    || !Object.is(raw.status, fp.status)
-    || !Object.is(raw.text, fp.text)
-    || !Object.is(blocks, fp.blocks)
-    || blocksLength !== fp.blocksLength
-    || !Object.is(raw.timestamp, fp.timestamp)
-    || !Object.is(raw.avatarUrl, fp.avatarUrl)
-    || !Object.is(raw.reactions, fp.reactions)
-    || (Array.isArray(raw.reactions) ? raw.reactions.length : -1) !== fp.reactionsLength
-    || !Object.is(raw.role, fp.role)
-    || !Object.is(raw.author, fp.author)
-    || !Object.is(raw.time, fp.time)
-    || !Object.is(raw.createdAt, fp.createdAt)
-    || !Object.is(raw.turnId, fp.turnId)
-    || !Object.is(raw.spokenStreamText, fp.spokenStreamText)
-    || !Object.is(raw.avatarLabel, fp.avatarLabel)
-    || !Object.is(raw.sortKey, fp.sortKey)
-    || !Object.is(raw.actions, fp.actions)
-    || (Array.isArray(raw.actions) ? raw.actions.length : -1) !== fp.actionsLength
-    || !Object.is(raw.reaction, fp.reaction)) {
-    return false;
-  }
-
-  const firstBlock = blocksArr && blocksArr.length > 0 ? blocksArr[0] : undefined;
-  const lastBlock = blocksArr && blocksArr.length > 0 ? blocksArr[blocksArr.length - 1] : undefined;
-  if (!Object.is(firstBlock, fp.firstBlock)
-    || !Object.is(readBlockText(firstBlock), fp.firstBlockText)
-    || !Object.is(lastBlock, fp.lastBlock)
-    || !Object.is(readBlockText(lastBlock), fp.lastBlockText)) {
-    return false;
-  }
-
-  const reactionObj = raw.reaction && typeof raw.reaction === 'object'
-    ? (raw.reaction as Record<string, unknown>)
-    : null;
-  return Object.is(reactionObj ? reactionObj.emoji : undefined, fp.reactionEmoji)
-    && Object.is(reactionObj ? reactionObj.author : undefined, fp.reactionAuthor);
+function matchesMessageSnapshot(raw: Record<string, unknown>, rawSnapshot: unknown): boolean {
+  return rawSnapshot !== UNSNAPSHOTABLE && deepEqualData(raw, rawSnapshot);
 }
 
 function deepEqualData(a: unknown, b: unknown, depth = 0): boolean {
@@ -546,6 +509,12 @@ type AnySliceSubscriber = {
   lastValue: unknown;
 };
 
+function reportSubscriberError(stage: 'selector' | 'listener' | 'errorReset', error: unknown): void {
+  // Error name only: error messages can include private chat content.
+  const name = error instanceof Error ? error.name : typeof error;
+  console.warn('[neko-chat] chat store subscriber failed', { stage, error: name });
+}
+
 export function createChatStore(initialProps?: Record<string, unknown>): ChatStore {
   let snapshot: ChatStoreSlices = {
     messages: EMPTY_MESSAGES,
@@ -566,17 +535,22 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       const record = raw as Record<string, unknown>;
       const cached = validatedMessageCache.get(record);
-      if (cached && matchesShallowFingerprint(record, cached.fingerprint)) {
+      if (cached && matchesMessageSnapshot(record, cached.rawSnapshot)) {
         return cached.validated;
       }
-      const fingerprint = captureShallowFingerprint(record);
+      const rawSnapshot = captureMessageSnapshot(record);
       const validated = validateAndRepairMessage(raw, index);
-      validatedMessageCache.set(record, { fingerprint, validated });
+      if (rawSnapshot !== UNSNAPSHOTABLE) {
+        validatedMessageCache.set(record, { rawSnapshot, validated });
+      }
       if (validated && validated !== record) {
-        validatedMessageCache.set(validated, {
-          fingerprint: captureShallowFingerprint(validated as unknown as Record<string, unknown>),
-          validated,
-        });
+        const validatedSnapshot = captureMessageSnapshot(validated as unknown as Record<string, unknown>);
+        if (validatedSnapshot !== UNSNAPSHOTABLE) {
+          validatedMessageCache.set(validated, {
+            rawSnapshot: validatedSnapshot,
+            validated,
+          });
+        }
       }
       return validated;
     }
@@ -634,21 +608,32 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       const toNotify: Array<() => void> = [];
       for (const subscriber of Array.from(sliceSubscribers)) {
         if (!sliceSubscribers.has(subscriber)) continue;
-        const nextValue = subscriber.selector(snapshot);
-        if (!subscriber.isEqual(subscriber.lastValue, nextValue)) {
-          subscriber.lastValue = nextValue;
-          toNotify.push(subscriber.listener);
+        try {
+          const nextValue = subscriber.selector(snapshot);
+          if (!subscriber.isEqual(subscriber.lastValue, nextValue)) {
+            subscriber.lastValue = nextValue;
+            toNotify.push(subscriber.listener);
+          }
+        } catch (error) {
+          reportSubscriberError('selector', error);
         }
       }
       for (const notify of toNotify) {
-        notify();
+        try {
+          notify();
+        } catch (error) {
+          reportSubscriberError('listener', error);
+        }
       }
     }
 
     if (shouldBumpErrorReset && errorResetListeners.size > 0) {
       for (const listener of Array.from(errorResetListeners)) {
-        if (errorResetListeners.has(listener)) {
+        if (!errorResetListeners.has(listener)) continue;
+        try {
           listener();
+        } catch (error) {
+          reportSubscriberError('errorReset', error);
         }
       }
     }
@@ -751,10 +736,16 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       if (!validated) {
         return null;
       }
-      validatedMessageCache.set(validated, {
-        fingerprint: captureShallowFingerprint(validated as unknown as Record<string, unknown>),
-        validated,
-      });
+      if (deepEqualData(existing, validated)) {
+        return existing;
+      }
+      const validatedSnapshot = captureMessageSnapshot(validated as unknown as Record<string, unknown>);
+      if (validatedSnapshot !== UNSNAPSHOTABLE) {
+        validatedMessageCache.set(validated, {
+          rawSnapshot: validatedSnapshot,
+          validated,
+        });
+      }
       const nextMessages = messages.slice();
       nextMessages[targetIndex] = validated;
       commit({ messages: nextMessages });
