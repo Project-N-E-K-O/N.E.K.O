@@ -716,10 +716,9 @@
         });
     }
     function publishMirrorProps(viewProps) {
-        var wireMessage = { t: 'props', props: viewProps, sessionId: state.sessionId };
         var res;
         try {
-            res = mirrorChan.postMessage(wireMessage);
+            res = mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId });
         } catch (_) {
             return false;
         }
