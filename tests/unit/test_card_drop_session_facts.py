@@ -4344,3 +4344,91 @@ def test_native_delegate_rejected_when_primary_social_marked_invalidated_by_elec
     )
     assert after.status_code == 401
     assert C._native_delegate_entry(token) is None
+
+
+def test_desktop_session_snapshot_preserves_primary_source_across_concurrent_rotation(
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    """Rotating primary social_session.json concurrently after _load_social_session must never misclassify source as legacy_social."""
+    social = tmp_path / "social_session.json"
+    legacy = tmp_path / "legacy_social_session.json"
+    auth = tmp_path / "community_auth.json"
+    monkeypatch.setattr(C, "_social_session_path", lambda: social)
+    monkeypatch.setattr(C, "_legacy_social_session_path", lambda: legacy)
+    monkeypatch.setattr(C, "_auth_path", lambda: auth)
+    monkeypatch.setattr(C, "_social_base_url", lambda: "https://community.example")
+
+    initial_record = {
+        "schema_version": 2,
+        "baseUrl": "https://community.example",
+        "token": "access-1",
+        "access_token": "access-1",
+        "refresh_token": "refresh-1",
+        "local_user_id": USER_A_ID,
+        "auth_source": "oauth",
+        "login_epoch": "epoch-1",
+    }
+    social.write_text(json.dumps(initial_record), encoding="utf-8")
+
+    async def fake_build(**kwargs):
+        return {"character": kwargs["runtime_character_hint"], "facts": [{"id": "f1"}]}
+
+    monkeypatch.setattr(C, "_build_local_forge_facts", fake_build)
+
+    from main_routers import community_oauth
+
+    async def resolved():
+        return {"logged_in": True, "snapshot": C._desktop_session_snapshot(), "auth": {}}
+
+    monkeypatch.setattr(community_oauth, "resolve_saved_oauth_status", resolved)
+
+    issued = client.get(
+        "/api/card-drop/native-delegate",
+        headers={"Sec-Fetch-Site": "same-origin"},
+    )
+    assert issued.status_code == 200
+    token = issued.json()["native_delegate"]
+
+    # Simulate Electron rotating social_session.json right after _read_json_dict reads it.
+    real_read = C._read_json_dict
+    read_calls = 0
+
+    def rotating_read(path):
+        nonlocal read_calls
+        data = real_read(path)
+        if path == social:
+            read_calls += 1
+            if read_calls == 1:
+                social.write_text(
+                    json.dumps({**initial_record, "token": "access-2", "access_token": "access-2"}),
+                    encoding="utf-8",
+                )
+        return data
+
+    monkeypatch.setattr(C, "_read_json_dict", rotating_read)
+
+    snapshot = C._desktop_session_snapshot()
+    assert snapshot is not None
+    assert snapshot["access_token"] == "access-1"
+    assert snapshot["session_record_source"] == "primary_social"
+    assert read_calls == 1
+
+    # Delegate stays valid even when primary rotated mid-read.
+    read_calls = 0
+    facts = client.post(
+        "/api/card-drop/facts/query",
+        json={"runtime_character_hint": "Lanlan"},
+        headers=_delegate_request_headers(token),
+    )
+    assert facts.status_code == 200
+    assert C._native_delegate_entry(token) is not None
+
+    # Legacy fallback still reports legacy_social when primary is absent.
+    monkeypatch.setattr(C, "_read_json_dict", real_read)
+    social.unlink()
+    legacy.write_text(json.dumps(initial_record), encoding="utf-8")
+    legacy_snapshot = C._desktop_session_snapshot()
+    assert legacy_snapshot is not None
+    assert legacy_snapshot["session_record_source"] == "legacy_social"

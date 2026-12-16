@@ -657,12 +657,28 @@ def _load_auth() -> dict | None:
     return _read_json_dict(_auth_path())
 
 
+class _LoadedSocialSession(dict):
+    """Dict returned by ``_load_social_session()`` carrying its source label without a second read."""
+
+    __slots__ = ("_session_record_source",)
+
+    def __init__(self, data: dict, source: str):
+        super().__init__(data)
+        self._session_record_source = source
+
+
 def _load_social_session() -> dict | None:
     """Load the authoritative Electron session, with the legacy path as fallback."""
+    primary_path = _social_session_path()
     for path in _social_session_paths():
         data = _read_json_dict(path)
         if data and isinstance(data.get("token"), str) and data["token"].strip():
-            return data
+            source = (
+                "primary_social"
+                if primary_path is not None and path == primary_path
+                else "legacy_social"
+            )
+            return _LoadedSocialSession(data, source)
     return None
 
 
@@ -690,13 +706,7 @@ def _desktop_session_snapshot() -> dict | None:
     social = _load_social_session()
     if social is not None:
         social_token = str(social.get("token") or "").strip()
-        primary_social = _read_json_dict(_social_session_path())
-        is_primary = (
-            isinstance(primary_social, dict)
-            and bool(social_token)
-            and str(primary_social.get("token") or "").strip() == social_token
-        )
-        record_source = "primary_social" if is_primary else "legacy_social"
+        record_source = getattr(social, "_session_record_source", "primary_social")
         return {
             "base_url": str(social.get("baseUrl") or _social_base_url()).strip().rstrip("/"),
             "access_token": social_token,
@@ -787,10 +797,10 @@ def _try_acquire_file_lock(
         try:
             fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except PermissionError:
-            # On Windows, opening a lockfile held by a peer or in pending-delete
-            # state raises PermissionError rather than FileExistsError; treat it
-            # as contention so the caller polls instead of failing immediately.
-            if os.name == "nt" or lock_path.exists():
+            # On Windows, opening an existing lockfile held by a peer raises
+            # PermissionError rather than FileExistsError; treat it as contention
+            # only while the lockfile exists so an unwritable directory fails fast.
+            if lock_path.exists():
                 return False
             raise
         except FileExistsError:
