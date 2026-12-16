@@ -748,3 +748,265 @@ async def test_consecutive_idle_reloads_evict_empty_generations_and_retrack_late
     assert "LateChar" not in gen0.engines
     db_late.unlink()
     assert not db_late.exists()
+
+
+@pytest.mark.unit
+def test_dekker_barrier_writable_open_racing_release_never_leaks_sqlite_handle(
+    tmp_path, monkeypatch,
+):
+    """Writable open paused at _assert_timeindex_writable on an evicted generation is serialized by release."""
+    import threading
+    from unittest.mock import patch
+
+    monkeypatch.setattr(
+        "memory.timeindex.assert_cloudsave_writable", lambda *_a, **_kw: None,
+    )
+    db_alpha = tmp_path / "dekker_w_alpha.db"
+    db_beta = tmp_path / "dekker_w_beta.db"
+
+    fenced: set[str] = set()
+    gen1 = TimeIndexedMemory(
+        recent_history_manager=None,
+        engine_admission_check=lambda name: name not in fenced,
+        on_engine_opened=runtime._retrack_deferred_time_manager,
+    )
+    current = TimeIndexedMemory(
+        recent_history_manager=None,
+        engine_admission_check=lambda name: name not in fenced,
+        on_engine_opened=runtime._retrack_deferred_time_manager,
+    )
+    assert gen1._ensure_engine_exists("Alpha", db_path=str(db_alpha)) is True
+
+    deferred = [gen1]
+    with (
+        patch.object(runtime, "time_manager", current),
+        patch.object(runtime, "_deferred_time_managers", deferred),
+    ):
+        # Evict gen1 after releasing Alpha.
+        assert runtime._dispose_character_engines_across_generations("Alpha") == (2, 1)
+        assert deferred == []
+
+        entered_writable = threading.Event()
+        allow_writable = threading.Event()
+        orig_assert_writable = gen1._assert_timeindex_writable
+
+        def _paused_assert_writable(name: str) -> None:
+            if name == "Beta":
+                entered_writable.set()
+                assert allow_writable.wait(timeout=5.0)
+            orig_assert_writable(name)
+
+        monkeypatch.setattr(gen1, "_assert_timeindex_writable", _paused_assert_writable)
+
+        worker_result: dict[str, object] = {}
+
+        def _worker() -> None:
+            try:
+                worker_result["opened"] = gen1._ensure_engine_exists(
+                    "Beta", db_path=str(db_beta), readonly=False,
+                )
+            except BaseException as exc:  # pragma: no cover - diagnostic capture
+                worker_result["error"] = exc
+
+        worker_thread = threading.Thread(target=_worker)
+        worker_thread.start()
+        assert entered_writable.wait(timeout=5.0)
+
+        # Dekker barrier already retracked gen1 BEFORE admission/writability ran.
+        assert deferred == [gen1]
+        assert gen1.has_active_engines() is True
+
+        release_result: dict[str, object] = {}
+        release_done = threading.Event()
+
+        def _release() -> None:
+            try:
+                fenced.add("Beta")
+                release_result["counts"] = (
+                    runtime._dispose_character_engines_across_generations("Beta")
+                )
+            except BaseException as exc:  # pragma: no cover - diagnostic capture
+                release_result["error"] = exc
+            finally:
+                release_done.set()
+
+        release_thread = threading.Thread(target=_release)
+        release_thread.start()
+        # Release must wait for gen1._get_engine_lock("Beta"), not skip gen1.
+        assert release_done.wait(timeout=0.05) is False
+
+        allow_writable.set()
+        worker_thread.join(timeout=5.0)
+        release_thread.join(timeout=5.0)
+        assert not worker_thread.is_alive()
+        assert not release_thread.is_alive()
+        assert "error" not in worker_result
+        assert "error" not in release_result
+        assert worker_result["opened"] is True
+        assert release_result["counts"] == (2, 1)
+        assert "Beta" not in gen1.engines
+        assert deferred == []
+
+    db_alpha.unlink()
+    db_beta.unlink()
+    assert not db_beta.exists()
+
+
+@pytest.mark.unit
+def test_dekker_barrier_readonly_open_racing_release_never_leaks_sqlite_handle(
+    tmp_path, monkeypatch,
+):
+    """Readonly open on an evicted generation either serializes with release or hits CharacterEngineAdmissionError."""
+    import threading
+    from unittest.mock import patch
+    from memory.timeindex import CharacterEngineAdmissionError
+
+    monkeypatch.setattr(
+        "memory.timeindex.assert_cloudsave_writable", lambda *_a, **_kw: None,
+    )
+    db_alpha = tmp_path / "dekker_ro_alpha.db"
+    db_beta = tmp_path / "dekker_ro_beta.db"
+
+    # Seed db_beta on disk and immediately close its bootstrap handle.
+    seed_mgr = TimeIndexedMemory(recent_history_manager=None)
+    assert seed_mgr._ensure_engine_exists("Beta", db_path=str(db_beta), readonly=False) is True
+    seed_mgr.dispose_engine("Beta")
+    assert db_beta.is_file()
+
+    fenced: set[str] = set()
+    entered_admission = threading.Event()
+    allow_admission = threading.Event()
+
+    def _admission_check(name: str) -> bool:
+        admitted = name not in fenced
+        if name == "Beta" and not entered_admission.is_set():
+            entered_admission.set()
+            assert allow_admission.wait(timeout=5.0)
+        return admitted
+
+    gen1 = TimeIndexedMemory(
+        recent_history_manager=None,
+        engine_admission_check=_admission_check,
+        on_engine_opened=runtime._retrack_deferred_time_manager,
+    )
+    current = TimeIndexedMemory(
+        recent_history_manager=None,
+        engine_admission_check=lambda name: name not in fenced,
+        on_engine_opened=runtime._retrack_deferred_time_manager,
+    )
+    assert gen1._ensure_engine_exists("Alpha", db_path=str(db_alpha)) is True
+
+    deferred = [gen1]
+    with (
+        patch.object(runtime, "time_manager", current),
+        patch.object(runtime, "_deferred_time_managers", deferred),
+    ):
+        assert runtime._dispose_character_engines_across_generations("Alpha") == (2, 1)
+        assert deferred == []
+
+        # Case 1: worker reaches admission check AFTER Dekker publish; release must
+        # snapshot gen1 and wait on _get_engine_lock before returning.
+        worker_outcome: dict[str, object] = {}
+
+        def _worker() -> None:
+            try:
+                worker_outcome["opened"] = gen1._ensure_engine_exists(
+                    "Beta", db_path=str(db_beta), readonly=True,
+                )
+            except BaseException as exc:
+                worker_outcome["error"] = exc
+
+        worker_thread = threading.Thread(target=_worker)
+        worker_thread.start()
+        assert entered_admission.wait(timeout=5.0)
+        assert deferred == [gen1]
+
+        release_outcome: dict[str, object] = {}
+        release_done = threading.Event()
+
+        def _release() -> None:
+            try:
+                fenced.add("Beta")
+                release_outcome["counts"] = (
+                    runtime._dispose_character_engines_across_generations("Beta")
+                )
+            except BaseException as exc:  # pragma: no cover - diagnostic capture
+                release_outcome["error"] = exc
+            finally:
+                release_done.set()
+
+        release_thread = threading.Thread(target=_release)
+        release_thread.start()
+        assert release_done.wait(timeout=0.05) is False
+
+        allow_admission.set()
+        worker_thread.join(timeout=5.0)
+        release_thread.join(timeout=5.0)
+        assert not worker_thread.is_alive()
+        assert not release_thread.is_alive()
+        assert "error" not in worker_outcome
+        assert "error" not in release_outcome
+        # Admission already evaluated True before release fenced Beta, so the
+        # worker opened the readonly engine — yet because Dekker published gen1
+        # BEFORE admission ran, release snapshotted gen1, blocked on
+        # _get_engine_lock, disposed the newly opened engine, and evicted gen1.
+        assert worker_outcome["opened"] is True
+        assert release_outcome["counts"] == (2, 1)
+        assert "Beta" not in gen1.engines
+        assert deferred == []
+
+        # Case 2: once fenced and evicted, a subsequent readonly attempt raises
+        # CharacterEngineAdmissionError and never opens a SQLite handle.
+        with pytest.raises(CharacterEngineAdmissionError):
+            gen1._ensure_engine_exists("Beta", db_path=str(db_beta), readonly=True)
+        assert "Beta" not in gen1.engines
+        assert runtime._prune_empty_deferred_time_managers() == 1
+        assert deferred == []
+
+    db_alpha.unlink()
+    db_beta.unlink()
+    assert not db_beta.exists()
+
+
+@pytest.mark.unit
+def test_lifecycle_gate_direct_calls_share_lock_retrack_and_prune_single_source(
+    tmp_path, monkeypatch,
+):
+    """Direct CharacterLifecycleGate calls share lock, retrack hook, and pruning (standalone & runtime)."""
+    from app.memory_server.lifecycle_gate import CharacterLifecycleGate
+
+    monkeypatch.setattr(
+        "memory.timeindex.assert_cloudsave_writable", lambda *_a, **_kw: None,
+    )
+    gate = CharacterLifecycleGate()
+    db_alpha = tmp_path / "gate_alpha.db"
+    db_beta = tmp_path / "gate_beta.db"
+
+    gen1 = TimeIndexedMemory(recent_history_manager=None)
+    current = TimeIndexedMemory(recent_history_manager=None)
+    gate._owned_time_manager = current
+    assert gen1._ensure_engine_exists("Alpha", db_path=str(db_alpha)) is True
+
+    # Deferring via gate attaches the retracking callback and tracks gen1.
+    gate.defer_time_manager_cleanup(gen1)
+    assert gate._owned_deferred_time_managers == [gen1]
+    assert gen1._on_engine_opened == gate.retrack_deferred_time_manager
+
+    # Disposing Alpha through gate evicts now-empty gen1.
+    assert gate.dispose_character_engines_across_generations("Alpha") == (2, 1)
+    assert gate._owned_deferred_time_managers == []
+
+    # Opening Beta later on evicted gen1 retracks it into the standalone gate.
+    assert gen1._ensure_engine_exists("Beta", db_path=str(db_beta)) is True
+    assert gate._owned_deferred_time_managers == [gen1]
+
+    # Shutdown drain returns both gen1 and current while emptying the queue.
+    drained = gate.drain_time_managers_for_shutdown()
+    assert drained == [gen1, current]
+    assert gate._owned_deferred_time_managers == []
+
+    for mgr in drained:
+        mgr.cleanup()
+    db_alpha.unlink()
+    db_beta.unlink()
+    assert not db_beta.exists()

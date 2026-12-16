@@ -750,24 +750,31 @@ class TimeIndexedMemory:
         strict: bool = False,
     ) -> bool:
         """Ensure the given character's database engine is initialized, meow~"""
-        if (
-            self._engine_admission_check is not None
-            and not self._engine_admission_check(lanlan_name)
-        ):
-            logger.debug(
-                "[TimeIndexedMemory] 角色 %s 正在删除或改名，拒绝数据库引擎初始化",
-                lanlan_name,
-            )
-            raise CharacterEngineAdmissionError(
-                f"character engine admission is fenced: {lanlan_name}"
-            )
-        if not readonly:
-            self._assert_timeindex_writable(lanlan_name)
         state_guard = self._get_state_guard()
         with state_guard:
             self._inflight_engine_opens = getattr(self, "_inflight_engine_opens", 0) + 1
         try:
+            # Dekker publish-before-admission barrier: retrack this generation
+            # under the runtime's deferred-manager lock BEFORE checking
+            # admission or writability, while holding _get_engine_lock.
+            # Any concurrent release_character() either snapshots this
+            # generation (and blocks on _get_engine_lock until open completes
+            # so it can dispose the handle) or has already fenced admission
+            # before this check runs.
             self._notify_engine_opening()
+            if (
+                self._engine_admission_check is not None
+                and not self._engine_admission_check(lanlan_name)
+            ):
+                logger.debug(
+                    "[TimeIndexedMemory] 角色 %s 正在删除或改名，拒绝数据库引擎初始化",
+                    lanlan_name,
+                )
+                raise CharacterEngineAdmissionError(
+                    f"character engine admission is fenced: {lanlan_name}"
+                )
+            if not readonly:
+                self._assert_timeindex_writable(lanlan_name)
             with state_guard:
                 has_cached = lanlan_name in self.engines and lanlan_name in self.db_paths
                 cached_engine = self.engines.get(lanlan_name) if has_cached else None
