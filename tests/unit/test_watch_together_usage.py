@@ -1,4 +1,7 @@
 from types import SimpleNamespace
+
+import pytest
+
 from main_logic.watch_together.engine import record_usage
 
 
@@ -20,6 +23,20 @@ def test_missing_usage_is_not_claimed_as_zero_consumption():
     assert job["usage"]["calls"][0]["total_tokens"] is None
 
 
+def test_watch_history_keeps_partial_fields_without_fabricating_a_receipt():
+    job = {}
+    reports = []
+    partial = SimpleNamespace(model_dump=lambda: {"input_tokens": 2, "cache_read_input_tokens": 4})
+    response = SimpleNamespace(usage=partial, usage_metadata={"output_tokens": 3})
+    record_usage(job, response, "vision", "window", report=lambda **kw: reports.append(kw))
+    stats = job["usage"]
+    assert not reports and stats["missing_usage_calls"] == 1
+    assert len(stats["calls"]) == 1
+    row = stats["calls"][0]
+    assert (row["input_tokens"], row["cached_tokens"]) == (6, 4)
+    assert row["output_tokens"] is row["total_tokens"] is None
+
+
 def test_total_fallback_and_deepseek_cache():
     job = {}
     record_usage(job, SimpleNamespace(usage={"prompt_tokens": 12, "completion_tokens": 3,
@@ -36,3 +53,215 @@ def test_malformed_nested_usage_does_not_abort_accounting():
         assert job['usage']['total_tokens'] == 15
         assert job['usage']['calls'][0]['cached_tokens'] is None
         assert job['usage']['calls'][0]['reasoning_tokens'] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_timeline_and_live_tag_only_their_existing_calls(monkeypatch, tmp_path, enabled):
+    from unittest.mock import AsyncMock
+
+    from main_logic.watch_together import engine, live
+    from utils.token_tracker import _current_call_type, llm_call_context
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
+    monkeypatch.setattr(engine, "vision_model_choice", AsyncMock(return_value=None))
+    monkeypatch.setattr("utils.tokenize.truncate_to_tokens", lambda text, n: text[:n])
+    seen = []
+
+    async def complete(*args, label, **kwargs):
+        seen.append((label, _current_call_type.get()))
+        return {"events": []} if label == "timeline" else {"line": "Nice!"}
+
+    monkeypatch.setattr(engine, "image_json_completion", complete)
+    player = engine.Engine(tmp_path, None, "Cat")
+    monkeypatch.setattr(player, "vision_choice", AsyncMock(return_value=None))
+    with llm_call_context("parent"):
+        assert await player.llm([], {}) == {"events": []}
+        assert _current_call_type.get() == "parent"
+        lines = await live.compose(SimpleNamespace(lanlan_name="Cat"), mode="interject",
+                                   callbacks=[], video={}, language="en", cm=object())
+        assert lines == ["Nice!"] and _current_call_type.get() == "parent"
+    assert seen == [
+        ("timeline", "watch_timeline" if enabled else "parent"),
+        ("live_interject", "watch_live" if enabled else "parent"),
+    ]
+
+
+@pytest.fixture
+def live_role(monkeypatch):
+    """Run the actual per-attempt dispatch with local replies and a synthetic owner."""
+    from unittest.mock import AsyncMock
+    from main_logic.role_runtime import composition, resources, runtime
+    from main_logic.watch_together import engine, live
+    from utils.legacy_vision import ImageModelChoice
+    from utils.token_tracker import _current_call_type
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    pool = resources.InferenceBudget(max_concurrent=2)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    manager = SimpleNamespace(lanlan_name="Cat", lanlan_basic_config={
+        "Cat": {"_reserved": {"character_uid": "c" * 32}},
+    })
+    owner = runtime.get_runtime(manager)
+    role = owner.kernel.role_id
+    choice = ImageModelChoice(conversation={"model": "local"}, legacy=None)
+    monkeypatch.setattr(engine, "vision_model_choice", AsyncMock(return_value=choice))
+    monkeypatch.setattr("utils.tokenize.truncate_to_tokens", lambda text, n: text[:n])
+    monkeypatch.setattr("utils.tokenize.count_tokens", len)
+
+    async def compose():
+        return await live.compose(manager, mode="interject", callbacks=[], video={},
+                                  language="en", cm=object(), seconds=3)
+
+    run = SimpleNamespace(pool=pool, manager=manager, compose=compose, role=role, now=10.0,
+                          before=None, during=None, receipts=[], calls=[], choice=choice)
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: run.now))
+
+    async def invoke(*args, **kwargs):
+        run.calls.append((_current_call_type.get(), pool.snapshot(role)["watch_live"]["active"]))
+        if run.during:
+            run.during()
+        return run.receipts.pop(0)
+
+    async def factory(**kwargs):
+        if run.before:
+            run.before()
+        return SimpleNamespace(ainvoke=invoke, aclose=AsyncMock())
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", factory)
+    yield run
+    owner.revoke()
+
+
+def _reply(usage=None, text='{"line":"Nice!"}'):
+    return SimpleNamespace(content=text, usage=usage, response_metadata={})
+
+
+@pytest.mark.asyncio
+async def test_live_slots_yield_to_questions_without_a_deliberation_quota(live_role):
+    run = live_role
+    with run.pool.attempt("other", "proactive") as active:
+        assert active
+        withdraw = run.pool.contend("next", "other")
+        try:
+            assert await run.compose() == [] and not run.calls
+        finally:
+            withdraw()
+        for _ in range(13):
+            run.receipts.append(_reply())
+            assert await run.compose() == ["Nice!"]
+    assert run.calls == [("watch_live", 1)] * 13
+    counts = run.pool.snapshot()
+    assert counts["deliberation"]["attempts"] == 0
+    assert counts["watch_live"]["limit"] is None
+    assert counts["watch_live"]["busy"] == 1
+    assert counts["watch_live"]["attempts"] == 13
+    assert counts["watch_live"]["usage_reports"] == counts["watch_live"]["active"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first,metadata,backup,expected", [
+    ({}, {"prompt_tokens": 5, "completion_tokens": 1}, None, (5, 1)),
+    ({"total_tokens": 9}, {"prompt_tokens": 4}, {"input_tokens": 6, "output_tokens": 2}, (6, 2)),
+    (None, None, {"input_tokens": 4, "output_tokens": 0}, (4, 0)),
+    ({"prompt_tokens": 0, "completion_tokens": 0}, {"prompt_tokens": 5, "completion_tokens": 1},
+     {"input_tokens": 6, "output_tokens": 2}, (0, 0)),
+    ({"prompt_tokens": 4}, {"completion_tokens": 3}, None, None),
+    ({"input_tokens": 4, "cache_creation_input_tokens": -1, "output_tokens": 3}, None, None, None),
+])
+async def test_live_uses_one_complete_receipt_without_combining_sources(
+    live_role, first, metadata, backup, expected,
+):
+    reply = _reply(first)
+    reply.response_metadata = {"token_usage": metadata}
+    reply.usage_metadata = backup
+    live_role.receipts.append(reply)
+    assert await live_role.compose() == ["Nice!"]
+    row = live_role.pool.snapshot()["watch_live"]
+    assert row["attempts"] == 1 and row["active"] == 0
+    assert row["usage_reports"] == int(expected is not None)
+    assert (row["input_tokens"], row["output_tokens"]) == (expected or (0, 0))
+
+
+@pytest.mark.asyncio
+async def test_live_attempts_record_only_their_own_receipts(live_role):
+    run = live_role
+    run.receipts.extend([
+        _reply({"prompt_tokens": 21, "completion_tokens": 4, "prompt_cache_hit_tokens": 7}, "bad"),
+        _reply({"input_tokens": 9, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2,
+                "output_tokens": 1}),
+    ])
+    assert await run.compose() == ["Nice!"]
+    assert run.calls == [("watch_live", 1)] * 2
+    row = run.pool.snapshot()["watch_live"]
+    assert (row["attempts"], row["usage_reports"], row["active"]) == (2, 2, 0)
+    assert (row["input_tokens"], row["output_tokens"]) == (35, 5)
+    assert (row["cached_tokens"], row["cache_write_tokens"]) == (10, 2)
+    assert (row["cache_read_reports"], row["cache_write_reports"]) == (2, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before", "during", "interrupt", "retire"])
+async def test_late_live_reply_preserves_only_an_actual_debit(live_role, when):
+    from main_logic.role_runtime import runtime
+
+    run = live_role
+    if when == "interrupt":
+        run.during = lambda: runtime.interrupt(run.manager)
+    elif when == "retire":
+        run.during = lambda: runtime.retire(run.manager)
+    else:
+        setattr(run, when, lambda: setattr(run, "now", 13.0))
+    run.receipts.append(_reply({"prompt_tokens": 9, "completion_tokens": 1}))
+    assert await run.compose() == []
+    row = run.pool.snapshot()["watch_live"]
+    assert row["attempts"] == row["usage_reports"] == len(run.calls) == int(when != "before")
+    assert row["active"] == 0
+
+
+@pytest.mark.asyncio
+async def test_question_arriving_during_setup_keeps_the_last_slot(live_role):
+    run = live_role
+    with run.pool.attempt("other", "proactive"):
+        run.before = lambda: setattr(run, "withdraw", run.pool.contend("question", "other"))
+        assert await run.compose() == []
+        run.withdraw()
+    assert run.calls == [] and run.pool.snapshot()["watch_live"]["busy"] == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_live_attempt_releases_slot_without_a_receipt(live_role):
+    import asyncio
+
+    def cancel():
+        raise asyncio.CancelledError
+
+    live_role.during = cancel
+    with pytest.raises(asyncio.CancelledError):
+        await live_role.compose()
+    row = live_role.pool.snapshot()["watch_live"]
+    assert row["attempts"] == row["cancelled"] == 1
+    assert row["active"] == row["usage_reports"] == 0
+
+
+@pytest.mark.asyncio
+async def test_busy_pool_does_not_abort_timeline_or_change_disabled_live(live_role, monkeypatch, tmp_path):
+    from unittest.mock import AsyncMock
+    from main_logic.watch_together.engine import Engine
+    from utils.token_tracker import llm_call_context
+
+    run = live_role
+    engine = Engine(tmp_path, None, "Cat")
+    monkeypatch.setattr(engine, "vision_choice", AsyncMock(return_value=run.choice))
+    job = {}
+    with run.pool.attempt("a", "proactive"), run.pool.attempt("b", "proactive"):
+        run.receipts.append(_reply({"prompt_tokens": 4, "completion_tokens": 3}, '{"events":[]}'))
+        assert await engine.llm([], job) == {"events": []}
+        assert job["usage"]["total_tokens"] == 7
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+        run.receipts.append(_reply({"prompt_tokens": 2, "completion_tokens": 5}))
+        with llm_call_context("parent"):
+            assert await run.compose() == ["Nice!"]
+    assert run.calls == [("watch_timeline", 0), ("parent", 0)]
+    assert run.pool.snapshot()["watch_live"]["attempts"] == 0

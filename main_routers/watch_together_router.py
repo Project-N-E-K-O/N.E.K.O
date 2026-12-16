@@ -2,6 +2,7 @@
 import asyncio
 import math
 import sqlite3
+import time
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -200,12 +201,42 @@ async def live_audio(token: str):
                              'Content-Security-Policy': "sandbox; default-src 'none'"})
 
 
+def _viewing(name):
+    """Find only the named participant's optional, role-local playback state."""
+    from main_logic.role_runtime import settings
+
+    if not settings.enabled() or not isinstance(name, str) or not name:
+        return None
+    from main_logic.role_runtime.runtime import get_runtime
+    from main_routers.shared_state import get_session_manager
+
+    try:
+        manager = get_session_manager().get(name)
+        if getattr(manager, "lanlan_name", None) != name:
+            return None
+        owner = get_runtime(manager)
+        return owner.component("viewing") if owner is not None else None
+    except RuntimeError:
+        # During role startup the original history write must still run.
+        return None
+
+
+async def _record_watch(state, name, identifier, position, event):
+    """Keep the original write, then report only a still-current observation."""
+    viewing = _viewing(name)
+    observed = time.monotonic() if viewing is not None else None
+    await asyncio.to_thread(_library_call, "record_watch", identifier, position, event)
+    if viewing is not None and state.get("watch_together_id") == identifier:
+        viewing.record(identifier, event["type"], position, observed)
+
+
 @router.post("/watch")
 async def watch(request: Request):
     data = await _same_origin_object(request)
     state = _active_scene_state(data)
     try:
         if data.get("action") == "start":
+            viewing = _viewing(data["lanlan_name"])
             identifier = await asyncio.to_thread(_library_call, "start_watch", data["job"], data["version"], data["lanlan_name"])
             # Read only now: two overlapping starts both waited above, and the
             # one that resumes second replaces what the first one set, not
@@ -214,6 +245,8 @@ async def watch(request: Request):
             # Both set before anything else can run: an event of the new video
             # must never be counted under the previous video's flag.
             state["watch_together_id"] = identifier
+            if viewing is not None:
+                viewing.selected(identifier)
             # Only the scene knows whether automatic watching started this video.
             state["watch_together_automatic"] = data.get("automatic") is True
             if isinstance(previous, str) and previous:
@@ -232,7 +265,7 @@ async def watch(request: Request):
         if event.get("type") not in {"progress", "play", "pause", "seek", "rate", "ended", "audio-started", "audio-ended", "exit"}:
             raise ValueError()
         safe = {"type": event["type"], "cue": str(event.get("cue", ""))[:80]}
-        await asyncio.to_thread(_library_call, "record_watch", identifier, position, safe)
+        await _record_watch(state, data.get("lanlan_name"), identifier, position, safe)
         _count_watch_event(state, identifier, safe["type"])
         # Asked again, with nothing awaited between this and the scheduling:
         # another video may have started while the record was being saved.

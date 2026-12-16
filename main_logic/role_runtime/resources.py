@@ -21,7 +21,10 @@ def _limit(key: str, default: int, *, maximum=3600) -> int:
 
 WINDOW_SECONDS = 3600
 # These producers keep their own cadence. Their calls only occupy a slot.
-_EXTERNAL_QUOTAS = {"proactive": "proactive_round"}
+_EXTERNAL_QUOTAS = {
+    "proactive": "proactive_round",
+    "watch_live": "watch_scene",
+}
 
 
 def deliberation_limit() -> int:

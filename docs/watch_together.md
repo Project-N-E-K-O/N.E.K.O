@@ -1,5 +1,54 @@
 # Watch together
 
+## Role-local playback context
+
+With `NEKO_ROLE_RUNTIME=1` the role composition root installs viewing after
+the expression registry. With the switch off the built-in scene still writes
+its usual history and skips the role lookup.
+
+Explicit questions can use the two facts below in ordinary text turns and
+in separate transcripts that supply a reader for the current text request
+(`on_role_advice`). The role prepares facts for a transcript on the next
+event-loop turn. An early read returns no fact. The request proceeds without
+waiting or starting another inference. Native voice observations without a reader
+cannot look up either fact or trigger a playback action.
+
+- The built-in player reports progress every five seconds. “我们看到哪了？”
+  can use the last position and event successfully recorded for this role's
+  current watch. The sample expires 7.5 seconds after observation, even if
+  the write took time. Selecting a video alone supplies no position. Changing
+  videos, exiting or reaching the end clears the previous sample. The reader
+  rechecks the sample and its age when used. It provides no plot or captions.
+- A local adapter with *already displayed* subtitles starts a timeline with
+  `owner.component("viewing").captions()`. Send the returned playback handle
+  to the component's `media.progress`, `cue`, `end` and `prepare` methods in
+  player order. Pause and seek replace the handle. Draw a prepared short
+  reaction only when `offer(handle, evidence, line)` returns a callback.
+  Recheck `media.ready` before drawing and call that callback only when
+  presentation actually starts. Discard late or replaced candidates.
+- Only the immediately following turn may recall a confirmed reaction,
+  and only for an explicit question such as “你刚才为什么这么说？”. The
+  15-second limit starts at the offer. A delayed confirmation does not
+  extend it. A pause, seek or change of video invalidates the playback
+  handle. The reader returns only the role's own remark. Captions, plot
+  details and pending remarks stay out of the dialogue.
+
+This local interface does not collect captions, generate reactions or change
+the player UI. Webpage playback still needs a source of already displayed cues,
+a running playback clock and confirmation when a reaction actually appears.
+The tests in `tests/unit/test_role_viewing.py` supply these events locally.
+They verify which facts a request can read. They do not demonstrate live
+webpage playback or an answer from a model.
+
+The built-in reports contain a timestamp and an optional reaction ID. They
+cannot supply the visible text or the moving clock that caption reactions
+need. The full analysis transcript can include unplayed lines and never feeds
+this input. A stalled clock expires after one second. A caption correction,
+a new line, a pause or a seek invalidates an outstanding reaction. A rate
+change rechecks the time available for the actual clip.
+
+## Built-in player
+
 The built-in `/watch_together` scene uses the mini-game SDK exclusively. In
 compact chat mode, users can add the "Watch together" button to the hanging
 toolbar from its arrange panel to open the scene (optionally passing a Bilibili
@@ -167,6 +216,35 @@ timeout; metadata preparation uses a 75-second host timeout. Each preparation
 imports only its own job without writing a migration report. Its staging
 folder is deleted once imported; one whose import failed stays for recovery
 until the daily cleanup imports it. SQLite connections close after each transaction.
+
+### Local preparation and accounting
+
+With the role runtime enabled, while the current 30-second window is being
+analyzed the engine may read and encode the next window's existing frames.
+Only one local read runs ahead. Model calls retain the same order, frame
+boundaries and prompt-cache policy. Cancellation and failure drain the
+reader before staging cleanup. This optimization saves preparation time when
+local work overlaps analysis. It does not change the next-video queue or
+guarantee uninterrupted playback.
+
+The existing token tracker tags timeline analysis as `watch_timeline` and
+live commentary as `watch_live`. The per-job usage breakdown stays separate
+from that ledger. `usage.prepared_audio` reports distinct files, their bytes
+and scheduled cues. A shared laugh file can serve several cues. These counts
+cannot establish whether a cue played, synthesis cost or missing token usage.
+For an already running role, each live attempt takes a shared background
+slot only while generating. The scene controls the pace. There is no hourly
+deliberation debit. A busy slot or an expired gap skips the line without a
+queue. A late reply still contributes its reported usage to process counters,
+even when the line is discarded. Missing receipts stay unknown. Calls without
+a role keep the original path and are never assigned to a name by guesswork.
+
+Timeline windows keep their ordered job accounting. Dropping a busy window
+would abort preparation of an entire video. Move these calls into shared
+admission only when a bounded, cancellable resume can retain the exact window
+without repeating a model call. Audio artifacts remain separate until an
+actual per-synthesis receipt is available. Disabling the role runtime restores
+serial frame preparation and the original usage fields and tags.
 
 ## Validation and remaining boundaries
 
