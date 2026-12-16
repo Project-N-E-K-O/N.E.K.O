@@ -1173,9 +1173,6 @@ function createLive2DAvatarAdapter() {
             }
             live2dLifecycleToken += 1;
             const mgr = getManager();
-            if (mgr) {
-                mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
-            }
             showContainer();
             if (spec && spec.prepareOnly === true) {
                 if (mgr && mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && hasMountedLive2D()

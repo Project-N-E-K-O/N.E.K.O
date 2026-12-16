@@ -1622,3 +1622,114 @@ test('12. Hidden MMD/VRM report isMounted=false & getCaptureDrawable=null, prepa
         harness.cleanup();
     }
 });
+
+test('13. Live2D prepareOnly mount preserves in-flight _activeLoadToken AND PNGTuber overlapping shorter boost does not truncate longer boost window', async () => {
+    // Part A (#733/#734 #1): prepareOnly: true must NOT increment live2dManager._activeLoadToken and abort an in-flight loadModel().
+    const l2dHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-ui-buttons.js',
+            'static/live2d/live2d-init.js',
+        ],
+    });
+    try {
+        const host = l2dHarness.win.AvatarRuntimeHost;
+        const l2d = l2dHarness.win.live2dManager;
+        const loadDeferred = createDeferred();
+        let supersededThrown = false;
+
+        l2d._activeLoadToken = 0;
+        const startInFlightLoad = async (modelPath) => {
+            const loadToken = ++l2d._activeLoadToken;
+            await loadDeferred.promise;
+            if (l2d._activeLoadToken !== loadToken) {
+                supersededThrown = true;
+                throw new Error('LoadSuperseded');
+            }
+            l2d.currentModel = { name: modelPath, destroyed: false };
+            return l2d.currentModel;
+        };
+
+        const inFlight = startInFlightLoad('/static/mao_pro/mao_pro.model3.json');
+        assert.equal(l2d._activeLoadToken, 1);
+
+        const prepRes = await host.activate({ kind: 'live2d', prepareOnly: true, source: 'page-config' });
+        assert.equal(prepRes.ok, true);
+        assert.equal(l2d._activeLoadToken, 1, 'prepareOnly live2d mount must NOT mutate mgr._activeLoadToken');
+
+        loadDeferred.resolve();
+        const loaded = await inFlight;
+        assert.equal(supersededThrown, false, 'in-flight Live2D loadModel must NOT be aborted by prepareOnly');
+        assert.equal(loaded.name, '/static/mao_pro/mao_pro.model3.json');
+        assert.equal(l2d.currentModel, loaded);
+    } finally {
+        l2dHarness.cleanup();
+    }
+
+    // Part B (#733/#734 #2): shorter boostInteractiveFPS(500) inside longer boostInteractiveFPS(5000) must preserve remaining 4900ms window.
+    const clock = { now: 1000 };
+    const pngHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/pngtuber-core.js',
+        ],
+        clockRef: clock,
+    });
+    try {
+        const mgr = new pngHarness.win.PNGTuberManager();
+        mgr._renderingPaused = false;
+        mgr._reviewedHidden = false;
+        mgr.state = 'idle';
+        mgr.isLayeredActive = () => true;
+        mgr.hasMotionLayersForCurrentState = () => true;
+        mgr.hasReviewedActions = () => false;
+        mgr.layeredPointerNeedsFrame = () => false;
+        mgr.layeredPhysicsNeedsFrame = () => false;
+        mgr._layeredStateHasFastSheetAnimation = () => false;
+        mgr._layeredAnimationTick = () => {};
+        mgr._layeredAnimationDriveMode = 'timer';
+        mgr._layeredAnimationTickFps = 30;
+        mgr.layeredAnimationFrame = 777;
+        mgr._idleTickMode = true;
+        mgr._idleTickFps = 30;
+
+        // t=1000: boost for 5000ms -> until=6000
+        mgr.boostInteractiveFPS(5000);
+        assert.equal(mgr._interactiveBoostUntil, 6000);
+        const firstTimerId = mgr._interactiveBoostRestoreTimer;
+        assert.equal(pngHarness.pendingTimeouts.get(firstTimerId).ms, 5000);
+
+        // t=1100: overlapping shorter boost(500) -> until must stay 6000 and restore timer delay must be 4900ms (NOT 500ms!)
+        clock.now = 1100;
+        mgr.boostInteractiveFPS(500);
+        assert.equal(mgr._interactiveBoostUntil, 6000);
+        const secondTimerId = mgr._interactiveBoostRestoreTimer;
+        assert.ok(secondTimerId !== null);
+        const secondEntry = pngHarness.pendingTimeouts.get(secondTimerId);
+        assert.equal(secondEntry.ms, 4900, 'restore timer must schedule remaining targetUntil - now (4900ms), not holdMs (500ms)');
+
+        // Even if the timer fires early at t=1600, callback must NOT clear _interactiveBoostUntil or drop to idle; it must reschedule for 4400ms.
+        clock.now = 1600;
+        pngHarness.pendingTimeouts.delete(secondTimerId);
+        secondEntry.fn();
+        assert.equal(mgr._interactiveBoostUntil, 6000, 'early timer fire must NOT clear _interactiveBoostUntil');
+        assert.equal(mgr._layeredAnimationNeedsFullRate(clock.now), true);
+        assert.equal(mgr._hasRenderActivity(), true);
+        assert.equal(mgr._idleTickMode, false);
+        const rescheduledId = mgr._interactiveBoostRestoreTimer;
+        assert.ok(rescheduledId !== null);
+        const rescheduledEntry = pngHarness.pendingTimeouts.get(rescheduledId);
+        assert.equal(rescheduledEntry.ms, 4400, 'early timer fire must reschedule for remaining 4400ms');
+
+        // At t=6000 when boost actually expires, timer clears _interactiveBoostUntil and restores 30fps idle mode.
+        clock.now = 6000;
+        pngHarness.pendingTimeouts.delete(rescheduledId);
+        rescheduledEntry.fn();
+        assert.equal(mgr._interactiveBoostUntil, 0);
+        assert.equal(mgr._hasRenderActivity(), false);
+        assert.equal(mgr._idleTickMode, true);
+    } finally {
+        pngHarness.cleanup();
+    }
+});

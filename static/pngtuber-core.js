@@ -7054,20 +7054,34 @@
                 this._interactiveBoostRestoreTimer = null;
             }
             if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return;
-            this._interactiveBoostRestoreTimer = setTimeout(() => {
-                this._interactiveBoostRestoreTimer = null;
-                if (this._interactiveBoostUntil && this._interactiveBoostUntil <= targetUntil) {
-                    this._interactiveBoostUntil = 0;
+            const scheduleRestore = (delayMs) => {
+                if (this._interactiveBoostRestoreTimer) {
+                    clearTimeout(this._interactiveBoostRestoreTimer);
+                    this._interactiveBoostRestoreTimer = null;
                 }
-                if (this._renderingPaused || this._reviewedHidden) return;
-                if (!this._hasRenderActivity()) {
-                    if (this.isLayeredActive() && this.layeredAnimationFrame) {
-                        this._enterIdleTickMode(this._resolveIdleFps());
-                    } else {
-                        this._syncIdleTickStateFromLoops();
+                this._interactiveBoostRestoreTimer = setTimeout(() => {
+                    this._interactiveBoostRestoreTimer = null;
+                    const currentNow = (typeof performance !== 'undefined' && typeof performance.now === 'function')
+                        ? performance.now()
+                        : Date.now();
+                    if (this._interactiveBoostUntil && currentNow < this._interactiveBoostUntil) {
+                        if (!this._renderingPaused && !this._reviewedHidden) {
+                            scheduleRestore(Math.max(1, Math.ceil(this._interactiveBoostUntil - currentNow)));
+                        }
+                        return;
                     }
-                }
-            }, holdMs);
+                    this._interactiveBoostUntil = 0;
+                    if (this._renderingPaused || this._reviewedHidden) return;
+                    if (!this._hasRenderActivity()) {
+                        if (this.isLayeredActive() && this.layeredAnimationFrame) {
+                            this._enterIdleTickMode(this._resolveIdleFps());
+                        } else {
+                            this._syncIdleTickStateFromLoops();
+                        }
+                    }
+                }, Math.max(1, Math.ceil(delayMs)));
+            };
+            scheduleRestore(targetUntil - now);
         }
 
         cleanupUI() {
