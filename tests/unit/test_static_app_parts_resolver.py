@@ -1176,6 +1176,44 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
         + "\n",
         encoding="utf-8",
     )
+    (sample_dir / "private-ident-extends.ts").write_text(
+        "\n".join(
+            [
+                "export class OuterPrivateExtends {",
+                "  static #extends = Object;",
+                "  static #new = Object;",
+                "  static hitExtends = false;",
+                "  static hitNew = false;",
+                "  static {",
+                "    class C extends this.#extends {}",
+                "    /{/.test('{') && (this.hitExtends = true);",
+                "    class D extends this.#new {}",
+                "    /{/.test('{') && (this.hitNew = true);",
+                "    void C;",
+                "    void D;",
+                "  }",
+                "}",
+                "export const b = 4;",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "temp-name-collision.ts").write_text(
+        "\n".join(
+            [
+                "import { SCALE as importedScale } from './helper';",
+                "export * from './reexport';",
+                "export { SCALE as directScale } from './helper';",
+                "export const __nekoImp1 = importedScale + 10;",
+                "export const __nekoRe1 = importedScale + 20;",
+                "export const __nekoRe2 = importedScale + 30;",
+                "export const __nekoRe3 = importedScale + 40;",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
     manifest_path.write_text(
@@ -1207,6 +1245,8 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                     "static/app/tier4-domain/num-dot.js": "frontend/app-shell/src/tier4/num-dot.ts",
                     "static/app/tier4-domain/obj-div-and-block-regex.js": "frontend/app-shell/src/tier4/obj-div-and-block-regex.ts",
                     "static/app/tier4-domain/for-await-regex.js": "frontend/app-shell/src/tier4/for-await-regex.ts",
+                    "static/app/tier4-domain/private-ident-extends.js": "frontend/app-shell/src/tier4/private-ident-extends.ts",
+                    "static/app/tier4-domain/temp-name-collision.js": "frontend/app-shell/src/tier4/temp-name-collision.ts",
                 },
             }
         ),
@@ -1270,8 +1310,21 @@ assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__tier4Result)), {
 assert.deepEqual(Array.from(ctx.window.__iso), ['A', 'B']);
 assert.equal(ctx.shared, undefined);
 
-// 4b. Non-erasable TS (enum / namespace / parameter properties) is capability-gated on runtime mode: 'transform' support.
-if (utils.supportsNodeTypeScriptTransform()) {
+// 4b. Non-erasable TS (enum / namespace / parameter properties) is capability-gated on an independent runtime probe (not the helper under test).
+const realStrip = require('node:module').stripTypeScriptTypes;
+const runtimeMajorMatch = /^v?(\\d+)/.exec(process.versions.node);
+const runtimeMajor = runtimeMajorMatch ? Number(runtimeMajorMatch[1]) : 0;
+let independentTransformAvailable = false;
+if (runtimeMajor < 26) {
+  try {
+    const probeOut = realStrip('enum __IndependentTransformProbe { A = 1 }', { mode: 'transform' });
+    independentTransformAvailable = typeof probeOut === 'string' && probeOut.length > 0;
+  } catch (_) {
+    independentTransformAvailable = false;
+  }
+}
+assert.equal(utils.supportsNodeTypeScriptTransform(), independentTransformAvailable);
+if (independentTransformAvailable) {
   const nonErasableExports = utils.runMigratedPartInContext('static/app/tier4-domain/non-erasable.js', {}, noEsbuildOpts);
   assert.equal(nonErasableExports.Mode.On, 2);
   assert.equal(nonErasableExports.Meta.version, 7);
@@ -1284,7 +1337,6 @@ if (utils.supportsNodeTypeScriptTransform()) {
 }
 
 // 4c. Deterministic Node 26+ & transform-unavailable simulation: erasable TS still works, non-erasable fails cleanly without calling removed mode: 'transform'.
-const realStrip = require('node:module').stripTypeScriptTypes;
 let node26StripCalls = 0;
 let node26TransformCalls = 0;
 const node26StripSpy = (code, opts) => {
@@ -1420,6 +1472,21 @@ assert.equal(objDivExports.default, 5);
 const forAwaitExports = utils.runMigratedPartInContext('static/app/tier4-domain/for-await-regex.js', {}, noEsbuildOpts);
 assert.equal(forAwaitExports.b, 4);
 assert.equal(await forAwaitExports.countBraceMatches(['a', '{b}', 'c', '{']), 2);
+
+// 10c. Private identifiers `#extends` and `#new` are treated as property access, never keywords, preserving following regex literals and exports.
+const privateIdentExports = utils.runMigratedPartInContext('static/app/tier4-domain/private-ident-extends.js', {}, noEsbuildOpts);
+assert.equal(privateIdentExports.OuterPrivateExtends.hitExtends, true);
+assert.equal(privateIdentExports.OuterPrivateExtends.hitNew, true);
+assert.equal(privateIdentExports.b, 4);
+
+// 10d. Generated import/re-export helper temps avoid colliding with user bindings named `__nekoImp1` / `__nekoRe1..3`.
+const collisionExports = utils.runMigratedPartInContext('static/app/tier4-domain/temp-name-collision.js', {}, noEsbuildOpts);
+assert.equal(collisionExports.__nekoImp1, 13);
+assert.equal(collisionExports.__nekoRe1, 23);
+assert.equal(collisionExports.__nekoRe2, 33);
+assert.equal(collisionExports.__nekoRe3, 43);
+assert.equal(collisionExports.directScale, 3);
+assert.equal(collisionExports.SCALE_ALIAS, 3);
 
 // 11. Real migrated static/app/app-interpage executes cleanly without esbuild.
 const interpageCtx = { window: {} };

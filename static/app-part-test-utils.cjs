@@ -648,7 +648,13 @@ function tokenizeJsForEsm(source) {
             const val = identMatch[0];
             const prevSig = tokens.length > 0 ? tokens[tokens.length - 1] : null;
             const isPropertyAccess = Boolean(
-                prevSig && prevSig.type === 'punct' && (prevSig.value === '.' || prevSig.value === '?.')
+                prevSig
+                && prevSig.type === 'punct'
+                && (
+                    prevSig.value === '.'
+                    || prevSig.value === '?.'
+                    || (prevSig.value === '#' && prevSig.end === i)
+                )
             );
             const currentForIdent = topFrame();
             const isObjectPropertyKey = Boolean(
@@ -1065,15 +1071,19 @@ function extractExportedVarDeclNames(tokens, firstBindingIdx) {
 }
 
 
-function allocateUniqueIdent(source, baseName) {
-    if (!source.includes(baseName)) {
+function allocateUniqueIdent(source, baseName, usedIdents) {
+    const isTaken = (name) => source.includes(name) || Boolean(usedIdents && usedIdents.has(name));
+    if (!isTaken(baseName)) {
+        if (usedIdents) usedIdents.add(baseName);
         return baseName;
     }
     let suffix = 1;
-    while (source.includes(`${baseName}_${suffix}`)) {
+    while (isTaken(`${baseName}_${suffix}`)) {
         suffix += 1;
     }
-    return `${baseName}_${suffix}`;
+    const allocated = `${baseName}_${suffix}`;
+    if (usedIdents) usedIdents.add(allocated);
+    return allocated;
 }
 
 
@@ -1090,11 +1100,27 @@ function allocateUniqueIdent(source, baseName) {
  */
 function transformStrippedEsmToCjs(source, filename) {
     const tokens = tokenizeJsForEsm(source);
+    const usedIdents = new Set();
+    for (const t of tokens) {
+        if (t.type === 'ident') {
+            usedIdents.add(t.value);
+        }
+    }
     const edits = [];
     const hoistedModuleOps = [];
     const localExportBindings = [];
     let hasEsmSyntax = false;
     let helperSeq = 0;
+
+    function allocateHelperIdent(prefix) {
+        let candidate;
+        do {
+            helperSeq += 1;
+            candidate = `${prefix}${helperSeq}`;
+        } while (usedIdents.has(candidate) || source.includes(candidate));
+        usedIdents.add(candidate);
+        return candidate;
+    }
 
     let braceDepth = 0;
     let parenDepth = 0;
@@ -1183,8 +1209,7 @@ function transformStrippedEsmToCjs(source, filename) {
                 } else if (!defaultIdent && nsIdent && namedSpecs.length === 0) {
                     hoistedModuleOps.push(`const ${nsIdent} = require(${specRaw});`);
                 } else {
-                    helperSeq += 1;
-                    const tmp = `__nekoImp${helperSeq}`;
+                    const tmp = allocateHelperIdent('__nekoImp');
                     const lines = [`const ${tmp} = require(${specRaw});`];
                     if (defaultIdent) {
                         lines.push(`const ${defaultIdent} = (${tmp} && ${tmp}.__esModule ? ${tmp}.default : ${tmp});`);
@@ -1236,8 +1261,7 @@ function transformStrippedEsmToCjs(source, filename) {
                 const specRaw = tokens[p + 1].raw;
                 const endIdx = skipOptionalImportAttributesAndSemi(tokens, p + 2);
                 const stmtEnd = tokens[endIdx - 1].end;
-                helperSeq += 1;
-                const tmp = `__nekoRe${helperSeq}`;
+                const tmp = allocateHelperIdent('__nekoRe');
                 if (nsAlias !== null) {
                     hoistedModuleOps.push(
                         `const ${tmp} = require(${specRaw}); `
@@ -1270,8 +1294,7 @@ function transformStrippedEsmToCjs(source, filename) {
                     const endIdx = skipOptionalImportAttributesAndSemi(tokens, p + 2);
                     const stmtEnd = tokens[endIdx - 1].end;
                     if (parsed.specs.length > 0) {
-                        helperSeq += 1;
-                        const tmp = `__nekoRe${helperSeq}`;
+                        const tmp = allocateHelperIdent('__nekoRe');
                         const lines = [`const ${tmp} = require(${specRaw});`];
                         for (const { first, second } of parsed.specs) {
                             if (first === 'default') {
@@ -1360,7 +1383,7 @@ function transformStrippedEsmToCjs(source, filename) {
                     localExportBindings.push({ exported: 'default', local: namedDecl });
                     idx += 1;
                 } else if (anonDeclInsertAfterIdx !== -1) {
-                    const anonName = allocateUniqueIdent(source, '__nekoDefaultExport');
+                    const anonName = allocateUniqueIdent(source, '__nekoDefaultExport', usedIdents);
                     const insertAfterTok = tokens[anonDeclInsertAfterIdx];
                     edits.push({
                         start: tok.start,

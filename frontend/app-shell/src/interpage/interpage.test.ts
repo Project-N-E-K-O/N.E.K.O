@@ -982,8 +982,18 @@ describe('interpage app-shell domain contract', () => {
     const btnE = {
       disabled: true,
       ariaDisabled: 'true' as string | null,
+      inEditMode: false,
       getAttribute(name: string) {
         if (name === 'aria-disabled') return this.ariaDisabled;
+        return null;
+      },
+      closest(selector: string) {
+        if (
+          this.inEditMode
+          && (selector.includes('[data-hang-editing="true"]') || selector.includes('[data-compact-tool-editing="true"]'))
+        ) {
+          return {};
+        }
         return null;
       },
       getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
@@ -1053,6 +1063,34 @@ describe('interpage app-shell domain contract', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(clicksE).toBe(2);
+
+    // Also confirm toolbar edit mode ([data-hang-editing="true"]) blocks clicking without marking completed,
+    // so tutorial relay never triggers item removal in CompactToolHangers edit mode.
+    btnE.disabled = false;
+    btnE.ariaDisabled = null;
+    btnE.inEditMode = true;
+    const editModeCmd = {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-disabled-e',
+      reason: 'edit-mode-check',
+      timestamp: 889403,
+    };
+    envE.bus.emitIncoming('interpage', editModeCmd);
+    expect(clicksE).toBe(2);
+
+    // Leaving edit mode before deferred openWindow resolves lets the click execute once and mark completed.
+    btnE.inEditMode = false;
+    resolveOpenE({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksE).toBe(3);
+
+    // Subsequent duplicate of completed edit-mode command is ignored.
+    (envE.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: editModeCmd,
+    });
+    expect(clicksE).toBe(3);
   });
 
   it('replays buffered tutorial chat messages to late-opened /chat_full on yui_guide_chat_ready with zero localStorage writes', () => {
