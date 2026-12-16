@@ -138,9 +138,9 @@ class TopicResearch:
                     status, result = "fallback", None
                 if not live() or status == "interrupted":
                     return "interrupted"
+                if deadline_reached():
+                    return "timeout"
                 if result is None:
-                    if deadline_reached():
-                        return "timeout"
                     if binding.execute is None:
                         return "missing_executor"
                     # Preserve the floor even if the total deadline cancels a partial fallback.

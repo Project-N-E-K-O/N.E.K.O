@@ -374,9 +374,55 @@ async def test_fallback_overrunning_deadline_preserves_floor_and_returns_timeout
 
 
 @pytest.mark.asyncio
+async def test_cache_save_overrunning_deadline_preserves_floor_and_returns_timeout(
+    tmp_path, env, monkeypatch
+):
+    """If store.save completes at/after the total deadline, keep floor and return timeout."""
+    managers, fallback = env
+    owner = get_runtime(managers["A"])
+    loop = asyncio.get_running_loop()
+    real_to_thread = asyncio.to_thread
+    save_calls: list[bool] = []
+    captured: list[tuple[float | None, asyncio.Timeout]] = []
+
+    async def expire_after_cache_save(fn, *args, **kwargs):
+        res = await real_to_thread(fn, *args, **kwargs)
+        if getattr(fn, "__name__", None) == "save":
+            save_calls.append(True)
+            assert len(captured) == 1
+            captured[0][1].reschedule(loop.time())
+        return res
+
+    captured = _capture_outer_timeout(monkeypatch, to_thread=expire_after_cache_save)
+
+    async def execute(brief, session):
+        key = session.observe({"title": "Winter", "url": "https://example.invalid/1"})
+
+        async def ok():
+            return "ok"
+
+        await session.request(ok)
+        return session.report("Researched winter summary", "Winter angle", [key])
+
+    path = tmp_path / "topic_signals.json"
+    binding = ResearchBinding(owner, execute, Budget(per_call=6.0, total=24.0))
+    pool = TopicHookPool(signal_store_path=path, research_resolver=lambda _: binding)
+    material = _candidate()
+
+    status = await asyncio.wait_for(pool._deepen_material("A", material, "en"), timeout=5)
+
+    assert save_calls == [True]
+    assert status == "timeout"
+    assert fallback == []
+    assert material["material_hint"]["summary"] == "floor"
+    assert len(owner.kernel.list_sessions()) == 1
+    assert await pool._deepen_material("A", material, "en") is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "stage",
-    ["inner_timeout", "local_media_cancelled", "local_media_boundary", "fallback"],
+    ["inner_timeout", "local_media_cancelled", "local_media_boundary", "cache_save", "fallback"],
 )
 async def test_interruption_still_takes_priority_over_deadline_boundary(
     tmp_path, env, monkeypatch, stage
@@ -386,7 +432,23 @@ async def test_interruption_still_takes_priority_over_deadline_boundary(
     manager = managers["A"]
     owner = get_runtime(manager)
     loop = asyncio.get_running_loop()
-    captured = _capture_outer_timeout(monkeypatch)
+    real_to_thread = asyncio.to_thread
+    save_calls: list[bool] = []
+    captured: list[tuple[float | None, asyncio.Timeout]] = []
+
+    if stage == "cache_save":
+        async def interrupt_after_cache_save(fn, *args, **kwargs):
+            res = await real_to_thread(fn, *args, **kwargs)
+            if getattr(fn, "__name__", None) == "save":
+                save_calls.append(True)
+                assert len(captured) == 1
+                interrupt(manager)
+                captured[0][1].reschedule(loop.time())
+            return res
+
+        captured = _capture_outer_timeout(monkeypatch, to_thread=interrupt_after_cache_save)
+    else:
+        captured = _capture_outer_timeout(monkeypatch)
 
     async def fetch_video(query, limit):
         if stage == "local_media_cancelled":
@@ -463,7 +525,10 @@ async def test_interruption_still_takes_priority_over_deadline_boundary(
     assert material["material_hint"]["summary"] == "floor"
     assert "deep_search_done" not in material
     assert len(owner.kernel.list_sessions()) == 1
-    assert not path.with_suffix(".research.sqlite3").exists()
+    if stage == "cache_save":
+        assert save_calls == [True]
+    else:
+        assert not path.with_suffix(".research.sqlite3").exists()
 
 
 @pytest.mark.asyncio
