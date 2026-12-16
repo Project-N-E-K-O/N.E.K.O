@@ -1852,6 +1852,19 @@ def _get_autostart_plugin_groups_sync() -> tuple[list[str], list[str]]:
     return independent, dependent
 
 
+def _reconcile_standby_states_sync(plugin_ids: Sequence[str] | None = None) -> None:
+    """Best-effort sync of ``STANDBY`` / ``REGISTERED`` states using effective activation config."""
+    try:
+        from plugin.server.application.runtime.lazy_activation_service import (
+            get_lazy_activation_service,
+        )
+
+        get_lazy_activation_service().reconcile_standby_states_sync(plugin_ids)
+    except Exception:
+        # Best-effort standby reconciliation; never fail metadata refresh.
+        pass
+
+
 class PluginRegistryService:
     @serialized_plugin_operation
     async def refresh_registry(self) -> dict[str, object]:
@@ -2021,6 +2034,7 @@ class PluginRegistryService:
                         missing_ids.add(plugin_id)
             missing_ids -= refreshed_ids
             removed, removed_running = _remove_stale_plugin_metadata_sync(missing_ids, running_ids=running_ids)
+            _reconcile_standby_states_sync(tuple(refreshed_ids))
             return {
                 "success": not failed,
                 "added": added,
@@ -2153,6 +2167,7 @@ class PluginRegistryService:
             status = "added"
             if previous_plugin_id in existing_snapshot:
                 status = "unchanged" if previous_managed == current_managed else "updated"
+            _reconcile_standby_states_sync((resolved_id,))
 
             return {
                 "success": True,

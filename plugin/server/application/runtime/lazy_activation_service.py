@@ -812,11 +812,62 @@ class LazyActivationService:
         if host is not None and _host_is_alive(host):
             if not (allow_freezing_host and bool(getattr(host, "is_freezing", False))):
                 return False
-        return self.is_standby_for_meta(
+        result = self.is_standby_for_meta(
             plugin_id,
             meta,
             policy_snapshot=policy_snapshot,
         )
+        mark_standby = getattr(self._registry, "mark_standby_plugins", None)
+        if callable(mark_standby):
+            if result:
+                mark_standby((plugin_id,))
+            else:
+                mark_standby((), demote_ids=(plugin_id,))
+        return result
+
+    def reconcile_standby_states_sync(
+        self,
+        plugin_ids: Sequence[str] | None = None,
+        *,
+        policy_snapshot: TenantPolicySnapshot | None = None,
+    ) -> None:
+        """Reconcile ``STANDBY`` / ``REGISTERED`` lifecycle states from effective activation config."""
+        mark_standby = getattr(self._registry, "mark_standby_plugins", None)
+        if not callable(mark_standby):
+            return
+        snap = policy_snapshot
+        if snap is None:
+            try:
+                snap = self.policy_store.policy_snapshot()
+            except Exception:
+                snap = None
+        plugins_map, hosts_map = _snapshot_plugins_and_hosts_sync()
+        target_ids = list(plugin_ids) if plugin_ids is not None else list(plugins_map)
+        if not target_ids:
+            return
+        autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
+        denied_ids = _get_denied_plugin_ids(target_ids)
+        running_ids = {pid for pid, h in hosts_map.items() if isinstance(pid, str) and _host_is_alive(h)}
+        standby_ids: list[str] = []
+        demote_ids: list[str] = []
+        for pid in target_ids:
+            meta = plugins_map.get(pid)
+            if not isinstance(meta, Mapping):
+                continue
+            if self.is_standby_for_meta(
+                pid,
+                meta,
+                running_plugin_ids=running_ids,
+                autostart_pending_ids=autostart_pending,
+                autostart_store_readable=autostart_readable,
+                denied_ids=denied_ids,
+                policy_snapshot=snap,
+            ):
+                standby_ids.append(pid)
+            else:
+                demote_ids.append(pid)
+        if standby_ids or demote_ids:
+            mark_standby(standby_ids, demote_ids=demote_ids)
 
     def should_defer_autostart_sync(
         self,
@@ -1566,6 +1617,11 @@ class LazyActivationService:
             autostart_pending, autostart_readable = get_autostart_pending_snapshot_status()
             denied_ids = _get_denied_plugin_ids(list(hosts_map))
             custom_event_plugins = _plugins_with_custom_event_handlers_sync()
+            try:
+                self.reconcile_standby_states_sync(policy_snapshot=snap)
+            except Exception:
+                # Best-effort standby state sync during sweep; never abort idle-freeze scan.
+                pass
 
             selected: list[tuple[str, Any, float]] = []
             for pid, host in hosts_map.items():

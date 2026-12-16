@@ -2594,3 +2594,122 @@ def test_migrate_plugin_id_full_rename_preserves_manual_stop_and_scheduled_wake(
     assert rec_new.manually_stopped is True
     assert rec_new.scheduled_wake == wake
     assert reg.check_state_consistency() == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_and_policy_override_reconcile_standby_both_directions(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Manifest refresh and runtime PluginAssignmentOverride updates reconcile STANDBY <-> REGISTERED."""
+    import json
+    from plugin.server.infrastructure import packaged_metadata
+    from plugin.core.tenant_policy_types import PluginAssignmentOverride, TenantPolicySnapshot
+    from plugin.server.application.plugins import registry_service as registry_service_module
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    plugins_root = tmp_path / "plugins"
+    pid = "reconcile_standby_p"
+    pdir = plugins_root / pid
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "__init__.py").write_text("", encoding="utf-8")
+    (pdir / "plugin_entry.py").write_text("class Demo:\n    pass\n", encoding="utf-8")
+
+    def _write_manifest(activation: str) -> None:
+        lines = [
+            "[plugin]",
+            f'id = "{pid}"',
+            f'name = "{pid}"',
+            'version = "1.0.0"',
+            f'entry = "plugins.{pid}.plugin_entry:Demo"',
+            "",
+            "[plugin_runtime]",
+            "enabled = true",
+            "auto_start = true",
+            f'activation = "{activation}"',
+        ]
+        if activation == "on_demand":
+            lines.append("idle_freeze_seconds = 300")
+        lines.append("")
+        (pdir / "plugin.toml").write_text("\n".join(lines), encoding="utf-8")
+        (pdir / "plugin.meta.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": packaged_metadata.PACKAGED_METADATA_SCHEMA_VERSION,
+                    "sdk_version": packaged_metadata.SDK_VERSION,
+                    "source_sha256": packaged_metadata.compute_source_sha256(pdir),
+                    "source_files": packaged_metadata.source_file_names(pdir)[0],
+                    "source_bytes": packaged_metadata.source_stat_summary(pdir).total_bytes,
+                    "entries": [
+                        {
+                            "id": "ping",
+                            "name": "Ping",
+                            "description": "Ping entry",
+                            "input_schema": {"type": "object", "properties": {}},
+                        }
+                    ],
+                    "handlers": {},
+                    "entry_methods": {},
+                    "entries_config_sha256": packaged_metadata.entries_config_digest({}, {}),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    class _FakePolicyStore:
+        def __init__(self) -> None:
+            self.overrides: dict[str, PluginAssignmentOverride] = {}
+
+        def policy_snapshot(self) -> TenantPolicySnapshot:
+            return TenantPolicySnapshot(user_overrides=dict(self.overrides))
+
+    fake_policy = _FakePolicyStore()
+    lazy_service = LazyActivationService(
+        policy_store=fake_policy,  # type: ignore[arg-type]
+        runtime_registry=clean_global_registry,
+    )
+    monkeypatch.setattr(registry_service_module, "PLUGIN_CONFIG_ROOTS", (plugins_root,))
+    monkeypatch.setattr(registry_service_module, "is_autostart_approved", lambda _p: True)
+    monkeypatch.setattr(lazy_mod, "is_autostart_approved", lambda _p: True)
+    monkeypatch.setattr(lazy_mod, "get_autostart_pending_snapshot_status", lambda: (frozenset(), True))
+    monkeypatch.setattr(lazy_mod, "_get_denied_plugin_ids", lambda _ps: frozenset())
+    monkeypatch.setattr(lazy_mod, "get_lazy_activation_service", lambda: lazy_service)
+
+    reg_service = registry_service_module.PluginRegistryService()
+    lifecycle_svc = lifecycle_service_module.PluginLifecycleService()
+
+    # 1. Start with manifest on_demand -> refresh_registry marks STANDBY.
+    _write_manifest("on_demand")
+    await reg_service.refresh_registry()
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
+    assert lazy_service.is_standby_sync(pid) is True
+
+    # 2. Manifest changes on_demand -> always + refresh_plugin -> STANDBY demotes to REGISTERED.
+    _write_manifest("always")
+    await reg_service.refresh_plugin(pid)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.REGISTERED
+    assert lazy_service.is_standby_sync(pid) is False
+
+    # 3. Manifest changes always -> on_demand + refresh_plugin -> REGISTERED promotes to STANDBY.
+    _write_manifest("on_demand")
+    await reg_service.refresh_plugin(pid)
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
+    assert lazy_service.is_standby_sync(pid) is True
+
+    # 4. User override flips on_demand -> always -> reload_plugin(only_if_running=True) demotes to REGISTERED.
+    fake_policy.overrides[pid] = PluginAssignmentOverride(plugin_id=pid, activation_mode="always")
+    skip_res = await lifecycle_svc.reload_plugin(pid, only_if_running=True)
+    assert skip_res["skipped"] is True
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.REGISTERED
+    assert lazy_service.is_standby_sync(pid) is False
+
+    # 5. User override flips always -> on_demand (manifest changed to always) -> reload_plugin promotes to STANDBY.
+    _write_manifest("always")
+    await reg_service.refresh_plugin(pid)
+    fake_policy.overrides[pid] = PluginAssignmentOverride(plugin_id=pid, activation_mode="on_demand")
+    skip_res2 = await lifecycle_svc.reload_plugin(pid, only_if_running=True)
+    assert skip_res2["skipped"] is True
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.STANDBY
+    assert lazy_service.is_standby_sync(pid) is True
+    assert clean_global_registry.check_state_consistency() == []

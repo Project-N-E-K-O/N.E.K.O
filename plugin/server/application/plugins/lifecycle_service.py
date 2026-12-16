@@ -2945,7 +2945,19 @@ class PluginLifecycleService:
                 _SUPPRESS_MANUAL_STOP.reset(suppress_token)
         elif only_if_running and not plugin_needs_hot_reload_recovery(plugin_id):
             # Rechecking finds the plugin already stopped (the user clicked Stop after the watcher's unlocked check):
-            # do not start it or persist autostart intent. Return skipped so the caller knows this pass did nothing.
+            # do not start it or persist autostart intent. Reconcile standby state in case an activation override changed.
+            try:
+                from plugin.server.application.runtime.lazy_activation_service import (
+                    get_lazy_activation_service,
+                )
+
+                await asyncio.to_thread(
+                    get_lazy_activation_service().reconcile_standby_states_sync,
+                    (plugin_id,),
+                )
+            except Exception:
+                # Best-effort standby sync; never fail a skipped reload.
+                pass
             _emit_lifecycle_event(event_type="plugin_reload_skipped", plugin_id=plugin_id)
             return {
                 "success": True,
