@@ -1,4 +1,32 @@
 {
+    "workNote": {
+        "stuckReserved": "Next time you type “I’m stuck” on its own here, I’ll show the next step in this bookmark once.",
+        "stuckCooling": "Next time you type “I’m stuck” on its own here, I’ll show the next step once. If it’s been less than a minute since my last hint, I’ll skip it and won’t send it later.",
+        "stuckCancelled": "Stuck reminder canceled.",
+        "needNext": "Please save a bookmark with one clear next step first.",
+        "reserved": "I’ll add a bookmark reminder to this focus alert if you’re free.",
+        "needFocus": "Start a focus timer with an end alert in chat first.",
+        "cancelled": "The bookmark reminder is off. Your timer is unchanged.",
+        "return": "When you return, you can pick up from your bookmark.",
+        "textOnly": "Work bookmarks are text only. Remove the attachments first.",
+        "saved": "Bookmark saved for up to 8 hours. Leaving work mode or disconnecting clears it.",
+        "savedText": "Where you left off",
+        "next": "Your next step",
+        "compare": "Compare the inputs and settings of the passing and failing runs. Change just one thing and try again.",
+        "noClue": "Add a next step or describe one passing and one failing run.",
+        "dismissed": "Hints are off for this bookmark. Save a new bookmark to ask again.",
+        "cooldown": "You just saw this hint. Try again in a minute or save an update.",
+        "empty": "No bookmark in this work session yet.",
+        "cleared": "Bookmark cleared. Messages already shown stay in chat.",
+        "invalid": "Type /neko bookmark save followed by 1 to 400 characters.",
+        "unavailable": "Bookmark unavailable. Use work mode on the local controller with the focus timer feature enabled."
+    },
+    "companionSession": {
+        "workTimer": {
+            "focusDone": "Focus time is up. Take a stretch.",
+            "restDone": "Break’s over. Ease back in when you’re ready."
+        }
+    },
     "ambientContext": {
         "ballad": "Around {bpm} BPM, with the gentle pulse of a slow ballad.",
         "dance": "Around {bpm} BPM, with a strong, regular dance-like beat.",

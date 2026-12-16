@@ -26,20 +26,24 @@ PRIVATE = re.compile(r"[\ue000-\uf8ff]")
 
 
 def _work(owner):
-    # The later work/life batches own the clocks and adoption. Model their read interfaces.
+    # Keep the installed desk and timer. Only the work snapshot is synthetic.
     goal = namedtuple("Goal", "work_id selection version stage target pending")("draft", 3, 2, 1, 2, True)
     budget = SimpleNamespace(goal=goal, revision="r1", needed_s=900, remaining_s=600)
     work = SimpleNamespace(id="draft", kind="journal", selection=3, stage=1, goal=goal,
                            next_stage_seconds=900, budget=budget)
-    interval = SimpleNamespace(phase="rest", revision=1, deadline=2800, remaining_s=300)
+    desk = owner.component("work")
+    desk.mode = "work"
+    desk.timer.start("rest", duration_s=300)
     owner.attach("life", SimpleNamespace(work=work, writing=False, pending_seconds=lambda: 0))
-    owner.attach("work", SimpleNamespace(mode="work", quiet=False, timer=SimpleNamespace(interval=lambda: interval)))
     return budget
 
 
 @pytest.fixture
 def funded_stage(create):
+    from main_logic.role_runtime import install_work
+
     owner, host, reasoner = create()
+    install_work.install(owner)
     _work(owner).remaining_s = 1200
     return owner, host, reasoner
 
@@ -93,14 +97,17 @@ async def test_stage_strategy_after_natural_expiry_uses_the_current_question(fun
     if change == "budget":
         budget.remaining_s = 1200
     elif change == "topic":
-        assert say(owner, "换个话题") is None
+        assert json.loads(say(owner, "换个话题")())["mode"] == "work"
     result = say(owner, "那具体怎么安排？")
     await collect(host)
     if change in ("same", "proposal"):
         assert result and json.loads(result())["advice"]["suggestion"] == "Wait"
         assert host.last is not old and reason.await_count == 2
     else:
-        assert result is None
+        # The desk still supplies background state, but the previous judgment is gone.
+        state = json.loads(result())
+        assert state["mode"] == "work" and "advice" not in state and "role_observation" not in state
+        assert host.last is None and host.last_question("stage_time") is None
         reason.assert_awaited_once()
 
 
@@ -244,11 +251,12 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
 
 @pytest.mark.parametrize("replace", [False, True])
 async def test_deferred_stage_proposal_expires_with_its_registration(create, monkeypatch, replace):
-    from main_logic.role_runtime import expression, stage_proposal, supervisor
+    from main_logic.role_runtime import expression, install_work, stage_proposal, supervisor
 
     monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
     owner, host, reasoner = create(domains=())
     owner.manager.session = object()
+    install_work.install(owner)
     _work(owner)
     policy = supervisor.Policy(prepare=stage_proposal.prepare)
 
@@ -379,9 +387,7 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
     budget = _work(owner)
     remaining = {"full": 437, "exhausted": 0}.get(case)
     if remaining is not None:
-        from main_logic.role_runtime import expression
-
-        expression.register(owner, "style", lambda turn: lambda: '{"length":"expanded"}', background=True)
+        owner.component("work").control("length", "expanded")
     if case == "existing":
         original = host.observe("stage_time", source="specialist")
         assert original is not None

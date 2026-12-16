@@ -14,7 +14,10 @@
 
 """Protocol constants shared by conversation-settings persistence paths."""
 
+WORK_COMPANION_KEYS = {"hobbies": "companionHobbies", "focus": "companionFocus"}
+
 ALLOWED_CONVERSATION_SETTINGS = frozenset({
+    *WORK_COMPANION_KEYS.values(),
     "activityContextPromptEnabled",
     "proactiveChatEnabled",
     "proactiveVisionEnabled",

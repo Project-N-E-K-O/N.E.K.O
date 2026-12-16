@@ -416,8 +416,10 @@ def _select_weighted_sources(
     available_channels: Any,
     *,
     has_reminiscence: bool,
+    opening: Any = None,
+    followup: bool = False,
 ) -> SourceWeightSelection:
-    """Apply source-history decay without mutating fetched source payloads."""
+    """Admit one text candidate and apply source decay before model selection."""
     candidates = [
         mode
         for mode in enabled_modes
@@ -425,13 +427,21 @@ def _select_weighted_sources(
     ]
     if has_reminiscence:
         candidates.append("reminiscence")
-    if not candidates:
-        return SourceWeightSelection(weights={}, suppressed=set())
-    weights = _compute_source_weights(lanlan_name, candidates)
-    return SourceWeightSelection(
-        weights=weights,
-        suppressed=_filter_sources_by_weight(weights),
-    )
+    weights = _compute_source_weights(lanlan_name, candidates) if candidates else {}
+    suppressed = _filter_sources_by_weight(weights)
+    if opening is not None:
+        eligible = [
+            mode for mode in weights
+            if mode not in suppressed and (mode == "reminiscence" or available_channels[mode])
+        ]
+        # Vision is unweighted. Don't spend an opening if decay left nothing usable.
+        available = bool(eligible or ("vision" in enabled_modes and available_channels.get("vision")))
+        pace = opening.admit_candidate(followup=followup, available=available)
+        if pace == "steady":
+            # Preserve source order for ties; never reopen a suppressed channel.
+            freshest = max(eligible, key=weights.get, default=None)
+            suppressed.update(mode for mode in weights if mode != freshest)
+    return SourceWeightSelection(weights=weights, suppressed=suppressed)
 
 
 def _should_skip_source(url_hash: str) -> bool:

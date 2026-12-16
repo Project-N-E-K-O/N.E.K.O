@@ -10,7 +10,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from main_logic.role_runtime import settings
-from .contracts import PROACTIVE_REASON_DELIVERY_PREEMPTED, PROACTIVE_REASON_PASS_BUSY
+from .contracts import (
+    PROACTIVE_REASON_DELIVERY_PREEMPTED,
+    PROACTIVE_REASON_PASS_BUSY,
+    PROACTIVE_REASON_PASS_DISABLED,
+    PROACTIVE_REASON_PASS_SOURCE_EMPTY,
+    PROACTIVE_REASON_PASS_THROTTLED,
+)
 
 if TYPE_CHECKING:
     from main_logic.role_runtime.runtime import RoleRuntime, SessionScope
@@ -58,13 +64,31 @@ class Opportunity:
             and (self.work is None or self.work.revision == self.revision)
         )
 
-    def allowed(self) -> bool:
+    def _initiative(self) -> str | None:
         if not self.current():
-            return False
+            return "quiet"
         if self.work is None:
-            return True
+            return None
         view = self.work.read()
-        return view["mode"] in (None, "leisure") and view["initiative"] != "quiet" and not view["quiet"]
+        if view["mode"] not in (None, "leisure") or view["quiet"] or view["initiative"] == "quiet":
+            return "quiet"
+        return view["initiative"] if view["mode"] == "leisure" else None
+
+    def allowed(self) -> bool:
+        return self._initiative() != "quiet"
+
+    def admit_candidate(self, *, followup=False, available=True) -> str | None:
+        """Claim one new leisure opening. Rechecks and promised follow-ups never spend it."""
+        level = self._initiative()
+        if level == "quiet":
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_DISABLED)
+        if level is None or followup:
+            return None
+        if not available:
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_SOURCE_EMPTY)
+        if not self.work.claim_opening(level):
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_THROTTLED)
+        return level
 
 
 @dataclass(slots=True)
