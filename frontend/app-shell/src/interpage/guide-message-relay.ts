@@ -1,34 +1,61 @@
 /**
- * app-interpage/guide-message-relay.js
- * Inter-page / cross-tab communication.
+ * frontend/app-shell/src/interpage/guide-message-relay.ts
+ * CrossWindowBus channel adapter, central broadcast message dispatcher,
+ * standalone chat interaction shield, compact chat prepare/restore lifecycle,
+ * and cross-window idle activity relay.
  *
- * Handles BroadcastChannel dispatch, postMessage listeners, model hot-reload, UI commands, and overlay cleanup.
- * Dependencies loaded before these parts:
- * - app-state.js -> window.appState, window.appConst
- * Runtime dependencies available by the time handlers fire:
- * - window.showStatusToast
- * - window.stopMicCapture / window.clearAudioQueue
- * - window.live2dManager / window.vrmManager
- * - initLive2DModel / initVRMModel globals
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Strictly zero top-level side effects.
  */
-(function () {
-    'use strict';
 
-    window.appInterpage = window.appInterpage || {};
-    const I = window.__appInterpageParts || (window.__appInterpageParts = {});
+/* eslint-disable @typescript-eslint/no-explicit-any */
 
-    // Hoisted in the former single-file IIFE. Keep it available before the
-    // BroadcastChannel setup and eager standalone relay binding below.
-    I.isStandaloneChatPage = function isStandaloneChatPage() {
-        var pathname = (window.location && window.location.pathname) || '';
+import type {
+    InterpageChannelLike,
+    InterpageRuntime,
+} from './bootstrap-resources-and-model-reload';
+
+const LEGACY_EXTERNAL_CHILD_ACTIONS: Readonly<Record<string, true>> = Object.freeze({
+    catgirl_switched: true,
+    catgirl_switch_recovery_state: true,
+    catgirl_switch_recovery_retry_superseded: true
+});
+
+const YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS: readonly string[] = Object.freeze([
+    'pointerdown',
+    'pointerup',
+    'pointermove',
+    'mousedown',
+    'mouseup',
+    'mousemove',
+    'click',
+    'dblclick',
+    'contextmenu',
+    'touchstart',
+    'touchmove',
+    'touchend',
+    'wheel',
+    'dragstart'
+]);
+
+const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS = 50;
+// 主页面等待 ready 的上限是 4.5 秒；最多重试 4 秒，为明确失败回执预留传输时间。
+const YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT = 80;
+
+export function initGuideMessageRelay(rt: InterpageRuntime): void {
+    rt.yuiGuideCompactChatPrepareRequestId = '';
+    rt.yuiGuideCompactChatPrepareWasCollapsed = false;
+    rt.yuiGuideCompactChatRestoreRequestId = '';
+
+    function isStandaloneChatPage(): boolean {
+        const pathname = (window.location && window.location.pathname) || '';
         return pathname === '/chat' || pathname === '/chat/' || pathname === '/chat_full' || pathname === '/chat_full/';
-    };
+    }
+    rt.isStandaloneChatPage = isStandaloneChatPage;
 
-    function postScopedOwnerAvatar(scope) {
+    function postScopedOwnerAvatar(scope: Record<string, any>): void {
         const preview = window.appChatAvatar?.getScopedOwnerPreview?.(scope);
         if (!preview) return;
-        I.postYuiGuideMessageToChat('avatar_updated', {
+        rt.postYuiGuideMessageToChat('avatar_updated', {
             lanlan_name: scope.name,
             dataUrl: preview.dataUrl,
             modelType: preview.modelType,
@@ -37,19 +64,19 @@
         });
     }
 
-    function requestScopedOwnerAvatar(scope) {
+    function requestScopedOwnerAvatar(scope: Record<string, any>): void {
         if (window.appChatAvatar?.hasCurrentModelAvatar?.()) return;
-        I.postYuiGuideMessageToPet('request_avatar', {
+        rt.postYuiGuideMessageToPet('request_avatar', {
             lanlan_name: scope.name,
             avatar_scope: scope,
             avatar_source: 'chat'
         });
     }
 
-    window.addEventListener('neko:avatar-scope-committed', function (event) {
+    window.addEventListener('neko:avatar-scope-committed', function (event: any) {
         const scope = event.detail;
         if (!scope?.name) return;
-        if (I.isStandaloneChatPage()) {
+        if (isStandaloneChatPage()) {
             requestScopedOwnerAvatar(scope);
         } else {
             // Follower-first: the original request may have arrived while Pet
@@ -59,58 +86,58 @@
         }
     });
 
-    window.addEventListener('neko:avatar-scope-restored', function (event) {
+    window.addEventListener('neko:avatar-scope-restored', function (event: any) {
         const scope = event.detail;
         if (!scope?.name) return;
-        if (I.isStandaloneChatPage()) requestScopedOwnerAvatar(scope);
+        if (isStandaloneChatPage()) requestScopedOwnerAvatar(scope);
         else postScopedOwnerAvatar(scope);
     });
 
-    var LEGACY_EXTERNAL_CHILD_ACTIONS = Object.freeze({
-        catgirl_switched: true,
-        catgirl_switch_recovery_state: true,
-        catgirl_switch_recovery_retry_superseded: true
-    });
-
-    function createInterpageCrossWindowChannel() {
-        var bus = (typeof I.getCrossWindowBus === 'function' ? I.getCrossWindowBus() : null)
-            || (window.nekoCrossWindowBus
+    function createInterpageCrossWindowChannel(): InterpageChannelLike | null {
+        const bus = (typeof rt.getCrossWindowBus === 'function' ? rt.getCrossWindowBus() : null)
+            || (
+                window.nekoCrossWindowBus
                 && typeof window.nekoCrossWindowBus.publish === 'function'
                 && typeof window.nekoCrossWindowBus.subscribe === 'function'
-                ? window.nekoCrossWindowBus
-                : null);
+                    ? window.nekoCrossWindowBus
+                    : null
+            );
 
         if (!bus) {
             if (typeof BroadcastChannel !== 'undefined') {
-                return new BroadcastChannel('neko_page_channel');
+                return new BroadcastChannel('neko_page_channel') as unknown as InterpageChannelLike;
             }
             return null;
         }
 
-        var topic = I.INTERPAGE_BUS_TOPIC || 'interpage';
-        var listeners = new Set();
-        var closed = false;
-        var legacyChildChannel = null;
+        const topic = rt.INTERPAGE_BUS_TOPIC || 'interpage';
+        const listeners = new Set<(event: any) => void>();
+        let closed = false;
+        let legacyChildChannel: BroadcastChannel | null = null;
 
-        function dispatchToListeners(data, envelope) {
+        function dispatchToListeners(data: any, envelope: any) {
             if (closed || !data || typeof data !== 'object') return;
-            var eventObj = { data: data, envelope: envelope || null };
+            const eventObj = { data: data, envelope: envelope || null };
             if (typeof adapter.onmessage === 'function') {
-                try { adapter.onmessage(eventObj); } catch (err) {
+                try {
+                    adapter.onmessage(eventObj);
+                } catch (err) {
                     console.warn('[CrossWindowBus] interpage onmessage failed:', err);
                 }
             }
             Array.from(listeners).forEach(function (fn) {
-                try { fn(eventObj); } catch (err) {
+                try {
+                    fn(eventObj);
+                } catch (err) {
                     console.warn('[CrossWindowBus] interpage listener failed:', err);
                 }
             });
         }
 
-        var busUnsubscribe = bus.subscribe(topic, function (envelope) {
+        let busUnsubscribe = bus.subscribe(topic, function (envelope) {
             if (!envelope || typeof envelope !== 'object') return;
             dispatchToListeners(envelope.payload, envelope);
-        });
+        }) || null;
 
         // External management pages (character_card_manager, memory_browser,
         // model_manager, voice_clone) still communicate on neko_page_channel.
@@ -120,7 +147,7 @@
             try {
                 legacyChildChannel = new BroadcastChannel('neko_page_channel');
                 legacyChildChannel.onmessage = function (event) {
-                    var data = event && event.data;
+                    const data = event && event.data;
                     if (!data || typeof data !== 'object') return;
                     if (data.__nekoBusMirrored === true) return;
                     dispatchToListeners(data, null);
@@ -130,32 +157,32 @@
             }
         }
 
-        var pendingCloseTimer = null;
-        var unloadBound = false;
+        let pendingCloseTimer: ReturnType<typeof setTimeout> | null = null;
+        let unloadBound = false;
         function handleAdapterUnload() {
-            adapter.close();
+            adapter.close?.();
         }
 
-        var adapter = {
+        const adapter: InterpageChannelLike = {
             name: topic,
             onmessage: null,
-            addEventListener: function (type, handler) {
+            addEventListener: function (type: string, handler: (event: any) => void) {
                 if (closed || type !== 'message' || typeof handler !== 'function') return;
                 listeners.add(handler);
             },
-            removeEventListener: function (type, handler) {
+            removeEventListener: function (type: string, handler: (event: any) => void) {
                 if (type !== 'message' || typeof handler !== 'function') return;
                 listeners.delete(handler);
             },
-            postMessage: function (payload, options) {
+            postMessage: function (payload: Record<string, any>, options?: Record<string, any>) {
                 if (closed || !payload || typeof payload !== 'object') {
                     return { ok: false, reason: 'bus-destroyed' };
                 }
-                if (typeof I.recordPendingYuiGuideChatReplay === 'function') {
-                    I.recordPendingYuiGuideChatReplay(payload);
+                if (typeof rt.recordPendingYuiGuideChatReplay === 'function') {
+                    rt.recordPendingYuiGuideChatReplay(payload);
                 }
-                var opts = options && typeof options === 'object' ? options : {};
-                var result = bus.publish(topic, payload, {
+                const opts = options && typeof options === 'object' ? options : {};
+                const result = bus.publish(topic, payload, {
                     targetScope: opts.targetScope || 'others'
                 });
                 if (
@@ -173,7 +200,7 @@
                 }
                 return result;
             },
-            postLargeLocalBroadcastFallback: function (payload) {
+            postLargeLocalBroadcastFallback: function (payload: Record<string, any>) {
                 if (closed || !legacyChildChannel || !payload || typeof payload !== 'object') {
                     return false;
                 }
@@ -208,12 +235,12 @@
             }
         };
 
-        if (I.yuiGuideInterpageResources && typeof I.yuiGuideInterpageResources.addEventListener === 'function') {
-            I.yuiGuideInterpageResources.addEventListener(window, 'pagehide', function (event) {
+        if (rt.yuiGuideInterpageResources && typeof rt.yuiGuideInterpageResources.addEventListener === 'function') {
+            rt.yuiGuideInterpageResources.addEventListener(window, 'pagehide', function (event: any) {
                 if (event && event.persisted) return;
                 // Defer close to unload / next macrotask (not a microtask, which
                 // native browser pagehide can drain between individual listeners)
-                // so listeners-and-api.js still publishes compact-surface-unavailable.
+                // so listeners-and-api.ts still publishes compact-surface-unavailable.
                 if (!unloadBound && typeof window.addEventListener === 'function') {
                     try {
                         window.addEventListener('unload', handleAdapterUnload, { once: true });
@@ -223,7 +250,7 @@
                 if (pendingCloseTimer === null) {
                     pendingCloseTimer = setTimeout(function () {
                         pendingCloseTimer = null;
-                        adapter.close();
+                        adapter.close?.();
                     }, 0);
                 }
             });
@@ -232,34 +259,35 @@
     }
 
     try {
-        I.nekoBroadcastChannel = createInterpageCrossWindowChannel();
-        if (I.nekoBroadcastChannel) {
+        rt.nekoBroadcastChannel = createInterpageCrossWindowChannel();
+        if (rt.nekoBroadcastChannel) {
             console.log('[CrossWindowBus] 主页面跨窗通道已初始化');
 
-            I.handleNekoBroadcastMessage = async function (event) {
-                var message = event.data;
+            rt.handleNekoBroadcastMessage = async function (event: { data?: any; envelope?: any }) {
+                const message = event.data;
                 if (!message || !message.action) {
                     return;
                 }
 
                 // Distinct renames can share one millisecond. Let the switch handler
                 // deduplicate by role, predecessor and revision, including retries.
-                var stampedSwitch = message.action === 'catgirl_renamed'
-                    || (message.action === 'catgirl_switched'
+                const stampedSwitch = message.action === 'catgirl_renamed'
+                    || (
+                        message.action === 'catgirl_switched'
                         && Number.isSafeInteger(message.switch_revision)
-                        && message.switch_revision > 0);
-                var switchRecoverySync = message.action === 'request_catgirl_switch_recovery_state'
+                        && message.switch_revision > 0
+                    );
+                const switchRecoverySync = message.action === 'request_catgirl_switch_recovery_state'
                     || message.action === 'catgirl_switch_recovery_state'
                     || message.action === 'catgirl_switch_recovery_retry'
                     || message.action === 'catgirl_switch_recovery_retry_superseded';
                 const scopedAvatar = message.avatar_scope != null
                     && (message.action === 'request_avatar' || message.action === 'avatar_updated');
                 if (
-                    !stampedSwitch && !switchRecoverySync && !scopedAvatar &&
-                    !I.isIcebreakerBridgeAction(message.action)
-                    &&
-                    !I.shouldBypassYuiGuideMessageDedup(message.action, message)
-                    && I.isDuplicateMessage(
+                    !stampedSwitch && !switchRecoverySync && !scopedAvatar
+                    && !rt.isIcebreakerBridgeAction(message.action)
+                    && !rt.shouldBypassYuiGuideMessageDedup(message.action, message)
+                    && rt.isDuplicateMessage(
                         message.action,
                         message.timestamp,
                         message.lifecycleSequence
@@ -269,37 +297,37 @@
                     return;
                 }
 
-                if (I.isYuiGuideLifecycleStartAction(message.action)) {
-                    I.openYuiGuidePcOverlayLifecycle(message);
+                if (rt.isYuiGuideLifecycleStartAction(message.action)) {
+                    rt.openYuiGuidePcOverlayLifecycle(message);
                 }
                 if (
-                    I.yuiGuidePcOverlayLifecycleClosed
-                    && I.isYuiGuideLifecycleScopedAction(message.action)
+                    rt.yuiGuidePcOverlayLifecycleClosed
+                    && rt.isYuiGuideLifecycleScopedAction(message.action)
                 ) {
                     return;
                 }
-                if (!I.isYuiGuideMessageForCurrentLifecycle(message)) {
+                if (!rt.isYuiGuideMessageForCurrentLifecycle(message)) {
                     return;
                 }
 
                 if (
                     message.action !== 'yui_guide_tutorial_lifecycle_ended'
-                    && I.isYuiGuideLifecycleScopedAction(message.action)
-                    && I.isYuiGuidePcOverlayRunEnded(message.tutorialRunId)
+                    && rt.isYuiGuideLifecycleScopedAction(message.action)
+                    && rt.isYuiGuidePcOverlayRunEnded(message.tutorialRunId)
                 ) {
-                    I.clearYuiGuidePcOverlayBridgeState('stale-after-lifecycle-ended', message.tutorialRunId || '');
+                    rt.clearYuiGuidePcOverlayBridgeState('stale-after-lifecycle-ended', message.tutorialRunId || '');
                     return;
                 }
 
-                if (!I.isHighVolumeBroadcastChannelAction(message.action)) {
+                if (!rt.isHighVolumeBroadcastChannelAction(message.action)) {
                     console.log('[BroadcastChannel] 收到消息:', message.action);
                 }
 
                 switch (event.data.action) {
                     case 'motion_lifecycle': {
-                        var motionDetail = event.data.detail && typeof event.data.detail === 'object'
+                        const motionDetail = event.data.detail && typeof event.data.detail === 'object'
                             ? event.data.detail : {};
-                        var motionCurrentName = I.getCurrentLanlanName();
+                        const motionCurrentName = rt.getCurrentLanlanName();
                         if (
                             motionDetail.lanlan_name
                             && (!motionCurrentName || motionDetail.lanlan_name !== motionCurrentName)
@@ -310,10 +338,10 @@
                         break;
                     }
                     case 'reload_model':
-                        await I.handleModelReload(event.data?.lanlan_name, event.data?.reloadOptions);
+                        await rt.handleModelReload(event.data?.lanlan_name, event.data?.reloadOptions);
                         break;
                     case 'reload_model_parameters':
-                        await I.handleReloadModelParametersMessage(event.data);
+                        await rt.handleReloadModelParametersMessage(event.data);
                         break;
                     case 'catgirl_renamed':
                     case 'catgirl_switched': {
@@ -355,34 +383,34 @@
                         break;
                     }
                     case 'model_manager_window_state':
-                        I.handleModelManagerWindowState(event.data);
+                        rt.handleModelManagerWindowState(event.data);
                         break;
                     case 'memory_edited':
-                        await I.handleMemoryEdited(event.data.catgirl_name);
+                        await rt.handleMemoryEdited(event.data.catgirl_name);
                         break;
                     case 'request_voice_chat_active':
                     case 'voice_chat_active': {
                         // 来自另一个窗口的语音对话状态变更，同步本地 React composer 隐藏状态
                         // 校验 lanlan_name：多角色场景下避免串状态
-                        I.handleVoiceChatComposerHiddenMessage(event.data);
+                        rt.handleVoiceChatComposerHiddenMessage(event.data);
                         break;
                     }
                     case 'goodbye_chat_composer_hidden': {
-                        I.handleGoodbyeChatComposerHiddenMessage(event.data, 'broadcast');
+                        rt.handleGoodbyeChatComposerHiddenMessage(event.data, 'broadcast');
                         break;
                     }
                     case 'request_goodbye_chat_composer_hidden': {
-                        I.handleGoodbyeChatComposerHiddenMessage(event.data, 'broadcast-request');
+                        rt.handleGoodbyeChatComposerHiddenMessage(event.data, 'broadcast-request');
                         break;
                     }
                     case 'cat_local_text_submit': {
-                        I.handleGoodbyeChatComposerHiddenMessage(event.data, 'broadcast-submit');
+                        rt.handleGoodbyeChatComposerHiddenMessage(event.data, 'broadcast-submit');
                         break;
                     }
                     case 'idle_activity': {
-                        var idleCurrentName = I.getCurrentLanlanName();
+                        const idleCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!idleCurrentName || event.data.lanlan_name !== idleCurrentName)) break;
-                        I.dispatchCrossWindowIdleActivity({
+                        dispatchCrossWindowIdleActivity({
                             source: event.data.source || 'interaction',
                             kind: event.data.kind === 'conversation' ? 'conversation' : 'interaction',
                             via: 'broadcast-channel',
@@ -391,55 +419,55 @@
                         break;
                     }
                     case 'idle_return_ball_state': {
-                        var idleReturnCurrentName = I.getCurrentLanlanName();
+                        const idleReturnCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!idleReturnCurrentName || event.data.lanlan_name !== idleReturnCurrentName)) break;
                         dispatchIdleReturnBallState(event.data);
                         break;
                     }
                     case 'idle_chat_minimized_state': {
-                        var idleChatCurrentName = I.getCurrentLanlanName();
+                        const idleChatCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!idleChatCurrentName || event.data.lanlan_name !== idleChatCurrentName)) break;
                         dispatchIdleChatMinimizedState(event.data);
                         break;
                     }
                     case 'idle_chat_compact_surface_state': {
-                        var compactSurfaceCurrentName = I.getCurrentLanlanName();
+                        const compactSurfaceCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!compactSurfaceCurrentName || event.data.lanlan_name !== compactSurfaceCurrentName)) break;
                         dispatchIdleChatCompactSurfaceState(event.data);
                         break;
                     }
                     case 'idle_cat1_compact_mirror_state': {
-                        var cat1MirrorCurrentName = I.getCurrentLanlanName();
+                        const cat1MirrorCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!cat1MirrorCurrentName || event.data.lanlan_name !== cat1MirrorCurrentName)) break;
                         dispatchIdleCat1CompactMirrorState(event.data);
                         break;
                     }
                     case 'idle_cat1_play_yarn_visibility': {
-                        var cat1PlayYarnCurrentName = I.getCurrentLanlanName();
+                        const cat1PlayYarnCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!cat1PlayYarnCurrentName || event.data.lanlan_name !== cat1PlayYarnCurrentName)) break;
                         dispatchIdleCat1PlayYarnVisibility(event.data);
                         break;
                     }
                     case 'idle_cat1_playground_yarn_request': {
-                        var cat1PlaygroundYarnCurrentName = I.getCurrentLanlanName();
+                        const cat1PlaygroundYarnCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!cat1PlaygroundYarnCurrentName || event.data.lanlan_name !== cat1PlaygroundYarnCurrentName)) break;
                         dispatchIdleCat1PlaygroundYarnRequest(event.data);
                         break;
                     }
                     case 'idle_cat1_playground_yarn_activate': {
-                        var cat1PlaygroundYarnActivateCurrentName = I.getCurrentLanlanName();
+                        const cat1PlaygroundYarnActivateCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!cat1PlaygroundYarnActivateCurrentName || event.data.lanlan_name !== cat1PlaygroundYarnActivateCurrentName)) break;
                         dispatchIdleCat1PlaygroundYarnActivate(event.data);
                         break;
                     }
                     case 'idle_chat_pair_move_bounds': {
-                        var pairMoveChatCurrentName = I.getCurrentLanlanName();
+                        const pairMoveChatCurrentName = rt.getCurrentLanlanName();
                         if (event.data.lanlan_name && (!pairMoveChatCurrentName || event.data.lanlan_name !== pairMoveChatCurrentName)) break;
                         dispatchIdleChatPairMoveBounds(event.data);
                         break;
                     }
                     case 'voice_config_switching': {
-                        I.handleVoiceConfigSwitchingMessage(event.data);
+                        rt.handleVoiceConfigSwitchingMessage(event.data);
                         break;
                     }
                     case 'icebreaker_append_chat_message':
@@ -450,19 +478,19 @@
                     case 'icebreaker_galgame_handoff':
                     case 'icebreaker_choice_selected':
                     case 'icebreaker_free_text_submitted': {
-                        I.handleIcebreakerBridgeData(event.data);
+                        rt.handleIcebreakerBridgeData(event.data);
                         break;
                     }
                     case 'yui_guide_append_chat_message': {
-                        I.appendYuiGuideChatMessage(event.data.message);
+                        rt.appendYuiGuideChatMessage(event.data.message);
                         break;
                     }
                     case 'yui_guide_update_chat_message': {
-                        I.updateYuiGuideChatMessage(event.data.messageId, event.data.patch);
+                        rt.updateYuiGuideChatMessage(event.data.messageId, event.data.patch);
                         break;
                     }
                     case 'yui_guide_clear_chat_messages': {
-                        I.clearYuiGuideChatMessages();
+                        rt.clearYuiGuideChatMessages();
                         break;
                     }
                     case 'avatar_updated': {
@@ -488,19 +516,19 @@
                             window.__nekoPendingAvatar = {
                                 dataUrl: incomingDataUrl,
                                 modelType: incomingModelType,
-                                identity: { name: currentName, revision: 0 },
+                                identity: { name: currentName, revision: 0 }
                             };
                         }
                         break;
                     }
                     case 'tutorial_chat_identity_override': {
-                        I.applyTutorialChatIdentityOverride(event.data);
+                        rt.applyTutorialChatIdentityOverride(event.data);
                         break;
                     }
                     case 'request_tutorial_chat_identity': {
-                        if (I.isStandaloneChatPage()) break;
+                        if (isStandaloneChatPage()) break;
                         if (window.__NEKO_TUTORIAL_CHAT_IDENTITY_OVERRIDE__) {
-                            I.postYuiGuideMessageToChat(
+                            rt.postYuiGuideMessageToChat(
                                 'tutorial_chat_identity_override',
                                 window.__NEKO_TUTORIAL_CHAT_IDENTITY_OVERRIDE__
                             );
@@ -509,7 +537,7 @@
                     }
                     case 'request_avatar': {
                         // 仅 Pet 主窗口（/index）应答，Chat 窗口不回传
-                        if (I.isStandaloneChatPage()) break;
+                        if (isStandaloneChatPage()) break;
                         // 校验 lanlan_name：与 avatar_updated 对称，本地名未就绪或不匹配时不回包
                         const reqCurrentName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
                         if (event.data.lanlan_name && (!reqCurrentName || event.data.lanlan_name !== reqCurrentName)) break;
@@ -522,7 +550,7 @@
                         if (window.appChatAvatar && typeof window.appChatAvatar.getCachedPreview === 'function') {
                             const cached = window.appChatAvatar.getCachedPreview();
                             if (cached && cached.dataUrl) {
-                                I.postYuiGuideMessageToChat('avatar_updated', {
+                                rt.postYuiGuideMessageToChat('avatar_updated', {
                                     lanlan_name: (window.lanlan_config && window.lanlan_config.lanlan_name) || '',
                                     dataUrl: cached.dataUrl,
                                     modelType: cached.modelType || ''
@@ -540,93 +568,93 @@
                     }
                     case 'handoff_sent': {
                         // 其他标签页发出了 handoff-sent，转发为本地 DOM 事件
-                        I._isRelayingYuiGuideHandoffSent = true;
+                        rt._isRelayingYuiGuideHandoffSent = true;
                         try {
                             window.dispatchEvent(new CustomEvent('neko:yui-guide:handoff-sent', {
                                 detail: event.data.detail || {}
                             }));
                         } finally {
-                            I._isRelayingYuiGuideHandoffSent = false;
+                            rt._isRelayingYuiGuideHandoffSent = false;
                         }
                         break;
                     }
                     case 'yui_guide_set_chat_buttons_disabled': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideChatLockState(event.data.disabled !== false);
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideChatLockState(event.data.disabled !== false);
                         break;
                     }
                     case 'yui_guide_set_chat_input_locked': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideChatInputLocked(event.data.locked === true, event.data.reason || '');
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideChatInputLocked(event.data.locked === true, event.data.reason || '');
                         break;
                     }
                     case 'yui_guide_set_compact_chat_fixed_layout': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideCompactChatFixedLayout(event.data.fixed === true);
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideCompactChatFixedLayout(event.data.fixed === true);
                         break;
                     }
                     case 'yui_guide_prepare_compact_chat': {
-                        if (!I.isStandaloneChatPage()) break;
+                        if (!isStandaloneChatPage()) break;
                         // 固定教程布局前先完成原生毛球到胶囊的展开，并把启动前形态回传给主页。
-                        I.prepareYuiGuideCompactChatSurface(event.data);
+                        prepareYuiGuideCompactChatSurface(event.data);
                         break;
                     }
                     case 'yui_guide_restore_compact_chat': {
-                        if (!I.isStandaloneChatPage()) break;
+                        if (!isStandaloneChatPage()) break;
                         // 教程结束后的形态恢复必须由胶囊窗口执行，主页没有原生窗口状态。
-                        I.restoreYuiGuideCompactChatSurface(event.data);
+                        restoreYuiGuideCompactChatSurface(event.data);
                         break;
                     }
                     case 'yui_guide_set_chat_cursor':
                     case 'yui_guide_drag_chat_cursor': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        var cursorRunId = I.getYuiGuidePcOverlayRunIdFromMessage(event.data);
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        const cursorRunId = rt.getYuiGuidePcOverlayRunIdFromMessage(event.data);
                         relayYuiGuideChatCommand(Object.assign({}, event.data, {
                             pcOverlayRunId: cursorRunId
                         }));
                         break;
                     }
                     case 'yui_guide_set_compact_history_open': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideCompactHistoryOpen(event.data.open === true, event.data.reason || '');
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideCompactHistoryOpen(event.data.open === true, event.data.reason || '');
                         break;
                     }
                     case 'yui_guide_set_chat_spotlight': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        var preserveSpotlightDuringResistance = event.data.preserveDuringResistance === true;
-                        var spotlightRunId = I.getYuiGuidePcOverlayRunIdFromMessage(event.data);
-                        I.applyYuiGuideChatSpotlight(event.data.kind || '', {
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        const preserveSpotlightDuringResistance = event.data.preserveDuringResistance === true;
+                        const spotlightRunId = rt.getYuiGuidePcOverlayRunIdFromMessage(event.data);
+                        rt.applyYuiGuideChatSpotlight(event.data.kind || '', {
                             variant: typeof event.data.variant === 'string' ? event.data.variant : '',
                             preserveDuringResistance: preserveSpotlightDuringResistance,
                             pcOverlayRunId: spotlightRunId
                         });
-                        I.scheduleYuiGuideChatInputSpotlightRetry(event.data.kind || '', spotlightRunId);
+                        rt.scheduleYuiGuideChatInputSpotlightRetry(event.data.kind || '', spotlightRunId);
                         break;
                     }
                     case 'yui_guide_set_avatar_tool_menu_open': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideAvatarToolMenuOpen(event.data.open === true, event.data.reason || '');
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideAvatarToolMenuOpen(event.data.open === true, event.data.reason || '');
                         break;
                     }
                     case 'yui_guide_set_compact_tool_fan_open': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideCompactToolFanOpen(event.data.open === true, event.data.reason || '');
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideCompactToolFanOpen(event.data.open === true, event.data.reason || '');
                         break;
                     }
                     case 'yui_guide_rotate_compact_tool_wheel': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideCompactToolWheelRotate(event.data);
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideCompactToolWheelRotate(event.data);
                         break;
                     }
                     case 'yui_guide_set_compact_tool_wheel_index': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        I.applyYuiGuideCompactToolWheelIndex(event.data);
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        applyYuiGuideCompactToolWheelIndex(event.data);
                         break;
                     }
                     case 'yui_guide_chat_ready': {
-                        if (I.isStandaloneChatPage()) break;
-                        if (typeof I.replayPendingYuiGuideChatMessages === 'function') {
-                            I.replayPendingYuiGuideChatMessages();
+                        if (isStandaloneChatPage()) break;
+                        if (typeof rt.replayPendingYuiGuideChatMessages === 'function') {
+                            rt.replayPendingYuiGuideChatMessages();
                         }
                         window.dispatchEvent(new CustomEvent('neko:yui-guide:external-chat-ready', {
                             detail: {
@@ -636,7 +664,7 @@
                         break;
                     }
                     case 'yui_guide_compact_chat_ready': {
-                        if (I.isStandaloneChatPage()) break;
+                        if (isStandaloneChatPage()) break;
                         // requestId 由本轮教程生成，主页据此忽略上一轮迟到的展开回执。
                         window.dispatchEvent(new CustomEvent('neko:yui-guide:compact-chat-ready', {
                             detail: event.data
@@ -656,22 +684,22 @@
                         break;
                     }
                     case 'yui_guide_tutorial_lifecycle_ended': {
-                        if (!I.isStandaloneChatPage() || !document.body) break;
-                        if (typeof I.resetAppliedYuiGuideChatMessageIds === 'function') {
-                            I.resetAppliedYuiGuideChatMessageIds();
+                        if (!isStandaloneChatPage() || !document.body) break;
+                        if (typeof rt.resetAppliedYuiGuideChatMessageIds === 'function') {
+                            rt.resetAppliedYuiGuideChatMessageIds();
                         }
-                        I.clearYuiGuidePcOverlayBridgeState(event.data.reason || '', event.data.tutorialRunId || '');
+                        rt.clearYuiGuidePcOverlayBridgeState(event.data.reason || '', event.data.tutorialRunId || '');
                         break;
                     }
                     case 'request_avatar_capture': {
-                        if (I.isStandaloneChatPage()) break;
-                        var captureLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+                        if (isStandaloneChatPage()) break;
+                        const captureLanlanName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
                         if (event.data.lanlan_name && (!captureLanlanName || event.data.lanlan_name !== captureLanlanName)) break;
-                        var captureRequestId = event.data.requestId || '';
-                        var captureMode = event.data.captureMode || 'avatar';
-                        var includeSource = !!event.data.includeSourceDataUrl;
+                        const captureRequestId = event.data.requestId || '';
+                        const captureMode = event.data.captureMode || 'avatar';
+                        const includeSource = !!event.data.includeSourceDataUrl;
                         if (window.avatarPortrait && typeof window.avatarPortrait.capture === 'function') {
-                            var captureOptions = captureMode === 'character_reference'
+                            const captureOptions = captureMode === 'character_reference'
                                 ? {
                                     width: 768, height: 1024, padding: 0.08,
                                     shape: 'square',
@@ -687,28 +715,28 @@
                                     includeDataUrl: true,
                                     includeSourceDataUrl: includeSource
                                 };
-                            window.avatarPortrait.capture(captureOptions).then(function (result) {
-                                var capturePayload = {
+                            window.avatarPortrait.capture(captureOptions).then(function (result: any) {
+                                const capturePayload = {
                                     requestId: captureRequestId,
                                     dataUrl: result.dataUrl || '',
                                     modelType: result.modelType || '',
                                     sourceDataUrl: captureOptions.includeSourceDataUrl ? (result.sourceDataUrl || '') : '',
                                     cropRectPixels: result.cropRectPixels || null
                                 };
-                                var sent = I.postYuiGuideMessageToChat('avatar_capture_result', capturePayload, { skipNativeRelay: true });
+                                const sent = rt.postYuiGuideMessageToChat('avatar_capture_result', capturePayload, { skipNativeRelay: true });
                                 if (!sent) {
                                     // Preserve oversized manual-crop / character-reference binary
                                     // captures in pure Web & legacy Electron via same-partition
                                     // BroadcastChannel without relaxing CrossWindowBus's 512 KiB IPC limit.
-                                    var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
-                                        && I.isElectronCrossWindowBusActive();
-                                    var deliveredFallback = false;
+                                    const electronBusActive = typeof rt.isElectronCrossWindowBusActive === 'function'
+                                        && rt.isElectronCrossWindowBusActive();
+                                    let deliveredFallback = false;
                                     if (
                                         !electronBusActive
-                                        && I.nekoBroadcastChannel
-                                        && typeof I.nekoBroadcastChannel.postLargeLocalBroadcastFallback === 'function'
+                                        && rt.nekoBroadcastChannel
+                                        && typeof rt.nekoBroadcastChannel.postLargeLocalBroadcastFallback === 'function'
                                     ) {
-                                        deliveredFallback = I.nekoBroadcastChannel.postLargeLocalBroadcastFallback(
+                                        deliveredFallback = rt.nekoBroadcastChannel.postLargeLocalBroadcastFallback(
                                             Object.assign({
                                                 action: 'avatar_capture_result',
                                                 timestamp: Date.now()
@@ -720,26 +748,26 @@
                                     // sourceDataUrl (which would skip the cropper and auto-apply preview)
                                     // or hanging the caller for 15 seconds.
                                     if (!deliveredFallback) {
-                                        I.postYuiGuideMessageToChat('avatar_capture_result', {
+                                        rt.postYuiGuideMessageToChat('avatar_capture_result', {
                                             requestId: captureRequestId,
                                             error: true,
                                             reason: capturePayload.sourceDataUrl ? 'source-payload-too-large' : 'payload-too-large'
                                         }, { skipNativeRelay: true });
                                     }
                                 }
-                            }).catch(function (err) {
-	                                console.error('[BroadcastChannel] avatar capture failed:', err);
-	                                I.postYuiGuideMessageToChat('avatar_capture_result', {
-	                                    requestId: captureRequestId,
-	                                    error: true
-	                                });
-	                            });
-	                        } else {
-	                            I.postYuiGuideMessageToChat('avatar_capture_result', {
-	                                requestId: captureRequestId,
-	                                error: true
-	                            });
-	                        }
+                            }).catch(function (err: unknown) {
+                                console.error('[BroadcastChannel] avatar capture failed:', err);
+                                rt.postYuiGuideMessageToChat('avatar_capture_result', {
+                                    requestId: captureRequestId,
+                                    error: true
+                                });
+                            });
+                        } else {
+                            rt.postYuiGuideMessageToChat('avatar_capture_result', {
+                                requestId: captureRequestId,
+                                error: true
+                            });
+                        }
                         break;
                     }
                 }
@@ -749,41 +777,23 @@
         console.log('[BroadcastChannel] 初始化失败，将使用 postMessage 后备方案:', e);
     }
 
-    bindStandaloneChatIdleActivityRelay();
+    let yuiGuideStandaloneInteractionShield: (HTMLElement & { __yuiGuideStandaloneInteractionShieldInstalled?: boolean }) | null = null;
+    let yuiGuideStandaloneInteractionShieldBlocker: ((event: any) => void) | null = null;
+    let yuiGuideStandaloneGlobalInteractionShieldInstalled = false;
 
-    var yuiGuideStandaloneInteractionShield = null;
-    var yuiGuideStandaloneInteractionShieldBlocker = null;
-    var yuiGuideStandaloneGlobalInteractionShieldInstalled = false;
-    var yuiGuideStandaloneInteractionShieldEvents = [
-        'pointerdown',
-        'pointerup',
-        'pointermove',
-        'mousedown',
-        'mouseup',
-        'mousemove',
-        'click',
-        'dblclick',
-        'contextmenu',
-        'touchstart',
-        'touchmove',
-        'touchend',
-        'wheel',
-        'dragstart'
-    ];
-
-    function isYuiGuideStandaloneSkipTarget(target) {
-        var element = target && typeof target.closest === 'function'
+    function isYuiGuideStandaloneSkipTarget(target: any): boolean {
+        const element = target && typeof target.closest === 'function'
             ? target
             : target && target.parentElement && typeof target.parentElement.closest === 'function'
-            ? target.parentElement
-            : null;
+                ? target.parentElement
+                : null;
         return !!(
             element
             && element.closest('#neko-tutorial-skip-btn, [data-yui-skip-control], [data-yui-emergency-exit]')
         );
     }
 
-    function isYuiGuideStandaloneMovementEvent(event) {
+    function isYuiGuideStandaloneMovementEvent(event: any): boolean {
         return !!(
             event
             && (
@@ -794,7 +804,7 @@
         );
     }
 
-    function blockYuiGuideStandaloneInteraction(event) {
+    function blockYuiGuideStandaloneInteraction(event: any): void {
         if (!event || isYuiGuideStandaloneSkipTarget(event.target || null)) {
             return;
         }
@@ -815,8 +825,8 @@
         }
     }
 
-    function setYuiGuideStandaloneGlobalInteractionShieldEnabled(enabled) {
-        var shouldEnable = enabled === true;
+    function setYuiGuideStandaloneGlobalInteractionShieldEnabled(enabled: boolean): void {
+        const shouldEnable = enabled === true;
         if (shouldEnable && yuiGuideStandaloneGlobalInteractionShieldInstalled) {
             return;
         }
@@ -826,14 +836,14 @@
         if (!yuiGuideStandaloneInteractionShieldBlocker) {
             yuiGuideStandaloneInteractionShieldBlocker = blockYuiGuideStandaloneInteraction;
         }
-        yuiGuideStandaloneInteractionShieldEvents.forEach(function (type) {
-            var options = type.indexOf('touch') === 0 || type === 'wheel'
+        YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS.forEach(function (type) {
+            const options: boolean | AddEventListenerOptions = type.indexOf('touch') === 0 || type === 'wheel'
                 ? { capture: true, passive: false }
                 : true;
             if (shouldEnable) {
-                window.addEventListener(type, yuiGuideStandaloneInteractionShieldBlocker, options);
+                window.addEventListener(type, yuiGuideStandaloneInteractionShieldBlocker!, options);
             } else {
-                window.removeEventListener(type, yuiGuideStandaloneInteractionShieldBlocker, options);
+                window.removeEventListener(type, yuiGuideStandaloneInteractionShieldBlocker!, options);
             }
         });
         yuiGuideStandaloneGlobalInteractionShieldInstalled = shouldEnable;
@@ -847,9 +857,13 @@
             return null;
         }
 
-        var shield = document.getElementById('yui-guide-standalone-interaction-shield');
+        let shield = document.getElementById('yui-guide-standalone-interaction-shield') as (HTMLElement & {
+            __yuiGuideStandaloneInteractionShieldInstalled?: boolean;
+        }) | null;
         if (!shield) {
-            shield = document.createElement('div');
+            shield = document.createElement('div') as HTMLElement & {
+                __yuiGuideStandaloneInteractionShieldInstalled?: boolean;
+            };
             shield.id = 'yui-guide-standalone-interaction-shield';
             shield.setAttribute('aria-hidden', 'true');
             shield.setAttribute('data-yui-cursor-hidden', 'true');
@@ -867,11 +881,11 @@
             yuiGuideStandaloneInteractionShieldBlocker = blockYuiGuideStandaloneInteraction;
         }
         if (!shield.__yuiGuideStandaloneInteractionShieldInstalled) {
-            yuiGuideStandaloneInteractionShieldEvents.forEach(function (type) {
-                var options = type.indexOf('touch') === 0 || type === 'wheel'
+            YUI_GUIDE_STANDALONE_INTERACTION_SHIELD_EVENTS.forEach(function (type) {
+                const options: boolean | AddEventListenerOptions = type.indexOf('touch') === 0 || type === 'wheel'
                     ? { capture: true, passive: false }
                     : true;
-                shield.addEventListener(type, yuiGuideStandaloneInteractionShieldBlocker, options);
+                shield!.addEventListener(type, yuiGuideStandaloneInteractionShieldBlocker!, options);
             });
             shield.__yuiGuideStandaloneInteractionShieldInstalled = true;
         }
@@ -879,8 +893,8 @@
         return shield;
     }
 
-    function setYuiGuideStandaloneInteractionShieldEnabled(enabled) {
-        var shouldEnable = enabled === true;
+    function setYuiGuideStandaloneInteractionShieldEnabled(enabled: boolean): void {
+        const shouldEnable = enabled === true;
         if (!shouldEnable) {
             if (yuiGuideStandaloneInteractionShield) {
                 yuiGuideStandaloneInteractionShield.hidden = true;
@@ -893,7 +907,7 @@
             return;
         }
 
-        var shield = ensureYuiGuideStandaloneInteractionShield();
+        const shield = ensureYuiGuideStandaloneInteractionShield();
         if (!shield) {
             return;
         }
@@ -905,16 +919,16 @@
         setYuiGuideStandaloneGlobalInteractionShieldEnabled(true);
     }
 
-    I.applyYuiGuideChatLockState = function applyYuiGuideChatLockState(disabled) {
+    function applyYuiGuideChatLockState(disabled?: boolean): void {
         if (!document.body) {
             return;
         }
 
-        var locked = disabled !== false;
+        const locked = disabled !== false;
         document.body.classList.remove('yui-guide-chat-buttons-disabled');
         setYuiGuideStandaloneInteractionShieldEnabled(locked);
 
-        var activeElement = document.activeElement;
+        const activeElement = document.activeElement as HTMLElement | null;
         if (
             locked
             && activeElement
@@ -930,17 +944,13 @@
         return window.reactChatWindowHost || null;
     }
 
-    var YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS = 50;
-    // 主页面等待 ready 的上限是 4.5 秒；最多重试 4 秒，为明确失败回执预留传输时间。
-    var YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT = 80;
-
-    I.ensureYuiGuideExternalChatExpanded = function ensureYuiGuideExternalChatExpanded() {
-        var host = getReactChatWindowHost();
+    function ensureYuiGuideExternalChatExpanded(): boolean {
+        const host = getReactChatWindowHost();
         if (!host || typeof host.openWindow !== 'function') {
             return false;
         }
         try {
-            host.openWindow();
+            host.openWindow({ source: 'tutorial' });
             return true;
         } catch (error) {
             console.warn('[YuiGuide] Failed to open external chat host:', error);
@@ -948,41 +958,44 @@
         }
     }
 
-    I.prepareYuiGuideCompactChatSurface = function prepareYuiGuideCompactChatSurface(message, hostRetryAttempt) {
-        var requestId = message && message.requestId ? String(message.requestId) : '';
+    function prepareYuiGuideCompactChatSurface(
+        message: Record<string, any> | null | undefined,
+        hostRetryAttempt?: number,
+    ): boolean {
+        const requestId = message && message.requestId ? String(message.requestId) : '';
         if (!requestId) return false;
 
-        var retryAttempt = Number.isFinite(Number(hostRetryAttempt))
+        const retryAttempt = Number.isFinite(Number(hostRetryAttempt))
             ? Math.max(0, Number(hostRetryAttempt))
             : 0;
         if (retryAttempt > 0) {
             if (
-                I.yuiGuideCompactChatPrepareRequestId !== requestId
-                || I.yuiGuidePcOverlayLifecycleClosed
-                || !I.isYuiGuideMessageForCurrentLifecycle(message)
+                rt.yuiGuideCompactChatPrepareRequestId !== requestId
+                || rt.yuiGuidePcOverlayLifecycleClosed
+                || !rt.isYuiGuideMessageForCurrentLifecycle(message)
             ) {
                 // 新教程、结束消息或新 requestId 已接管时，旧 host 重试不得再展开聊天窗。
                 return false;
             }
-        } else if (I.yuiGuideCompactChatPrepareRequestId === requestId) {
+        } else if (rt.yuiGuideCompactChatPrepareRequestId === requestId) {
             // 同一请求可能同时经 BroadcastChannel 与原生 relay 到达；只保留一条准备/重试链。
             return true;
         } else {
-            I.yuiGuideCompactChatPrepareRequestId = requestId;
+            rt.yuiGuideCompactChatPrepareRequestId = requestId;
             // host 尚未安装时无法读取折叠态；先清空旧请求快照，准备成功后再记录真实状态。
-            I.yuiGuideCompactChatPrepareWasCollapsed = false;
+            rt.yuiGuideCompactChatPrepareWasCollapsed = false;
         }
 
-        var host = getReactChatWindowHost();
-        var nativeBridge = window.nekoChatWindow || null;
-        var hasNativePreparation = !!(
+        const host = getReactChatWindowHost();
+        const nativeBridge = window.nekoChatWindow || null;
+        const hasNativePreparation = !!(
             nativeBridge
             && (
                 typeof nativeBridge.prepareExpandedForTutorial === 'function'
                 || typeof nativeBridge.ensureExpandedForTutorial === 'function'
             )
         );
-        var hasReadyHost = !!(
+        const hasReadyHost = !!(
             host
             && typeof host.openWindow === 'function'
             && typeof host.getChatSurfaceMode === 'function'
@@ -991,12 +1004,12 @@
             if (retryAttempt < YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_LIMIT) {
                 // /chat 会先加载 interpage relay、后安装 React host；在主页面握手超时内等待，
                 // 不能把“host 尚未安装”当成胶囊已经展开。
-                I.yuiGuideInterpageResources.setTimeout(function () {
-                    I.prepareYuiGuideCompactChatSurface(message, retryAttempt + 1);
+                rt.yuiGuideInterpageResources.setTimeout(function () {
+                    prepareYuiGuideCompactChatSurface(message, retryAttempt + 1);
                 }, YUI_GUIDE_COMPACT_CHAT_HOST_RETRY_DELAY_MS);
                 return true;
             }
-            I.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
+            rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
                 requestId: requestId,
                 ready: false,
                 wasCollapsed: false,
@@ -1005,17 +1018,17 @@
             return false;
         }
 
-        var hostMode = host && typeof host.getChatSurfaceMode === 'function'
+        const hostMode = host && typeof host.getChatSurfaceMode === 'function'
             ? host.getChatSurfaceMode()
             : '';
-        var wasCollapsed = hostMode === 'minimized'
+        const wasCollapsed = hostMode === 'minimized'
             || !!(nativeBridge && typeof nativeBridge.isCollapsed === 'function' && nativeBridge.isCollapsed());
 
         // 主页超时后已无法收到 ready 回执；按 request 保存真实初始形态，后续取消请求
         // 才能只恢复原本的毛球，而不把原本展开的胶囊错误折叠。
-        I.yuiGuideCompactChatPrepareWasCollapsed = wasCollapsed;
+        rt.yuiGuideCompactChatPrepareWasCollapsed = wasCollapsed;
 
-        var nativePreparation = null;
+        let nativePreparation: any = null;
         if (nativeBridge && typeof nativeBridge.prepareExpandedForTutorial === 'function') {
             try {
                 nativePreparation = nativeBridge.prepareExpandedForTutorial();
@@ -1036,10 +1049,10 @@
 
         // 浏览器和旧版桌面桥仍需同步 React 自己的 minimized 状态；新版桌面桥会在
         // 原生展开完成后再次把 host 对齐到 compact，因此这一步是幂等的。
-        var hostExpanded = I.ensureYuiGuideExternalChatExpanded();
+        const hostExpanded = ensureYuiGuideExternalChatExpanded();
         if (!hasNativePreparation && !hostExpanded) {
             // host 已安装但同步展开失败时必须明确回执失败，不能让 null 被当成成功。
-            I.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
+            rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
                 requestId: requestId,
                 ready: false,
                 wasCollapsed: wasCollapsed,
@@ -1048,9 +1061,9 @@
             return false;
         }
 
-        Promise.resolve(nativePreparation).then(function (result) {
-            var nativeResult = result && typeof result === 'object' ? result : {};
-            I.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
+        Promise.resolve(nativePreparation).then(function (result: any) {
+            const nativeResult = result && typeof result === 'object' ? result : {};
+            rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
                 requestId: requestId,
                 ready: nativeResult.ready !== false,
                 wasCollapsed: nativeResult.wasCollapsed === true || wasCollapsed,
@@ -1058,7 +1071,7 @@
             });
         }).catch(function (error) {
             console.warn('[YuiGuide] Native compact chat preparation failed:', error);
-            I.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
+            rt.postYuiGuideMessageToPet('yui_guide_compact_chat_ready', {
                 requestId: requestId,
                 ready: false,
                 wasCollapsed: wasCollapsed,
@@ -1066,30 +1079,30 @@
             });
         });
         return true;
-    };
+    }
 
-    I.restoreYuiGuideCompactChatSurface = function restoreYuiGuideCompactChatSurface(message) {
+    function restoreYuiGuideCompactChatSurface(message: Record<string, any> | null | undefined): boolean {
         if (!message) return false;
-        var requestId = message.requestId ? String(message.requestId) : '';
+        const requestId = message.requestId ? String(message.requestId) : '';
         // restore 必须属于当前最近一次 prepare；快速重启教程时，旧 run 的迟到恢复
         // 不能把新教程刚展开的胶囊重新折叠。新版恢复消息始终携带 requestId。
-        if (!requestId || I.yuiGuideCompactChatPrepareRequestId !== requestId) {
+        if (!requestId || rt.yuiGuideCompactChatPrepareRequestId !== requestId) {
             return false;
         }
-        var shouldRestoreCollapsed = message.wasCollapsed === true;
+        let shouldRestoreCollapsed = message.wasCollapsed === true;
         if (message.restoreFromPrepareSnapshot === true) {
             // 超时恢复只信任当前 prepare 在聊天窗捕获的真实状态；主页的未知状态不能
             // 保守地当成毛球，否则原本展开的胶囊也会被错误折叠。
-            shouldRestoreCollapsed = I.yuiGuideCompactChatPrepareWasCollapsed === true;
+            shouldRestoreCollapsed = rt.yuiGuideCompactChatPrepareWasCollapsed === true;
         }
         if (!shouldRestoreCollapsed) return false;
-        if (requestId && I.yuiGuideCompactChatRestoreRequestId === requestId) {
+        if (requestId && rt.yuiGuideCompactChatRestoreRequestId === requestId) {
             return true;
         }
         // BroadcastChannel 与原生 relay 可能各送一次；恢复动画同样只允许启动一次。
-        I.yuiGuideCompactChatRestoreRequestId = requestId;
+        rt.yuiGuideCompactChatRestoreRequestId = requestId;
 
-        var nativeBridge = window.nekoChatWindow || null;
+        const nativeBridge = window.nekoChatWindow || null;
         if (nativeBridge && typeof nativeBridge.restoreCollapsedAfterTutorial === 'function') {
             try {
                 nativeBridge.restoreCollapsedAfterTutorial();
@@ -1099,17 +1112,17 @@
             }
         }
 
-        var host = getReactChatWindowHost();
+        const host = getReactChatWindowHost();
         if (host && typeof host.setChatSurfaceMode === 'function') {
             // 旧版桌面桥及浏览器环境没有原生恢复 API，仍通过现有 surface 状态机折叠。
             host.setChatSurfaceMode('minimized');
             return true;
         }
         return false;
-    };
+    }
 
-    function relayYuiGuideChatCommand(data) {
-        var detail = data && typeof data === 'object' ? Object.assign({}, data) : {};
+    function relayYuiGuideChatCommand(data: Record<string, any> | null | undefined): void {
+        const detail = data && typeof data === 'object' ? Object.assign({}, data) : {};
         window.dispatchEvent(new CustomEvent('neko:tutorial-overlay-relay', { detail: detail }));
         if (window.parent && window.parent !== window) {
             try {
@@ -1117,49 +1130,49 @@
                     action: '__nekoTutorialOverlayRelay',
                     detail: detail
                 }, window.location.origin);
-            } catch (e) {
+            } catch (_) {
                 // Parent relay is best-effort; the local DOM event is the primary path.
             }
         }
     }
 
-    I.applyYuiGuideChatInputLocked = function applyYuiGuideChatInputLocked(locked, reason) {
-        var host = getReactChatWindowHost();
+    function applyYuiGuideChatInputLocked(locked: boolean, reason?: string): void {
+        const host = getReactChatWindowHost();
         if (host && typeof host.setHomeTutorialInputLocked === 'function') {
             host.setHomeTutorialInputLocked(locked === true, reason || 'externalized-chat-guide');
         }
     }
 
-    I.applyYuiGuideCompactChatFixedLayout = function applyYuiGuideCompactChatFixedLayout(fixed) {
+    function applyYuiGuideCompactChatFixedLayout(fixed: boolean): void {
         if (!document.body) {
             return;
         }
         document.body.classList.toggle('yui-guide-compact-chat-fixed', fixed === true);
     }
 
-    I.applyYuiGuideCompactHistoryOpen = function applyYuiGuideCompactHistoryOpen(open, reason) {
-        var host = getReactChatWindowHost();
+    function applyYuiGuideCompactHistoryOpen(open: boolean, reason?: string): void {
+        const host = getReactChatWindowHost();
         if (host && typeof host.setCompactHistoryOpen === 'function') {
             host.setCompactHistoryOpen(open === true, reason || 'external-yui-guide');
         }
     }
 
-    I.applyYuiGuideAvatarToolMenuOpen = function applyYuiGuideAvatarToolMenuOpen(open, reason) {
-        var host = getReactChatWindowHost();
+    function applyYuiGuideAvatarToolMenuOpen(open: boolean, reason?: string): void {
+        const host = getReactChatWindowHost();
         if (host && typeof host.setAvatarToolMenuOpen === 'function') {
             host.setAvatarToolMenuOpen(open === true, reason || 'externalized-chat-guide');
         }
     }
 
-    I.applyYuiGuideCompactToolFanOpen = function applyYuiGuideCompactToolFanOpen(open, reason) {
-        var host = getReactChatWindowHost();
+    function applyYuiGuideCompactToolFanOpen(open: boolean, reason?: string): void {
+        const host = getReactChatWindowHost();
         if (host && typeof host.setCompactToolFanOpen === 'function') {
             host.setCompactToolFanOpen(open === true, reason || 'externalized-chat-guide');
         }
     }
 
-    I.applyYuiGuideCompactToolWheelRotate = function applyYuiGuideCompactToolWheelRotate(payload) {
-        var host = getReactChatWindowHost();
+    function applyYuiGuideCompactToolWheelRotate(payload: Record<string, any> | null | undefined): void {
+        const host = getReactChatWindowHost();
         if (!host || typeof host.rotateCompactToolWheel !== 'function') return;
         host.rotateCompactToolWheel(payload && payload.direction, payload && payload.stepCount, {
             reason: payload && payload.reason,
@@ -1167,13 +1180,13 @@
         });
     }
 
-    I.applyYuiGuideCompactToolWheelIndex = function applyYuiGuideCompactToolWheelIndex(payload) {
-        var host = getReactChatWindowHost();
+    function applyYuiGuideCompactToolWheelIndex(payload: Record<string, any> | null | undefined): void {
+        const host = getReactChatWindowHost();
         if (!host || typeof host.setCompactToolWheelIndex !== 'function') return;
         host.setCompactToolWheelIndex(payload && payload.index, payload && payload.reason);
     }
 
-    I.dispatchCrossWindowIdleActivity = function dispatchCrossWindowIdleActivity(detail) {
+    function dispatchCrossWindowIdleActivity(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:cross-window-user-activity', {
             detail: Object.assign({
                 source: '',
@@ -1184,7 +1197,7 @@
         }));
     }
 
-    function dispatchIdleReturnBallState(detail) {
+    function dispatchIdleReturnBallState(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:idle-return-ball-state', {
             detail: Object.assign({
                 action: 'idle_return_ball_state',
@@ -1198,7 +1211,7 @@
         }));
     }
 
-    function dispatchIdleChatMinimizedState(detail) {
+    function dispatchIdleChatMinimizedState(detail?: Record<string, any>): boolean {
         // The desktop shell republishes the effective minimized target through
         // preload after applying native window bounds and display scaling. The
         // renderer BroadcastChannel copy still carries the Web shell's 51px
@@ -1221,7 +1234,7 @@
         return true;
     }
 
-    function dispatchIdleChatCompactSurfaceState(detail) {
+    function dispatchIdleChatCompactSurfaceState(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:idle-chat-compact-surface-state', {
             detail: Object.assign({
                 action: 'idle_chat_compact_surface_state',
@@ -1238,7 +1251,7 @@
         }));
     }
 
-    function dispatchIdleCat1CompactMirrorState(detail) {
+    function dispatchIdleCat1CompactMirrorState(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:idle-cat1-compact-mirror-state', {
             detail: Object.assign({
                 action: 'idle_cat1_compact_mirror_state',
@@ -1256,7 +1269,7 @@
         }));
     }
 
-    function dispatchIdleCat1PlayYarnVisibility(detail) {
+    function dispatchIdleCat1PlayYarnVisibility(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:idle-cat1-play-yarn-visibility', {
             detail: Object.assign({
                 action: 'idle_cat1_play_yarn_visibility',
@@ -1270,7 +1283,7 @@
         }));
     }
 
-    function dispatchIdleCat1PlaygroundYarnRequest(detail) {
+    function dispatchIdleCat1PlaygroundYarnRequest(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:idle-cat1-playground-yarn-request', {
             detail: Object.assign({
                 action: 'idle_cat1_playground_yarn_request',
@@ -1285,7 +1298,7 @@
         }));
     }
 
-    function dispatchIdleCat1PlaygroundYarnActivate(detail) {
+    function dispatchIdleCat1PlaygroundYarnActivate(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:idle-cat1-playground-yarn-activate', {
             detail: Object.assign({
                 action: 'idle_cat1_playground_yarn_activate',
@@ -1301,7 +1314,7 @@
         }));
     }
 
-    function dispatchIdleChatPairMoveBounds(detail) {
+    function dispatchIdleChatPairMoveBounds(detail?: Record<string, any>): void {
         window.dispatchEvent(new CustomEvent('neko:idle-chat-pair-move-bounds', {
             detail: Object.assign({
                 action: 'idle_chat_pair_move_bounds',
@@ -1315,28 +1328,28 @@
         }));
     }
 
-    function broadcastCrossWindowIdleActivity(source, kind) {
-        if (!I.isStandaloneChatPage()) return;
+    function broadcastCrossWindowIdleActivity(source: string, kind?: string): void {
+        if (!isStandaloneChatPage()) return;
 
-        var now = Date.now();
-        if (now - I._lastCrossWindowIdleActivityAt < I.CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS) {
+        const now = Date.now();
+        if (now - rt._lastCrossWindowIdleActivityAt < rt.CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS) {
             return;
         }
-        I._lastCrossWindowIdleActivityAt = now;
+        rt._lastCrossWindowIdleActivityAt = now;
 
-        var payload = {
+        const payload = {
             action: 'idle_activity',
             source: source || 'interaction',
             kind: kind === 'conversation' ? 'conversation' : 'interaction',
-            lanlan_name: I.getCurrentLanlanName(),
+            lanlan_name: rt.getCurrentLanlanName(),
             timestamp: now
         };
 
-        I.postInterpageMessage(payload, { openerFallback: true });
+        rt.postInterpageMessage(payload, { openerFallback: true });
     }
 
-    function bindStandaloneChatIdleActivityRelay() {
-        if (!I.isStandaloneChatPage()) return;
+    function bindStandaloneChatIdleActivityRelay(): void {
+        if (!isStandaloneChatPage()) return;
 
         document.addEventListener('pointerdown', function () {
             broadcastCrossWindowIdleActivity('pointerdown');
@@ -1358,5 +1371,18 @@
         });
     }
 
-    Object.assign(window.appInterpage, I.mod || {});
-})();
+    bindStandaloneChatIdleActivityRelay();
+
+    rt.applyYuiGuideChatLockState = applyYuiGuideChatLockState;
+    rt.ensureYuiGuideExternalChatExpanded = ensureYuiGuideExternalChatExpanded;
+    rt.prepareYuiGuideCompactChatSurface = prepareYuiGuideCompactChatSurface;
+    rt.restoreYuiGuideCompactChatSurface = restoreYuiGuideCompactChatSurface;
+    rt.applyYuiGuideChatInputLocked = applyYuiGuideChatInputLocked;
+    rt.applyYuiGuideCompactChatFixedLayout = applyYuiGuideCompactChatFixedLayout;
+    rt.applyYuiGuideCompactHistoryOpen = applyYuiGuideCompactHistoryOpen;
+    rt.applyYuiGuideAvatarToolMenuOpen = applyYuiGuideAvatarToolMenuOpen;
+    rt.applyYuiGuideCompactToolFanOpen = applyYuiGuideCompactToolFanOpen;
+    rt.applyYuiGuideCompactToolWheelRotate = applyYuiGuideCompactToolWheelRotate;
+    rt.applyYuiGuideCompactToolWheelIndex = applyYuiGuideCompactToolWheelIndex;
+    rt.dispatchCrossWindowIdleActivity = dispatchCrossWindowIdleActivity;
+}

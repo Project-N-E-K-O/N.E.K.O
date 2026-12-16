@@ -3,17 +3,28 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
-const { readJsParts } = require('./app-part-test-utils.cjs');
+const {
+  domainSourcePaths,
+  readJsParts,
+  readMigratedPartSource,
+  transpileTsSource,
+} = require('./app-part-test-utils.cjs');
 
 const repoRoot = path.resolve(__dirname, '..');
-const targetSource = fs.readFileSync(
-  path.join(repoRoot, 'static/app/app-interpage/guide-targets.js'),
-  'utf8',
+const targetSource = readMigratedPartSource(
+  'static/app/app-interpage/guide-targets.js',
+  { repoRoot, transpile: true },
 );
 const interpageSource = readJsParts(
   path.join(repoRoot, 'static/app/app-interpage'),
   { contractView: false },
 );
+const interpageTranspiledSource = domainSourcePaths(
+  path.join(repoRoot, 'static/app/app-interpage'),
+  { repoRoot },
+)
+  .map((partPath) => transpileTsSource(fs.readFileSync(partPath, 'utf8'), partPath, { repoRoot }))
+  .join('\n');
 const managerSource = fs.readFileSync(
   path.join(repoRoot, 'static/tutorial/core/universal-manager.js'),
   'utf8',
@@ -28,10 +39,13 @@ const directorSource = fs.readFileSync(
 );
 
 function extractFunction(source, name, nextName) {
-  const start = source.indexOf(`    function ${name}(`);
-  const end = source.indexOf(`    function ${nextName}(`, start + 1);
-  assert.notEqual(start, -1, `missing ${name}`);
-  assert.notEqual(end, -1, `missing ${nextName}`);
+  const startMatch = new RegExp(`^[ \\t]*function ${name}\\(`, 'm').exec(source);
+  assert.ok(startMatch, `missing ${name}`);
+  const start = startMatch.index;
+  const tail = source.slice(start + 1);
+  const endMatch = new RegExp(`^[ \\t]*function ${nextName}\\(`, 'm').exec(tail);
+  assert.ok(endMatch, `missing ${nextName}`);
+  const end = start + 1 + endMatch.index;
   return source.slice(start, end);
 }
 
@@ -124,23 +138,21 @@ waylandResult = getYuiGuideChatSpotlightSourceRect(
 test('PC overlay skip mirrors localized state and relays only through the active lifecycle', () => {
   assert.match(managerSource, /setYuiGuidePcOverlaySkipControl\(true, label\)/);
   assert.match(managerSource, /setYuiGuidePcOverlaySkipControl\(false, ''\)/);
-  const functionStart = interpageSource.indexOf(
-    'I.setYuiGuidePcOverlaySkipControl = function setYuiGuidePcOverlaySkipControl'
-  );
-  const functionEnd = interpageSource.indexOf(
-    'I.mod.setYuiGuidePcOverlaySkipControl',
+  const startMatch = /^[ \t]*function setYuiGuidePcOverlaySkipControl\(/m.exec(interpageTranspiledSource);
+  assert.ok(startMatch, 'missing setYuiGuidePcOverlaySkipControl');
+  const functionStart = startMatch.index;
+  const functionEnd = interpageTranspiledSource.indexOf(
+    'rt.getYuiGuideChatSpotlightElement =',
     functionStart,
   );
-  assert.notEqual(functionStart, -1);
   assert.notEqual(functionEnd, -1);
-  const functionSource = interpageSource.slice(functionStart, functionEnd);
+  const functionSource = interpageTranspiledSource.slice(functionStart, functionEnd);
   const calls = [];
   const context = {
-    I: {
-      sendYuiGuidePcOverlayPatch(...args) {
-        calls.push(args);
-        return true;
-      },
+    rt: {},
+    sendYuiGuidePcOverlayPatch(...args) {
+      calls.push(args);
+      return true;
     },
     document: {
       documentElement: {
@@ -150,17 +162,17 @@ test('PC overlay skip mirrors localized state and relays only through the active
     },
   };
   vm.runInNewContext(`${functionSource}
-I.setYuiGuidePcOverlaySkipControl(false, '');
-I.setYuiGuidePcOverlaySkipControl(true, '跳过');`, context);
+setYuiGuidePcOverlaySkipControl(false, '');
+setYuiGuidePcOverlaySkipControl(true, '跳过');`, context);
   assert.equal(calls.length, 2);
   assert.equal(calls[0][0].skipControl, null);
   assert.equal(calls[0][2].allowCreateRun, false);
   assert.equal(calls[1][0].skipControl.label, '跳过');
   assert.equal(calls[1][2].allowCreateRun, true);
   assert.match(interpageSource, /YUI_GUIDE_PC_OVERLAY_SKIP_CONTROL_KEY = 'yuiGuidePcOverlaySkipControl'/);
-  assert.match(interpageSource, /persistYuiGuidePcOverlaySkipControl\(I\.yuiGuidePcOverlaySkipControl\)/);
-  assert.match(interpageSource, /I\.yuiGuidePcOverlaySkipControl = readYuiGuidePcOverlaySkipControl\(\)/);
-  assert.match(interpageSource, /payload\.skipControl = I\.yuiGuidePcOverlaySkipControl/);
+  assert.match(interpageSource, /persistYuiGuidePcOverlaySkipControl\(rt\.yuiGuidePcOverlaySkipControl\)/);
+  assert.match(interpageSource, /rt\.yuiGuidePcOverlaySkipControl = readYuiGuidePcOverlaySkipControl\(\)/);
+  assert.match(interpageSource, /payload\.skipControl = rt\.yuiGuidePcOverlaySkipControl/);
   assert.match(managerSource, /capabilities\.waylandOverlaySkipInput === true/);
   assert.match(managerSource, /skipButton\.style\.visibility = overlayOwnsSkipInput \? 'hidden' : ''/);
   assert.match(interpageSource, /case 'yui_guide_overlay_skip_request':/);
@@ -190,7 +202,7 @@ test('screen conversion rejects workspace-view render bounds without screen prov
   );
 
   const functionSource = extractFunction(
-    interpageSource,
+    interpageTranspiledSource,
     'getYuiGuideScreenCoordinateBounds',
     'normalizeYuiGuideNiriPetPhysicalCropBounds',
   );
@@ -234,25 +246,20 @@ legacyCropResult = getYuiGuideScreenCoordinateBounds({
 
 test('physical-crop DOM coordinates still receive the layout offset when metrics are virtualized', () => {
   const pointSource = extractFunction(
-    interpageSource,
+    interpageTranspiledSource,
     'toYuiGuideNiriPetPhysicalCropVirtualPointWithState',
     'toYuiGuideNiriPetPhysicalCropVirtualRectWithState',
   );
   const rectSource = extractFunction(
-    interpageSource,
+    interpageTranspiledSource,
     'toYuiGuideNiriPetPhysicalCropVirtualRectWithState',
     'shouldApplyYuiGuideVisualViewportOffset',
   );
-  const screenPointStart = interpageSource.indexOf(
-    '    function toYuiGuideScreenVirtualPoint(',
+  const screenPointSource = extractFunction(
+    interpageTranspiledSource,
+    'toYuiGuideScreenVirtualPoint',
+    'toYuiGuideScreenPoint',
   );
-  const screenPointEnd = interpageSource.indexOf(
-    '    I.toYuiGuideScreenPoint =',
-    screenPointStart,
-  );
-  assert.notEqual(screenPointStart, -1);
-  assert.notEqual(screenPointEnd, -1);
-  const screenPointSource = interpageSource.slice(screenPointStart, screenPointEnd);
   const context = {
     toYuiGuideNiriPetPhysicalCropVirtualPoint: () => null,
     toYuiGuideNiriPetPhysicalCropVirtualRect: () => null,

@@ -86,9 +86,11 @@ def test_model_drag_suppression_covers_pngtuber_toolbar_and_closes_its_popups():
 
 def test_model_reload_live2d_restore_keeps_root_container_passthrough():
     source = read_js_parts(APP_INTERPAGE_PATH)
+    start_marker = "const live2dContainer2 = document.getElementById('live2d-container');"
+    start = source.index(start_marker)
     reload_block = source[
-        source.index("var live2dContainer2 = document.getElementById('live2d-container');"):
-        source.index("if (window.lanlan_config) {", source.index("var live2dContainer2 = document.getElementById('live2d-container');"))
+        start:
+        source.index("if (window.lanlan_config) {", start)
     ]
 
     assert "live2dContainer2.style.setProperty('pointer-events', 'none', 'important');" in reload_block

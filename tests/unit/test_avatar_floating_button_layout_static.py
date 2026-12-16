@@ -410,7 +410,7 @@ def test_interpage_restore_keeps_floating_button_containers_in_flex_layout():
         "interpage floating button restore block",
     )
 
-    assert "var isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in restore_block
+    assert "const isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in restore_block
     assert "el.style.display = isFloatingButtons ? 'flex' : restoreDisplay;" in restore_block
     assert "el.style.display = restoreDisplay;" not in restore_block
 
@@ -419,12 +419,12 @@ def test_interpage_hide_records_css_fallback_floating_button_display_as_flex():
     source = read_js_parts(APP_INTERPAGE_PATH)
     hide_block = _source_slice_between(
         source,
-        "document.querySelectorAll(\n                '#live2d-floating-buttons",
+        "document.querySelectorAll<HTMLElement>(\n                '#live2d-floating-buttons",
         "el.style.display = 'none';",
         "interpage floating button hide snapshot block",
     )
 
-    assert "var isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in hide_block
+    assert "const isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in hide_block
     assert "isFloatingButtons && !el.style.display && computedDisplay === 'none'" in hide_block
     assert "? 'flex'" in hide_block
 

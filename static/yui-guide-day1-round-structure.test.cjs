@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readDirectorSource } = require('./yui-guide-director-test-parts.cjs');
 const test = require('node:test');
-const { readJsParts } = require('./app-part-test-utils.cjs');
+const { readJsParts, readMigratedPartSource } = require('./app-part-test-utils.cjs');
 
 const repoRoot = path.resolve(__dirname, '..');
 const directorSource = readDirectorSource(path.join(repoRoot, 'static'));
@@ -283,21 +283,25 @@ test('Day1 return control cursor moves to the capsule primary target before the 
   assert.match(directorSource, /'chat-capsule-input': 'capsule-input'/);
   assert.match(targetGeometryRegistrySource, /'chat-capsule-input': Object\.freeze\(\{[\s\S]*externalKind: 'capsule-input'[\s\S]*data-compact-geometry-part="capsuleBody"/);
   assert.match(appInterpageSource, /getYuiGuideChatTargetRegistryEntryByExternalKind\(kind\)[\s\S]*entry\.localSelectors\.some/);
-  const shouldAlignStart = appInterpageSource.indexOf(
+  const guideTargetsJs = readMigratedPartSource(
+    'static/app/app-interpage/guide-targets.js',
+    { repoRoot, transpile: true },
+  );
+  const shouldAlignStart = guideTargetsJs.indexOf(
     'function shouldAlignYuiGuideChatSpotlightToCapsuleText(kind, variant, metrics)'
   );
-  const sourceRectStart = appInterpageSource.indexOf(
+  const sourceRectStart = guideTargetsJs.indexOf(
     'function getYuiGuideChatSpotlightSourceRect(kind, variant, rect, metrics)'
   );
-  const spotlightUpdateStart = appInterpageSource.indexOf(
+  const spotlightUpdateStart = guideTargetsJs.indexOf(
     'function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)'
   );
   assert.notStrictEqual(shouldAlignStart, -1);
   assert.notStrictEqual(sourceRectStart, -1);
   assert.notStrictEqual(spotlightUpdateStart, -1);
-  const shouldAlignBlock = getBalancedBlockFrom(appInterpageSource, shouldAlignStart);
-  const sourceRectBlock = getBalancedBlockFrom(appInterpageSource, sourceRectStart);
-  const spotlightUpdateBlock = getBalancedBlockFrom(appInterpageSource, spotlightUpdateStart);
+  const shouldAlignBlock = getBalancedBlockFrom(guideTargetsJs, shouldAlignStart);
+  const sourceRectBlock = getBalancedBlockFrom(guideTargetsJs, sourceRectStart);
+  const spotlightUpdateBlock = getBalancedBlockFrom(guideTargetsJs, spotlightUpdateStart);
   // 修改原因：Niri 的 registry capsuleBody 已处于正确布局坐标，不能再用文字锚点
   // 二次平移；标准 Wayland 保留 #2533 的原行为，避免平台修复向外扩散。
   assert.match(shouldAlignBlock, /metrics\.waylandWorkAreaCarrier === true/);
@@ -305,9 +309,9 @@ test('Day1 return control cursor moves to the capsule primary target before the 
   assert.match(sourceRectBlock, /anchorOffsetX \* YUI_GUIDE_CHAT_CAPSULE_TEXT_ALIGNMENT_RATIO/);
   assert.match(sourceRectBlock, /width:\s*rect\.width/);
   assert.doesNotMatch(sourceRectBlock, /sourceRect\.width = Math\.max\(1, rect\.left \+ rect\.width - sourceRect\.left\)/);
-  assert.match(spotlightUpdateBlock, /var pcOverlayAvailable = isYuiGuidePcOverlayAvailable\(\);/);
-  assert.match(spotlightUpdateBlock, /var sourceRectInfo = rect\s*\?\s*getYuiGuideChatSpotlightSourceRect\(kind, yuiGuideChatSpotlightVariant, rect, pcWindowMetrics\)\s*:\s*null;/);
-  assert.match(spotlightUpdateBlock, /sendYuiGuidePcOverlayPatch\(\{ spotlights: pcRects \}, false, patchOptions\);/);
+  assert.match(spotlightUpdateBlock, /(?:var|const) pcOverlayAvailable = (?:rt\.)?isYuiGuidePcOverlayAvailable\(\);/);
+  assert.match(spotlightUpdateBlock, /(?:var|const) sourceRectInfo = rect\s*\?\s*getYuiGuideChatSpotlightSourceRect\(kind, (?:rt\.)?yuiGuideChatSpotlightVariant, rect, pcWindowMetrics\)\s*:\s*null;/);
+  assert.match(spotlightUpdateBlock, /(?:rt\.)?sendYuiGuidePcOverlayPatch\(\{ spotlights: pcRects \}, false, patchOptions\);/);
   assert.doesNotMatch(appInterpageSource, /function renderYuiGuideChatSpotlight/);
   assert.doesNotMatch(appInterpageSource, /function isYuiGuideInputLikeChatTarget/);
   assert.match(directorSource, /setExternalizedChatCursorEffect\(kind,\s*effect,\s*options\)[\s\S]*this\.rememberExternalizedChatCursorHandoffPoint\(normalizedKind,\s*cursorOptions\.effect\);[\s\S]*this\.interactionTakeover\.setExternalizedChatCursor\(normalizedKind,\s*cursorOptions\);/);

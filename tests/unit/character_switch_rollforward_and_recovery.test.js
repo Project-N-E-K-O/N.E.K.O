@@ -5,8 +5,22 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
+const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 const APP_CHARACTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
-const GUIDE_RELAY_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-interpage/guide-message-relay.js'), 'utf8');
+function mountGuideRelay(target, parts) {
+    const relayMod = runMigratedPartInContext(
+        'static/app/app-interpage/guide-message-relay.js',
+        target.ctx,
+        { repoRoot: ROOT }
+    );
+    relayMod.initGuideMessageRelay(parts);
+    parts.nekoBroadcastChannel.onmessage = parts.handleNekoBroadcastMessage;
+    if (target.win) {
+        target.win.appInterpage = target.win.appInterpage || {};
+        target.win.appInterpage.nekoBroadcastChannel = parts.nekoBroadcastChannel;
+    }
+    return parts;
+}
 const CARD_FORM_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
 const CARD_LIST_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-list-and-panel.js'), 'utf8');
 const CARD_DATA_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/character-data-and-transfer.js'), 'utf8');
@@ -481,7 +495,7 @@ function pinnedRenameWindow(pathname, revision, scenario) {
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
     const seen = new Set();
-    const parts = h.win.__appInterpageParts = {
+    const parts = {
         isIcebreakerBridgeAction: () => false, shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage(action, timestamp) {
             const key = action + '_' + timestamp;
@@ -493,8 +507,7 @@ function pinnedRenameWindow(pathname, revision, scenario) {
         isYuiGuideLifecycleScopedAction: () => false, isYuiGuideMessageForCurrentLifecycle: () => true,
         isHighVolumeBroadcastChannelAction: () => false, drainPendingYuiGuideChatBridgeQueue() {},
     };
-    vm.runInContext(GUIDE_RELAY_SOURCE, h.ctx);
-    parts.nekoBroadcastChannel.onmessage = parts.handleNekoBroadcastMessage;
+    mountGuideRelay(h, parts);
     const card = vm.createContext({ window: {}, BroadcastChannel, console });
     const start = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
     vm.runInContext(CARD_FORM_SOURCE.slice(start, CARD_FORM_SOURCE.indexOf('function _broadcastCatgirlRecoveryRetry', start)), card);
@@ -1068,7 +1081,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         },
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
-    pet.win.__appInterpageParts = {
+    mountGuideRelay(pet, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1078,10 +1091,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         isHighVolumeBroadcastChannelAction: () => false,
         getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
-    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
-    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     // Also attach a /chat follower window to ensure it NEVER clobbers pet window's recovery flag!
     const follower = createSwitchHarness({
@@ -1089,7 +1099,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         pathname: '/chat',
         BroadcastChannel: FakeBC,
     });
-    follower.win.__appInterpageParts = {
+    mountGuideRelay(follower, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1099,10 +1109,7 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         isHighVolumeBroadcastChannelAction: () => false,
         getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, follower.ctx);
-    follower.win.__appInterpageParts.nekoBroadcastChannel.onmessage = follower.win.__appInterpageParts.handleNekoBroadcastMessage;
-    follower.win.appInterpage.nekoBroadcastChannel = follower.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     // 2. Separate Character Card Manager window
     const panelWrapper = createFakeElement('div', 'catgirl-panel-wrapper');
@@ -1518,7 +1525,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         },
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
-    pet.win.__appInterpageParts = {
+    mountGuideRelay(pet, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1528,10 +1535,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         isHighVolumeBroadcastChannelAction: () => false,
         getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
-    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
-    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     // Also attach a /chat follower to ensure recovery retry never clears its chat or reconnects.
     let followerConnects = 0;
@@ -1541,7 +1545,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         BroadcastChannel: FakeBC,
         onConnectWebSocket() { followerConnects += 1; },
     });
-    follower.win.__appInterpageParts = {
+    mountGuideRelay(follower, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1551,10 +1555,7 @@ test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pr
         isHighVolumeBroadcastChannelAction: () => false,
         getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, follower.ctx);
-    follower.win.__appInterpageParts.nekoBroadcastChannel.onmessage = follower.win.__appInterpageParts.handleNekoBroadcastMessage;
-    follower.win.appInterpage.nekoBroadcastChannel = follower.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     const cardMessages = [];
     const cardTimers = [];
@@ -1751,7 +1752,7 @@ test('Codex P2 & CodeRabbit: rejecting a stale retry clears only pending retry a
         loadModel: async () => { throw new Error('model failed'); },
         pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
     };
-    pet.win.__appInterpageParts = {
+    mountGuideRelay(pet, {
         isIcebreakerBridgeAction: () => false,
         shouldBypassYuiGuideMessageDedup: () => false,
         isDuplicateMessage: () => false,
@@ -1761,10 +1762,7 @@ test('Codex P2 & CodeRabbit: rejecting a stale retry clears only pending retry a
         isHighVolumeBroadcastChannelAction: () => false,
         getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
         drainPendingYuiGuideChatBridgeQueue: () => {},
-    };
-    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
-    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
-    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+    });
 
     const cardMessages = [];
     const cardDoc = { getElementById() { return null; }, querySelectorAll() { return []; }, createElement(tag) { return createFakeElement(tag); } };

@@ -3,15 +3,11 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Page
 
+from tests.static_app_parts import add_js_parts
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-INTERPAGE_SCRIPT = (
-    PROJECT_ROOT
-    / "static"
-    / "app"
-    / "app-interpage"
-    / "bootstrap-resources-and-model-reload.js"
-)
+INTERPAGE_DIR = PROJECT_ROOT / "static" / "app" / "app-interpage"
 
 
 def _set_up_mmd_reload_page(page: Page):
@@ -26,6 +22,8 @@ def _set_up_mmd_reload_page(page: Page):
         """
         () => {
             window.appState = {};
+            window.nekoCrossWindowBus = {};
+            window.YuiGuideCommon = {};
             window.lanlan_config = {
                 lanlan_name: 'TestMMD',
                 model_type: 'live3d',
@@ -81,7 +79,7 @@ def _set_up_mmd_reload_page(page: Page):
         }
         """
     )
-    page.add_script_tag(path=str(INTERPAGE_SCRIPT))
+    add_js_parts(page, INTERPAGE_DIR)
 
 
 @pytest.mark.frontend
@@ -91,7 +89,7 @@ def test_mmd_hot_reload_survives_hide_show_during_model_loading(page: Page):
     result = page.evaluate(
         """
         async () => {
-            const interpage = window.__appInterpageParts;
+            const interpage = window.appInterpage;
 
             // The manager page already owns visibility before the reload starts.
             interpage.handleHideMainUI();
@@ -150,7 +148,7 @@ def test_failed_mmd_hot_reload_clears_session_before_deferred_show(page: Page):
     result = page.evaluate(
         """
         async () => {
-            const interpage = window.__appInterpageParts;
+            const interpage = window.appInterpage;
             window.__overlayFailed = false;
             window.MMDLoadingOverlay.fail = () => { window.__overlayFailed = true; };
             window.mmdManager.loadModel = () => new Promise((resolve, reject) => {
@@ -209,11 +207,13 @@ def test_non_mmd_reload_does_not_preserve_stale_mmd_loading_session(page: Page):
         """
         () => {
             window.appState = {};
+            window.nekoCrossWindowBus = {};
+            window.YuiGuideCommon = {};
             window.lanlan_config = { model_type: 'pngtuber' };
         }
         """
     )
-    page.add_script_tag(path=str(INTERPAGE_SCRIPT))
+    add_js_parts(page, INTERPAGE_DIR)
 
     result = page.evaluate(
         """
@@ -222,7 +222,7 @@ def test_non_mmd_reload_does_not_preserve_stale_mmd_loading_session(page: Page):
             canvas.dataset.mmdLoadingSessionId = 'stale-mmd-session';
             window._modelReloadInFlight = true;
 
-            window.__appInterpageParts.handleHideMainUI();
+            window.appInterpage.handleHideMainUI();
 
             return {
                 finalCanvasSession: canvas.dataset.mmdLoadingSessionId || '',

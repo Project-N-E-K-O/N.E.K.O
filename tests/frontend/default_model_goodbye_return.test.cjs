@@ -22,21 +22,24 @@ const vm = require('node:vm');
 // Fall back to its cwd so direct Node runs and CI resolve the same real files.
 const fileRoot = path.resolve(__dirname, '..', '..');
 const projectRoot = fs.existsSync(path.join(fileRoot, 'static')) ? fileRoot : process.cwd();
+const { readMigratedPartSource } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
 const surfaceSource = fs.readFileSync(
   path.join(projectRoot, 'static/app/app-ui/surface-floating-controls.js'),
   'utf8',
 );
-const resetSource = fs.readFileSync(
-  path.join(projectRoot, 'static/app/app-interpage/listeners-and-api.js'),
-  'utf8',
-);
+const resetSource = readMigratedPartSource('static/app/app-interpage/listeners-and-api.js', {
+  repoRoot: projectRoot,
+  transpile: true,
+});
 
 function extractResetBlock() {
-  const start = resetSource.indexOf("var DEFAULT_LIVE2D_MODEL_NAME = 'yui-lolita';");
-  const end = resetSource.indexOf('// Public API', start);
+  const constMatch = resetSource.match(/const DEFAULT_LIVE2D_MODEL_NAME = ['"]yui-lolita['"];/);
+  assert.ok(constMatch, 'default-model constant declaration must exist');
+  const start = resetSource.indexOf('let _resetToDefaultModelInFlight = false;');
+  const end = resetSource.indexOf('rt.mod.nekoBroadcastChannel', start);
   assert.notEqual(start, -1, 'default-model reset declaration must exist');
   assert.notEqual(end, -1, 'default-model reset block must have a stable end marker');
-  return `${resetSource.slice(start, end)}\nwindow.__testResetToDefaultModel = resetToDefaultModel;`;
+  return `${constMatch[0]}\n${resetSource.slice(start, end)}\nwindow.__testResetToDefaultModel = resetToDefaultModel;`;
 }
 
 function extractCanonicalReturnBlock() {
@@ -162,7 +165,7 @@ function createHarness({
   vm.runInNewContext(extractResetBlock(), {
     window,
     document,
-    I: interpage,
+    rt: interpage,
     console: testConsole,
     fetch: async (_url, options = {}) => {
       assert.equal(options.method, 'PUT');

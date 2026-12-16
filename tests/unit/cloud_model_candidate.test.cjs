@@ -4,10 +4,29 @@ const path = require('node:path');
 const vm = require('node:vm');
 const test = require('node:test');
 
-const source = fs.readFileSync(path.resolve(__dirname, '../../static/app/app-interpage/bootstrap-resources-and-model-reload.js'), 'utf8');
-const start = source.indexOf('    I.handleModelReload = async function');
-const actualReload = source.slice(start, source.indexOf('\n    }', start) + 7).trim();
-assert.ok(start > 0 && actualReload.endsWith('}'));
+const repoRoot = path.resolve(__dirname, '../..');
+const { readMigratedPartSource } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
+
+function extractFunctionBlock(src, signature) {
+    const start = src.indexOf(signature);
+    assert.notEqual(start, -1, `missing ${signature}`);
+    const bodyStart = src.indexOf('{', start);
+    assert.notEqual(bodyStart, -1, `missing body for ${signature}`);
+    let depth = 0;
+    for (let i = bodyStart; i < src.length; i += 1) {
+        if (src[i] === '{') depth += 1;
+        else if (src[i] === '}') depth -= 1;
+        if (depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error(`unterminated ${signature}`);
+}
+
+const source = readMigratedPartSource(
+    'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+    { repoRoot, transpile: true },
+);
+const actualReload = `${extractFunctionBlock(source, 'async function handleModelReload(')}\nI.handleModelReload = handleModelReload;`;
+assert.ok(actualReload.includes('async function handleModelReload('));
 
 for (const phase of ['preload', 'idle', 'preferences', 'preferences-error', 'queued']) {
     test(`full reload rejects a candidate after switching away and back during ${phase}`, async () => {
@@ -16,6 +35,11 @@ for (const phase of ['preload', 'idle', 'preferences', 'preferences-error', 'que
         const candidate = { destroy() { disposed++; } };
         const context = {
             I: { isMainUIHiddenByModelManager: () => false, cleanupPNGTuberOverlayUI() {} },
+            isMainUIHiddenByModelManager: () => false,
+            cleanupPNGTuberOverlayUI() {},
+            invalidateModelManagerOverlapBounds() {},
+            handleHideMainUI() {},
+            handleShowMainUI() {},
             console: { log() {}, warn() {}, error() {} }, Date, JSON, Promise, setTimeout,
             _isModelHostPage: () => true, activeMMDReloadCanvasSessionId: '',
             deferredMainUIShowAfterModelReload: null,
@@ -79,12 +103,15 @@ for (const phase of ['preload', 'idle', 'preferences', 'preferences-error', 'que
     });
 }
 
-const commitStart = source.indexOf('await _waitForLive2DManagerIdle(30000);', source.indexOf('// Ensure PIXI app is initialised'));
+const reloadStart = source.indexOf('async function handleModelReload(');
+const pixiInitMarker = source.indexOf('initPIXI("live2d-canvas", "live2d-container")', reloadStart);
+assert.ok(pixiInitMarker > reloadStart, 'Live2D PIXI init marker must exist');
+const commitStart = source.indexOf('await _waitForLive2DManagerIdle(', pixiInitMarker);
 const commitEnd = source.indexOf('preparedLive2DModel = null;', commitStart) + 'preparedLive2DModel = null;'.length;
 const actualCommit = source.slice(commitStart, commitEnd);
-assert.ok(commitStart > start && actualCommit.includes('loadUserPreferences'));
-const rollbackStart = source.indexOf('            // 回滚提前写入的 config');
-const actualRollback = source.slice(rollbackStart, source.indexOf('            if (!suppressToast) {', rollbackStart));
+assert.ok(commitStart > pixiInitMarker && actualCommit.includes('loadUserPreferences'));
+const rollbackStart = source.indexOf('const canRestoreModelConfig =', commitEnd);
+const actualRollback = source.slice(rollbackStart, source.indexOf('if (!suppressToast) {', rollbackStart));
 assert.ok(rollbackStart > commitEnd && actualRollback.includes('oldModelType'));
 
 for (const oldType of ['vrm', 'pngtuber']) for (const phase of ['idle', 'idle-returned', 'preferences', 'preferences-returned', 'preferences-error', 'switching', 'unchanged', 'load-error']) {
@@ -93,7 +120,9 @@ for (const oldType of ['vrm', 'pngtuber']) for (const phase of ['idle', 'idle-re
         let loads = 0;
         const context = {
             console: { log() {}, warn() {}, error() {} },
-            reloadOptions: { preservePreviousUntilLoaded: true }, currentLanlanName: 'Synthetic',
+            reloadOptions: { preservePreviousUntilLoaded: true },
+            normalizedReloadOptions: { preservePreviousUntilLoaded: true },
+            currentLanlanName: 'Synthetic',
             currentSwitchAttempt: 1, appState: { isSwitchingCatgirl: false, _switchAttemptCounter: 1 },
             newModelPath: '/candidate.model3.json', preparedLive2DModel: candidate,
             typeChanged: true, oldModelType: oldType, oldLive3dSubType: 'mmd',
@@ -154,6 +183,12 @@ for (const type of ['live2d', 'vrm']) for (const roleChanges of [false, true]) {
         const context = {
             I: { isMainUIHiddenByModelManager: () => false,
                 cleanupLive2DOverlayUI() { cleanups++; }, cleanupVRMOverlayUI() { cleanups++; } },
+            isMainUIHiddenByModelManager: () => false,
+            cleanupLive2DOverlayUI() { cleanups++; },
+            cleanupVRMOverlayUI() { cleanups++; },
+            invalidateModelManagerOverlapBounds() {},
+            handleHideMainUI() {},
+            handleShowMainUI() {},
             console: { log() {}, warn() {}, error() {} }, Date, JSON, Promise, setTimeout, clearTimeout,
             _isModelHostPage: () => true, activeMMDReloadCanvasSessionId: '', deferredMainUIShowAfterModelReload: null,
             lanlan_config: { lanlan_name: 'Synthetic', model_type: type }, live2dManager: { currentModel: old },
@@ -181,6 +216,12 @@ for (const type of ['live2d', 'vrm']) for (const roleChanges of [false, true]) {
 test('cloud candidate that was already destroyed still clears the in-flight reload', async () => {
     const context = {
         I: { isMainUIHiddenByModelManager: () => false, cleanupLive2DOverlayUI() {}, cleanupVRMOverlayUI() {} },
+        isMainUIHiddenByModelManager: () => false,
+        cleanupLive2DOverlayUI() {},
+        cleanupVRMOverlayUI() {},
+        invalidateModelManagerOverlapBounds() {},
+        handleHideMainUI() {},
+        handleShowMainUI() {},
         console: { log() {}, warn() {}, error() {} }, Date, JSON, Promise, setTimeout, clearTimeout,
         _isModelHostPage: () => true, activeMMDReloadCanvasSessionId: '', deferredMainUIShowAfterModelReload: null,
         lanlan_config: { lanlan_name: 'Synthetic', model_type: 'live2d' }, live2dManager: { currentModel: {} },

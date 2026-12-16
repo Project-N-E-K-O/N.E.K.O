@@ -386,7 +386,8 @@ def test_hidden_electron_chat_retires_minimized_and_compact_follow_targets():
     assert "document.addEventListener('visibilitychange'" in bridge_block
     assert "dispatchElectronChatIdleTargetUnavailable('visibility-hidden')" in bridge_block
 
-    assert "isIdleChatSurfaceAvailable = function isIdleChatSurfaceAvailable()" in interpage_source
+    assert "function isIdleChatSurfaceAvailable(): boolean" in interpage_source
+    assert "rt.isIdleChatSurfaceAvailable = isIdleChatSurfaceAvailable;" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('heartbeat-window-hidden')" in interpage_source
     assert "postIdleChatCompactSurfaceUnavailable('visibility-hidden')" in interpage_source
     assert "republishCompactSurfaceLayoutChange('visibility-visible')" in interpage_source
@@ -401,8 +402,12 @@ def test_electron_chat_loads_interpage_before_react_chat_for_desktop_cat1_sync()
     source = _read(CHAT_TEMPLATE_PATH)
 
     assert 'class="electron-chat-window subtitle-web-host nk-dialogs"' in source
-    assert source.index('/static/app/app-interpage') < source.index('/static/app/app-react-chat-window')
-    assert '/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}' in source
+    assert (
+        source.index('/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}')
+        < source.index('/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"')
+        < source.index('/static/app/app-react-chat-window')
+    )
+    assert '/static/app/app-interpage' not in source
 
 
 def test_react_chat_applies_desktop_cat1_pair_move_bounds_when_collapsed():

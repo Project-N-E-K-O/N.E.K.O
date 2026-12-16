@@ -2,6 +2,8 @@ import pytest
 from pathlib import Path
 from playwright.sync_api import Page, expect
 
+from tests.static_app_parts import add_js_parts
+
 
 @pytest.mark.frontend
 def test_sync_memory_refresh_keeps_an_open_voice_session_running(mock_page: Page):
@@ -17,9 +19,10 @@ def test_sync_memory_refresh_keeps_an_open_voice_session_running(mock_page: Page
         window.stopMicCapture=()=>{window.syncProbe.stopped++;window.appState.isRecording=false;};
         window.clearAudioQueue=async()=>{window.syncProbe.cleared++;};
         window.t=key=>key;
+        window.nekoCrossWindowBus={};
+        window.YuiGuideCommon={};
     }""")
-    mock_page.add_script_tag(path=str(root / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'))
-    mock_page.evaluate('() => { window.appInterpage.handleMemoryEdited=window.__appInterpageParts.handleMemoryEdited; }')
+    add_js_parts(mock_page, root / 'static/app/app-interpage')
     mock_page.add_script_tag(path=str(root / 'static/app/app-chat-sync.js'))
     mock_page.evaluate("window.nekoChatSync.requestMemoryRefresh('Neko')")
     assert mock_page.evaluate('window.syncProbe') == {'stopped': 0, 'cleared': 0, 'sent': []}
@@ -47,6 +50,8 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
         window.candidateFailure=failure;
         window.lanlan_config={lanlan_name:'Neko',model_type:'live2d'};
         window.appState={dom:{}};
+        window.nekoCrossWindowBus={};
+        window.YuiGuideCommon={};
         window.appConst={};
         window.Live2DManager=function(){};
         window.t=key=>key==='app.modelSwitchFailed'?'Model switch failed':key;
@@ -76,11 +81,9 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
     }""", {'failure': failure, 'restoration': restoration})
     mock_page.add_script_tag(path=str(root / 'static/live2d/live2d-model.js'))
     mock_page.add_script_tag(path=str(root / 'static/app/app-ui/bootstrap-goodbye-and-toasts.js'))
-    mock_page.add_script_tag(path=str(root / 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'))
+    add_js_parts(mock_page, root / 'static/app/app-interpage')
     mock_page.evaluate("""() => {
-        const I=window.__appInterpageParts;
-        I.isMainUIHiddenByModelManager=()=>false;
-        I.cleanupPNGTuberOverlayUI=()=>{};
+        const realHandleModelReload=window.handleModelReload;
         window.live2dManager=Object.assign(new window.Live2DManager(),{
             pixi_app:{view:{style:{}}},currentModel:{path:'/original'},
             _activeLoadToken:0,_modelLoadState:'ready',_isModelReadyForInteraction:true,
@@ -95,7 +98,7 @@ def test_cloud_model_failure_toast_survives_a_failed_saved_model_reload(mock_pag
         window.handleModelReload=async(name,options)=>{
             if(options.temporaryConfig&&window.candidateFailure==='configuration')throw new Error('private configuration details');
             if(!options.temporaryConfig)window.syncProbe.restorations++;
-            return I.handleModelReload(name,options);
+            return realHandleModelReload(name,options);
         };
     }""")
     mock_page.add_script_tag(path=str(root / 'static/app/app-chat-sync.js'))

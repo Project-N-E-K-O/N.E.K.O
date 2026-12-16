@@ -1,56 +1,610 @@
 /**
- * app-interpage/bootstrap-resources-and-model-reload.js
- * Inter-page / cross-tab communication.
+ * frontend/app-shell/src/interpage/bootstrap-resources-and-model-reload.ts
+ * Inter-page / cross-tab communication: shared runtime contract, scoped
+ * resources, deduplication, overlay cleanup, memory refresh, and model reload.
  *
- * Handles BroadcastChannel dispatch, postMessage listeners, model hot-reload, UI commands, and overlay cleanup.
- * Dependencies loaded before these parts:
- * - app-state.js -> window.appState, window.appConst
- * Runtime dependencies available by the time handlers fire:
- * - window.showStatusToast
- * - window.stopMicCapture / window.clearAudioQueue
- * - window.live2dManager / window.vrmManager
- * - initLive2DModel / initVRMModel globals
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Strictly zero top-level side effects: all runtime state and listeners are
+ * initialized only when `initInterpageDomain()` executes via
+ * `window.__NEKO_APP_SHELL__.initDomain('interpage')`.
  */
-(function () {
-    'use strict';
 
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export interface InterpageScopedResources {
+    addEventListener(
+        target: EventTarget | null | undefined,
+        type: string,
+        handler: EventListenerOrEventListenerObject,
+        options?: boolean | AddEventListenerOptions,
+    ): EventListenerOrEventListenerObject | null;
+    setTimeout(callback: (...args: any[]) => void, delayMs?: number): number;
+    clearTimeout(timerId: number): void;
+    setInterval(callback: (...args: any[]) => void, delayMs?: number): number;
+    clearInterval(intervalId: number): void;
+    destroy(): void;
+    isDestroyed(): boolean;
+}
+
+export interface CrossWindowBusPublishResult {
+    ok?: boolean;
+    reason?: string;
+    ack?: Promise<{ ok?: boolean; reason?: string } | null | undefined>;
+}
+
+export interface CrossWindowBusLike {
+    publish(
+        topic: string,
+        payload: Record<string, any>,
+        options?: { targetScope?: string },
+    ): CrossWindowBusPublishResult | void;
+    subscribe(
+        topic: string,
+        handler: (envelope: { payload?: Record<string, any> } | null | undefined) => void,
+    ): (() => void) | void;
+    getTransportMode?: () => string;
+}
+
+export interface InterpageChannelLike {
+    name?: string;
+    onmessage: ((event: { data?: any; envelope?: any }) => unknown) | null;
+    addEventListener?: (type: string, handler: (event: any) => void) => void;
+    removeEventListener?: (type: string, handler: (event: any) => void) => void;
+    postMessage: (
+        payload: Record<string, any>,
+        options?: Record<string, any>,
+    ) => CrossWindowBusPublishResult | void;
+    postLargeLocalBroadcastFallback?: (payload: Record<string, any>) => boolean;
+    close?: () => void;
+}
+
+export interface InterpagePostOptions {
+    targetScope?: string;
+    openerFallback?: boolean;
+    onAsyncFailure?: (result: { ok?: boolean; reason?: string }) => void;
+    bypassDedup?: boolean;
+    skipNativeRelay?: boolean;
+}
+
+export interface InterpagePoint {
+    x: number;
+    y: number;
+}
+
+export interface InterpageScreenRect {
+    id: string;
+    kind: string;
+    shape: string;
+    variant: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    radius: number;
+}
+
+export interface InterpageSkipControl {
+    visible: boolean;
+    label: string;
+    dark: boolean;
+}
+
+export interface InterpageAppState {
+    lanlan_name?: string;
+    isRecording?: boolean;
+    voiceChatActive?: boolean;
+    voiceStartPending?: boolean;
+    isTextSessionActive?: boolean;
+    isSwitchingCatgirl?: boolean;
+    _switchAttemptCounter?: number;
+    socket?: {
+        readyState: number;
+        send(data: string): void;
+    } | null;
+    [key: string]: any;
+}
+
+export interface InterpagePublicApi {
+    nekoBroadcastChannel: InterpageChannelLike | null;
+    handleModelReload: (
+        targetLanlanName?: string,
+        reloadOptions?: Record<string, any>,
+    ) => Promise<any>;
+    resetToDefaultModel: () => Promise<{ success: boolean; error?: string }>;
+    handleHideMainUI: (options?: Record<string, any>) => void;
+    handleShowMainUI: (options?: Record<string, any>) => void;
+    isMainUIHiddenByModelManager: () => boolean;
+    handleMemoryEdited: (
+        catgirlName?: string,
+        options?: { silent?: boolean },
+    ) => Promise<void>;
+    cleanupLive2DOverlayUI: () => void;
+    cleanupVRMOverlayUI: () => void;
+    cleanupMMDOverlayUI: () => void;
+    cleanupPNGTuberOverlayUI: () => void;
+    syncVoiceChatComposerHidden: (hidden: boolean) => void;
+    shouldKeepVoiceComposerHidden: () => boolean;
+    applyVoiceComposerHiddenFromActive: (active: unknown) => boolean;
+    postVoiceChatComposerHiddenElectron: (payload?: Record<string, any>) => boolean;
+    handleVoiceChatComposerHiddenMessage: (data: Record<string, any> | null | undefined) => boolean;
+    requestVoiceChatComposerHiddenState: () => boolean;
+    consumePendingVoiceChatComposerHiddenMessage: (lanlanName?: string) => boolean;
+    applyGoodbyeChatComposerHidden: (
+        hidden: unknown,
+        reason?: string,
+        payload?: Record<string, any>,
+    ) => void;
+    postGoodbyeChatComposerHiddenElectron: (payload?: Record<string, any>) => boolean;
+    handleGoodbyeChatComposerHiddenMessage: (
+        data: Record<string, any> | null | undefined,
+        via?: string,
+    ) => boolean;
+    postGoodbyeChatComposerHiddenState: (hidden?: boolean, reason?: string) => void;
+    requestGoodbyeChatComposerHiddenState: (reason?: string) => boolean;
+    postCatLocalTextSubmit: (payload?: Record<string, any>) => boolean;
+    postIcebreakerBridgeEvent: (action: string, payload?: Record<string, any>) => void;
+    postIcebreakerChoiceSelected: (payload?: Record<string, any>) => void;
+    postIcebreakerFreeTextSubmitted: (payload?: Record<string, any>) => void;
+    isVoiceConfigSwitching: () => boolean;
+    waitForVoiceConfigSwitchReady: (options?: {
+        timeoutMs?: number;
+        stableMs?: number;
+        onWaiting?: () => void;
+    }) => Promise<{ timedOut: boolean }>;
+    applyTutorialChatIdentityOverride: (payload?: Record<string, any>) => void;
+    setYuiGuidePcOverlaySkipControl?: (visible: boolean, label?: string) => boolean;
+    [key: string]: any;
+}
+
+/**
+ * Private typed runtime shared across the 7 interpage TypeScript modules inside
+ * a single `initInterpageDomain()` closure. Never exposed on `window`.
+ */
+export interface InterpageRuntime {
+    mod: Partial<InterpagePublicApi>;
+    S: InterpageAppState | undefined;
+    ICEBREAKER_BRIDGE_STORAGE_KEY: string;
+    INTERPAGE_BUS_TOPIC: string;
+    CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS: number;
+    _lastCrossWindowIdleActivityAt: number;
+    yuiGuideTargetGeometryRegistry: any;
+    yuiGuideBridgeCommandBus: any;
+    yuiGuideInterpageResources: InterpageScopedResources;
+    yuiGuideChatSpotlightResources: InterpageScopedResources;
+
+    // Cross-window channel & relay state
+    nekoBroadcastChannel: InterpageChannelLike | null;
+    _isRelayingYuiGuideHandoffSent: boolean;
+    handleNekoBroadcastMessage: ((event: { data?: any; envelope?: any }) => Promise<void>) | null;
+
+    // Guide compact-chat prepare/restore state
+    yuiGuideCompactChatPrepareRequestId: string;
+    yuiGuideCompactChatPrepareWasCollapsed: boolean;
+    yuiGuideCompactChatRestoreRequestId: string;
+
+    // Guide spotlight / PC overlay state
+    yuiGuideChatSpotlightKind: string;
+    yuiGuideChatSpotlightTimer: number;
+    YUI_GUIDE_EXTERNAL_CHAT_CURSOR_SCREEN_POINT_KEY: string;
+    yuiGuidePcOverlayActive: boolean;
+    yuiGuidePcOverlayReady: boolean;
+    yuiGuidePcOverlayRunIdOverride: string;
+    yuiGuidePcOverlayEndedRunId: string;
+    yuiGuidePcOverlayLifecycleClosed: boolean;
+    yuiGuidePcOverlaySpotlights: InterpageScreenRect[];
+    yuiGuidePcOverlayCursor: Record<string, any> | null;
+    yuiGuidePcOverlaySkipControl: InterpageSkipControl | null;
+    yuiGuideChatSpotlightLastPcKind: string;
+    yuiGuideChatSpotlightLastPcVariant: string;
+    yuiGuideChatSpotlightLastPcRects: InterpageScreenRect[];
+    yuiGuideChatSpotlightPcOverlayRunId: string;
+    yuiGuideChatSpotlightVariant: string;
+    yuiGuideChatCursorRequestToken: number;
+    yuiGuideChatCursorPoint: InterpagePoint | null;
+    yuiGuideChatCursorFrozenScreenPoints: Record<string, InterpagePoint>;
+
+    // Part 1: bootstrap-resources-and-model-reload
+    getCrossWindowBus: () => CrossWindowBusLike | null;
+    isElectronCrossWindowBusActive: () => boolean;
+    createAppInterpageScopedResources: () => InterpageScopedResources;
+    isDuplicateMessage: (
+        action: string,
+        timestamp?: unknown,
+        lifecycleSequence?: unknown,
+    ) => boolean;
+    getYuiGuideBridgeMessageTimestamp: (message: Record<string, any> | null | undefined) => number;
+    shouldBypassYuiGuideMessageDedup: (
+        action: string,
+        message?: Record<string, any> | null,
+    ) => boolean;
+    isHighVolumeBroadcastChannelAction: (action: string) => boolean;
+    isMainUIHiddenByModelManager: () => boolean;
+    handleModelManagerWindowState: (message: Record<string, any> | null | undefined) => void;
+    applyTutorialChatIdentityOverride: (payload?: Record<string, any>) => void;
+    cleanupLive2DOverlayUI: () => void;
+    cleanupVRMOverlayUI: () => void;
+    cleanupMMDOverlayUI: () => void;
+    cleanupPNGTuberOverlayUI: () => void;
+    handleMemoryEdited: (
+        catgirlName?: string,
+        options?: { silent?: boolean },
+    ) => Promise<void>;
+    handleModelReload: (
+        targetLanlanName?: string,
+        reloadOptions?: Record<string, any>,
+    ) => Promise<any>;
+    handleReloadModelParametersMessage: (
+        message: Record<string, any> | null | undefined,
+    ) => Promise<boolean>;
+    handleHideMainUI: (options?: Record<string, any>) => void;
+    handleShowMainUI: (options?: Record<string, any>) => void;
+
+    // Part 2: composer-voice-sync
+    getCurrentLanlanName: () => string;
+    shouldKeepVoiceComposerHidden: () => boolean;
+    getVoiceChatComposerHiddenElectronBridge: () => { send: (payload: Record<string, any>) => void } | null;
+    postVoiceChatComposerHiddenElectron: (payload?: Record<string, any>) => boolean;
+    requestVoiceChatComposerHiddenState: () => boolean;
+    applyVoiceComposerHiddenFromActive: (active: unknown) => boolean;
+    handleVoiceChatComposerHiddenMessage: (data: Record<string, any> | null | undefined) => boolean;
+    consumePendingVoiceChatComposerHiddenMessage: (lanlanName?: string) => boolean;
+    applyGoodbyeChatComposerHidden: (
+        hidden: unknown,
+        reason?: string,
+        payload?: Record<string, any>,
+    ) => void;
+    getGoodbyeChatComposerHiddenElectronBridge: () => { send: (payload: Record<string, any>) => void } | null;
+    postGoodbyeChatComposerHiddenElectron: (payload?: Record<string, any>) => boolean;
+    requestGoodbyeChatComposerHiddenState: (reason?: string) => boolean;
+    consumePendingGoodbyeChatComposerHiddenMessage: (lanlanName?: string) => boolean;
+    handleGoodbyeChatComposerHiddenMessage: (
+        data: Record<string, any> | null | undefined,
+        via?: string,
+    ) => boolean;
+    postCatLocalTextSubmit: (payload?: Record<string, any>) => boolean;
+    postGoodbyeChatComposerHiddenState: (hidden?: boolean, reason?: string) => void;
+    isVoiceConfigSwitching: () => boolean;
+    handleVoiceConfigSwitchingMessage: (data: Record<string, any> | null | undefined) => void;
+    waitForVoiceConfigSwitchReady: (options?: {
+        timeoutMs?: number;
+        stableMs?: number;
+        onWaiting?: () => void;
+    }) => Promise<{ timedOut: boolean }>;
+    syncVoiceChatComposerHidden: (hidden: boolean) => void;
+
+    // Part 3: cross-window-broadcast-and-bridge
+    nextIdleChatLifecycleSequence: () => number;
+    postInterpageMessage: (
+        message: Record<string, any> | null | undefined,
+        options?: InterpagePostOptions,
+    ) => boolean;
+    stopIdleChatCompactSurfaceHeartbeat: () => void;
+    stopIdleChatCompactSurfaceStateRetry: () => void;
+    canResumeIdleChatCompactSurfaceLifecycle: (payload: Record<string, any> | null | undefined) => boolean;
+    resumeIdleChatCompactSurfaceLifecycle: (payload: Record<string, any> | null | undefined) => boolean;
+    isIdleChatSurfaceAvailable: () => boolean;
+    postIdleChatCompactSurfaceState: (detail: Record<string, any> | null | undefined) => boolean;
+    postIdleChatCompactSurfaceUnavailable: (reason?: string) => boolean | undefined;
+    clearYuiGuideChatFlushTimer: () => void;
+    appendYuiGuideChatMessage: (message: Record<string, any> | null | undefined) => void;
+    updateYuiGuideChatMessage: (
+        messageId: unknown,
+        patch: Record<string, any> | null | undefined,
+    ) => void;
+    resetAppliedYuiGuideChatMessageIds: () => void;
+    clearYuiGuideChatMessages: () => void;
+    drainPendingYuiGuideChatBridgeQueue: () => void;
+    recordPendingYuiGuideChatReplay: (message: Record<string, any> | null | undefined) => void;
+    replayPendingYuiGuideChatMessages: () => number;
+    clearIcebreakerBridgeFlushTimer: () => void;
+    isIcebreakerBridgeAction: (action: unknown) => boolean;
+    flushPendingIcebreakerIdentityMessages: () => boolean;
+    handleIcebreakerBridgeData: (data: Record<string, any> | null | undefined) => boolean;
+    postIcebreakerBridgeEvent: (action: string, payload?: Record<string, any>) => void;
+    postIcebreakerChoiceSelected: (payload?: Record<string, any>) => void;
+    postIcebreakerFreeTextSubmitted: (payload?: Record<string, any>) => void;
+    postYuiGuideMessageToChat: (
+        action: string | Record<string, any>,
+        payload?: Record<string, any>,
+        options?: InterpagePostOptions,
+    ) => boolean;
+    postYuiGuideMessageToPet: (
+        action: string | Record<string, any>,
+        payload?: Record<string, any>,
+        options?: InterpagePostOptions,
+    ) => boolean;
+    handleYuiGuideRelayedCustomEvent: (event: any) => void;
+    handleYuiGuideRelayedWindowMessage: (event: any) => void;
+    bindIcebreakerBridgeRuntime: () => void;
+
+    // Part 4: guide-message-relay
+    isStandaloneChatPage: () => boolean;
+    applyYuiGuideChatLockState: (disabled?: boolean) => void;
+    ensureYuiGuideExternalChatExpanded: () => boolean;
+    prepareYuiGuideCompactChatSurface: (
+        message: Record<string, any> | null | undefined,
+        hostRetryAttempt?: number,
+    ) => boolean;
+    restoreYuiGuideCompactChatSurface: (message: Record<string, any> | null | undefined) => boolean;
+    applyYuiGuideChatInputLocked: (locked: boolean, reason?: string) => void;
+    applyYuiGuideCompactChatFixedLayout: (fixed: boolean) => void;
+    applyYuiGuideCompactHistoryOpen: (open: boolean, reason?: string) => void;
+    applyYuiGuideAvatarToolMenuOpen: (open: boolean, reason?: string) => void;
+    applyYuiGuideCompactToolFanOpen: (open: boolean, reason?: string) => void;
+    applyYuiGuideCompactToolWheelRotate: (payload: Record<string, any> | null | undefined) => void;
+    applyYuiGuideCompactToolWheelIndex: (payload: Record<string, any> | null | undefined) => void;
+    dispatchCrossWindowIdleActivity: (detail?: Record<string, any>) => void;
+
+    // Part 5: guide-overlay
+    getYuiGuideChatSpotlightElement: (createIfMissing?: boolean) => HTMLElement | null;
+    isYuiGuidePcOverlayAvailable: () => boolean;
+    getExistingYuiGuidePcOverlayRunId: () => string;
+    isYuiGuidePcOverlayRunEnded: (runId?: string) => boolean;
+    resolveCanonicalYuiGuideBridgeRunId: (message: Record<string, any> | null | undefined) => string;
+    rememberYuiGuidePcOverlayRunId: (runId?: string) => string;
+    getYuiGuidePcOverlayRunIdFromMessage: (message: Record<string, any> | null | undefined) => string;
+    isYuiGuideLifecycleScopedAction: (action: unknown) => boolean;
+    isYuiGuideLifecycleStartAction: (action: unknown) => boolean;
+    openYuiGuidePcOverlayLifecycle: (message: Record<string, any> | null | undefined) => boolean;
+    closeYuiGuidePcOverlayLifecycle: () => void;
+    isYuiGuideMessageForCurrentLifecycle: (message: Record<string, any> | null | undefined) => boolean;
+    getYuiGuideWindowMetrics: () => Record<string, any>;
+    toYuiGuideScreenPoint: (
+        x: number,
+        y: number,
+        metricsOverride?: Record<string, any> | null,
+    ) => InterpagePoint;
+    toYuiGuideScreenRect: (
+        rect: { left: number; top: number; width: number; height: number } | null | undefined,
+        kind?: string,
+        variant?: string,
+        metricsOverride?: Record<string, any> | null,
+    ) => InterpageScreenRect | null;
+    sendYuiGuidePcOverlayPatch: (
+        patch: Record<string, any> | null | undefined,
+        retried?: number | boolean,
+        options?: Record<string, any>,
+    ) => boolean;
+    setYuiGuidePcOverlaySkipControl: (visible: boolean, label?: string) => boolean;
+
+    // Part 6: guide-targets
+    getYuiGuideChatTargetShape: (kind?: string) => string;
+    clickYuiGuideAvatarToolButton: (reason?: string) => boolean;
+    applyYuiGuideChatCursor: (kind: string, options?: Record<string, any>) => boolean;
+    applyYuiGuideChatCursorDrag: (kind: string, options?: Record<string, any>) => boolean;
+    clearYuiGuideChatSpotlightTracking: () => void;
+    scheduleYuiGuideChatInputSpotlightRetry: (kind?: string, pcOverlayRunId?: string) => void;
+    applyYuiGuideChatSpotlight: (kind: string, options?: Record<string, any>) => void;
+    clearYuiGuidePcOverlayBridgeState: (reason?: string, tutorialRunId?: string) => void;
+}
+
+declare const initLive2DModel: (() => Promise<any>) | undefined;
+declare const initVRMModel: (() => Promise<any>) | undefined;
+declare const initMMDModel: (() => Promise<any>) | undefined;
+
+declare global {
+    interface Window {
+        appInterpage?: Partial<InterpagePublicApi>;
+        appState?: InterpageAppState;
+        appUtils?: { isMobile?: () => boolean; [key: string]: any };
+        appUi?: { returnFromGoodbye?: (options?: Record<string, any>) => Promise<boolean>; [key: string]: any };
+        appCharacter?: { publishCurrentModelRecoveryState?: () => void; [key: string]: any };
+        appChatAvatar?: {
+            getScopedOwnerPreview?: (scope: any) => any;
+            hasCurrentModelAvatar?: () => boolean;
+            setScopedExternalAvatar?: (dataUrl: string, modelType: string, scope: any) => void;
+            setExternalAvatar?: (dataUrl: string, modelType: string) => void;
+            getCachedPreview?: () => { dataUrl?: string; modelType?: string } | null;
+            setTutorialAvatarOverride?: (avatarDataUrl: string, modelType: string) => void;
+            clearTutorialAvatarOverride?: () => void;
+            [key: string]: any;
+        };
+        avatarPortrait?: { capture?: (options: Record<string, any>) => Promise<any> };
+        nekoCrossWindowBus?: CrossWindowBusLike;
+        nekoTerminalControl?: {
+            stampPage?: (payload: Record<string, any>) => void;
+            fromOtherTerminal?: (data: Record<string, any>) => boolean;
+        };
+        nekoSessionControl?: {
+            startVoice?: (options?: Record<string, any>) => any;
+        };
+        nekoCatLocalChatManager?: {
+            getSnapshot?: () => {
+                active?: boolean;
+                tier?: string;
+                enteredAt?: number;
+                items?: any[];
+            };
+        };
+        nekoChatWindow?: {
+            isIdleTargetAvailable?: () => boolean;
+            prepareExpandedForTutorial?: () => any;
+            ensureExpandedForTutorial?: () => any;
+            isCollapsed?: () => boolean;
+            restoreCollapsedAfterTutorial?: () => any;
+        };
+        nekoTutorialOverlay?: {
+            update?: (payload: Record<string, any>) => any;
+            begin?: (payload: Record<string, any>) => any;
+            clear?: (payload: Record<string, any>) => any;
+            getWindowMetricsSync?: () => Record<string, any>;
+            relayToPet?: (message: Record<string, any>) => void;
+            relayToChat?: (message: Record<string, any>) => void;
+        };
+        nekoElectronVoiceChatComposerHidden?: { send?: (payload: Record<string, any>) => void };
+        nekoElectronGoodbyeChatComposerHidden?: { send?: (payload: Record<string, any>) => void };
+        nekoElectronIcebreakerBridge?: { send?: (payload: Record<string, any>) => void };
+        YuiGuideCommon?: {
+            createScopedTutorialResources?: (options?: { window?: Window }) => InterpageScopedResources;
+            createTutorialTargetGeometryRegistry?: () => any;
+            [key: string]: any;
+        };
+        reactChatWindowHost?: {
+            setComposerHidden?: (hidden: boolean) => void;
+            setGoodbyeComposerHidden?: (hidden: boolean, reason?: string) => void;
+            republishCompactSurfaceLayoutChange?: (reason?: string) => void;
+            scheduleCompactMinimizeBallTracking?: () => void;
+            appendMessage?: (message: Record<string, any>) => any;
+            updateMessage?: (messageId: any, patch: Record<string, any>) => any;
+            clearGuideMessages?: () => void;
+            openWindow?: (options?: {
+                source?: string;
+                auto?: boolean;
+                requireExpanded?: boolean;
+                desiredCompactState?: string;
+            }) => any;
+            setIcebreakerChoicePrompt?: (prompt: any) => void;
+            clearIcebreakerChoicePrompt?: (sessionId: string) => void;
+            clearChoicePromptBySource?: (source: string, reason?: string) => void;
+            isMounted?: () => boolean;
+            getChatSurfaceMode?: () => string;
+            setChatSurfaceMode?: (mode: string) => void;
+            setHomeTutorialInputLocked?: (locked: boolean, reason?: string) => void;
+            setCompactHistoryOpen?: (open: boolean, reason?: string) => void;
+            setAvatarToolMenuOpen?: (open: boolean, reason?: string) => void;
+            setCompactToolFanOpen?: (open: boolean, reason?: string) => void;
+            rotateCompactToolWheel?: (direction: any, stepCount: any, options?: Record<string, any>) => void;
+            setCompactToolWheelIndex?: (index: any, reason?: string) => void;
+            [key: string]: any;
+        };
+        subtitleBridge?: {
+            beginTurn?: (options?: Record<string, any>) => void;
+            finalizeTurnWithTranslation?: (line: string) => any;
+        };
+        lanlan_config?: Record<string, any>;
+        pageConfigReady?: Promise<any>;
+        live2dManager?: any;
+        Live2DManager?: (new () => any) & {
+            workshopModelFilesUrl?: (path?: string) => string | null;
+        };
+        Live2DModel?: {
+            from?: (path: string, options?: Record<string, any>) => Promise<any>;
+        };
+        vrmManager?: any;
+        mmdManager?: any;
+        pngtuberManager?: any;
+        MMDLoadingOverlay?: {
+            begin?: (sessionId: string, options?: Record<string, any>) => void;
+            update?: (sessionId: string, options?: Record<string, any>) => void;
+            end?: (sessionId: string) => void;
+            fail?: (sessionId: string, options?: Record<string, any>) => void;
+        };
+        LanLan1?: Record<string, any>;
+        VRM_DEFAULT_LIGHTING?: Record<string, any>;
+        vrmModel?: string;
+        cubism4Model?: string;
+        mmdModel?: string;
+        isMicStarting?: boolean;
+        nekoYuiGuideAvatarCornerPeekActive?: boolean;
+        t?: (key: string) => string;
+        showStatusToast?: (message: string, durationMs?: number) => void;
+        stopMicCapture?: (options?: Record<string, any>) => void;
+        clearAudioQueue?: () => Promise<void> | void;
+        showLive2d?: () => void;
+        isMobileWidth?: () => boolean;
+        applyVRMLighting?: (lighting: any, manager: any) => void;
+        applyVRMOutlineWidth?: (scale: any, manager: any) => void;
+        loadPNGTuberAvatar?: (config: any) => Promise<any>;
+        nekoRefreshLive2DTouchSet?: (options?: Record<string, any>) => Promise<any>;
+        handleCatgirlSwitch?: (newCatgirl: string, oldCatgirl: string, options?: Record<string, any>) => any;
+        isNekoGoodbyeModeActive?: () => boolean;
+        isNekoModelCatTransitionActive?: () => boolean;
+        initLive2DModel?: () => Promise<any>;
+        initVRMModel?: () => Promise<any>;
+        initMMDModel?: () => Promise<any>;
+        _stopVrmIdleRotation?: () => void;
+        _startVrmIdleRotation?: (list: any[]) => void;
+        _stopMmdIdleRotation?: () => void;
+        _startMmdIdleRotation?: (list: any[]) => void;
+        _createMMDLoadingSessionId?: (prefix: string) => string;
+        _waitForMMDRenderFrame?: (manager: any) => Promise<void>;
+        _removeNekoFloatingButtonsElement?: (el: Element) => void;
+        _lastModelReloadKey?: string;
+        _lastModelReloadAt?: number;
+        _lastModelReloadResult?: boolean;
+        _modelReloadInFlight?: boolean;
+        _modelReloadKey?: string;
+        _modelReloadPromise?: Promise<any>;
+        _pendingModelReload?: {
+            targetLanlanName: string;
+            reloadOptions: Record<string, any>;
+            isCurrentRole: () => boolean;
+            resolve: (value: any) => void;
+            reject: (reason?: any) => void;
+        } | null;
+        __NEKO_MAIN_UI_HIDDEN_BY_MODEL_MANAGER?: boolean;
+        __NEKO_TUTORIAL_CHAT_IDENTITY_OVERRIDE__?: Record<string, any>;
+        __NEKO_TUTORIAL_ASSISTANT_NAME_OVERRIDE__?: string;
+        __NEKO_DESKTOP_RUNTIME__?: boolean;
+        __nekoPendingTutorialChatIdentity?: Record<string, any>;
+        __nekoGoodbyeChatComposerHidden?: { hidden: boolean; reason: string; timestamp: number };
+        __nekoGoodbyeSilentState?: { active?: boolean };
+        __nekoCatLocalChatState?: Record<string, any>;
+        __nekoIdleChatLifecycleSequence?: number;
+        __nekoIcebreakerBridgeReady?: boolean;
+        __nekoPendingIcebreakerBridgeMessages?: any[];
+        __nekoPendingAvatar?: Record<string, any>;
+        __nekoNiriPetPhysicalCrop?: Record<string, any>;
+        restoreLive2DIdleAnimationOnMainPage?: (options?: { shouldContinue?: () => boolean }) => Promise<void>;
+        handleModelReload?: InterpagePublicApi['handleModelReload'];
+        resetToDefaultModel?: InterpagePublicApi['resetToDefaultModel'];
+        handleHideMainUI?: InterpagePublicApi['handleHideMainUI'];
+        handleShowMainUI?: InterpagePublicApi['handleShowMainUI'];
+        isMainUIHiddenByModelManager?: InterpagePublicApi['isMainUIHiddenByModelManager'];
+        cleanupLive2DOverlayUI?: InterpagePublicApi['cleanupLive2DOverlayUI'];
+        cleanupVRMOverlayUI?: InterpagePublicApi['cleanupVRMOverlayUI'];
+        cleanupMMDOverlayUI?: InterpagePublicApi['cleanupMMDOverlayUI'];
+        cleanupPNGTuberOverlayUI?: InterpagePublicApi['cleanupPNGTuberOverlayUI'];
+        syncVoiceChatComposerHidden?: InterpagePublicApi['syncVoiceChatComposerHidden'];
+        shouldKeepVoiceComposerHidden?: InterpagePublicApi['shouldKeepVoiceComposerHidden'];
+        applyGoodbyeChatComposerHidden?: InterpagePublicApi['applyGoodbyeChatComposerHidden'];
+        postGoodbyeChatComposerHiddenState?: InterpagePublicApi['postGoodbyeChatComposerHiddenState'];
+        requestGoodbyeChatComposerHiddenState?: InterpagePublicApi['requestGoodbyeChatComposerHiddenState'];
+        postCatLocalTextSubmit?: InterpagePublicApi['postCatLocalTextSubmit'];
+        isVoiceConfigSwitching?: InterpagePublicApi['isVoiceConfigSwitching'];
+        waitForVoiceConfigSwitchReady?: InterpagePublicApi['waitForVoiceConfigSwitchReady'];
+    }
+}
+
+const MAIN_UI_HIDDEN_BY_MODEL_MANAGER_KEY = '__NEKO_MAIN_UI_HIDDEN_BY_MODEL_MANAGER' as const;
+
+export function createInterpageRuntime(): InterpageRuntime {
+    return {} as InterpageRuntime;
+}
+
+export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void {
     window.appInterpage = window.appInterpage || {};
-    const I = window.__appInterpageParts || (window.__appInterpageParts = {});
-I.mod = window.appInterpage;
-    I.S = window.appState;
-    // const C = window.appConst;  // not used in this module currently
-    const MAIN_UI_HIDDEN_BY_MODEL_MANAGER_KEY = '__NEKO_MAIN_UI_HIDDEN_BY_MODEL_MANAGER';
-    I.ICEBREAKER_BRIDGE_STORAGE_KEY = 'neko_new_user_icebreaker_bridge_event';
-    I.INTERPAGE_BUS_TOPIC = 'interpage';
+    rt.mod = window.appInterpage;
+    rt.S = window.appState;
+    rt.ICEBREAKER_BRIDGE_STORAGE_KEY = 'neko_new_user_icebreaker_bridge_event';
+    rt.INTERPAGE_BUS_TOPIC = 'interpage';
 
-    I.getCrossWindowBus = function getCrossWindowBus() {
-        var bus = window.nekoCrossWindowBus;
+    function getCrossWindowBus(): CrossWindowBusLike | null {
+        const bus = window.nekoCrossWindowBus;
         if (bus && typeof bus.publish === 'function' && typeof bus.subscribe === 'function') {
             return bus;
         }
         return null;
-    };
+    }
 
-    I.isElectronCrossWindowBusActive = function isElectronCrossWindowBusActive() {
-        var bus = I.getCrossWindowBus();
+    function isElectronCrossWindowBusActive(): boolean {
+        const bus = getCrossWindowBus();
         return !!(
             bus
             && typeof bus.getTransportMode === 'function'
             && bus.getTransportMode() === 'electron-ipc'
         );
-    };
+    }
 
     // =====================================================================
     // Message deduplication (legacy fallback paths)
     // =====================================================================
-    var _processedMsgKeys = {};
-    I.CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS = 250;
-    I._lastCrossWindowIdleActivityAt = 0;
-    I.yuiGuideTargetGeometryRegistry = null;
-    I.yuiGuideBridgeCommandBus = null;
+    const _processedMsgKeys: Record<string, boolean> = {};
+    rt.CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS = 250;
+    rt._lastCrossWindowIdleActivityAt = 0;
+    rt.yuiGuideTargetGeometryRegistry = null;
+    rt.yuiGuideBridgeCommandBus = null;
 
-    I.createAppInterpageScopedResources = function createAppInterpageScopedResources() {
+    function createAppInterpageScopedResources(): InterpageScopedResources {
         if (
             window.YuiGuideCommon
             && typeof window.YuiGuideCommon.createScopedTutorialResources === 'function'
@@ -62,19 +616,29 @@ I.mod = window.appInterpage;
             }
         }
 
-        var destroyed = false;
-        var timers = [];
-        var intervals = [];
-        var listeners = [];
+        let destroyed = false;
+        const timers: number[] = [];
+        const intervals: number[] = [];
+        const listeners: Array<{
+            target: EventTarget;
+            type: string;
+            handler: EventListenerOrEventListenerObject;
+            options?: boolean | AddEventListenerOptions;
+        }> = [];
 
-        function removeFrom(list, value) {
-            var index = list.indexOf(value);
+        function removeFrom<T>(list: T[], value: T): void {
+            const index = list.indexOf(value);
             if (index !== -1) {
                 list.splice(index, 1);
             }
         }
 
-        function addEventListener(target, type, handler, options) {
+        function addEventListener(
+            target: EventTarget | null | undefined,
+            type: string,
+            handler: EventListenerOrEventListenerObject,
+            options?: boolean | AddEventListenerOptions,
+        ): EventListenerOrEventListenerObject | null {
             if (destroyed || !target || typeof target.addEventListener !== 'function') {
                 return null;
             }
@@ -88,11 +652,11 @@ I.mod = window.appInterpage;
             return handler;
         }
 
-        function setScopedTimeout(callback, delayMs) {
+        function setScopedTimeout(callback: (...args: any[]) => void, delayMs?: number): number {
             if (destroyed || typeof window.setTimeout !== 'function') {
                 return 0;
             }
-            var timerId = window.setTimeout(function scopedTimeoutCallback() {
+            const timerId = window.setTimeout(function scopedTimeoutCallback() {
                 removeFrom(timers, timerId);
                 if (typeof callback === 'function') {
                     callback();
@@ -102,7 +666,7 @@ I.mod = window.appInterpage;
             return timerId;
         }
 
-        function clearScopedTimeout(timerId) {
+        function clearScopedTimeout(timerId: number): void {
             if (!timerId || typeof window.clearTimeout !== 'function') {
                 return;
             }
@@ -110,11 +674,11 @@ I.mod = window.appInterpage;
             window.clearTimeout(timerId);
         }
 
-        function setScopedInterval(callback, delayMs) {
+        function setScopedInterval(callback: (...args: any[]) => void, delayMs?: number): number {
             if (destroyed || typeof window.setInterval !== 'function') {
                 return 0;
             }
-            var intervalId = window.setInterval(function scopedIntervalCallback() {
+            const intervalId = window.setInterval(function scopedIntervalCallback() {
                 if (typeof callback === 'function') {
                     callback();
                 }
@@ -123,7 +687,7 @@ I.mod = window.appInterpage;
             return intervalId;
         }
 
-        function clearScopedInterval(intervalId) {
+        function clearScopedInterval(intervalId: number): void {
             if (!intervalId || typeof window.clearInterval !== 'function') {
                 return;
             }
@@ -131,7 +695,7 @@ I.mod = window.appInterpage;
             window.clearInterval(intervalId);
         }
 
-        function destroy() {
+        function destroy(): void {
             destroyed = true;
             timers.slice().forEach(clearScopedTimeout);
             intervals.slice().forEach(clearScopedInterval);
@@ -153,18 +717,18 @@ I.mod = window.appInterpage;
         };
     }
 
-    I.yuiGuideInterpageResources = I.createAppInterpageScopedResources();
-    I.yuiGuideChatSpotlightResources = I.createAppInterpageScopedResources();
+    rt.yuiGuideInterpageResources = createAppInterpageScopedResources();
+    rt.yuiGuideChatSpotlightResources = createAppInterpageScopedResources();
 
     /**
      * Returns true if this action+timestamp+optional lifecycle sequence was
      * already processed (duplicate).
      * First call for a given key returns false and registers it.
      */
-    I.isDuplicateMessage = function isDuplicateMessage(action, timestamp, lifecycleSequence) {
-        if (!timestamp) return false;  // no timestamp → cannot deduplicate
-        var key = action + '_' + timestamp;
-        var sequence = Number(lifecycleSequence);
+    function isDuplicateMessage(action: string, timestamp?: unknown, lifecycleSequence?: unknown): boolean {
+        if (!timestamp) return false; // no timestamp -> cannot deduplicate
+        let key = action + '_' + timestamp;
+        const sequence = Number(lifecycleSequence);
         if (Number.isSafeInteger(sequence) && sequence > 0) {
             key += '_' + sequence;
         }
@@ -174,13 +738,13 @@ I.mod = window.appInterpage;
         return false;
     }
 
-    I.getYuiGuideBridgeMessageTimestamp = function getYuiGuideBridgeMessageTimestamp(message) {
-        var timestamp = Number(message && message.timestamp);
+    function getYuiGuideBridgeMessageTimestamp(message: Record<string, any> | null | undefined): number {
+        const timestamp = Number(message && message.timestamp);
         return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : Date.now();
     }
 
-    I.shouldBypassYuiGuideMessageDedup = function shouldBypassYuiGuideMessageDedup(action, message) {
-        return (message && message.bypassDedup === true)
+    function shouldBypassYuiGuideMessageDedup(action: string, message?: Record<string, any> | null): boolean {
+        return !!(message && message.bypassDedup === true)
             || action === 'yui_guide_set_chat_spotlight'
             || action === 'yui_guide_set_chat_cursor'
             || action === 'yui_guide_rotate_compact_tool_wheel'
@@ -193,7 +757,7 @@ I.mod = window.appInterpage;
             || action === 'yui_guide_set_compact_tool_wheel_index';
     }
 
-    I.isHighVolumeBroadcastChannelAction = function isHighVolumeBroadcastChannelAction(action) {
+    function isHighVolumeBroadcastChannelAction(action: string): boolean {
         return action === 'model_manager_window_state'
             || action === 'idle_return_ball_state'
             || action === 'idle_chat_minimized_state'
@@ -202,13 +766,13 @@ I.mod = window.appInterpage;
             || action === 'idle_chat_pair_move_bounds';
     }
 
-    I.isMainUIHiddenByModelManager = function isMainUIHiddenByModelManager() {
+    function isMainUIHiddenByModelManager(): boolean {
         return window[MAIN_UI_HIDDEN_BY_MODEL_MANAGER_KEY] === true;
     }
 
-    function ensureMainUIHiddenStyle() {
+    function ensureMainUIHiddenStyle(): void {
         if (document.getElementById('neko-main-ui-hidden-by-model-manager-style')) return;
-        var style = document.createElement('style');
+        const style = document.createElement('style');
         style.id = 'neko-main-ui-hidden-by-model-manager-style';
         style.textContent = [
             'body.neko-main-ui-hidden-by-model-manager #live2d-container,',
@@ -240,7 +804,7 @@ I.mod = window.appInterpage;
         (document.head || document.documentElement).appendChild(style);
     }
 
-    function setMainUIHiddenByModelManager(hidden) {
+    function setMainUIHiddenByModelManager(hidden: boolean): void {
         window[MAIN_UI_HIDDEN_BY_MODEL_MANAGER_KEY] = !!hidden;
         ensureMainUIHiddenStyle();
         if (document.body) {
@@ -253,9 +817,9 @@ I.mod = window.appInterpage;
         } catch (_) {}
     }
 
-    function ensureModelManagerOverlapHiddenStyle() {
+    function ensureModelManagerOverlapHiddenStyle(): void {
         if (document.getElementById('neko-model-hidden-by-manager-overlap-style')) return;
-        var style = document.createElement('style');
+        const style = document.createElement('style');
         style.id = 'neko-model-hidden-by-manager-overlap-style';
         style.textContent = [
             'body.neko-model-hidden-by-manager-overlap #live2d-container,',
@@ -273,14 +837,14 @@ I.mod = window.appInterpage;
         (document.head || document.documentElement).appendChild(style);
     }
 
-    function setModelManagerOverlapModelHidden(hidden) {
+    function setModelManagerOverlapModelHidden(hidden: boolean): void {
         ensureModelManagerOverlapHiddenStyle();
         if (document.body) {
             document.body.classList.toggle('neko-model-hidden-by-manager-overlap', !!hidden);
         }
     }
 
-    function invalidateModelManagerOverlapBounds() {
+    function invalidateModelManagerOverlapBounds(): void {
         modelManagerCachedModelClientBounds = null;
         if (modelManagerOverlapHidden) {
             modelManagerOverlapHidden = false;
@@ -289,32 +853,46 @@ I.mod = window.appInterpage;
         scheduleModelManagerWindowOverlapRefresh();
     }
 
+    interface ModelManagerRect {
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+    }
+
+    interface ModelManagerWindowStateEntry {
+        active: boolean;
+        visible: boolean;
+        bounds: ModelManagerRect | null;
+        updatedAt: number;
+    }
+
     // Browser/dev fallback for model-manager overlap tracking. Electron uses
     // BrowserWindow bounds in the main process; regular web popups report their
     // outer screen rect through the existing inter-page channel instead.
-    var MODEL_MANAGER_WINDOW_STATE_TTL_MS = 1200;
-    var modelManagerWindowStates = Object.create(null);
-    var modelManagerCachedModelClientBounds = null;
-    var modelManagerOverlapHidden = false;
-    var modelManagerOverlapRefreshTimer = 0;
-    var mainUIHideOwners = Object.create(null);
-    var deferredMainUIShowAfterModelReload = null;
-    var activeMMDReloadCanvasSessionId = '';
+    const MODEL_MANAGER_WINDOW_STATE_TTL_MS = 1200;
+    const modelManagerWindowStates: Record<string, ModelManagerWindowStateEntry> = Object.create(null);
+    let modelManagerCachedModelClientBounds: ModelManagerRect | null = null;
+    let modelManagerOverlapHidden = false;
+    let modelManagerOverlapRefreshTimer = 0;
+    const mainUIHideOwners: Record<string, boolean> = Object.create(null);
+    let deferredMainUIShowAfterModelReload: Record<string, any> | null = null;
+    let activeMMDReloadCanvasSessionId = '';
 
-    function getMainUIHideOwner(options) {
+    function getMainUIHideOwner(options?: Record<string, any>): string {
         return String((options && (options.owner || options.reason)) || 'legacy-main-ui');
     }
 
-    function hasMainUIHideOwner() {
+    function hasMainUIHideOwner(): boolean {
         return Object.keys(mainUIHideOwners).length > 0;
     }
 
-    function normalizeModelManagerScreenRect(rect) {
+    function normalizeModelManagerScreenRect(rect: any): ModelManagerRect | null {
         if (!rect || typeof rect !== 'object') return null;
-        var x = Number(rect.x);
-        var y = Number(rect.y);
-        var width = Number(rect.width);
-        var height = Number(rect.height);
+        const x = Number(rect.x);
+        const y = Number(rect.y);
+        const width = Number(rect.width);
+        const height = Number(rect.height);
         if (!Number.isFinite(x) || !Number.isFinite(y) ||
             !Number.isFinite(width) || !Number.isFinite(height) ||
             width <= 0 || height <= 0) {
@@ -323,21 +901,21 @@ I.mod = window.appInterpage;
         return { x: x, y: y, width: width, height: height };
     }
 
-    function modelManagerRectFullyCovers(coverRect, targetRect) {
-        var cover = normalizeModelManagerScreenRect(coverRect);
-        var target = normalizeModelManagerScreenRect(targetRect);
+    function modelManagerRectFullyCovers(coverRect: any, targetRect: any): boolean {
+        const cover = normalizeModelManagerScreenRect(coverRect);
+        const target = normalizeModelManagerScreenRect(targetRect);
         if (!cover || !target) return false;
-        var tolerance = 1;
+        const tolerance = 1;
         return target.x >= cover.x - tolerance &&
             target.y >= cover.y - tolerance &&
             target.x + target.width <= cover.x + cover.width + tolerance &&
             target.y + target.height <= cover.y + cover.height + tolerance;
     }
 
-    function isVisibleModelManagerElement(element) {
+    function isVisibleModelManagerElement(element: Element | null): boolean {
         if (!element) return false;
         try {
-            var style = window.getComputedStyle(element);
+            const style = window.getComputedStyle(element);
             return style.display !== 'none' &&
                 style.visibility !== 'hidden' &&
                 parseFloat(style.opacity || '1') !== 0;
@@ -346,14 +924,14 @@ I.mod = window.appInterpage;
         }
     }
 
-    function normalizeModelManagerClientRect(rect) {
+    function normalizeModelManagerClientRect(rect: any): ModelManagerRect | null {
         if (!rect) return null;
-        var left = Number(rect.left ?? rect.x ?? rect.minX);
-        var top = Number(rect.top ?? rect.y ?? rect.minY);
-        var right = Number(rect.right ?? rect.maxX);
-        var bottom = Number(rect.bottom ?? rect.maxY);
-        var width = Number(rect.width);
-        var height = Number(rect.height);
+        const left = Number(rect.left ?? rect.x ?? rect.minX);
+        const top = Number(rect.top ?? rect.y ?? rect.minY);
+        const right = Number(rect.right ?? rect.maxX);
+        const bottom = Number(rect.bottom ?? rect.maxY);
+        let width = Number(rect.width);
+        let height = Number(rect.height);
         if (!Number.isFinite(width) && Number.isFinite(left) && Number.isFinite(right)) width = right - left;
         if (!Number.isFinite(height) && Number.isFinite(top) && Number.isFinite(bottom)) height = bottom - top;
         if (!Number.isFinite(left) || !Number.isFinite(top) ||
@@ -364,25 +942,25 @@ I.mod = window.appInterpage;
         return { x: left, y: top, width: width, height: height };
     }
 
-    function clipModelManagerClientRectToViewport(rect) {
-        var normalized = normalizeModelManagerClientRect(rect);
+    function clipModelManagerClientRectToViewport(rect: any): ModelManagerRect | null {
+        const normalized = normalizeModelManagerClientRect(rect);
         if (!normalized) return null;
-        var viewportWidth = Number(window.innerWidth);
-        var viewportHeight = Number(window.innerHeight);
+        const viewportWidth = Number(window.innerWidth);
+        const viewportHeight = Number(window.innerHeight);
         if (!Number.isFinite(viewportWidth) || !Number.isFinite(viewportHeight) ||
             viewportWidth <= 0 || viewportHeight <= 0) {
             return normalized;
         }
-        var left = Math.max(0, normalized.x);
-        var top = Math.max(0, normalized.y);
-        var right = Math.min(viewportWidth, normalized.x + normalized.width);
-        var bottom = Math.min(viewportHeight, normalized.y + normalized.height);
+        const left = Math.max(0, normalized.x);
+        const top = Math.max(0, normalized.y);
+        const right = Math.min(viewportWidth, normalized.x + normalized.width);
+        const bottom = Math.min(viewportHeight, normalized.y + normalized.height);
         if (right <= left || bottom <= top) return null;
         return { x: left, y: top, width: right - left, height: bottom - top };
     }
 
-    function getModelManagerPngTuberClientRect(allowHidden) {
-        var selectors = [
+    function getModelManagerPngTuberClientRect(allowHidden: boolean): ModelManagerRect | null {
+        const selectors = [
             '#pngtuber-canvas',
             '#pngtuber-container img.pngtuber-image',
             '#pngtuber-container canvas.pngtuber-image',
@@ -390,69 +968,69 @@ I.mod = window.appInterpage;
             '.pngtuber-image',
             '[data-pngtuber-interactive]'
         ];
-        var union = null;
+        let union: ModelManagerRect | null = null;
         try {
             document.querySelectorAll(selectors.join(', ')).forEach(function (element) {
                 if (!allowHidden && !isVisibleModelManagerElement(element)) return;
-                var rect = normalizeModelManagerClientRect(element.getBoundingClientRect());
+                const rect = normalizeModelManagerClientRect(element.getBoundingClientRect());
                 if (!rect) return;
                 if (!union) {
                     union = rect;
                     return;
                 }
-                var left = Math.min(union.x, rect.x);
-                var top = Math.min(union.y, rect.y);
-                var right = Math.max(union.x + union.width, rect.x + rect.width);
-                var bottom = Math.max(union.y + union.height, rect.y + rect.height);
+                const left = Math.min(union.x, rect.x);
+                const top = Math.min(union.y, rect.y);
+                const right = Math.max(union.x + union.width, rect.x + rect.width);
+                const bottom = Math.max(union.y + union.height, rect.y + rect.height);
                 union = { x: left, y: top, width: right - left, height: bottom - top };
             });
         } catch (_) {}
         return union;
     }
 
-    function getModelManagerActiveModelClientRect(allowHidden) {
+    function getModelManagerActiveModelClientRect(allowHidden: boolean): ModelManagerRect | null {
         try {
-            var configuredModelType = String(window.lanlan_config?.model_type || 'live2d').toLowerCase();
-            var activeModelType = configuredModelType;
+            const configuredModelType = String(window.lanlan_config?.model_type || 'live2d').toLowerCase();
+            let activeModelType = configuredModelType;
             if (configuredModelType === 'live3d') {
                 activeModelType = String(window.lanlan_config?.live3d_sub_type || 'vrm').toLowerCase() === 'mmd'
                     ? 'mmd'
                     : 'vrm';
             }
 
-            var live2dContainer = document.getElementById('live2d-container');
+            const live2dContainer = document.getElementById('live2d-container');
             if (activeModelType === 'live2d' &&
                 (allowHidden || isVisibleModelManagerElement(live2dContainer)) &&
                 window.live2dManager) {
-                var live2dModel = window.live2dManager.getCurrentModel && window.live2dManager.getCurrentModel();
+                const live2dModel = window.live2dManager.getCurrentModel && window.live2dManager.getCurrentModel();
                 if (live2dModel && typeof live2dModel.getBounds === 'function') {
-                    var live2dBounds = normalizeModelManagerClientRect(live2dModel.getBounds());
+                    const live2dBounds = normalizeModelManagerClientRect(live2dModel.getBounds());
                     if (live2dBounds) return live2dBounds;
                 }
             }
 
-            var vrmContainer = document.getElementById('vrm-container');
-            var vrmInteraction = window.vrmManager && window.vrmManager.interaction;
+            const vrmContainer = document.getElementById('vrm-container');
+            const vrmInteraction = window.vrmManager && window.vrmManager.interaction;
             if (activeModelType === 'vrm' &&
                 (allowHidden || isVisibleModelManagerElement(vrmContainer)) &&
                 vrmInteraction) {
                 if (typeof vrmInteraction.updateModelBoundsCache === 'function') vrmInteraction.updateModelBoundsCache();
-                var vrmBounds = normalizeModelManagerClientRect(vrmInteraction._cachedScreenBounds);
+                const vrmBounds = normalizeModelManagerClientRect(vrmInteraction._cachedScreenBounds);
                 if (vrmBounds) return vrmBounds;
             }
 
-            var mmdContainer = document.getElementById('mmd-container');
-            var mmdInteraction = window.mmdManager && window.mmdManager.interaction;
+            const mmdContainer = document.getElementById('mmd-container');
+            const mmdInteraction = window.mmdManager && window.mmdManager.interaction;
             if (activeModelType === 'mmd' &&
                 (allowHidden || isVisibleModelManagerElement(mmdContainer)) &&
                 mmdInteraction) {
                 if (typeof mmdInteraction.updateModelBoundsCache === 'function') mmdInteraction.updateModelBoundsCache();
                 else if (typeof mmdInteraction.updateScreenBounds === 'function') mmdInteraction.updateScreenBounds();
-                var mmdBounds = normalizeModelManagerClientRect(mmdInteraction._cachedScreenBounds);
+                const mmdBounds = normalizeModelManagerClientRect(mmdInteraction._cachedScreenBounds);
                 if (mmdBounds) return mmdBounds;
             }
 
-            var pngtuberContainer = document.getElementById('pngtuber-container');
+            const pngtuberContainer = document.getElementById('pngtuber-container');
             if (activeModelType === 'pngtuber' &&
                 (allowHidden || isVisibleModelManagerElement(pngtuberContainer))) {
                 return getModelManagerPngTuberClientRect(allowHidden);
@@ -461,22 +1039,22 @@ I.mod = window.appInterpage;
         return null;
     }
 
-    function getModelManagerBrowserContentScreenOrigin() {
-        var outerX = Number(window.screenX) || 0;
-        var outerY = Number(window.screenY) || 0;
-        var horizontalFrame = Math.max(0, (Number(window.outerWidth) - Number(window.innerWidth)) / 2) || 0;
-        var verticalFrame = Math.max(0, Number(window.outerHeight) - Number(window.innerHeight) - horizontalFrame) || 0;
+    function getModelManagerBrowserContentScreenOrigin(): InterpagePoint {
+        const outerX = Number(window.screenX) || 0;
+        const outerY = Number(window.screenY) || 0;
+        const horizontalFrame = Math.max(0, (Number(window.outerWidth) - Number(window.innerWidth)) / 2) || 0;
+        const verticalFrame = Math.max(0, Number(window.outerHeight) - Number(window.innerHeight) - horizontalFrame) || 0;
         return { x: outerX + horizontalFrame, y: outerY + verticalFrame };
     }
 
-    function getModelManagerActiveModelScreenRect() {
-        var clientRect = getModelManagerActiveModelClientRect(modelManagerOverlapHidden);
+    function getModelManagerActiveModelScreenRect(): ModelManagerRect | null {
+        let clientRect = getModelManagerActiveModelClientRect(modelManagerOverlapHidden);
         if (clientRect) modelManagerCachedModelClientBounds = clientRect;
         else clientRect = modelManagerCachedModelClientBounds;
         if (!clientRect) return null;
         clientRect = clipModelManagerClientRectToViewport(clientRect);
         if (!clientRect) return null;
-        var origin = getModelManagerBrowserContentScreenOrigin();
+        const origin = getModelManagerBrowserContentScreenOrigin();
         return {
             x: origin.x + clientRect.x,
             y: origin.y + clientRect.y,
@@ -485,12 +1063,12 @@ I.mod = window.appInterpage;
         };
     }
 
-    function refreshModelManagerWindowOverlap() {
+    function refreshModelManagerWindowOverlap(): boolean {
         if (!_isModelHostPage()) return false;
-        var now = Date.now();
-        var visibleModelManagerStates = [];
+        const now = Date.now();
+        const visibleModelManagerStates: ModelManagerWindowStateEntry[] = [];
         Object.keys(modelManagerWindowStates).forEach(function (instanceId) {
-            var state = modelManagerWindowStates[instanceId];
+            const state = modelManagerWindowStates[instanceId];
             if (!state || now - state.updatedAt > MODEL_MANAGER_WINDOW_STATE_TTL_MS) {
                 delete modelManagerWindowStates[instanceId];
                 return;
@@ -506,8 +1084,8 @@ I.mod = window.appInterpage;
             setModelManagerOverlapModelHidden(false);
             return false;
         }
-        var modelBounds = getModelManagerActiveModelScreenRect();
-        var shouldHide = visibleModelManagerStates.some(function (state) {
+        const modelBounds = getModelManagerActiveModelScreenRect();
+        const shouldHide = visibleModelManagerStates.some(function (state) {
             return modelManagerRectFullyCovers(state.bounds, modelBounds);
         });
         if (shouldHide === modelManagerOverlapHidden) return shouldHide;
@@ -517,17 +1095,17 @@ I.mod = window.appInterpage;
         return shouldHide;
     }
 
-    function scheduleModelManagerWindowOverlapRefresh() {
+    function scheduleModelManagerWindowOverlapRefresh(): void {
         if (modelManagerOverlapRefreshTimer) return;
-        modelManagerOverlapRefreshTimer = I.yuiGuideInterpageResources.setTimeout(function () {
+        modelManagerOverlapRefreshTimer = rt.yuiGuideInterpageResources.setTimeout(function () {
             modelManagerOverlapRefreshTimer = 0;
             refreshModelManagerWindowOverlap();
         }, 100);
     }
 
-    I.handleModelManagerWindowState = function handleModelManagerWindowState(message) {
+    function handleModelManagerWindowState(message: Record<string, any> | null | undefined): void {
         if (!_isModelHostPage() || !message) return;
-        var instanceId = String(message.instanceId || 'model-manager-window');
+        const instanceId = String(message.instanceId || 'model-manager-window');
         if (message.active === false) {
             delete modelManagerWindowStates[instanceId];
         } else {
@@ -539,14 +1117,14 @@ I.mod = window.appInterpage;
             };
         }
         scheduleModelManagerWindowOverlapRefresh();
-    };
-
-    if (_isModelHostPage()) {
-        I.yuiGuideInterpageResources.setInterval(refreshModelManagerWindowOverlap, 500);
     }
 
-    I.applyTutorialChatIdentityOverride = function applyTutorialChatIdentityOverride(payload) {
-        var detail = payload || {};
+    if (_isModelHostPage()) {
+        rt.yuiGuideInterpageResources.setInterval(refreshModelManagerWindowOverlap, 500);
+    }
+
+    function applyTutorialChatIdentityOverride(payload?: Record<string, any>): void {
+        const detail = payload || {};
         if (detail.active) {
             window.__NEKO_TUTORIAL_CHAT_IDENTITY_OVERRIDE__ = {
                 active: true,
@@ -590,7 +1168,7 @@ I.mod = window.appInterpage;
     /**
      * Remove Live2D overlay UI elements (floating buttons, lock icon, etc.)
      */
-    I.cleanupLive2DOverlayUI = function cleanupLive2DOverlayUI() {
+    function cleanupLive2DOverlayUI(): void {
         const live2dManager = window.live2dManager;
 
         if (live2dManager) {
@@ -637,7 +1215,7 @@ I.mod = window.appInterpage;
     /**
      * Remove VRM overlay UI elements.
      */
-    I.cleanupVRMOverlayUI = function cleanupVRMOverlayUI() {
+    function cleanupVRMOverlayUI(): void {
         if (window.vrmManager && typeof window.vrmManager.cleanupUI === 'function') {
             window.vrmManager.cleanupUI();
             return;
@@ -655,7 +1233,7 @@ I.mod = window.appInterpage;
     /**
      * Remove MMD overlay UI elements.
      */
-    I.cleanupMMDOverlayUI = function cleanupMMDOverlayUI() {
+    function cleanupMMDOverlayUI(): void {
         if (window.mmdManager && typeof window.mmdManager.cleanupFloatingButtons === 'function') {
             window.mmdManager.cleanupFloatingButtons();
             return;
@@ -670,7 +1248,7 @@ I.mod = window.appInterpage;
             });
     }
 
-    I.cleanupPNGTuberOverlayUI = function cleanupPNGTuberOverlayUI() {
+    function cleanupPNGTuberOverlayUI(): void {
         if (window.pngtuberManager && typeof window.pngtuberManager.cleanupFloatingButtons === 'function') {
             window.pngtuberManager.cleanupFloatingButtons();
             return;
@@ -685,14 +1263,14 @@ I.mod = window.appInterpage;
             });
     }
 
-    function markMMDCanvasLoadingSession(canvas, loadingSessionId) {
+    function markMMDCanvasLoadingSession(canvas: HTMLElement | null, loadingSessionId: string): void {
         if (!canvas) return;
         canvas.dataset.mmdLoadingSessionId = String(loadingSessionId);
         canvas.style.visibility = 'hidden';
         canvas.style.pointerEvents = 'none';
     }
 
-    function restoreMMDCanvasForLoadingSession(canvas, loadingSessionId) {
+    function restoreMMDCanvasForLoadingSession(canvas: HTMLElement | null, loadingSessionId: string): boolean {
         if (!canvas) return false;
         if (canvas.dataset.mmdLoadingSessionId !== String(loadingSessionId)) {
             return false;
@@ -703,11 +1281,11 @@ I.mod = window.appInterpage;
         return true;
     }
 
-    function isMMDLoadingSessionActive(canvas, loadingSessionId) {
+    function isMMDLoadingSessionActive(canvas: HTMLElement | null, loadingSessionId: string): boolean {
         return !!canvas && canvas.dataset.mmdLoadingSessionId === String(loadingSessionId);
     }
 
-    function clearMMDCanvasLoadingSession(canvas) {
+    function clearMMDCanvasLoadingSession(canvas: HTMLElement | null): void {
         if (!canvas) return;
         delete canvas.dataset.mmdLoadingSessionId;
         canvas.style.visibility = 'hidden';
@@ -721,33 +1299,30 @@ I.mod = window.appInterpage;
     /**
      * Common handler for memory_edited events (used by both BroadcastChannel
      * and postMessage code paths).
-     *
-     * @param {string} catgirlName  - name of the character whose memory was edited
-     * @param {Object} options - silent suppresses notices for automatic sync
      */
-    I.handleMemoryEdited = async function handleMemoryEdited(catgirlName, options = {}) {
+    async function handleMemoryEdited(catgirlName?: string, options: { silent?: boolean } = {}): Promise<void> {
         console.log(
-            window.t('console.memoryEditedRefreshContext'),
+            window.t?.('console.memoryEditedRefreshContext'),
             catgirlName
         );
 
         // Was the user in voice mode before the edit?
-        var wasRecording = I.S.isRecording;
+        const wasRecording = rt.S?.isRecording;
 
         // Stop current mic capture
-        if (I.S.isRecording && typeof window.stopMicCapture === 'function') {
+        if (rt.S?.isRecording && typeof window.stopMicCapture === 'function') {
             window.stopMicCapture({ normalEnd: false });
         }
 
         // Tell backend to drop old context
-        if (I.S.socket && I.S.socket.readyState === WebSocket.OPEN) {
-            I.S.socket.send(JSON.stringify({ action: 'end_session' }));
+        if (rt.S?.socket && rt.S.socket.readyState === WebSocket.OPEN) {
+            rt.S.socket.send(JSON.stringify({ action: 'end_session' }));
             console.log('[Memory] 已向后端发送 end_session');
         }
 
         // Reset text session so next message reloads context
-        if (I.S.isTextSessionActive) {
-            I.S.isTextSessionActive = false;
+        if (rt.S?.isTextSessionActive) {
+            rt.S.isTextSessionActive = false;
             console.log('[Memory] 文本会话已重置，下次发送将重新加载上下文');
         }
 
@@ -762,14 +1337,14 @@ I.mod = window.appInterpage;
 
         // If was in voice mode, wait for session teardown then re-connect
         if (wasRecording) {
-            if (!options.silent) {
+            if (!options.silent && typeof window.showStatusToast === 'function') {
                 window.showStatusToast(
                     window.t ? window.t('memory.refreshingContext') : '正在刷新上下文...',
                     3000
                 );
             }
             // Wait for backend session to fully end
-            await new Promise(function (resolve) { setTimeout(resolve, 1500); });
+            await new Promise<void>(function (resolve) { setTimeout(resolve, 1500); });
             // Trigger full startup flow via SessionControlStore
             try {
                 if (window.nekoSessionControl && typeof window.nekoSessionControl.startVoice === 'function') {
@@ -778,7 +1353,7 @@ I.mod = window.appInterpage;
             } catch (e) {
                 console.error('[Memory] 自动重连语音失败:', e);
             }
-        } else if (!options.silent) {
+        } else if (!options.silent && typeof window.showStatusToast === 'function') {
             window.showStatusToast(
                 window.t ? window.t('memory.refreshed') : '记忆已更新，下次对话将使用新记忆',
                 4000
@@ -796,20 +1371,20 @@ I.mod = window.appInterpage;
      * vrm-container AND mmd-container. Other pages (chat, subtitle, etc.)
      * lack the complete set and must not run model reload / hide / show.
      */
-    function _isModelHostPage() {
+    function _isModelHostPage(): boolean {
         return !!(document.getElementById('live2d-container')
               && document.getElementById('vrm-container')
               && document.getElementById('mmd-container'));
     }
 
-    async function _waitForLive2DManagerIdle(timeoutMs) {
-        var manager = window.live2dManager;
+    async function _waitForLive2DManagerIdle(timeoutMs: number): Promise<void> {
+        let manager = window.live2dManager;
         if (!manager || !manager._isLoadingModel) {
             return;
         }
 
-        var waitMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000;
-        var startedAt = Date.now();
+        const waitMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 30000;
+        const startedAt = Date.now();
         console.log('[Model] Live2D 模型仍在加载，等待空闲后继续热切换');
 
         while (manager && manager._isLoadingModel) {
@@ -817,7 +1392,7 @@ I.mod = window.appInterpage;
                 console.warn('[Model] 等待 Live2D 模型加载空闲超时，继续尝试热切换');
                 return;
             }
-            await new Promise(function (resolve) {
+            await new Promise<void>(function (resolve) {
                 setTimeout(resolve, 80);
             });
             manager = window.live2dManager;
@@ -829,30 +1404,30 @@ I.mod = window.appInterpage;
      *
      * Concurrency-safe: if a reload is already in flight, the new request
      * is queued and executed once the current one finishes.
-     *
-     * @param {string} [targetLanlanName='']  - optional character name filter
-     * @param {object} [reloadOptions]        - runtime-only reload options
      */
-    I.handleModelReload = async function handleModelReload(targetLanlanName, reloadOptions) {
-        targetLanlanName = targetLanlanName || '';
-        reloadOptions = reloadOptions || {};
-        var temporaryConfig = reloadOptions.temporaryConfig && typeof reloadOptions.temporaryConfig === 'object'
-            ? reloadOptions.temporaryConfig
+    async function handleModelReload(
+        targetLanlanName?: string,
+        reloadOptions?: Record<string, any>,
+    ): Promise<any> {
+        const normalizedTargetLanlanName = targetLanlanName || '';
+        const normalizedReloadOptions = reloadOptions || {};
+        const temporaryConfig = normalizedReloadOptions.temporaryConfig && typeof normalizedReloadOptions.temporaryConfig === 'object'
+            ? normalizedReloadOptions.temporaryConfig
             : null;
-        var suppressToast = !!reloadOptions.suppressToast;
-        var skipIdleRestore = !!reloadOptions.skipIdleRestore;
-        var skipPersistentExpressions = !!reloadOptions.skipPersistentExpressions;
-        var deferRevealPrepared = !!reloadOptions.deferRevealPrepared;
-        var throwOnError = !!reloadOptions.throwOnError;
-        var currentSwitchAttempt = window.appState?._switchAttemptCounter || 0;
-        var reloadKey = JSON.stringify({
-            lanlan_name: targetLanlanName,
+        const suppressToast = !!normalizedReloadOptions.suppressToast;
+        const skipIdleRestore = !!normalizedReloadOptions.skipIdleRestore;
+        const skipPersistentExpressions = !!normalizedReloadOptions.skipPersistentExpressions;
+        const deferRevealPrepared = !!normalizedReloadOptions.deferRevealPrepared;
+        const throwOnError = !!normalizedReloadOptions.throwOnError;
+        const currentSwitchAttempt = window.appState?._switchAttemptCounter || 0;
+        const reloadKey = JSON.stringify({
+            lanlan_name: normalizedTargetLanlanName,
             temporaryConfig: temporaryConfig || null,
             skipIdleRestore: skipIdleRestore,
             skipPersistentExpressions: skipPersistentExpressions,
             deferRevealPrepared: deferRevealPrepared,
-            preservePreviousUntilLoaded: !!reloadOptions.preservePreviousUntilLoaded,
-            switchAttempt: reloadOptions.preservePreviousUntilLoaded ? currentSwitchAttempt : null
+            preservePreviousUntilLoaded: !!normalizedReloadOptions.preservePreviousUntilLoaded,
+            switchAttempt: normalizedReloadOptions.preservePreviousUntilLoaded ? currentSwitchAttempt : null
         });
 
         if (window._lastModelReloadKey === reloadKey && Date.now() - (window._lastModelReloadAt || 0) < 1000) {
@@ -868,9 +1443,12 @@ I.mod = window.appInterpage;
         }
 
         // If the message targets a different character, ignore it
-        var currentLanlanName = window.lanlan_config?.lanlan_name || '';
-        if (targetLanlanName && currentLanlanName && targetLanlanName !== currentLanlanName) {
-            console.log('[Model] 忽略来自其它角色的模型重载请求:', { targetLanlanName: targetLanlanName, currentLanlanName: currentLanlanName });
+        const currentLanlanName = window.lanlan_config?.lanlan_name || '';
+        if (normalizedTargetLanlanName && currentLanlanName && normalizedTargetLanlanName !== currentLanlanName) {
+            console.log('[Model] 忽略来自其它角色的模型重载请求:', {
+                targetLanlanName: normalizedTargetLanlanName,
+                currentLanlanName: currentLanlanName
+            });
             return;
         }
 
@@ -882,9 +1460,9 @@ I.mod = window.appInterpage;
                 return window._modelReloadPromise;
             }
             console.log('[Model] 模型重载已在进行，记录最后一次不同的重载请求');
-            var pendingResolve;
-            var pendingReject;
-            var pendingPromise = new Promise(function (resolve, reject) {
+            let pendingResolve!: (value: any) => void;
+            let pendingReject!: (reason?: any) => void;
+            const pendingPromise = new Promise(function (resolve, reject) {
                 pendingResolve = resolve;
                 pendingReject = reject;
             });
@@ -892,10 +1470,10 @@ I.mod = window.appInterpage;
                 window._pendingModelReload.resolve(false);
             }
             window._pendingModelReload = {
-                targetLanlanName: targetLanlanName,
-                reloadOptions: reloadOptions,
+                targetLanlanName: normalizedTargetLanlanName,
+                reloadOptions: normalizedReloadOptions,
                 isCurrentRole: function () {
-                    return !reloadOptions.preservePreviousUntilLoaded ||
+                    return !normalizedReloadOptions.preservePreviousUntilLoaded ||
                         (!window.appState?.isSwitchingCatgirl &&
                             (window.appState?._switchAttemptCounter || 0) === currentSwitchAttempt &&
                             (window.lanlan_config?.lanlan_name || '') === currentLanlanName);
@@ -911,7 +1489,7 @@ I.mod = window.appInterpage;
         window._modelReloadKey = reloadKey;
         window._pendingModelReload = null;
 
-        var resolveReload;
+        let resolveReload!: (value: any) => void;
         window._modelReloadPromise = new Promise(function (resolve) {
             resolveReload = resolve;
         });
@@ -919,16 +1497,19 @@ I.mod = window.appInterpage;
         console.log('[Model] 开始热切换模型');
         let mmdRequestSessionId = '';
         let activeMmdLoadingSessionId = '';
-        var reloadSucceeded = false;
-        var preparedLive2DModel = null;
+        let reloadSucceeded = false;
+        let preparedLive2DModel: any = null;
+        let oldModelType = window.lanlan_config?.model_type || 'live2d';
+        let oldLive3dSubType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
+        let typeChanged = false;
 
-        function ensureLive2DRenderActive(reason) {
+        function ensureLive2DRenderActive(reason?: string): void {
             try {
-                var preserveAvatarCornerPeekOpacity = window.nekoYuiGuideAvatarCornerPeekActive === true;
-                var manager = window.live2dManager || null;
-                var app = manager && manager.pixi_app;
-                var ticker = app && app.ticker;
-                var currentModel = manager && typeof manager.getCurrentModel === 'function'
+                const preserveAvatarCornerPeekOpacity = window.nekoYuiGuideAvatarCornerPeekActive === true;
+                const manager = window.live2dManager || null;
+                const app = manager && manager.pixi_app;
+                const ticker = app && app.ticker;
+                const currentModel = manager && typeof manager.getCurrentModel === 'function'
                     ? manager.getCurrentModel()
                     : manager && manager.currentModel;
 
@@ -966,7 +1547,7 @@ I.mod = window.appInterpage;
             }
         }
 
-        function scheduleLive2DRenderActivation(reason) {
+        function scheduleLive2DRenderActivation(reason?: string): void {
             [80, 300].forEach(function (delayMs) {
                 window.setTimeout(function () {
                     ensureLive2DRenderActive((reason || 'model-reload-live2d') + ':delay-' + delayMs);
@@ -976,31 +1557,31 @@ I.mod = window.appInterpage;
 
         try {
             // 1. Re-fetch page config, or use a caller-provided temporary runtime config.
-            var nameForConfig = targetLanlanName || currentLanlanName;
-            var data;
+            const nameForConfig = normalizedTargetLanlanName || currentLanlanName;
+            let data: Record<string, any>;
             if (temporaryConfig) {
                 data = Object.assign({ success: true }, temporaryConfig);
             } else {
-                var pageConfigUrl = nameForConfig
+                const pageConfigUrl = nameForConfig
                     ? '/api/config/page_config?lanlan_name=' + encodeURIComponent(nameForConfig)
                     : '/api/config/page_config';
-                var response = await fetch(pageConfigUrl);
+                const response = await fetch(pageConfigUrl);
                 data = await response.json();
             }
 
             if (data.success) {
-                var newModelPath = data.model_path || '';
-                var newModelType = (data.model_type || 'live2d').toLowerCase();
-                var live3dSubType = (data.live3d_sub_type || '').toLowerCase();
-                var oldModelType = window.lanlan_config?.model_type || 'live2d';
-                if (reloadOptions.preservePreviousUntilLoaded && newModelType === 'live2d' && newModelPath) {
+                let newModelPath = data.model_path || '';
+                const newModelType = (data.model_type || 'live2d').toLowerCase();
+                const live3dSubType = (data.live3d_sub_type || '').toLowerCase();
+                oldModelType = window.lanlan_config?.model_type || 'live2d';
+                if (normalizedReloadOptions.preservePreviousUntilLoaded && newModelType === 'live2d' && newModelPath) {
                     if (!window.Live2DModel || typeof window.Live2DModel.from !== 'function') throw new Error('live2d_loader_unavailable');
                     preparedLive2DModel = await window.Live2DModel.from(newModelPath, { autoFocus: false });
                     if (window.appState?.isSwitchingCatgirl ||
                         (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt ||
                         (window.lanlan_config?.lanlan_name || '') !== currentLanlanName) throw new Error('model_role_changed');
                 }
-                var nextLighting = (temporaryConfig && !Object.prototype.hasOwnProperty.call(data, 'lighting'))
+                const nextLighting = (temporaryConfig && !Object.prototype.hasOwnProperty.call(data, 'lighting'))
                     ? (window.lanlan_config?.lighting || null)
                     : ((data.lighting && typeof data.lighting === 'object')
                         ? Object.assign({}, data.lighting)
@@ -1026,8 +1607,8 @@ I.mod = window.appInterpage;
                 }
 
                 // Cross-type switch: clean up the old overlay
-                var oldLive3dSubType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
-                var typeChanged = oldModelType !== newModelType ||
+                oldLive3dSubType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
+                typeChanged = oldModelType !== newModelType ||
                     (newModelType === 'live3d' && oldLive3dSubType !== live3dSubType);
 
                 // 提前更新 config，防止异步间隙中其他代码基于过时类型重建按钮
@@ -1037,18 +1618,18 @@ I.mod = window.appInterpage;
                 }
 
                 if (typeChanged) {
-                    if (oldModelType === 'live2d') I.cleanupLive2DOverlayUI();
-                    if (oldModelType === 'vrm') I.cleanupVRMOverlayUI();
+                    if (oldModelType === 'live2d') cleanupLive2DOverlayUI();
+                    if (oldModelType === 'vrm') cleanupVRMOverlayUI();
                     if (oldModelType === 'live3d') {
-                        I.cleanupVRMOverlayUI();
-                        I.cleanupMMDOverlayUI();
+                        cleanupVRMOverlayUI();
+                        cleanupMMDOverlayUI();
                     }
                     if (oldModelType === 'pngtuber') {
                         if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
                             window.pngtuberManager.hide();
                         }
-                        I.cleanupPNGTuberOverlayUI();
-                        var oldPngtuberContainer = document.getElementById('pngtuber-container');
+                        cleanupPNGTuberOverlayUI();
+                        const oldPngtuberContainer = document.getElementById('pngtuber-container');
                         if (oldPngtuberContainer) {
                             oldPngtuberContainer.style.display = 'none';
                             oldPngtuberContainer.style.visibility = 'hidden';
@@ -1065,19 +1646,19 @@ I.mod = window.appInterpage;
 
                     // Hide Live2D
                     console.log('[Model] 隐藏 Live2D 模型');
-                    var live2dContainer = document.getElementById('live2d-container');
+                    const live2dContainer = document.getElementById('live2d-container');
                     if (live2dContainer) {
                         live2dContainer.style.display = 'none';
                         live2dContainer.classList.add('hidden');
                     }
 
                     // Hide MMD
-                    var mmdContainer = document.getElementById('mmd-container');
+                    const mmdContainer = document.getElementById('mmd-container');
                     if (mmdContainer) {
                         mmdContainer.style.display = 'none';
                         mmdContainer.classList.add('hidden');
                     }
-                    var mmdCanvas = document.getElementById('mmd-canvas');
+                    const mmdCanvas = document.getElementById('mmd-canvas');
                     if (mmdCanvas) {
                         mmdCanvas.style.visibility = 'hidden';
                         mmdCanvas.style.pointerEvents = 'none';
@@ -1095,7 +1676,7 @@ I.mod = window.appInterpage;
 
                     // Show & reload VRM
                     console.log('[Model] 加载 VRM 模型:', newModelPath);
-                    var vrmContainer = document.getElementById('vrm-container');
+                    const vrmContainer = document.getElementById('vrm-container');
                     if (vrmContainer) {
                         vrmContainer.classList.remove('hidden');
                         vrmContainer.style.display = 'block';
@@ -1103,7 +1684,7 @@ I.mod = window.appInterpage;
                         vrmContainer.style.removeProperty('pointer-events');
                     }
 
-                    var vrmCanvas = document.getElementById('vrm-canvas');
+                    const vrmCanvas = document.getElementById('vrm-canvas');
                     if (vrmCanvas) {
                         vrmCanvas.style.visibility = 'visible';
                         vrmCanvas.style.pointerEvents = 'auto';
@@ -1114,21 +1695,17 @@ I.mod = window.appInterpage;
                         console.log('[Model] VRM 管理器未初始化，等待初始化完成');
                         if (typeof initVRMModel === 'function') {
                             await initVRMModel();
+                        } else if (typeof window.initVRMModel === 'function') {
+                            await window.initVRMModel();
                         }
                     }
 
                     // Load the new model
                     if (window.vrmManager) {
-                        // 【关键修复】确保容器和 canvas 存在，并恢复 Three.js 场景可见性。
-                        // 角色切换的清理逻辑会将 renderer.domElement 设为 display:none，
-                        // 而 loadModel 内部在 scene/camera/renderer 已存在时不会调用
-                        // ensureThreeReady（也就不会恢复 canvas 可见性），导致从 Live2D
-                        // 切换到 VRM 时模型加载成功但不可见。
-                        // initThreeJS 在已初始化时是幂等的，但会无条件恢复容器/canvas 可见性。
                         {
-                            var vrmContainerEl = document.getElementById('vrm-container');
+                            const vrmContainerEl = document.getElementById('vrm-container');
                             if (vrmContainerEl && !vrmContainerEl.querySelector('canvas')) {
-                                var newCanvas = document.createElement('canvas');
+                                const newCanvas = document.createElement('canvas');
                                 newCanvas.id = 'vrm-canvas';
                                 vrmContainerEl.appendChild(newCanvas);
                             }
@@ -1139,22 +1716,16 @@ I.mod = window.appInterpage;
                         if (typeof window._stopVrmIdleRotation === 'function') window._stopVrmIdleRotation();
                         if (typeof window._stopMmdIdleRotation === 'function') window._stopMmdIdleRotation();
 
-                        // 【修复】在 loadModel 之前获取角色待机动作列表，
-                        // 更新 lanlan_config 使 loadModel 内部读取到正确的待机动作 URL，
-                        // 避免使用初始页面加载时的过时值导致动画加载失败进入 T-pose。
-                        // 先清空旧值，确保 fetch 失败时 loadModel 回退到安全的硬编码默认值
-                        // 而非残留的上一个角色的待机动作 URL。
-                        var vrmIdleList = [];
+                        let vrmIdleList: any[] = [];
                         window.lanlan_config.vrmIdleAnimation = '';
                         window.lanlan_config.vrmIdleAnimations = [];
                         if (nameForConfig) {
                             try {
-                                var charResVrm = await fetch('/api/characters');
+                                const charResVrm = await fetch('/api/characters');
                                 if (charResVrm.ok) {
-                                    var charDataVrm = await charResVrm.json();
-                                    var catDataVrm = charDataVrm?.['猫娘']?.[nameForConfig];
-                                    // 【修复】兼容新旧版字段，穿透 _reserved 读取 VRM 待机动作
-                                    var rawVrmIdle = catDataVrm?._reserved?.avatar?.vrm?.idle_animation
+                                    const charDataVrm = await charResVrm.json();
+                                    const catDataVrm = charDataVrm?.['猫娘']?.[nameForConfig];
+                                    const rawVrmIdle = catDataVrm?._reserved?.avatar?.vrm?.idle_animation
                                                   || catDataVrm?.idle_animation
                                                   || catDataVrm?.idleAnimations
                                                   || catDataVrm?.idleAnimation;
@@ -1175,26 +1746,23 @@ I.mod = window.appInterpage;
                         }
 
                         // 重新应用打光/曝光/描边；若角色未保存自定义光照，则回退到默认值，避免沿用上一个角色的灯光状态。
-                        var effectiveLighting = window.lanlan_config?.lighting || window.VRM_DEFAULT_LIGHTING || null;
+                        const effectiveLighting = window.lanlan_config?.lighting || window.VRM_DEFAULT_LIGHTING || null;
                         if (effectiveLighting && typeof window.applyVRMLighting === 'function') {
                             window.applyVRMLighting(effectiveLighting, window.vrmManager);
                             if (typeof window.applyVRMOutlineWidth === 'function') {
-                                var currentModelRef = window.vrmManager?.currentModel;
-                                var outlineScale = effectiveLighting.outlineWidthScale;
+                                const currentModelRef = window.vrmManager?.currentModel;
+                                const outlineScale = effectiveLighting.outlineWidthScale;
                                 requestAnimationFrame(function () {
                                     if (window.vrmManager?.currentModel !== currentModelRef) {
                                         return;
                                     }
                                     if (outlineScale !== undefined) {
-                                        window.applyVRMOutlineWidth(outlineScale, window.vrmManager);
+                                        window.applyVRMOutlineWidth?.(outlineScale, window.vrmManager);
                                     }
                                 });
                             }
                         }
 
-                        // 重启 UI 更新循环（被 handleHideMainUI 停止）。
-                        // handleShowMainUI 在 _modelReloadInFlight 为 true 时会跳过，
-                        // 因此必须在模型加载完成后手动重启，否则悬浮按钮不会重新出现。
                         if (window.vrmManager && window.vrmManager._uiUpdateLoopId == null
                             && typeof window.vrmManager._startUIUpdateLoop === 'function') {
                             window.vrmManager._snapUIPosition = true;
@@ -1210,19 +1778,19 @@ I.mod = window.appInterpage;
 
                     // Hide Live2D
                     console.log('[Model] 隐藏 Live2D 模型');
-                    var live2dContainerMmd = document.getElementById('live2d-container');
+                    const live2dContainerMmd = document.getElementById('live2d-container');
                     if (live2dContainerMmd) {
                         live2dContainerMmd.style.display = 'none';
                         live2dContainerMmd.classList.add('hidden');
                     }
 
                     // Hide VRM
-                    var vrmContainerMmd = document.getElementById('vrm-container');
+                    const vrmContainerMmd = document.getElementById('vrm-container');
                     if (vrmContainerMmd) {
                         vrmContainerMmd.style.display = 'none';
                         vrmContainerMmd.classList.add('hidden');
                     }
-                    var vrmCanvasMmd = document.getElementById('vrm-canvas');
+                    const vrmCanvasMmd = document.getElementById('vrm-canvas');
                     if (vrmCanvasMmd) {
                         vrmCanvasMmd.style.visibility = 'hidden';
                         vrmCanvasMmd.style.pointerEvents = 'none';
@@ -1242,14 +1810,14 @@ I.mod = window.appInterpage;
 
                     // Show MMD container
                     console.log('[Model] 加载 MMD 模型:', newModelPath);
-                    var mmdContainerShow = document.getElementById('mmd-container');
+                    const mmdContainerShow = document.getElementById('mmd-container');
                     if (mmdContainerShow) {
                         mmdContainerShow.classList.remove('hidden');
                         mmdContainerShow.style.display = 'block';
                         mmdContainerShow.style.visibility = 'visible';
                         mmdContainerShow.style.removeProperty('pointer-events');
                     }
-                    var mmdCanvasShow = document.getElementById('mmd-canvas');
+                    const mmdCanvasShow = document.getElementById('mmd-canvas');
                     const loadingSessionId = window._createMMDLoadingSessionId
                         ? window._createMMDLoadingSessionId('mmd-interpage')
                         : `mmd-interpage-${Date.now()}`;
@@ -1260,7 +1828,7 @@ I.mod = window.appInterpage;
                     activeMMDReloadCanvasSessionId = loadingSessionId;
                     mmdRequestSessionId = loadingSessionId;
                     activeMmdLoadingSessionId = loadingSessionId;
-                    window.MMDLoadingOverlay?.begin(loadingSessionId, { stage: 'engine' });
+                    window.MMDLoadingOverlay?.begin?.(loadingSessionId, { stage: 'engine' });
 
                     // Ensure MMD manager is initialised
                     if (!window.mmdManager) {
@@ -1270,17 +1838,21 @@ I.mod = window.appInterpage;
                             if (!initializedManager || !window.mmdManager || window.mmdManager._isDisposed) {
                                 throw new Error('MMD 管理器初始化失败');
                             }
+                        } else if (typeof window.initMMDModel === 'function') {
+                            const initializedManager = await window.initMMDModel();
+                            if (!initializedManager || !window.mmdManager || window.mmdManager._isDisposed) {
+                                throw new Error('MMD 管理器初始化失败');
+                            }
                         }
                     }
 
                     // Load MMD model
                     if (window.mmdManager) {
-                        // 提前获取设置并预置物理开关
-                        let savedSettings = null;
+                        let savedSettings: any = null;
                         try {
-                            window.MMDLoadingOverlay?.update(loadingSessionId, { stage: 'settings' });
-                            var settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(nameForConfig) + '/mmd_settings');
-                            var settingsData = await settingsRes.json();
+                            window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'settings' });
+                            const settingsRes = await fetch('/api/characters/catgirl/' + encodeURIComponent(nameForConfig) + '/mmd_settings');
+                            const settingsData = await settingsRes.json();
                             if (settingsData.success && settingsData.settings) {
                                 savedSettings = settingsData.settings;
                                 if (savedSettings.physics?.enabled != null) {
@@ -1290,33 +1862,29 @@ I.mod = window.appInterpage;
                         } catch (settingsErr) {
                             console.warn('[Model] 获取MMD设置失败:', settingsErr);
                         }
-                        // 停止旧的待机轮换
                         if (typeof window._stopVrmIdleRotation === 'function') window._stopVrmIdleRotation();
                         if (typeof window._stopMmdIdleRotation === 'function') window._stopMmdIdleRotation();
 
-                        window.MMDLoadingOverlay?.update(loadingSessionId, { stage: 'model' });
+                        window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'model' });
                         await window.mmdManager.loadModel(newModelPath, { loadingSessionId });
 
-                        // 应用完整设置（光照、渲染、物理、鼠标跟踪）
                         if (savedSettings) {
                             window.mmdManager.applySettings(savedSettings);
                         }
 
-                        // 播放待机动作 & 启动轮换
                         if (nameForConfig) {
                             try {
                                 const charRes = await fetch('/api/characters');
                                 if (charRes.ok) {
                                     const charData = await charRes.json();
                                     const catData = charData?.['猫娘']?.[nameForConfig];
-                                    // 【修复】兼容新旧版字段，穿透 _reserved 读取 MMD 待机动作
-                                    let rawMmdIdle = catData?._reserved?.avatar?.mmd?.idle_animation
+                                    const rawMmdIdle = catData?._reserved?.avatar?.mmd?.idle_animation
                                                   || catData?.mmd_idle_animations
                                                   || catData?.mmd_idle_animation;
-                                    let idleList = Array.isArray(rawMmdIdle) ? rawMmdIdle : (rawMmdIdle ? [rawMmdIdle] : []);
+                                    const idleList = Array.isArray(rawMmdIdle) ? rawMmdIdle : (rawMmdIdle ? [rawMmdIdle] : []);
                                     if (idleList.length > 0) {
                                         try {
-                                            window.MMDLoadingOverlay?.update(loadingSessionId, { stage: 'idle' });
+                                            window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'idle' });
                                             await window.mmdManager.loadAnimation(idleList[0]);
                                             window.mmdManager.playAnimation();
                                             console.log('[Model] 已播放待机动作:', idleList[0]);
@@ -1332,22 +1900,19 @@ I.mod = window.appInterpage;
                                 console.warn('[Model] 获取角色待机动作失败:', idleErr);
                             }
                         }
-                        window.MMDLoadingOverlay?.update(loadingSessionId, { stage: 'done' });
+                        window.MMDLoadingOverlay?.update?.(loadingSessionId, { stage: 'done' });
                         if (window._waitForMMDRenderFrame) {
                             await window._waitForMMDRenderFrame(window.mmdManager);
                         }
-                        var mmdCanvasReady = document.getElementById('mmd-canvas');
+                        const mmdCanvasReady = document.getElementById('mmd-canvas');
                         if (mmdRequestSessionId === loadingSessionId && isMMDLoadingSessionActive(mmdCanvasReady, loadingSessionId)) {
-                            window.MMDLoadingOverlay?.end(loadingSessionId);
+                            window.MMDLoadingOverlay?.end?.(loadingSessionId);
                             restoreMMDCanvasForLoadingSession(mmdCanvasReady, loadingSessionId);
                             activeMMDReloadCanvasSessionId = '';
                             mmdRequestSessionId = '';
                             activeMmdLoadingSessionId = '';
                         }
 
-                        // 重启 UI 更新循环（被 handleHideMainUI 停止）。
-                        // handleShowMainUI 在 _modelReloadInFlight 为 true 时会跳过，
-                        // 因此必须在模型加载完成后手动重启，否则悬浮按钮不会重新出现。
                         if (window.mmdManager && window.mmdManager._uiUpdateLoopId == null
                             && typeof window.mmdManager._startUIUpdateLoop === 'function') {
                             window.mmdManager._snapUIPosition = true;
@@ -1362,17 +1927,17 @@ I.mod = window.appInterpage;
                     window.vrmModel = '';
                     window.mmdModel = '';
 
-                    var live2dContainerPng = document.getElementById('live2d-container');
+                    const live2dContainerPng = document.getElementById('live2d-container');
                     if (live2dContainerPng) {
                         live2dContainerPng.style.display = 'none';
                         live2dContainerPng.classList.add('hidden');
                     }
-                    var vrmContainerPng = document.getElementById('vrm-container');
+                    const vrmContainerPng = document.getElementById('vrm-container');
                     if (vrmContainerPng) {
                         vrmContainerPng.style.display = 'none';
                         vrmContainerPng.classList.add('hidden');
                     }
-                    var mmdContainerPng = document.getElementById('mmd-container');
+                    const mmdContainerPng = document.getElementById('mmd-container');
                     if (mmdContainerPng) {
                         mmdContainerPng.style.display = 'none';
                         mmdContainerPng.classList.add('hidden');
@@ -1394,7 +1959,7 @@ I.mod = window.appInterpage;
                         window.mmdManager.pauseRendering();
                     }
 
-                    var pngtuberConfig = (data.pngtuber && typeof data.pngtuber === 'object')
+                    const pngtuberConfig = (data.pngtuber && typeof data.pngtuber === 'object')
                         ? Object.assign({}, data.pngtuber)
                         : { idle_image: newModelPath };
                     if (window.lanlan_config) {
@@ -1411,31 +1976,30 @@ I.mod = window.appInterpage;
 
                     // Hide VRM
                     console.log('[Model] 隐藏 VRM 模型');
-                    var vrmContainer2 = document.getElementById('vrm-container');
+                    const vrmContainer2 = document.getElementById('vrm-container');
                     if (vrmContainer2) {
                         vrmContainer2.style.display = 'none';
                         vrmContainer2.classList.add('hidden');
                     }
-                    var vrmCanvas2 = document.getElementById('vrm-canvas');
+                    const vrmCanvas2 = document.getElementById('vrm-canvas');
                     if (vrmCanvas2) {
                         vrmCanvas2.style.visibility = 'hidden';
                         vrmCanvas2.style.pointerEvents = 'none';
                     }
 
                     // Hide MMD
-                    var mmdContainer2 = document.getElementById('mmd-container');
+                    const mmdContainer2 = document.getElementById('mmd-container');
                     if (mmdContainer2) {
                         mmdContainer2.style.display = 'none';
                         mmdContainer2.classList.add('hidden');
                     }
-                    var mmdCanvas2 = document.getElementById('mmd-canvas');
+                    const mmdCanvas2 = document.getElementById('mmd-canvas');
                     if (mmdCanvas2) {
                         clearMMDCanvasLoadingSession(mmdCanvas2);
                     }
                     if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
                         window.vrmManager.pauseRendering();
                     }
-                    // 清空VRM画布残留像素，避免透明窗口穿透
                     if (window.vrmManager && window.vrmManager.renderer) {
                         window.vrmManager.renderer.clear();
                     }
@@ -1447,22 +2011,22 @@ I.mod = window.appInterpage;
                     if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
                         window.pngtuberManager.hide();
                     }
-                    I.cleanupPNGTuberOverlayUI();
-                    var pngtuberContainer2 = document.getElementById('pngtuber-container');
+                    cleanupPNGTuberOverlayUI();
+                    const pngtuberContainer2 = document.getElementById('pngtuber-container');
                     if (pngtuberContainer2) {
                         pngtuberContainer2.style.display = 'none';
                         pngtuberContainer2.classList.add('hidden');
                     }
 
                     // Show & reload Live2D
-                    var live2dContainer2 = document.getElementById('live2d-container');
+                    const live2dContainer2 = document.getElementById('live2d-container');
                     if (live2dContainer2) {
                         live2dContainer2.classList.remove('hidden');
                         live2dContainer2.style.display = 'block';
                         live2dContainer2.style.visibility = 'visible';
                         live2dContainer2.style.setProperty('pointer-events', 'none', 'important');
                     }
-                    var live2dCanvas2 = document.getElementById('live2d-canvas');
+                    const live2dCanvas2 = document.getElementById('live2d-canvas');
                     if (live2dCanvas2) {
                         live2dCanvas2.style.visibility = 'visible';
                         live2dCanvas2.style.pointerEvents = 'auto';
@@ -1478,20 +2042,20 @@ I.mod = window.appInterpage;
                                 window.live2dManager = new window.Live2DManager();
                             } else if (typeof initLive2DModel === 'function') {
                                 await initLive2DModel();
+                            } else if (typeof window.initLive2DModel === 'function') {
+                                await window.initLive2DModel();
                             }
                         }
 
                         // Load the new model
                         if (window.live2dManager) {
-                            // Ensure PIXI app is initialised
                             if (!window.live2dManager.pixi_app) {
-                                // 安全网：如果 canvas 被 PIXI.destroy(true) 从 DOM 移除，重新创建
-                                var live2dCanvasEl = document.getElementById('live2d-canvas');
+                                let live2dCanvasEl = document.getElementById('live2d-canvas');
                                 if (!live2dCanvasEl) {
                                     console.log('[Model] live2d-canvas 不存在，重新创建');
                                     live2dCanvasEl = document.createElement('canvas');
                                     live2dCanvasEl.id = 'live2d-canvas';
-                                    var live2dContainerEl = document.getElementById('live2d-container');
+                                    const live2dContainerEl = document.getElementById('live2d-container');
                                     if (live2dContainerEl) {
                                         live2dContainerEl.appendChild(live2dCanvasEl);
                                     }
@@ -1501,21 +2065,20 @@ I.mod = window.appInterpage;
                             }
                             await _waitForLive2DManagerIdle(30000);
 
-                            // Apply saved user preferences to avoid "reset" on return from model manager
-                            var modelPreferences = null;
+                            let modelPreferences: any = null;
                             try {
-                                var preferences = await window.live2dManager.loadUserPreferences();
-                                modelPreferences = preferences ? preferences.find(function (p) { return p && p.model_path === newModelPath; }) : null;
+                                const preferences = await window.live2dManager.loadUserPreferences();
+                                modelPreferences = preferences ? preferences.find(function (p: any) { return p && p.model_path === newModelPath; }) : null;
                             } catch (prefError) {
                                 console.warn('[Model] 读取 Live2D 用户偏好失败，将继续加载模型:', prefError);
                             }
-                            if (reloadOptions.preservePreviousUntilLoaded && (window.appState?.isSwitchingCatgirl ||
+                            if (normalizedReloadOptions.preservePreviousUntilLoaded && (window.appState?.isSwitchingCatgirl ||
                                 (window.appState?._switchAttemptCounter || 0) !== currentSwitchAttempt ||
                                 (window.lanlan_config?.lanlan_name || '') !== currentLanlanName)) throw new Error('model_role_changed');
 
                             await window.live2dManager.loadModel(newModelPath, {
                                 preparedModel: preparedLive2DModel,
-                                preservePreviousUntilLoaded: !!reloadOptions.preservePreviousUntilLoaded,
+                                preservePreviousUntilLoaded: !!normalizedReloadOptions.preservePreviousUntilLoaded,
                                 preferences: modelPreferences,
                                 isMobile: typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768),
                                 suppressInitialIdle: skipIdleRestore,
@@ -1558,25 +2121,21 @@ I.mod = window.appInterpage;
                                 window.LanLan1.currentModel = window.live2dManager.getCurrentModel();
                             }
 
-                            // 恢复 Live2D 待机动作。教程临时模型不读取用户模型的待机动作，避免把不匹配的动作套到 yui-lolita。
                             if (!skipIdleRestore) {
                                 restoreLive2DIdleAnimationOnMainPage();
                             }
 
-                            // 模型热切换完成后的触摸配置刷新钩子：模型管理页保存的 touch_set
-                            // 只落盘不推送，主页面启动快照不会自动更新；切换后强制重拉一次，
-                            // 让新保存的自定义触摸区域无需手动刷新主页面即生效。
                             if (typeof window.nekoRefreshLive2DTouchSet === 'function') {
                                 window.nekoRefreshLive2DTouchSet({ forceRefetch: true, allowLive2DReload: true }).catch(function (touchSetError) {
-                                    console.warn('[Model] 刷新触摸配置失败:', touchSetError)
-                                })
+                                    console.warn('[Model] 刷新触摸配置失败:', touchSetError);
+                                });
                             }
                         } else {
                             console.error('[Model] Live2D 管理器初始化失败');
                         }
                     } else {
                         console.warn('[Model] Live2D 模型路径为空，已切换容器但跳过模型加载');
-                        window.showStatusToast(
+                        window.showStatusToast?.(
                             window.t ? window.t('app.modelPathEmpty') : '模型路径为空',
                             2000
                         );
@@ -1591,7 +2150,7 @@ I.mod = window.appInterpage;
 
                 // 5. Success toast
                 if (!suppressToast) {
-                    window.showStatusToast(
+                    window.showStatusToast?.(
                         window.t ? window.t('app.modelSwitched') : '模型已切换',
                         2000
                     );
@@ -1600,7 +2159,7 @@ I.mod = window.appInterpage;
             } else {
                 console.error('[Model] 获取页面配置失败:', data.error);
                 if (!suppressToast) {
-                    window.showStatusToast(
+                    window.showStatusToast?.(
                         window.t ? window.t('app.modelSwitchFailed') : '模型切换失败',
                         3000
                     );
@@ -1609,11 +2168,11 @@ I.mod = window.appInterpage;
                     throw new Error(data.error || 'page_config_failed');
                 }
             }
-        } catch (error) {
+        } catch (error: any) {
             console.error('[Model] 模型热切换失败:', error);
             if (activeMmdLoadingSessionId) {
-                window.MMDLoadingOverlay?.fail(activeMmdLoadingSessionId, { detail: error?.message || String(error) });
-                var failedMmdCanvas = document.getElementById('mmd-canvas');
+                window.MMDLoadingOverlay?.fail?.(activeMmdLoadingSessionId, { detail: error?.message || String(error) });
+                const failedMmdCanvas = document.getElementById('mmd-canvas');
                 if (isMMDLoadingSessionActive(failedMmdCanvas, activeMmdLoadingSessionId)) {
                     clearMMDCanvasLoadingSession(failedMmdCanvas);
                 }
@@ -1625,8 +2184,7 @@ I.mod = window.appInterpage;
                 }
                 activeMmdLoadingSessionId = '';
             }
-            // 回滚提前写入的 config，防止残留错误的模型类型
-            var canRestoreModelConfig = !reloadOptions.preservePreviousUntilLoaded ||
+            const canRestoreModelConfig = !normalizedReloadOptions.preservePreviousUntilLoaded ||
                 (!window.appState?.isSwitchingCatgirl &&
                     (window.appState?._switchAttemptCounter || 0) === currentSwitchAttempt &&
                     (window.lanlan_config?.lanlan_name || '') === currentLanlanName);
@@ -1642,13 +2200,13 @@ I.mod = window.appInterpage;
                     } else if (window.pngtuberManager && typeof window.pngtuberManager.show === 'function') {
                         window.pngtuberManager.show();
                     }
-                    var restoredPngtuberContainer = document.getElementById('pngtuber-container');
+                    const restoredPngtuberContainer = document.getElementById('pngtuber-container');
                     if (restoredPngtuberContainer) {
                         restoredPngtuberContainer.classList.remove('hidden');
                         restoredPngtuberContainer.style.display = 'block';
                         restoredPngtuberContainer.style.visibility = 'visible';
                         restoredPngtuberContainer.style.pointerEvents = 'none';
-                        var restoredPngtuberImage = restoredPngtuberContainer.querySelector('.pngtuber-image');
+                        const restoredPngtuberImage = restoredPngtuberContainer.querySelector('.pngtuber-image') as HTMLElement | null;
                         if (restoredPngtuberImage) {
                             restoredPngtuberImage.style.visibility = 'visible';
                             restoredPngtuberImage.style.pointerEvents = 'auto';
@@ -1659,7 +2217,7 @@ I.mod = window.appInterpage;
                 }
             }
             if (!suppressToast) {
-                window.showStatusToast(
+                window.showStatusToast?.(
                     window.t ? window.t('app.modelSwitchFailed') : '模型切换失败',
                     3000
                 );
@@ -1669,8 +2227,6 @@ I.mod = window.appInterpage;
             }
         } finally {
             if (preparedLive2DModel && window.live2dManager?.currentModel !== preparedLive2DModel) {
-                // loadModel may already have destroyed a superseded candidate; a second
-                // destroy throws and must not skip the in-flight cleanup below.
                 try {
                     preparedLive2DModel.destroy({ children: true });
                 } catch (destroyError) {
@@ -1691,30 +2247,27 @@ I.mod = window.appInterpage;
             window._modelReloadKey = '';
             resolveReload(window._lastModelReloadResult);
 
-            // If the model manager is still open, keep the Pet UI hidden even
-            // though the reload path briefly re-created containers/buttons.
-            if (I.isMainUIHiddenByModelManager()) {
+            if (isMainUIHiddenByModelManager()) {
                 console.log('[Model] 主界面处于模型管理隐藏状态，模型重载完成后重新隐藏 UI');
-                I.handleHideMainUI({ preserveHiddenState: true });
+                handleHideMainUI({ preserveHiddenState: true });
                 deferredMainUIShowAfterModelReload = null;
             } else if (deferredMainUIShowAfterModelReload) {
-                var deferredShowOptions = deferredMainUIShowAfterModelReload;
+                const deferredShowOptions = deferredMainUIShowAfterModelReload;
                 deferredMainUIShowAfterModelReload = null;
                 console.log('[Model] 执行热重载期间延后的主界面恢复');
-                I.handleShowMainUI(deferredShowOptions);
+                handleShowMainUI(deferredShowOptions);
             }
 
-            // Process any queued reload request
-            if (window._pendingModelReload) {
+            const pendingReload: any = window._pendingModelReload;
+            if (pendingReload) {
                 console.log('[Model] 执行待处理的模型重载请求');
-                var pendingReload = window._pendingModelReload;
                 window._pendingModelReload = null;
                 setTimeout(function () {
                     if (!pendingReload.isCurrentRole()) {
                         pendingReload.resolve(false);
                         return;
                     }
-                    I.handleModelReload(pendingReload.targetLanlanName, pendingReload.reloadOptions)
+                    handleModelReload(pendingReload.targetLanlanName, pendingReload.reloadOptions)
                         .then(function (result) {
                             if (typeof pendingReload.resolve === 'function') pendingReload.resolve(result);
                         })
@@ -1726,25 +2279,25 @@ I.mod = window.appInterpage;
         }
     }
 
-    I.handleReloadModelParametersMessage = async function handleReloadModelParametersMessage(message) {
-        var manager = window.live2dManager;
+    async function handleReloadModelParametersMessage(
+        message: Record<string, any> | null | undefined,
+    ): Promise<boolean> {
+        const manager = window.live2dManager;
         if (!manager || typeof manager.reloadModelParameters !== 'function') {
-            await I.handleModelReload(message && message.lanlan_name);
+            await handleModelReload(message && message.lanlan_name);
             return false;
         }
 
-        // An error can become stale while propagating from reload to this catch.
-        // A readiness error has no reload ticket, so retain its original owner too.
-        var model = manager.currentModel;
-        var internalModel = model?.internalModel;
-        var coreModel = internalModel?.coreModel;
-        var modelPath = manager._lastLoadedModelPath;
-        var modelName = manager.modelName;
-        var reloadSequence = manager._parameterReloadSequence;
-        var configRevision = manager._parameterConfigRevision;
+        const model = manager.currentModel;
+        const internalModel = model?.internalModel;
+        const coreModel = internalModel?.coreModel;
+        const modelPath = manager._lastLoadedModelPath;
+        const modelName = manager.modelName;
+        const reloadSequence = manager._parameterReloadSequence;
+        const configRevision = manager._parameterConfigRevision;
 
         try {
-            var result = await manager.reloadModelParameters({
+            const result = await manager.reloadModelParameters({
                 model_name: message && message.model_name,
                 model_path: message && message.model_path
             });
@@ -1753,13 +2306,13 @@ I.mod = window.appInterpage;
                 return false;
             }
             return !!(result && result.applied);
-        } catch (error) {
+        } catch (error: any) {
             if (window.live2dManager !== manager || manager.currentModel !== model ||
                 model?.internalModel !== internalModel || internalModel?.coreModel !== coreModel ||
                 manager._lastLoadedModelPath !== modelPath || manager.modelName !== modelName) {
                 return false;
             }
-            var ticket = error && error._parameterReloadTicket;
+            const ticket = error && error._parameterReloadTicket;
             if (ticket && typeof manager._getParameterReloadTicketStatus === 'function') {
                 if (manager._getParameterReloadTicketStatus(ticket) !== 'active') return false;
             } else if (manager._parameterReloadSequence !== reloadSequence ||
@@ -1767,7 +2320,7 @@ I.mod = window.appInterpage;
                 return false;
             }
             console.warn('[Live2D] 参数轻量热刷新失败，降级为完整模型重载:', error);
-            await I.handleModelReload(message && message.lanlan_name);
+            await handleModelReload(message && message.lanlan_name);
             return false;
         }
     }
@@ -1775,9 +2328,8 @@ I.mod = window.appInterpage;
     /**
      * [HACK/WORKAROUND] 动态向已加载的 Live2D 模型实例注入动作组。
      * 注意：这里直接修改了 pixi-live2d-display SDK 的内部私有/只读数据结构。
-     * @deprecated-if-sdk-upgraded 如果未来升级了 live2d SDK，此函数极易崩溃，请优先寻找官方 API 替代。
      */
-    function _injectMotionGroupSafely(live2dModel, groupName, motionFiles) {
+    function _injectMotionGroupSafely(live2dModel: any, groupName: string, motionFiles: string[]): boolean {
         if (!live2dModel || !live2dModel.internalModel || !live2dModel.internalModel.motionManager) {
             console.warn('[_injectMotionGroup] 模型结构不完整，注入失败');
             return false;
@@ -1790,20 +2342,16 @@ I.mod = window.appInterpage;
         try {
             console.debug(`[_injectMotionGroup] 正在向内部结构注入动作组: ${groupName}`);
 
-            // 1. 注入 MotionManager 配置
             if (!motionManager.definitions) motionManager.definitions = {};
             motionManager.definitions[groupName] = motionsList;
 
-            // 2. 初始化实例缓存数组（关键：必须为空数组，避免跳过实际加载）
             if (!motionManager.motionGroups) motionManager.motionGroups = {};
             if (!motionManager.motionGroups[groupName]) motionManager.motionGroups[groupName] = [];
 
-            // 3. 同步 fallback 的 Settings 树
             if (!internalModel.settings) internalModel.settings = {};
             if (!internalModel.settings.motions) internalModel.settings.motions = {};
             internalModel.settings.motions[groupName] = motionsList;
 
-            // 4. 同步最外层的文件引用树
             if (!live2dModel.fileReferences) live2dModel.fileReferences = {};
             if (!live2dModel.fileReferences.Motions) live2dModel.fileReferences.Motions = {};
             live2dModel.fileReferences.Motions[groupName] = motionsList;
@@ -1816,20 +2364,9 @@ I.mod = window.appInterpage;
         }
     }
 
-    // =====================================================================
-    // Live2D 待机动作恢复功能
-    //
-    // 功能说明：
-    // - 主页加载时自动读取 characters.json 中保存的 live2d_idle_animation
-    // - 从 API 获取当前模型的动作文件列表
-    // - 手动构建 motionManager.definitions 和 motionGroups（主页没有 PreviewAll 组）
-    // - 加载并循环播放保存的待机动作
-    //
-    // 注意：motionGroups 必须初始化为空数组 []，不能放入配置对象！
-    // 原因：SDK 会检查 motionGroups 是否已有内容来判断动作是否已加载。
-    // 如果放入 JSON 配置对象，SDK 会误认为动作已加载，跳过网络请求和解析。
-    // =====================================================================
-    async function restoreLive2DIdleAnimationOnMainPage(options = {}) {
+    async function restoreLive2DIdleAnimationOnMainPage(
+        options: { shouldContinue?: () => boolean } = {},
+    ): Promise<void> {
         try {
             const shouldContinue = options && typeof options.shouldContinue === 'function'
                 ? options.shouldContinue
@@ -1850,7 +2387,6 @@ I.mod = window.appInterpage;
                 }
             };
 
-            // 1. 获取当前角色名称，并作为当前任务的标识（防竞态）
             const initialLanlanName = window.lanlan_config?.lanlan_name;
             if (!initialLanlanName) {
                 console.log('[Live2D Main] 没有 lanlan_name，跳过恢复待机动作');
@@ -1861,11 +2397,9 @@ I.mod = window.appInterpage;
                 return;
             }
 
-            // 2. 从 characters.json 获取保存的待机动作路径
             const response = await fetch('/api/characters');
             const data = await response.json();
 
-            // 【竞态防护】如果中途角色被切换了，立刻中止
             if (window.lanlan_config?.lanlan_name !== initialLanlanName) return;
             if (!canContinue()) {
                 console.log('[Live2D Main] 待机动作恢复已被新的交互取消');
@@ -1873,11 +2407,10 @@ I.mod = window.appInterpage;
             }
 
             const charData = data['猫娘']?.[initialLanlanName];
-            // 【修复】兼容新旧版字段，穿透 _reserved 读取 Live2D 待机动作
-            const hasOwn = (obj, key) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
+            const hasOwn = (obj: any, key: string) => !!obj && Object.prototype.hasOwnProperty.call(obj, key);
             const reservedLive2D = charData?._reserved?.avatar?.live2d;
             const avatarLive2D = charData?.avatar?.live2d;
-            let live2dIdleAnimation;
+            let live2dIdleAnimation: any;
             let hasExplicitIdleAnimation = false;
             if (hasOwn(reservedLive2D, 'idle_animation')) {
                 live2dIdleAnimation = reservedLive2D.idle_animation;
@@ -1890,7 +2423,6 @@ I.mod = window.appInterpage;
                 hasExplicitIdleAnimation = true;
             }
             const live2dModelName = charData?.live2d;
-            // One Workshop item can contain several models with different shared motions.
             const workshopFilesUrl = window.Live2DManager?.workshopModelFilesUrl?.(expectedManager?._lastLoadedModelPath);
 
             if (!workshopFilesUrl && !live2dModelName) {
@@ -1898,8 +2430,7 @@ I.mod = window.appInterpage;
                 return;
             }
 
-            // 3. 从 API 获取模型的动作文件列表（主页没有初始化 PreviewAll 组）
-            let modelFilesData;
+            let modelFilesData: any;
             try {
                 const filesResponse = await fetch(workshopFilesUrl || '/api/live2d/model_files/' + encodeURIComponent(live2dModelName));
                 modelFilesData = await filesResponse.json();
@@ -1908,7 +2439,6 @@ I.mod = window.appInterpage;
                 return;
             }
 
-            // 【竞态防护】如果中途角色被切换了，立刻中止
             if (window.lanlan_config?.lanlan_name !== initialLanlanName) return;
             if (!canContinue()) {
                 console.log('[Live2D Main] 待机动作恢复已被新的交互取消');
@@ -1946,7 +2476,6 @@ I.mod = window.appInterpage;
                 return;
             }
 
-            // 4. 获取 Live2D 模型和 motionManager
             const live2dManager = window.live2dManager;
             const live2dModel = live2dManager?.getCurrentModel();
             if (!live2dModel) {
@@ -1963,17 +2492,14 @@ I.mod = window.appInterpage;
             const motionManager = internalModel.motionManager;
             const groupName = 'PreviewAll';
 
-            // 5. 使用隔离的 Helper 函数注入动作组配置
             const injectSuccess = _injectMotionGroupSafely(live2dModel, groupName, motionFiles);
             if (!injectSuccess) {
                 console.log('[Live2D Main] 注入动作组失败，跳过动作恢复');
                 return;
             }
 
-            // 6. 加载动作（耗时操作）
             await motionManager.loadMotion(groupName, motionIndex);
 
-            // 【最终竞态防护】加载完成后，确保角色没切走，且当前的 Live2D 模型实例还是我之前拿到的那个
             if (window.lanlan_config?.lanlan_name !== initialLanlanName || live2dManager?.getCurrentModel() !== live2dModel) {
                 console.log('[Live2D Main] 模型或角色已切换，中止待机动作播放');
                 return;
@@ -1983,10 +2509,8 @@ I.mod = window.appInterpage;
                 return;
             }
 
-            // 将保存的选择交给统一待机调度器，表情或动作结束后可自动重试。
             live2dManager._userIdleAnimations = [live2dIdleAnimation];
 
-            // 7. 设置循环播放
             const motionInstance = motionManager.motionGroups?.[groupName]?.[motionIndex];
             if (motionInstance) {
                 if (typeof motionInstance.setIsLoop === 'function') {
@@ -1996,7 +2520,6 @@ I.mod = window.appInterpage;
                 }
             }
 
-            // 8. 以 IDLE 优先级恢复；普通动作占用时不抢占
             if (live2dManager.hasActiveActionMotion(live2dModel)
                 || live2dManager.hasActiveTransientExpression?.(live2dModel)) return;
             const motionState = motionManager.state;
@@ -2010,7 +2533,6 @@ I.mod = window.appInterpage;
             if (started) {
                 console.log('[Live2D Main] 已恢复待机动作并循环播放:', live2dIdleAnimation);
             }
-
         } catch (error) {
             console.error('[Live2D Main] 恢复待机动作失败:', error);
         }
@@ -2026,56 +2548,50 @@ I.mod = window.appInterpage;
     /**
      * Hide main-page model rendering (entering model manager).
      */
-    I.handleHideMainUI = function handleHideMainUI(options) {
+    function handleHideMainUI(options?: Record<string, any>): void {
         if (!_isModelHostPage()) return;
-        options = options || {};
-        var skipHiddenStateUpdate = options.skipHiddenStateUpdate || options.preserveHiddenState;
+        const normalizedOptions = options || {};
+        const skipHiddenStateUpdate = normalizedOptions.skipHiddenStateUpdate || normalizedOptions.preserveHiddenState;
         if (!skipHiddenStateUpdate) {
-            mainUIHideOwners[getMainUIHideOwner(options)] = true;
+            mainUIHideOwners[getMainUIHideOwner(normalizedOptions)] = true;
             setMainUIHiddenByModelManager(true);
         }
         console.log('[UI] 隐藏主界面并暂停渲染');
 
         try {
-            // Hide Live2D
-            var live2dContainer = document.getElementById('live2d-container');
+            const live2dContainer = document.getElementById('live2d-container');
             if (live2dContainer) {
                 live2dContainer.style.display = 'none';
                 live2dContainer.classList.add('hidden');
             }
 
-            var live2dCanvas = document.getElementById('live2d-canvas');
+            const live2dCanvas = document.getElementById('live2d-canvas');
             if (live2dCanvas) {
                 live2dCanvas.style.visibility = 'hidden';
                 live2dCanvas.style.pointerEvents = 'none';
             }
 
-            // Hide VRM
-            var vrmContainer = document.getElementById('vrm-container');
+            const vrmContainer = document.getElementById('vrm-container');
             if (vrmContainer) {
                 vrmContainer.style.display = 'none';
                 vrmContainer.classList.add('hidden');
             }
 
-            var vrmCanvas = document.getElementById('vrm-canvas');
+            const vrmCanvas = document.getElementById('vrm-canvas');
             if (vrmCanvas) {
                 vrmCanvas.style.visibility = 'hidden';
                 vrmCanvas.style.pointerEvents = 'none';
             }
 
-            // Hide MMD
-            var mmdContainer = document.getElementById('mmd-container');
+            const mmdContainer = document.getElementById('mmd-container');
             if (mmdContainer) {
                 mmdContainer.style.display = 'none';
                 mmdContainer.classList.add('hidden');
             }
 
-            var mmdCanvas = document.getElementById('mmd-canvas');
+            const mmdCanvas = document.getElementById('mmd-canvas');
             if (mmdCanvas) {
-                // 热重载期间再次收到 hide/show 是模型管理窗口生命周期的正常竞态。
-                // 此时只隐藏 Canvas，不清除会话 ID；否则重载收尾无法结束 overlay
-                // 和恢复 Canvas，最终会留下已加载但不可见的 MMD 模型。
-                var preserveMMDLoadingSession = !!activeMMDReloadCanvasSessionId
+                const preserveMMDLoadingSession = !!activeMMDReloadCanvasSessionId
                     && mmdCanvas.dataset.mmdLoadingSessionId === activeMMDReloadCanvasSessionId;
                 if (preserveMMDLoadingSession) {
                     mmdCanvas.style.visibility = 'hidden';
@@ -2085,7 +2601,6 @@ I.mod = window.appInterpage;
                 }
             }
 
-            // Pause render loops to save resources
             if (window.vrmManager && typeof window.vrmManager.pauseRendering === 'function') {
                 window.vrmManager.pauseRendering();
             }
@@ -2098,8 +2613,6 @@ I.mod = window.appInterpage;
                 window.mmdManager.pauseRendering();
             }
 
-            // 停止 UI 更新循环（独立于渲染循环，pauseRendering 不会停止它们）
-            // 如果不停止，UI 循环每帧会覆盖下面设置的 display: none，导致按钮重新出现
             if (window.vrmManager && window.vrmManager._uiUpdateLoopId != null) {
                 cancelAnimationFrame(window.vrmManager._uiUpdateLoopId);
                 window.vrmManager._uiUpdateLoopId = null;
@@ -2108,7 +2621,6 @@ I.mod = window.appInterpage;
                 cancelAnimationFrame(window.mmdManager._uiUpdateLoopId);
                 window.mmdManager._uiUpdateLoopId = null;
             }
-            // 空闲低频模式下 UI 循环可能停在 pending 再入定时器里：一并清掉
             for (const mgr of [window.vrmManager, window.mmdManager]) {
                 if (mgr && mgr._uiLoopIdleTimeout) {
                     clearTimeout(mgr._uiLoopIdleTimeout);
@@ -2116,17 +2628,14 @@ I.mod = window.appInterpage;
                 }
             }
 
-            // 隐藏所有悬浮按钮、锁图标和返回按钮（它们挂载在 document.body 上，不随容器隐藏）。
-            // 记录隐藏前的 display，避免恢复时清空 display 导致容器短暂按默认 block 布局显示，
-            // 出现“语音控制/屏幕分享/喵能力/设置/请她离开”先挤在一起再分开的闪烁。
-            document.querySelectorAll(
+            document.querySelectorAll<HTMLElement>(
                 '#live2d-floating-buttons, #vrm-floating-buttons, #mmd-floating-buttons, #pngtuber-floating-buttons, ' +
                 '#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon, ' +
                 '#live2d-return-button-container, #vrm-return-button-container, #mmd-return-button-container, #pngtuber-return-button-container'
             ).forEach(function (el) {
                 if (!el.dataset.nekoPreHideDisplay) {
-                    var isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));
-                    var computedDisplay = '';
+                    const isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));
+                    let computedDisplay = '';
                     try {
                         computedDisplay = window.getComputedStyle(el).display || '';
                     } catch (_) {}
@@ -2146,60 +2655,57 @@ I.mod = window.appInterpage;
     /**
      * Show main-page model rendering (returning to main page).
      */
-    I.handleShowMainUI = function handleShowMainUI(options) {
+    function handleShowMainUI(options?: Record<string, any>): void {
         if (!_isModelHostPage()) return;
-        options = options || {};
-        delete mainUIHideOwners[getMainUIHideOwner(options)];
+        const normalizedOptions = options || {};
+        delete mainUIHideOwners[getMainUIHideOwner(normalizedOptions)];
         if (hasMainUIHideOwner()) return;
         setMainUIHiddenByModelManager(false);
-        // 模型重载进行中时跳过：handleModelReload 自己会正确切换容器，
-        // 此时 lanlan_config.model_type 尚未更新，handleShowMainUI 会
-        // 错误地恢复旧模型类型的容器，导致需要切换两次才能成功。
         if (window._modelReloadInFlight) {
             console.log('[UI] 模型重载进行中，跳过显示主界面（避免覆盖正在切换的容器）');
-            deferredMainUIShowAfterModelReload = Object.assign({}, options);
+            deferredMainUIShowAfterModelReload = Object.assign({}, normalizedOptions);
             return;
         }
         console.log('[UI] 显示主界面并恢复渲染');
 
         try {
-            var currentModelType = window.lanlan_config?.model_type || 'live2d';
-            var activeUiPrefix = currentModelType === 'pngtuber'
+            const currentModelType = window.lanlan_config?.model_type || 'live2d';
+            const activeUiPrefix = currentModelType === 'pngtuber'
                 ? 'pngtuber'
                 : (currentModelType === 'live3d'
                     ? (((window.lanlan_config && window.lanlan_config.live3d_sub_type || '').toLowerCase() === 'mmd') ? 'mmd' : 'vrm')
                     : (currentModelType === 'vrm' ? 'vrm' : 'live2d'));
 
-            function hideInactiveAvatarRuntime(prefix) {
+            function hideInactiveAvatarRuntime(prefix: string): void {
                 if (prefix === 'live2d') {
-                    var live2dContainerToHide = document.getElementById('live2d-container');
+                    const live2dContainerToHide = document.getElementById('live2d-container');
                     if (live2dContainerToHide) {
                         live2dContainerToHide.style.display = 'none';
                         live2dContainerToHide.classList.add('hidden');
                     }
-                    var live2dCanvasToHide = document.getElementById('live2d-canvas');
+                    const live2dCanvasToHide = document.getElementById('live2d-canvas');
                     if (live2dCanvasToHide) {
                         live2dCanvasToHide.style.visibility = 'hidden';
                         live2dCanvasToHide.style.pointerEvents = 'none';
                     }
                 } else if (prefix === 'vrm') {
-                    var vrmContainerToHide = document.getElementById('vrm-container');
+                    const vrmContainerToHide = document.getElementById('vrm-container');
                     if (vrmContainerToHide) {
                         vrmContainerToHide.style.display = 'none';
                         vrmContainerToHide.classList.add('hidden');
                     }
-                    var vrmCanvasToHide = document.getElementById('vrm-canvas');
+                    const vrmCanvasToHide = document.getElementById('vrm-canvas');
                     if (vrmCanvasToHide) {
                         vrmCanvasToHide.style.visibility = 'hidden';
                         vrmCanvasToHide.style.pointerEvents = 'none';
                     }
                 } else if (prefix === 'mmd') {
-                    var mmdContainerToHide = document.getElementById('mmd-container');
+                    const mmdContainerToHide = document.getElementById('mmd-container');
                     if (mmdContainerToHide) {
                         mmdContainerToHide.style.display = 'none';
                         mmdContainerToHide.classList.add('hidden');
                     }
-                    var mmdCanvasToHide = document.getElementById('mmd-canvas');
+                    const mmdCanvasToHide = document.getElementById('mmd-canvas');
                     if (mmdCanvasToHide) {
                         mmdCanvasToHide.style.visibility = 'hidden';
                         mmdCanvasToHide.style.pointerEvents = 'none';
@@ -2208,23 +2714,23 @@ I.mod = window.appInterpage;
                     if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
                         window.pngtuberManager.hide();
                     }
-                    if (typeof I.cleanupPNGTuberOverlayUI === 'function') {
-                        I.cleanupPNGTuberOverlayUI();
-                    }
-                    var pngtuberContainerToHide = document.getElementById('pngtuber-container');
+                    cleanupPNGTuberOverlayUI();
+                    const pngtuberContainerToHide = document.getElementById('pngtuber-container');
                     if (pngtuberContainerToHide) {
                         pngtuberContainerToHide.style.display = 'none';
                         pngtuberContainerToHide.style.visibility = 'hidden';
                         pngtuberContainerToHide.classList.add('hidden');
                         pngtuberContainerToHide.style.pointerEvents = 'none';
                     }
-                    var pngtuberImageToHide = pngtuberContainerToHide ? pngtuberContainerToHide.querySelector('.pngtuber-image') : null;
+                    const pngtuberImageToHide = pngtuberContainerToHide
+                        ? (pngtuberContainerToHide.querySelector('.pngtuber-image') as HTMLElement | null)
+                        : null;
                     if (pngtuberImageToHide) {
                         pngtuberImageToHide.style.visibility = 'hidden';
                         pngtuberImageToHide.style.pointerEvents = 'none';
                     }
                 }
-                document.querySelectorAll('#' + prefix + '-floating-buttons, #' + prefix + '-lock-icon, #' + prefix + '-return-button-container')
+                document.querySelectorAll<HTMLElement>('#' + prefix + '-floating-buttons, #' + prefix + '-lock-icon, #' + prefix + '-return-button-container')
                     .forEach(function (el) {
                         el.style.display = 'none';
                         el.style.visibility = 'hidden';
@@ -2239,43 +2745,39 @@ I.mod = window.appInterpage;
             console.log('[UI] 当前模型类型:', currentModelType);
 
             if (currentModelType === 'vrm') {
-                // Show VRM
-                var vrmContainer = document.getElementById('vrm-container');
+                const vrmContainer = document.getElementById('vrm-container');
                 if (vrmContainer) {
                     vrmContainer.style.display = 'block';
                     vrmContainer.classList.remove('hidden');
                     console.log('[UI] VRM 容器已显示，display:', vrmContainer.style.display);
                 }
 
-                var vrmCanvas = document.getElementById('vrm-canvas');
+                const vrmCanvas = document.getElementById('vrm-canvas');
                 if (vrmCanvas) {
                     vrmCanvas.style.visibility = 'visible';
                     vrmCanvas.style.pointerEvents = 'auto';
                     console.log('[UI] VRM canvas 已显示，visibility:', vrmCanvas.style.visibility);
                 }
 
-                // Resume VRM rendering
                 if (window.vrmManager && typeof window.vrmManager.resumeRendering === 'function') {
                     window.vrmManager.resumeRendering();
                 }
-                // 重启 VRM UI 更新循环（被 handleHideMainUI 停止）
                 if (window.vrmManager && window.vrmManager._uiUpdateLoopId == null
                     && typeof window.vrmManager._startUIUpdateLoop === 'function') {
                     window.vrmManager._snapUIPosition = true;
                     window.vrmManager._startUIUpdateLoop();
                 }
             } else if (currentModelType === 'live3d') {
-                // Live3D: determine sub-type from config
-                var live3dSubType = (window.lanlan_config && window.lanlan_config.live3d_sub_type || '').toLowerCase();
+                const live3dSubType = (window.lanlan_config && window.lanlan_config.live3d_sub_type || '').toLowerCase();
 
                 if (live3dSubType === 'mmd') {
-                    var mmdContainerR = document.getElementById('mmd-container');
+                    const mmdContainerR = document.getElementById('mmd-container');
                     if (mmdContainerR) {
                         mmdContainerR.style.display = 'block';
                         mmdContainerR.classList.remove('hidden');
                     }
-                    var mmdCanvasR = document.getElementById('mmd-canvas');
-                    var hasActiveLoadingSession = mmdCanvasR && !!mmdCanvasR.dataset.mmdLoadingSessionId;
+                    const mmdCanvasR = document.getElementById('mmd-canvas');
+                    const hasActiveLoadingSession = mmdCanvasR && !!mmdCanvasR.dataset.mmdLoadingSessionId;
                     if (mmdCanvasR && !hasActiveLoadingSession) {
                         mmdCanvasR.style.visibility = 'visible';
                         mmdCanvasR.style.pointerEvents = 'auto';
@@ -2283,20 +2785,18 @@ I.mod = window.appInterpage;
                     if (window.mmdManager && typeof window.mmdManager.resumeRendering === 'function') {
                         window.mmdManager.resumeRendering();
                     }
-                    // 重启 MMD UI 更新循环（被 handleHideMainUI 停止）
-                    // UI 循环会自动管理浮动按钮和锁图标的显示/定位
                     if (window.mmdManager && window.mmdManager._uiUpdateLoopId == null
                         && typeof window.mmdManager._startUIUpdateLoop === 'function') {
                         window.mmdManager._snapUIPosition = true;
                         window.mmdManager._startUIUpdateLoop();
                     }
                 } else {
-                    var vrmContainerR = document.getElementById('vrm-container');
+                    const vrmContainerR = document.getElementById('vrm-container');
                     if (vrmContainerR) {
                         vrmContainerR.style.display = 'block';
                         vrmContainerR.classList.remove('hidden');
                     }
-                    var vrmCanvasR = document.getElementById('vrm-canvas');
+                    const vrmCanvasR = document.getElementById('vrm-canvas');
                     if (vrmCanvasR) {
                         vrmCanvasR.style.visibility = 'visible';
                         vrmCanvasR.style.pointerEvents = 'auto';
@@ -2311,14 +2811,16 @@ I.mod = window.appInterpage;
                     }
                 }
             } else if (currentModelType === 'pngtuber') {
-                var pngtuberContainer = document.getElementById('pngtuber-container');
+                const pngtuberContainer = document.getElementById('pngtuber-container');
                 if (pngtuberContainer) {
                     pngtuberContainer.style.display = 'block';
                     pngtuberContainer.style.visibility = 'visible';
                     pngtuberContainer.classList.remove('hidden');
                     pngtuberContainer.style.pointerEvents = 'none';
                 }
-                var pngtuberImage = pngtuberContainer ? pngtuberContainer.querySelector('.pngtuber-image') : null;
+                const pngtuberImage = pngtuberContainer
+                    ? (pngtuberContainer.querySelector('.pngtuber-image') as HTMLElement | null)
+                    : null;
                 if (pngtuberImage) {
                     pngtuberImage.style.visibility = 'visible';
                     pngtuberImage.style.pointerEvents = 'auto';
@@ -2329,42 +2831,35 @@ I.mod = window.appInterpage;
                     window.pngtuberManager.resumeRendering();
                 }
             } else {
-                // Show Live2D
-                var live2dContainer = document.getElementById('live2d-container');
+                const live2dContainer = document.getElementById('live2d-container');
                 if (live2dContainer) {
                     live2dContainer.style.display = 'block';
                     live2dContainer.classList.remove('hidden');
                     console.log('[UI] Live2D 容器已显示，display:', live2dContainer.style.display);
                 }
 
-                var live2dCanvas = document.getElementById('live2d-canvas');
+                const live2dCanvas = document.getElementById('live2d-canvas');
                 if (live2dCanvas) {
                     live2dCanvas.style.visibility = 'visible';
                     live2dCanvas.style.pointerEvents = 'auto';
                     console.log('[UI] Live2D canvas 已显示，visibility:', live2dCanvas.style.visibility);
                 }
 
-                // Resume Live2D rendering
                 if (window.live2dManager && typeof window.live2dManager.resumeRendering === 'function') {
                     window.live2dManager.resumeRendering();
                 }
             }
 
-            // 只恢复常规悬浮按钮与锁图标。
-            // “请她回来”按钮默认由“请她离开”流程显示；从角色外形/模型管理窗口返回时
-            // 如果在这里把 return-button-container 的 display 从 none 清空，会凭空多出一个返回按钮。
-            // 恢复为隐藏前的 display（如 flex/block），并让浮动按钮首两帧保持不可见，
-            // 等 UI 更新循环完成定位后再显露，避免按钮先挤在一起再分开。
-            var restoringFloatingEls = Array.from(document.querySelectorAll(
+            const restoringFloatingEls = Array.from(document.querySelectorAll<HTMLElement>(
                 '#live2d-floating-buttons, #vrm-floating-buttons, #mmd-floating-buttons, #pngtuber-floating-buttons, ' +
                 '#live2d-lock-icon, #vrm-lock-icon, #mmd-lock-icon, #pngtuber-lock-icon'
             )).filter(function (el) {
                 return el && el.id && el.id.indexOf(activeUiPrefix + '-') === 0;
             });
-            var hiddenFloatingButtonEls = [];
+            const hiddenFloatingButtonEls: HTMLElement[] = [];
             restoringFloatingEls.forEach(function (el) {
-                var restoreDisplay = el.dataset.nekoPreHideDisplay || '';
-                var isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));
+                const restoreDisplay = el.dataset.nekoPreHideDisplay || '';
+                const isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));
                 if (restoreDisplay && restoreDisplay !== 'none') {
                     if (isFloatingButtons) {
                         el.style.visibility = 'hidden';
@@ -2384,7 +2879,7 @@ I.mod = window.appInterpage;
                     });
                 });
             }
-            document.querySelectorAll(
+            document.querySelectorAll<HTMLElement>(
                 '#live2d-return-button-container, #vrm-return-button-container, #mmd-return-button-container, #pngtuber-return-button-container'
             ).forEach(function (el) {
                 if (!el || !el.id || el.id.indexOf(activeUiPrefix + '-') !== 0) {
@@ -2400,9 +2895,23 @@ I.mod = window.appInterpage;
         }
     }
 
-    // =====================================================================
-    // Voice chat composer sync (cross-window)
-    // =====================================================================
-
-    Object.assign(window.appInterpage, I.mod || {});
-})();
+    rt.getCrossWindowBus = getCrossWindowBus;
+    rt.isElectronCrossWindowBusActive = isElectronCrossWindowBusActive;
+    rt.createAppInterpageScopedResources = createAppInterpageScopedResources;
+    rt.isDuplicateMessage = isDuplicateMessage;
+    rt.getYuiGuideBridgeMessageTimestamp = getYuiGuideBridgeMessageTimestamp;
+    rt.shouldBypassYuiGuideMessageDedup = shouldBypassYuiGuideMessageDedup;
+    rt.isHighVolumeBroadcastChannelAction = isHighVolumeBroadcastChannelAction;
+    rt.isMainUIHiddenByModelManager = isMainUIHiddenByModelManager;
+    rt.handleModelManagerWindowState = handleModelManagerWindowState;
+    rt.applyTutorialChatIdentityOverride = applyTutorialChatIdentityOverride;
+    rt.cleanupLive2DOverlayUI = cleanupLive2DOverlayUI;
+    rt.cleanupVRMOverlayUI = cleanupVRMOverlayUI;
+    rt.cleanupMMDOverlayUI = cleanupMMDOverlayUI;
+    rt.cleanupPNGTuberOverlayUI = cleanupPNGTuberOverlayUI;
+    rt.handleMemoryEdited = handleMemoryEdited;
+    rt.handleModelReload = handleModelReload;
+    rt.handleReloadModelParametersMessage = handleReloadModelParametersMessage;
+    rt.handleHideMainUI = handleHideMainUI;
+    rt.handleShowMainUI = handleShowMainUI;
+}

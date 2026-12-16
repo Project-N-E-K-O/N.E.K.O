@@ -1227,10 +1227,11 @@ def test_pages_router_static_asset_version_tracks_tutorial_runtime_modules():
     assert "static/libs/driver.min.js" in tracked_paths
     assert "static/libs/driver.min.css" in tracked_paths
     assert "static/live2d/live2d-init.js" in tracked_paths
-    interpage_parts = sorted(Path("static/app/app-interpage").glob("*.js"))
-    assert interpage_parts
+    assert not list(Path("static/app/app-interpage").glob("*.js"))
     assert {
-        path.as_posix() for path in interpage_parts
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js",
+        "static/dist/app-shell/init.js",
     }.issubset(tracked_paths)
     assert "static/live2d/live2d-interaction.js" in tracked_paths
 
@@ -1287,17 +1288,24 @@ def test_react_chat_templates_use_react_asset_version_for_chat_bundle():
         "/static/app/app-react-chat-window/" + path.name
         for path in sorted(Path("static/app/app-react-chat-window").glob("*.js"))
     )
-    interpage_assets = tuple(
-        "/static/app/app-interpage/" + path.name
-        for path in sorted(Path("static/app/app-interpage").glob("*.js"))
-    )
     assert react_host_assets
-    assert interpage_assets
+    assert not list(Path("static/app/app-interpage").glob("*.js"))
 
-    for template_path in ("templates/index.html", "templates/chat.html"):
+    template_shell_assets = {
+        "templates/index.html": (
+            "/static/dist/app-shell/neko-pet-shell.iife.js",
+            "/static/dist/app-shell/init.js",
+        ),
+        "templates/chat.html": (
+            "/static/dist/app-shell/neko-chat-shell.iife.js",
+            "/static/dist/app-shell/init.js",
+        ),
+    }
+    for template_path, shell_assets in template_shell_assets.items():
         source = Path(template_path).read_text(encoding="utf-8")
         assert "window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};" in source
-        for asset_path in interpage_assets:
+        assert "/static/app/app-interpage/" not in source
+        for asset_path in shell_assets:
             assert f"{asset_path}?v={static_version}" in source
             assert f"{asset_path}?v={react_version}" not in source
         for asset_path in (*react_assets, *react_host_assets):
@@ -1707,25 +1715,25 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "async waitForTutorialTeardownSettled(reason = '')" in tutorial_source
     assert "suppressInitialIdle: true" in tutorial_source
     assert "suppressInitialIdle: skipIdleRestore" in interpage_source
-    assert "var skipPersistentExpressions = !!reloadOptions.skipPersistentExpressions;" in interpage_source
+    assert "const skipPersistentExpressions = !!normalizedReloadOptions.skipPersistentExpressions;" in interpage_source
     assert "suppressPersistentExpressions: skipPersistentExpressions" in interpage_source
-    assert "var frozenScreenPoint = freezePoint ? yuiGuideChatCursorFrozenScreenPoints[freezeKey] : null;" in interpage_source
+    assert "const frozenScreenPoint = freezePoint ? rt.yuiGuideChatCursorFrozenScreenPoints[freezeKey] : null;" in interpage_source
     assert "if (!targetPoint && !frozenScreenPoint) return false;" in interpage_source
     assert "if (event.origin !== window.location.origin) return;" in interpage_source
     assert "if (!deferRevealPrepared) {" in interpage_source
     assert "live2dContainer2.style.removeProperty('opacity');" in interpage_source
     assert "live2dCanvas2.style.removeProperty('opacity');" in interpage_source
     assert "typeof window.showLive2d === 'function'" in interpage_source
-    live2d_show_block = interpage_source.split("if (typeof window.showLive2d === 'function')", 1)[0].rsplit(
+    live2d_show_block = interpage_source.split("if (!deferRevealPrepared && typeof window.showLive2d === 'function')", 1)[0].rsplit(
         "await window.live2dManager.loadModel(newModelPath,",
         1,
     )[1]
     assert "window.lanlan_config.model_type = newModelType;" in live2d_show_block
     assert "window.lanlan_config.live3d_sub_type = live3dSubType;" in live2d_show_block
     assert "window.live2dManager.resumeRendering();" in interpage_source
-    assert "function ensureLive2DRenderActive(reason)" in interpage_source
+    assert "function ensureLive2DRenderActive(reason" in interpage_source
     assert "ensureLive2DRenderActive('model-reload-live2d');" in interpage_source
-    assert "function scheduleLive2DRenderActivation(reason)" in interpage_source
+    assert "function scheduleLive2DRenderActivation(reason" in interpage_source
     assert "scheduleLive2DRenderActivation('model-reload-live2d');" in interpage_source
     assert "[80, 300].forEach(function (delayMs)" in interpage_source
     assert "currentModel.visible = true;" in interpage_source

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.static_app_parts import add_js_parts
 from tests.yui_guide_director_parts import DIRECTOR_SCRIPT_NAMES
 
 
@@ -250,6 +251,16 @@ def _bootstrap_page(
         .replace("__FETCH_JS__", fetch_js.strip())
     )
     for script_name in _expand_script_dependencies(script_names):
+        if script_name == "app/app-interpage":
+            mock_page.evaluate(
+                """() => {
+                    window.appState = window.appState || {};
+                    window.nekoCrossWindowBus = window.nekoCrossWindowBus || {};
+                    window.YuiGuideCommon = window.YuiGuideCommon || {};
+                }"""
+            )
+            add_js_parts(mock_page, PROJECT_ROOT / "static" / "app" / "app-interpage")
+            continue
         mock_page.add_script_tag(path=str(PROJECT_ROOT / "static" / script_name))
     if init_js:
         mock_page.evaluate(init_js)
