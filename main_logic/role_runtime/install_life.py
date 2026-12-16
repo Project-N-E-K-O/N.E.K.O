@@ -123,7 +123,13 @@ class Studio:
 
     def _save(self):
         self._timer = None
-        if self._closed or not self.owner.current() or self._since is None:
+        if self._closed or self._since is None:
+            return
+        if not self.owner.current():
+            # A temporary reload can span a save tick. Keep the normal cadence
+            # without starting a write or extending a timed work interval.
+            if self.owner._attached() and (self._deadline is None or self.desk.clock() < self._deadline):
+                self._arm()
             return
         now = self.desk.clock()
         self._accrue(now)

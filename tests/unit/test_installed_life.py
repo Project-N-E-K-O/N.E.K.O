@@ -268,6 +268,50 @@ async def test_disabled_no_creation_and_late_timer_credits_focus_only(desk):
 
 
 @pytest.mark.asyncio
+async def test_periodic_save_keeps_the_active_draft_across_a_temporary_reload(desk):
+    open_role, _, now, _ = desk
+    owner, life = open_role()
+    try:
+        _say(owner, "/neko work")
+        await life.settle()
+        original = life.work
+        now[0] += 90
+        owner.manager._reload_pending = True
+        life._timer._run()
+        await life.settle()
+        assert life.work == original and not life.writing
+        owner.manager._reload_pending = False
+        assert life._timer is not None
+        now[0] += 90
+        life._timer._run()
+        await life.settle()
+        assert life.work.id == original.id and life.work.seconds == 180
+        assert HobbyLedger(*life.identity, create=False).read(original.id).seconds == 180
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["retired", "replaced"])
+async def test_stale_save_never_rearms_a_detached_studio(desk, boundary):
+    open_role, _, now, _ = desk
+    owner, life = open_role()
+    try:
+        _say(owner, "/neko work")
+        await life.settle()
+        now[0] += 90
+        owner.manager._reload_pending = True
+        if boundary == "retired":
+            owner.revoke()
+        else:
+            owner.manager._role_runtime = object()
+        life._save()
+        assert life._timer is None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_switch_on_last_credit_keeps_the_new_artwork_running(desk):
     open_role, _, now, _ = desk
     owner, life = open_role()
