@@ -1271,3 +1271,441 @@ test('app-settings deletes periodic setInterval blind sync and coalesces change-
   assert.equal(postCalls[0].focusModeEnabled, true);
   assert.equal(postCalls[0].mergeMessagesEnabled, true);
 });
+
+test('app-settings retries failed pending POSTs with bounded backoff and on online recovery without arming setInterval', async () => {
+  const intervals = [];
+  const retryTimers = [];
+  const onlineListeners = [];
+  const postCalls = [];
+  let postBehavior = () => Promise.reject(new Error('offline'));
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ proactiveVisionEnabled: true, focusModeEnabled: false })],
+  ]);
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+    setInterval(fn, ms) { intervals.push({ fn, ms }); return intervals.length; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms === 4000 || ms === 12000 || ms === 30000) {
+        const entry = { fn, ms, cleared: false };
+        retryTimers.push(entry);
+        return { _retryEntry: entry, unref() {} };
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(handle) {
+      if (handle && handle._retryEntry) {
+        handle._retryEntry.cleared = true;
+      } else {
+        clearTimeout(handle);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        postCalls.push(body);
+        return postBehavior(body);
+      }
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+        success: true,
+        revision: 1,
+        settings: { proactiveVisionEnabled: true, focusModeEnabled: false },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { proactiveVisionEnabled: true, focusModeEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener(type, fn) {
+      if (type === 'online') onlineListeners.push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(intervals.length, 0);
+  assert.equal(onlineListeners.length, 1);
+
+  // Triggering online when nothing is pending must NOT issue any POST.
+  onlineListeners[0]();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 0);
+
+  // User revokes vision consent (enables privacy mode) while offline -> POST fails and schedules bounded retry #1 (4000ms).
+  sandbox.window.appState.proactiveVisionEnabled = false;
+  sandbox.window.appSettings.saveSettings();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 1);
+  assert.equal(postCalls[0].proactiveVisionEnabled, false);
+  assert.equal(retryTimers.length, 1);
+  assert.equal(retryTimers[0].ms, 4000);
+
+  // Fire all 3 bounded backoff retries while still offline -> stops scheduling after 3rd retry (4s, 12s, 30s).
+  retryTimers[0].fn();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 2);
+  assert.equal(retryTimers.length, 2);
+  assert.equal(retryTimers[1].ms, 12000);
+
+  retryTimers[1].fn();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 3);
+  assert.equal(retryTimers.length, 3);
+  assert.equal(retryTimers[2].ms, 30000);
+
+  retryTimers[2].fn();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 4);
+  assert.equal(retryTimers.length, 3, 'backoff retries must stay strictly bounded');
+
+  // Connection returns -> 'online' listener flushes the still-pending privacy revocation to the server!
+  postBehavior = (body) => Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+    success: true,
+    revision: 2,
+    settings: body,
+    decisions: {},
+  }));
+  onlineListeners[0]();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 5);
+  assert.equal(postCalls[4].proactiveVisionEnabled, false);
+
+  // After confirmation, another 'online' event sends nothing.
+  onlineListeners[0]();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 5);
+});
+
+test('app-settings protects queued debounced user edits from in-flight boot GET and does not let skipServerSync cancel queued server sync', async () => {
+  const debounceTimers = [];
+  const postCalls = [];
+  let resolveBootGet;
+  let getCount = 0;
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ mergeMessagesEnabled: false, focusModeEnabled: false, slopFilterEnabled: false })],
+  ]);
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms < 1000) {
+        const entry = { fn, ms, cleared: false };
+        debounceTimers.push(entry);
+        return { _debounceEntry: entry, unref() {} };
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(handle) {
+      if (handle && handle._debounceEntry) {
+        handle._debounceEntry.cleared = true;
+      } else {
+        clearTimeout(handle);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) { store.set(k, String(v)); },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        postCalls.push(body);
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+          success: true,
+          revision: 3,
+          settings: body,
+          decisions: {},
+        }));
+      }
+      getCount += 1;
+      if (getCount === 1) {
+        return new Promise((resolve) => { resolveBootGet = resolve; });
+      }
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+        success: true,
+        revision: 2,
+        settings: { mergeMessagesEnabled: true, focusModeEnabled: true, slopFilterEnabled: false },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { mergeMessagesEnabled: false, focusModeEnabled: false, slopFilterEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+
+  // Part 1: User edits mergeMessagesEnabled=true and queues a debounced save BEFORE boot GET lands.
+  sandbox.window.appState.mergeMessagesEnabled = true;
+  sandbox.window.appSettings.scheduleDebouncedSave({ debounceMs: 250 });
+  assert.equal(debounceTimers.length, 1);
+
+  // Boot GET returns stale mergeMessagesEnabled:false and server focusModeEnabled:true before debounce fires.
+  resolveBootGet(makeResponse(true, 200, '"conversation-settings-1"', {
+    success: true,
+    revision: 1,
+    settings: { mergeMessagesEnabled: false, focusModeEnabled: true, slopFilterEnabled: false },
+    decisions: {},
+  }));
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  // Queued user edit was protected while untouched field hydrated from server, and the merge writeback persisted both.
+  assert.equal(sandbox.window.appState.mergeMessagesEnabled, true);
+  assert.equal(sandbox.window.appState.focusModeEnabled, true);
+  assert.equal(postCalls.length, 1);
+  assert.equal(postCalls[0].mergeMessagesEnabled, true);
+  assert.equal(postCalls[0].focusModeEnabled, true);
+
+  // Part 2: User edits slopFilterEnabled=true and queues a debounced server save; before timer fires,
+  // refreshFromServer() merges rev 2 and invokes saveSettings({ skipServerSync: true, serverMerged: true }).
+  sandbox.window.appState.slopFilterEnabled = true;
+  sandbox.window.slopFilterEnabled = true;
+  sandbox.window.appSettings.scheduleDebouncedSave({ debounceMs: 250 });
+  const queuedTimer = debounceTimers[debounceTimers.length - 1];
+  assert.equal(queuedTimer.cleared, false);
+
+  await sandbox.window.appSettings.refreshFromServer({ revision: 2 });
+  assert.equal(sandbox.window.appState.slopFilterEnabled, true);
+  assert.equal(queuedTimer.cleared, false, 'skipServerSync save must not cancel a queued server write');
+  assert.equal(postCalls.length, 1);
+
+  // Firing the queued debounced timer now sends slopFilterEnabled=true to the server!
+  queuedTimer.fn();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 2);
+  assert.equal(postCalls[1].slopFilterEnabled, true);
+});
+
+test('cross-window storage listener enforces per-key hydration barrier so an unhydrated window edit never overwrites a hydrated peer with boot defaults', async () => {
+  function makeWindowInstance(bootGetPromise) {
+    const storage = new Map();
+    const listeners = [];
+    const writes = [];
+    const sandbox = {
+      console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+      setInterval() { return 0; },
+      clearInterval() {},
+      setTimeout(fn, ms) {
+        const t = setTimeout(fn, ms);
+        if (t && typeof t.unref === 'function') t.unref();
+        return t;
+      },
+      clearTimeout,
+      localStorage: {
+        getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+        setItem(k, v) {
+          storage.set(k, String(v));
+          if (k === 'project_neko_settings') writes.push(String(v));
+        },
+        removeItem(k) { storage.delete(k); },
+      },
+      document: { getElementById() { return null; } },
+      fetch(_url, opts) {
+        if (opts && opts.method === 'POST') {
+          return Promise.resolve(makeResponse(false, 503, null, { success: false }));
+        }
+        return bootGetPromise;
+      },
+    };
+    sandbox.window = {
+      appState: { mergeMessagesEnabled: false, focusModeEnabled: false, slopFilterEnabled: false, settingsHydrated: false },
+      appConst: {},
+      appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+      scheduleProactiveChat() {},
+      addEventListener(type, fn) {
+        if (type === 'storage') listeners.push(fn);
+      },
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+    return {
+      win: sandbox.window,
+      S: sandbox.window.appState,
+      mod: sandbox.window.appSettings,
+      lastWrite: () => writes[writes.length - 1],
+      fireStorage: (raw) => listeners.forEach((fn) => fn({ key: 'project_neko_settings', newValue: raw })),
+    };
+  }
+
+  // Window B hydrates mergeMessagesEnabled:true from server (no local write token for mergeMessagesEnabled).
+  const winB = makeWindowInstance(Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+    success: true,
+    revision: 1,
+    settings: { mergeMessagesEnabled: true, focusModeEnabled: false, slopFilterEnabled: false },
+    decisions: {},
+  })));
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(winB.S.mergeMessagesEnabled, true);
+
+  // Window A has NEVER finished boot GET (boot GET stays pending -> serverMerged=false).
+  const winA = makeWindowInstance(new Promise(() => {}));
+  winA.S.focusModeEnabled = true;
+  winA.win.focusModeEnabled = true;
+  winA.mod.saveSettings();
+  const payload1 = winA.lastWrite();
+  assert.equal(JSON.parse(payload1)._sharedWriteMeta.serverMerged, false);
+  assert.equal(JSON.parse(payload1).mergeMessagesEnabled, false);
+
+  // Window B receives Window A's snapshot: adopts explicit focusModeEnabled=true, keeps hydrated mergeMessagesEnabled=true!
+  winB.fireStorage(payload1);
+  assert.equal(winB.S.focusModeEnabled, true);
+  assert.equal(winB.S.mergeMessagesEnabled, true);
+
+  // Even after a second edit in Window A (where S.settingsHydrated is now true, but serverMerged is still false),
+  // Window A's incidental boot default mergeMessagesEnabled:false still cannot clobber Window B.
+  winA.S.slopFilterEnabled = true;
+  winA.win.slopFilterEnabled = true;
+  winA.mod.saveSettings();
+  const payload2 = winA.lastWrite();
+  assert.equal(JSON.parse(payload2)._sharedWriteMeta.hydrated, true);
+  assert.equal(JSON.parse(payload2)._sharedWriteMeta.serverMerged, false);
+  winB.fireStorage(payload2);
+  assert.equal(winB.S.slopFilterEnabled, true);
+  assert.equal(winB.S.mergeMessagesEnabled, true);
+});
+
+test('scheduleDebouncedSave merges queued options without losing explicitSharedKeys/serverAuthoritativeKeys and flushes on pagehide', async () => {
+  const debounceTimers = [];
+  const pagehideListeners = [];
+  const writes = [];
+  const postCalls = [];
+  const store = new Map([
+    ['project_neko_settings', JSON.stringify({ mergeMessagesEnabled: false, focusModeEnabled: false })],
+  ]);
+
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+    setInterval() { return 0; },
+    clearInterval() {},
+    setTimeout(fn, ms) {
+      if (ms < 1000) {
+        const entry = { fn, ms, cleared: false };
+        debounceTimers.push(entry);
+        return { _debounceEntry: entry, unref() {} };
+      }
+      const t = setTimeout(fn, ms);
+      if (t && typeof t.unref === 'function') t.unref();
+      return t;
+    },
+    clearTimeout(handle) {
+      if (handle && handle._debounceEntry) {
+        handle._debounceEntry.cleared = true;
+      } else {
+        clearTimeout(handle);
+      }
+    },
+    localStorage: {
+      getItem(k) { return store.has(k) ? store.get(k) : null; },
+      setItem(k, v) {
+        store.set(k, String(v));
+        if (k === 'project_neko_settings') writes.push(JSON.parse(String(v)));
+      },
+      removeItem(k) { store.delete(k); },
+    },
+    document: { getElementById() { return null; } },
+    fetch(_url, opts) {
+      if (opts && opts.method === 'POST') {
+        const body = JSON.parse(opts.body);
+        postCalls.push(body);
+        return Promise.resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+          success: true,
+          revision: 2,
+          settings: body,
+          decisions: {},
+        }));
+      }
+      return Promise.resolve(makeResponse(true, 200, '"conversation-settings-1"', {
+        success: true,
+        revision: 1,
+        settings: { mergeMessagesEnabled: false, focusModeEnabled: false },
+        decisions: {},
+      }));
+    },
+  };
+  sandbox.window = {
+    appState: { mergeMessagesEnabled: false, focusModeEnabled: false, settingsHydrated: false },
+    appConst: {},
+    appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+    scheduleProactiveChat() {},
+    addEventListener(type, fn) {
+      if (type === 'pagehide') pagehideListeners.push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(APP_SETTINGS_PATH, 'utf8'), sandbox);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(pagehideListeners.length, 1);
+
+  // Queue two debounced saves with distinct explicitSharedKeys & serverAuthoritativeKeys.
+  sandbox.window.appState.focusModeEnabled = true;
+  sandbox.window.appSettings.scheduleDebouncedSave({
+    debounceMs: 250,
+    explicitSharedKeys: ['focusModeEnabled'],
+    serverAuthoritativeKeys: ['focusModeEnabled'],
+  });
+  sandbox.window.appState.mergeMessagesEnabled = true;
+  sandbox.window.appSettings.scheduleDebouncedSave({
+    debounceMs: 250,
+    explicitSharedKeys: ['mergeMessagesEnabled'],
+    serverAuthoritativeKeys: ['mergeMessagesEnabled'],
+  });
+
+  // Trigger pagehide before timer fires -> flushes immediately with union of options!
+  pagehideListeners[0]();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(postCalls.length, 1);
+  assert.equal(postCalls[0].focusModeEnabled, true);
+  assert.equal(postCalls[0].mergeMessagesEnabled, true);
+  const lastMeta = writes.at(-1)._sharedWriteMeta;
+  assert.ok(lastMeta.changedKeys.includes('focusModeEnabled'));
+  assert.ok(lastMeta.changedKeys.includes('mergeMessagesEnabled'));
+  assert.ok(lastMeta.serverAuthoritativeKeys.includes('focusModeEnabled'));
+  assert.ok(lastMeta.serverAuthoritativeKeys.includes('mergeMessagesEnabled'));
+});

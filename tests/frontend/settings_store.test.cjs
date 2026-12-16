@@ -32,6 +32,9 @@ function page(setup) {
         AbortController,
         fetch: (...args) => window.fetch(...args),
     };
+    if (window.localStorage) {
+        sandbox.localStorage = window.localStorage;
+    }
     vm.runInNewContext(source, sandbox);
     return {
         window, calls, store: window.NekoSettingsStore,
@@ -508,12 +511,21 @@ test('a notice without a type is dropped, and a listener that throws does not st
 
 test('screenshotLocalSave starts unavailable until /api/screenshot/available confirms loopback, writes via POST, and hides on 403', async () => {
     const storage = new Map();
+    const storageWrites = [];
     const requests = [];
     let availableAnswer = { available: true, enabled: false };
     let postAnswer = [200, { success: true, enabled: true }];
     const sandboxEvents = [];
 
     const p = page((window) => {
+        window.localStorage = {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => {
+                storageWrites.push({ key: k, value: String(v) });
+                storage.set(k, String(v));
+            },
+            removeItem: (k) => { storage.delete(k); },
+        };
         window.fetch = (url, options = {}) => {
             const method = options.method || 'GET';
             requests.push(method + ' ' + url + (options.body ? ' ' + options.body : ''));
@@ -540,6 +552,7 @@ test('screenshotLocalSave starts unavailable until /api/screenshot/available con
     assert.equal(p.store.isAvailable('screenshotLocalSave'), false);
     assert.deepEqual(plain(await p.store.set('screenshotLocalSave', true)), { ok: false });
     assert.equal(requests.length, 0);
+    assert.equal(storageWrites.length, 0);
 
     // Probing via read() makes it available.
     const snap = await p.store.read();
@@ -547,7 +560,7 @@ test('screenshotLocalSave starts unavailable until /api/screenshot/available con
     assert.equal(p.store.get('screenshotLocalSave'), false);
     assert.equal(snap.screenshotLocalSave, false);
 
-    // Turning it on dispatches neko-screenshot-local-save-changed once and notifies subscribers once.
+    // Turning it on dispatches neko-screenshot-local-save-changed once, writes cross-window sync key once, and notifies subscribers once.
     const seen = [];
     p.store.subscribe((detail) => seen.push([detail.key, detail.value, detail.ok]));
     const res = await p.store.set('screenshotLocalSave', true);
@@ -556,17 +569,20 @@ test('screenshotLocalSave starts unavailable until /api/screenshot/available con
     assert.deepEqual(sandboxEvents, [{ enabled: true }]);
     assert.deepEqual(seen, [['screenshotLocalSave', true, true]]);
     assert.ok(requests.includes('POST /api/screenshot/settings {"enabled":true}'));
+    assert.equal(storageWrites.length, 1);
+    assert.equal(storageWrites[0].key, 'nekoScreenshotLocalSaveSync');
+    assert.equal(JSON.parse(storageWrites[0].value).enabled, true);
 
-    // 403 local_access_required hides the setting again (remote/proxy deployment).
+    // 403 local_access_required hides the setting again (remote/proxy deployment) and does NOT add another cross-window storage write.
     postAnswer = [403, { success: false, error: 'local_access_required' }];
     const failed = await p.store.set('screenshotLocalSave', false);
     assert.deepEqual(plain(failed), { ok: false });
     assert.equal(p.store.isAvailable('screenshotLocalSave'), false);
     assert.equal(p.store.get('screenshotLocalSave'), false);
-    assert.equal(storage.size, 0);
+    assert.equal(storageWrites.length, 1);
 });
 
-test('rapid async toggle (OFF -> ON) uses per-key monotonic seq so late reject/resolve of click 1 never rolls back click 2', async () => {
+test('rapid async toggle (OFF -> ON) serializes screenshotLocalSave POSTs and uses per-key monotonic seq so late reject of click 1 never rolls back click 2', async () => {
     const pendingPosts = [];
     let availablePayload = { available: true, enabled: true };
     const p = page((window) => {
@@ -603,10 +619,10 @@ test('rapid async toggle (OFF -> ON) uses per-key monotonic seq so late reject/r
     assert.equal(op1.baseValue, true);
     assert.equal(op1.optimisticValue, false);
 
-    // Click 2: rapidly turn ON (seq 2) before click 1 settles!
+    // Click 2: rapidly turn ON (seq 2) before click 1 settles — queued behind click 1 so server never commits out of order!
     const p2 = p.store.set('screenshotLocalSave', true);
     await new Promise((r) => setImmediate(r));
-    assert.equal(pendingPosts.length, 2);
+    assert.equal(pendingPosts.length, 1, 'second screenshotLocalSave POST must serialize behind the in-flight POST');
     const op2 = plain(p.store.getPendingOp('screenshotLocalSave'));
     assert.ok(op2.seq > op1.seq, 'per-key seq must be strictly monotonic');
     assert.equal(op2.baseValue, true, 'baseValue must preserve pre-burst settled truth');
@@ -627,10 +643,13 @@ test('rapid async toggle (OFF -> ON) uses per-key monotonic seq so late reject/r
         available: true,
     });
 
-    // Click 1 (stale seq 1) rejects late! Must NOT roll back click 2, clear pending, or emit notify.
+    // Click 1 (stale seq 1) rejects late! Must NOT roll back click 2, clear pending, or emit notify; click 2 now issues POST #2.
     pendingPosts[0].reject(new Error('network timeout for click 1'));
     const r1 = plain(await p1);
+    await new Promise((r) => setImmediate(r));
     assert.equal(r1.stale, true);
+    assert.equal(pendingPosts.length, 2, 'click 2 POST must issue once click 1 settled');
+    assert.deepEqual(pendingPosts[1].body, { enabled: true });
     assert.equal(p.store.isPending('screenshotLocalSave'), true, 'stale reject must not clear pending for click 2');
     assert.deepEqual(plain(p.store.getDisplayState('screenshotLocalSave')), {
         value: true,
@@ -986,4 +1005,328 @@ test('reverse load order (app-state.js before app-settings-store.js) still binds
     await store.set('proactiveChatEnabled', false);
     assert.equal(S.proactiveChatEnabled, false);
     assert.equal(win.proactiveChatEnabled, false);
+});
+
+test('screenshotLocalSave serialized writes skip superseded intermediate POSTs and reconcile server truth after failure', async () => {
+    const pendingPosts = [];
+    let serverDiskEnabled = true;
+    let probeCalls = 0;
+    const p = page((window) => {
+        window.fetch = (url, options = {}) => {
+            if (url === '/api/screenshot/available') {
+                probeCalls += 1;
+                return Promise.resolve({
+                    ok: true,
+                    status: 200,
+                    json: () => Promise.resolve({ available: true, enabled: serverDiskEnabled }),
+                });
+            }
+            if (url === '/api/screenshot/settings') {
+                return new Promise((resolve, reject) => {
+                    pendingPosts.push({ body: JSON.parse(options.body), resolve, reject });
+                });
+            }
+            return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+        };
+    });
+
+    await p.store.read();
+    assert.equal(p.store.get('screenshotLocalSave'), true);
+
+    const notifications = [];
+    p.store.subscribe((d) => notifications.push(plain(d)));
+
+    // Scenario A: Click 1 commits false on server, Click 2 fails (500) -> settled state reflects server truth (false), not pre-burst true.
+    const c1 = p.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    const c2 = p.store.set('screenshotLocalSave', true);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, 1);
+    serverDiskEnabled = false;
+    pendingPosts[0].resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ success: true, enabled: false }),
+    });
+    await c1;
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, 2);
+    assert.deepEqual(pendingPosts[1].body, { enabled: true });
+    pendingPosts[1].resolve({
+        ok: false,
+        status: 500,
+        json: () => Promise.resolve({ success: false }),
+    });
+    assert.deepEqual(plain(await c2), { ok: false });
+    assert.equal(p.store.get('screenshotLocalSave'), false);
+    assert.equal(notifications.at(-1).value, false);
+    assert.equal(notifications.at(-1).ok, false);
+
+    // Scenario B: Click 1 rejects with uncertain network failure (server actually wrote true), Click 2 returns 500 -> re-probes server truth.
+    const probesBefore = probeCalls;
+    const u1 = p.store.set('screenshotLocalSave', true);
+    await new Promise((r) => setImmediate(r));
+    const u2 = p.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, 3);
+    serverDiskEnabled = true;
+    pendingPosts[2].reject(new Error('timeout after server persisted'));
+    await u1;
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, 4);
+    pendingPosts[3].resolve({
+        ok: false,
+        status: 500,
+        json: () => Promise.resolve({ success: false }),
+    });
+    assert.deepEqual(plain(await u2), { ok: false });
+    assert.equal(probeCalls, probesBefore + 1, 'uncertain prior write must trigger server reconcile GET');
+    assert.equal(p.store.get('screenshotLocalSave'), true);
+    assert.equal(notifications.at(-1).value, true);
+
+    // Scenario C: Burst of 3 clicks (false -> true -> false) skips superseded middle POST #2.
+    const postsBefore = pendingPosts.length;
+    const b1 = p.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    const b2 = p.store.set('screenshotLocalSave', true);
+    const b3 = p.store.set('screenshotLocalSave', false);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, postsBefore + 1);
+    serverDiskEnabled = false;
+    pendingPosts[postsBefore].resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ success: true, enabled: false }),
+    });
+    await b1;
+    await b2;
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingPosts.length, postsBefore + 2, 'superseded middle set(true) must be skipped');
+    assert.deepEqual(pendingPosts[postsBefore + 1].body, { enabled: false });
+    pendingPosts[postsBefore + 1].resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ success: true, enabled: false }),
+    });
+    assert.deepEqual(plain(await b3), { ok: true });
+    assert.equal(p.store.get('screenshotLocalSave'), false);
+});
+
+test('screenshotLocalSave cross-window storage event re-probes availability without trusting remote peers, and same-window event invalidates in-flight probe', async () => {
+    const pendingProbes = [];
+    const p = page((window) => {
+        window.fetch = (url) => {
+            if (url === '/api/screenshot/available') {
+                return new Promise((resolve) => pendingProbes.push(resolve));
+            }
+            return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
+        };
+    });
+
+    // Hydrate as available=true, enabled=false.
+    const initRead = p.store.read();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingProbes.length, 1);
+    pendingProbes.shift()({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+    await initRead;
+    assert.equal(p.store.get('screenshotLocalSave'), false);
+
+    // Part 1: External same-window event arrives while a probe is in flight -> invalidates stale probe result.
+    const inFlightProbe = p.store.refreshScreenshotLocalSave();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingProbes.length, 1);
+    p.window.dispatchEvent({ type: 'neko-screenshot-local-save-changed', detail: { enabled: true } });
+    assert.equal(p.store.get('screenshotLocalSave'), true);
+    // Old probe resolves with stale false -> must be discarded!
+    pendingProbes.shift()({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+    assert.equal(await inFlightProbe, true);
+    assert.equal(p.store.get('screenshotLocalSave'), true);
+
+    // Part 2: Cross-window storage event re-probes /api/screenshot/available and notifies subscribers.
+    const seen = [];
+    p.store.subscribe((d) => seen.push(plain(d)));
+    p.window.dispatchEvent({
+        type: 'storage',
+        key: 'nekoScreenshotLocalSaveSync',
+        newValue: JSON.stringify({ enabled: false, ts: Date.now() }),
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(pendingProbes.length, 1, 'storage sync event must trigger a fresh availability probe');
+    pendingProbes.shift()({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(p.store.get('screenshotLocalSave'), false);
+    assert.equal(seen.length, 1);
+    assert.deepEqual([seen[0].key, seen[0].value, seen[0].external], ['screenshotLocalSave', false, true]);
+
+    // Part 3: Remote/proxy window stays unavailable even if a storage event claims enabled:true.
+    p.window.dispatchEvent({
+        type: 'storage',
+        key: 'nekoScreenshotLocalSaveSync',
+        newValue: JSON.stringify({ enabled: true, ts: Date.now() }),
+    });
+    await new Promise((r) => setImmediate(r));
+    pendingProbes.shift()({ ok: true, status: 200, json: () => Promise.resolve({ available: false, enabled: true }) });
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(p.store.isAvailable('screenshotLocalSave'), false);
+    assert.equal(p.store.get('screenshotLocalSave'), false);
+});
+
+test('read() reconciles keys touched during aggregation so a failed set() never leaks its stale optimistic value into the returned snapshot', async () => {
+    let resolveMemoryGet;
+    let resolveMemoryPost;
+    let resolveSlowScreenshotGet;
+    let memoryGetCount = 0;
+    let screenshotGetCount = 0;
+    const p = page((window) => {
+        window.fetch = (url, options = {}) => {
+            const method = options.method || 'GET';
+            if (url === '/api/memory/review_config' && method === 'GET') {
+                memoryGetCount += 1;
+                if (memoryGetCount === 1) {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+                }
+                return new Promise((resolve) => { resolveMemoryGet = resolve; });
+            }
+            if (url === '/api/memory/review_config' && method === 'POST') {
+                return new Promise((resolve) => { resolveMemoryPost = resolve; });
+            }
+            if (url === '/api/screenshot/available') {
+                screenshotGetCount += 1;
+                if (screenshotGetCount === 1) {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: false, enabled: false }) });
+                }
+                return new Promise((resolve) => { resolveSlowScreenshotGet = resolve; });
+            }
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) });
+        };
+    });
+
+    // Hydrate committed baseline: memoryAutoReview = false.
+    const initial = await p.store.read();
+    assert.equal(initial.memoryAutoReview, false);
+    assert.equal(p.store.get('memoryAutoReview'), false);
+
+    // Start set(true) and read() concurrently.
+    const setPromise = p.store.set('memoryAutoReview', true);
+    const readPromise = p.store.read();
+    await new Promise((r) => setImmediate(r));
+
+    // Step 1: memoryAutoReview GET completes while set(true) is still pending (captures optimistic true).
+    resolveMemoryGet({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(p.store.isPending('memoryAutoReview'), true);
+
+    // Step 2: set(true) POST fails before read() finishes -> clears pending and rolls back to committed false.
+    resolveMemoryPost({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    assert.deepEqual(plain(await setPromise), { ok: false });
+    assert.equal(p.store.isPending('memoryAutoReview'), false);
+    assert.equal(p.store.get('memoryAutoReview'), false);
+
+    // Step 3: slow screenshot GET finally finishes -> read() must return committed false, NOT failed optimistic true!
+    resolveSlowScreenshotGet({ ok: true, status: 200, json: () => Promise.resolve({ available: false, enabled: false }) });
+    const snap = await readPromise;
+    assert.equal(snap.memoryAutoReview, false);
+});
+
+test('memoryAutoReview, memoryStrong, and disableTts reconcile committed backend truth when an overlapping older write succeeds and the newer write fails', async () => {
+    const pendingByPath = new Map();
+    const serverState = {
+        memoryAutoReview: false,
+        memoryStrong: false,
+        disableTts: false,
+    };
+    let reviewGetCount = 0;
+    const p = page((window) => {
+        window.fetch = (url, options = {}) => {
+            const method = options.method || 'GET';
+            if (method === 'GET') {
+                if (url === '/api/memory/review_config') {
+                    reviewGetCount += 1;
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: serverState.memoryAutoReview }) });
+                }
+                if (url === '/api/memory/powerful_memory_config') {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: serverState.memoryStrong }) });
+                }
+                if (url === '/api/config/core_api') {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: serverState.disableTts }) });
+                }
+                if (url === '/api/screenshot/available') {
+                    return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: false, enabled: false }) });
+                }
+            }
+            return new Promise((resolve, reject) => {
+                if (!pendingByPath.has(url)) pendingByPath.set(url, []);
+                pendingByPath.get(url).push({ body: JSON.parse(options.body), resolve, reject });
+            });
+        };
+    });
+
+    await p.store.read();
+    assert.equal(p.store.get('memoryAutoReview'), false);
+    assert.equal(p.store.get('memoryStrong'), false);
+    assert.equal(p.store.get('disableTts'), false);
+
+    const notifications = [];
+    p.store.subscribe((d) => notifications.push(plain(d)));
+
+    // 1) memoryAutoReview: enable (200 OK) then disable (500 FAIL) -> committed truth is true, NOT stale pre-click false!
+    const m1 = p.store.set('memoryAutoReview', true);
+    await new Promise((r) => setImmediate(r));
+    const m2 = p.store.set('memoryAutoReview', false);
+    await new Promise((r) => setImmediate(r));
+    const reviewPosts = pendingByPath.get('/api/memory/review_config');
+    assert.equal(reviewPosts.length, 1);
+    serverState.memoryAutoReview = true;
+    reviewPosts[0].resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+    assert.deepEqual(plain(await m1), { ok: false, stale: true });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(reviewPosts.length, 2);
+    reviewPosts[1].resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    assert.deepEqual(plain(await m2), { ok: false });
+    assert.equal(p.store.get('memoryAutoReview'), true);
+    assert.deepEqual([notifications.at(-1).key, notifications.at(-1).value, notifications.at(-1).ok], ['memoryAutoReview', true, false]);
+
+    // 2) memoryAutoReview uncertain network failure followed by 500 triggers GET reconcile to backend truth (false).
+    const getsBefore = reviewGetCount;
+    const u1 = p.store.set('memoryAutoReview', false);
+    await new Promise((r) => setImmediate(r));
+    const u2 = p.store.set('memoryAutoReview', true);
+    await new Promise((r) => setImmediate(r));
+    serverState.memoryAutoReview = false;
+    reviewPosts[2].reject(new Error('connection reset after write'));
+    await u1;
+    await new Promise((r) => setImmediate(r));
+    reviewPosts[3].resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    assert.deepEqual(plain(await u2), { ok: false });
+    assert.equal(reviewGetCount, getsBefore + 1);
+    assert.equal(p.store.get('memoryAutoReview'), false);
+
+    // 3) memoryStrong & disableTts follow the exact same symmetry: older 200 + newer 500 settles to backend truth (true).
+    const s1 = p.store.set('memoryStrong', true);
+    await new Promise((r) => setImmediate(r));
+    const s2 = p.store.set('memoryStrong', false);
+    await new Promise((r) => setImmediate(r));
+    const strongPosts = pendingByPath.get('/api/memory/powerful_memory_config');
+    serverState.memoryStrong = true;
+    strongPosts[0].resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+    await s1;
+    await new Promise((r) => setImmediate(r));
+    strongPosts[1].resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    assert.deepEqual(plain(await s2), { ok: false });
+    assert.equal(p.store.get('memoryStrong'), true);
+
+    const t1 = p.store.set('disableTts', true);
+    await new Promise((r) => setImmediate(r));
+    const t2 = p.store.set('disableTts', false);
+    await new Promise((r) => setImmediate(r));
+    const ttsPosts = pendingByPath.get('/api/config/tts_mute');
+    serverState.disableTts = true;
+    ttsPosts[0].resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+    await t1;
+    await new Promise((r) => setImmediate(r));
+    ttsPosts[1].resolve({ ok: false, status: 500, json: () => Promise.resolve({ success: false }) });
+    assert.deepEqual(plain(await t2), { ok: false });
+    assert.equal(p.store.get('disableTts'), true);
 });

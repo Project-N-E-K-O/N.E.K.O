@@ -247,6 +247,96 @@
     };
     let emittingScreenshotEvent = false;
 
+    // 统一串行化后端异步写入（screenshotLocalSave / memoryAutoReview / memoryStrong / disableTts）：
+    // 1. 同键写入严格按调用顺序串行发送，已被更新请求取代的排队项跳过发 POST，防止服务端乱序落盘；
+    // 2. 已在服务端落盘成功的旧请求始终诚实更新 committed cache（即使后续请求已排队），
+    //    避免新请求失败后缓存停在连点前的旧值；
+    // 3. 遇到网络/超时不确定失败（status === 0）或前置不确定写入后再遇失败，自动重读服务端真值对账。
+    const backendWriteTails = new Map();
+    const backendWriteUncertain = new Set();
+
+    function enqueueSerializedBackendWrite(key, isCurrent, performWrite, reconcileFromServer) {
+        const prevTail = backendWriteTails.get(key) || Promise.resolve();
+        const runWrite = () => {
+            if (!isCurrent()) return false;
+            return Promise.resolve().then(performWrite).then((outcome) => {
+                if (outcome && outcome.ok) {
+                    backendWriteUncertain.delete(key);
+                    if (typeof outcome.commit === 'function') outcome.commit();
+                    if (!isCurrent()) return false;
+                    if (typeof outcome.onCurrentCommit === 'function') outcome.onCurrentCommit();
+                    return true;
+                }
+                if (outcome && outcome.terminal) {
+                    backendWriteUncertain.delete(key);
+                    if (typeof outcome.onTerminal === 'function') outcome.onTerminal();
+                    return false;
+                }
+                const hadPriorUncertain = backendWriteUncertain.has(key);
+                const status = outcome && typeof outcome.status === 'number' ? outcome.status : 0;
+                if (status === 0) {
+                    backendWriteUncertain.add(key);
+                }
+                if (!isCurrent()) return false;
+                if ((hadPriorUncertain || status === 0) && typeof reconcileFromServer === 'function') {
+                    return Promise.resolve(reconcileFromServer(isCurrent)).then(() => false, () => false);
+                }
+                return false;
+            }, () => {
+                backendWriteUncertain.add(key);
+                if (!isCurrent()) return false;
+                if (typeof reconcileFromServer === 'function') {
+                    return Promise.resolve(reconcileFromServer(isCurrent)).then(() => false, () => false);
+                }
+                return false;
+            });
+        };
+        const chained = prevTail.then(runWrite, runWrite);
+        backendWriteTails.set(key, chained.then(() => {}, () => {}));
+        return chained;
+    }
+
+    function reconcileScreenshotLocalSaveFromServer(isCurrent) {
+        const reqSeq = ++screenshotLocalSaveCache.refreshSeq;
+        return getJson('/api/screenshot/available', 5000, {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        }).then((probe) => {
+            if (!isCurrent() || screenshotLocalSaveCache.refreshSeq !== reqSeq) {
+                return false;
+            }
+            if (probe.ok && probe.data && typeof probe.data === 'object') {
+                screenshotLocalSaveCache.available = probe.data.available === true;
+                screenshotLocalSaveCache.enabled = screenshotLocalSaveCache.available && probe.data.enabled === true;
+                screenshotLocalSaveCache.hydrated = true;
+                backendWriteUncertain.delete('screenshotLocalSave');
+            }
+            return false;
+        }, () => false);
+    }
+
+    function reconcileMemoryConfigFromServer(key, url, isCurrent) {
+        return getJson(url).then((probe) => {
+            if (!isCurrent()) return false;
+            if (probe.ok && probe.data && typeof probe.data.enabled === 'boolean') {
+                backendCache[key] = probe.data.enabled;
+                backendWriteUncertain.delete(key);
+            }
+            return false;
+        }, () => false);
+    }
+
+    function reconcileDisableTtsFromServer(isCurrent) {
+        return getJson('/api/config/core_api').then((probe) => {
+            if (!isCurrent()) return false;
+            if (probe.ok && probe.data && typeof probe.data.disableTts === 'boolean') {
+                backendCache.disableTts = probe.data.disableTts;
+                backendWriteUncertain.delete('disableTts');
+            }
+            return false;
+        }, () => false);
+    }
+
     function readLegacyScreenshotLocalSaveState() {
         const legacy = window.nekoScreenshotLocalSaveSettings;
         if (!has(legacy, 'getState')) return null;
@@ -536,24 +626,43 @@
                 if (!isScreenshotLocalSaveAvailable()) return false;
                 const targetEnabled = value === true;
                 const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
-                return postJson('/api/screenshot/settings', { enabled: targetEnabled }, true).then((result) => {
-                    if (!isCurrent()) return false;
-                    if (result.ok) {
-                        screenshotLocalSaveCache.available = true;
-                        screenshotLocalSaveCache.enabled = (result.data && typeof result.data.enabled === 'boolean')
-                            ? result.data.enabled
-                            : targetEnabled;
-                        screenshotLocalSaveCache.hydrated = true;
-                        emitScreenshotLocalSaveChanged(screenshotLocalSaveCache.enabled);
-                        return true;
-                    }
-                    if (result.status === 403 && result.data && result.data.error === 'local_access_required') {
-                        screenshotLocalSaveCache.available = false;
-                        screenshotLocalSaveCache.enabled = false;
-                        screenshotLocalSaveCache.hydrated = true;
-                    }
-                    return false;
-                });
+                return enqueueSerializedBackendWrite(
+                    'screenshotLocalSave',
+                    isCurrent,
+                    () => postJson('/api/screenshot/settings', { enabled: targetEnabled }, true).then((result) => {
+                        if (result.ok) {
+                            const settledEnabled = (result.data && typeof result.data.enabled === 'boolean')
+                                ? result.data.enabled
+                                : targetEnabled;
+                            return {
+                                ok: true,
+                                commit: () => {
+                                    screenshotLocalSaveCache.refreshSeq++;
+                                    screenshotLocalSaveCache.available = true;
+                                    screenshotLocalSaveCache.enabled = settledEnabled;
+                                    screenshotLocalSaveCache.hydrated = true;
+                                },
+                                onCurrentCommit: () => {
+                                    emitScreenshotLocalSaveChanged(settledEnabled);
+                                }
+                            };
+                        }
+                        if (result.status === 403 && result.data && result.data.error === 'local_access_required') {
+                            return {
+                                ok: false,
+                                terminal: true,
+                                onTerminal: () => {
+                                    screenshotLocalSaveCache.refreshSeq++;
+                                    screenshotLocalSaveCache.available = false;
+                                    screenshotLocalSaveCache.enabled = false;
+                                    screenshotLocalSaveCache.hydrated = true;
+                                }
+                            };
+                        }
+                        return { ok: false, status: result.status };
+                    }),
+                    reconcileScreenshotLocalSaveFromServer
+                );
             }
         },
         rememberScreenWindow: {
@@ -917,10 +1026,16 @@
             set: (value, ctx) => {
                 const next = value === true;
                 const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
-                return postJson('/api/memory/review_config', { enabled: next }, true).then((result) => {
-                    if (result.ok && isCurrent()) backendCache.memoryAutoReview = next;
-                    return result;
-                });
+                return enqueueSerializedBackendWrite(
+                    'memoryAutoReview',
+                    isCurrent,
+                    () => postJson('/api/memory/review_config', { enabled: next }, true).then((result) => (
+                        result.ok
+                            ? { ok: true, commit: () => { backendCache.memoryAutoReview = next; } }
+                            : { ok: false, status: result.status }
+                    )),
+                    (checkCurrent) => reconcileMemoryConfigFromServer('memoryAutoReview', '/api/memory/review_config', checkCurrent)
+                );
             }
         },
         memoryStrong: {
@@ -928,10 +1043,16 @@
             set: (value, ctx) => {
                 const next = value === true;
                 const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
-                return postJson('/api/memory/powerful_memory_config', { enabled: next }, true).then((result) => {
-                    if (result.ok && isCurrent()) backendCache.memoryStrong = next;
-                    return result;
-                });
+                return enqueueSerializedBackendWrite(
+                    'memoryStrong',
+                    isCurrent,
+                    () => postJson('/api/memory/powerful_memory_config', { enabled: next }, true).then((result) => (
+                        result.ok
+                            ? { ok: true, commit: () => { backendCache.memoryStrong = next; } }
+                            : { ok: false, status: result.status }
+                    )),
+                    (checkCurrent) => reconcileMemoryConfigFromServer('memoryStrong', '/api/memory/powerful_memory_config', checkCurrent)
+                );
             }
         }
     };
@@ -988,18 +1109,25 @@
 
     function postTtsMute(mutedNow, ctx) {
         const isCurrent = ctx && typeof ctx.isCurrent === 'function' ? ctx.isCurrent : () => true;
-        return postJson('/api/config/tts_mute', { muted: mutedNow }, true).then((result) => {
-            if (result.ok) {
-                if (isCurrent()) backendCache.disableTts = mutedNow;
-                return true;
-            }
-            // 404、405：后端还没有这个接口。别的失败（校验没过、存不进去）不换路，如实报失败
-            if (result.status !== 404 && result.status !== 405) return false;
-            return postJson('/api/config/core_api', { disableTts: mutedNow }, false).then((fallback) => {
-                if (fallback.ok && isCurrent()) backendCache.disableTts = mutedNow;
-                return fallback.ok;
-            });
-        });
+        return enqueueSerializedBackendWrite(
+            'disableTts',
+            isCurrent,
+            () => postJson('/api/config/tts_mute', { muted: mutedNow }, true).then((result) => {
+                if (result.ok) {
+                    return { ok: true, commit: () => { backendCache.disableTts = mutedNow; } };
+                }
+                // 404、405：后端还没有这个接口。别的失败（校验没过、存不进去）不换路，如实报失败
+                if (result.status !== 404 && result.status !== 405) {
+                    return { ok: false, status: result.status };
+                }
+                return postJson('/api/config/core_api', { disableTts: mutedNow }, false).then((fallback) => (
+                    fallback.ok
+                        ? { ok: true, commit: () => { backendCache.disableTts = mutedNow; } }
+                        : { ok: false, status: fallback.status }
+                ));
+            }),
+            reconcileDisableTtsFromServer
+        );
     }
 
     // ── 页面里直接读写（provider: page） ──
@@ -1173,6 +1301,8 @@
         }
 
         const settle = (succeeded) => {
+            // stale: true 表示本次调用已被同一键更新的请求取代，并非本次写入报错；
+            // 调用方看到 result.stale === true 时应静默忽略，不要将其当作失败提示用户。
             if (!isCurrentOp(key, seq, gen)) {
                 return { ok: false, stale: true };
             }
@@ -1330,11 +1460,32 @@
         if (provider !== pageProvider || emittingScreenshotEvent) return;
         const detail = event && event.detail;
         if (detail && typeof detail.enabled === 'boolean' && !pendingOps.has('screenshotLocalSave')) {
+            screenshotLocalSaveCache.refreshSeq++;
             screenshotLocalSaveCache.available = true;
             screenshotLocalSaveCache.enabled = detail.enabled === true;
             screenshotLocalSaveCache.hydrated = true;
         }
         notify({ key: 'screenshotLocalSave', value: getDisplayValue('screenshotLocalSave'), ok: true, external: true });
+    });
+
+    // 跨窗口截图本地保存变更：只作为重新探测触发器，不凭跨窗口消息直接将本窗口标记为可用
+    window.addEventListener('storage', (event) => {
+        if (provider !== pageProvider) return;
+        if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY) return;
+        if (pendingOps.has('screenshotLocalSave')) return;
+        const genAtStart = providerGeneration;
+        const seqAtStart = keySeqCounters.get('screenshotLocalSave') || 0;
+        refreshScreenshotLocalSave().then(() => {
+            if (
+                provider !== pageProvider
+                || genAtStart !== providerGeneration
+                || pendingOps.has('screenshotLocalSave')
+                || (keySeqCounters.get('screenshotLocalSave') || 0) !== seqAtStart
+            ) {
+                return;
+            }
+            notify({ key: 'screenshotLocalSave', value: getDisplayValue('screenshotLocalSave'), ok: true, external: true });
+        }, () => {});
     });
 
     window.NekoSettingsStore = {
@@ -1383,12 +1534,24 @@
         },
         preview: (key, value) => { if (typeof provider.preview === 'function') provider.preview(key, value); },
         set,
-        read: () => Promise.resolve(provider.read()).then((snapshot) => {
-            if (snapshot && typeof snapshot === 'object') {
-                pendingOps.forEach((op, key) => { snapshot[key] = op.optimisticValue; });
-            }
-            return snapshot;
-        }),
+        read: () => {
+            const genAtStart = providerGeneration;
+            const seqAtStart = new Map(keySeqCounters);
+            const pendingAtStart = new Set(pendingOps.keys());
+            return Promise.resolve(provider.read()).then((snapshot) => {
+                if (snapshot && typeof snapshot === 'object' && genAtStart === providerGeneration) {
+                    const touched = new Set(pendingAtStart);
+                    pendingOps.forEach((_, key) => touched.add(key));
+                    keySeqCounters.forEach((seq, key) => {
+                        if (seq !== (seqAtStart.get(key) || 0)) touched.add(key);
+                    });
+                    touched.forEach((key) => {
+                        snapshot[key] = getDisplayValue(key);
+                    });
+                }
+                return snapshot;
+            });
+        },
         subscribe: (listener) => {
             listeners.add(listener);
             return () => listeners.delete(listener);
