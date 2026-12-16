@@ -112,7 +112,8 @@ async def test_flush_before_rename_keeps_unchanged_disk_prefix(archive, monkeypa
 
 
 @pytest.mark.parametrize("enabled, omit_middle", [(False, False), (True, False), (True, True)])
-async def test_review_keeps_unchanged_rows_and_tail(archive, tmp_path, monkeypatch, enabled, omit_middle):
+@pytest.mark.parametrize("dated", [False, True], ids=["plain", "dated"])
+async def test_review_keeps_unchanged_rows_and_tail(archive, tmp_path, monkeypatch, enabled, omit_middle, dated):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     manager, name, path, _ = archive
     rows = [
@@ -121,6 +122,15 @@ async def test_review_keeps_unchanged_rows_and_tail(archive, tmp_path, monkeypat
         {"type": "human", "data": {"content": "旧句", "additional_kwargs": {}}},
         {"role": "assistant", "content": "未参与校对", "extra": {"v": 3}},
     ]
+    # Dated rows require proven sources. Keep the ordinary unmarked case too.
+    origins = {}
+    if dated:
+        for index, body in enumerate((rows[0]["data"], rows[1], rows[3]), start=1):
+            origins[body["content"]] = body["metadata"] = {
+                "memory_message_id": f"synthetic-{index}",
+                "recent_memory_id": f"{index:032x}",
+                "recent_memory_time": str(1_710_000_000 + index),
+            }
     path.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
     source = (await manager.aget_recent_history(name))[:3]
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1" if enabled else "0")
@@ -155,3 +165,4 @@ async def test_review_keeps_unchanged_rows_and_tail(archive, tmp_path, monkeypat
     messages = await reopened.aget_recent_history(name)
     original = ["原句一"] if omit_middle else ["原句一", "原句二"]
     assert [m.content for m in messages] == [*original, "新句", "未参与校对", "新增"]
+    assert [m.metadata for m in messages] == [origins.get(m.content, {}) for m in messages]

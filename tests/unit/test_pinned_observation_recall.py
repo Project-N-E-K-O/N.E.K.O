@@ -106,7 +106,10 @@ def _pin_project(store, row, target=None):
 
 
 @pytest.mark.asyncio
-async def test_pending_project_rename_reaches_chat_once_after_reopen(tmp_path):
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_pending_project_rename_reaches_chat_once_after_reopen(tmp_path, monkeypatch, provider):
+    monkeypatch.setattr("main_logic.omni_offline_client._genai_support._GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
     old, new = _project_fact(1, "IndigoMoth"), _project_fact(2, "JadeCrane")
     initial = deepcopy([old, new])
     facts, reflections, persona = _stores(tmp_path, facts=[old, new])
@@ -120,12 +123,16 @@ async def test_pending_project_rename_reaches_chat_once_after_reopen(tmp_path):
             persona_manager=persona, config_manager=MagicMock(), budget_ms=1000, language="en",
             session_started_at=start,
         )
-        client = _client("openai")
-        client.script = [_text_step("openai", "OK")]
+        client = _client(provider)
+        client.script = [_text_step(provider, "OK")]
         await client.stream_text(question, turn_context=await abuild_turn_context({"memory": result}, "en"))
-        wire = "\n".join(text for _, text, _ in _view(client.requests[-1], "openai"))
-        assert "fact_ref" not in wire
-        return wire.count("IndigoMoth"), wire.count("JadeCrane")
+        wire = "\n".join(text for _, text, _ in _view(client.requests[-1], provider))
+        for marker in ("fact_ref", "replaced_by_ref", "memory_ids", old["id"], new["id"]):
+            assert marker not in wire
+        counts = wire.count("IndigoMoth"), wire.count("JadeCrane")
+        if counts == (0, 1):
+            assert client.excluded_turn_context_memory_ids() == [new["id"]]
+        return counts
 
     store = _store(tmp_path)
     target = _pin_project(store, old)
