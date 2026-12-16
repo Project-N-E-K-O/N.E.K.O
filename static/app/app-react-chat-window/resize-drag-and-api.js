@@ -1183,7 +1183,11 @@
             init();
             applyInitialComposerHiddenState();
         } finally {
-            if (typeof I.flushPendingAuthoritativeSnapshotReconcile === 'function') {
+            var isElectronPetWindow = !!(
+                window.__LANLAN_IS_ELECTRON_PET__ === true
+                && !(document.body && document.body.classList && document.body.classList.contains('electron-chat-window'))
+            );
+            if (!isElectronPetWindow && typeof I.flushPendingAuthoritativeSnapshotReconcile === 'function') {
                 I.flushPendingAuthoritativeSnapshotReconcile();
             }
         }

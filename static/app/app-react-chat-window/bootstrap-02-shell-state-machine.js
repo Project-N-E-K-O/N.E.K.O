@@ -94,7 +94,23 @@
         return out;
     }
 
+    function isElectronPetHostWindow(targetWindow) {
+        var win = targetWindow || window;
+        try {
+            if (win && win.__LANLAN_IS_ELECTRON_PET__ === true) {
+                var body = win.document && win.document.body;
+                if (!body || !body.classList || !body.classList.contains('electron-chat-window')) {
+                    return true;
+                }
+            }
+        } catch (_) {}
+        return false;
+    }
+
     function defaultGetDesktopChatSurface() {
+        if (isElectronPetHostWindow(window)) {
+            return null;
+        }
         try {
             return window.nekoDesktopHost && window.nekoDesktopHost.chatSurface
                 ? window.nekoDesktopHost.chatSurface
@@ -384,6 +400,9 @@
         }
 
         function applyAuthoritativeSnapshot(snapshot) {
+            if (isElectronPetHostWindow(opts.eventTarget || window)) {
+                return { applied: false, reason: 'pet-host-ignored', state: getState() };
+            }
             if (!snapshot || typeof snapshot !== 'object') {
                 return { applied: false, reason: 'invalid-snapshot', state: getState() };
             }
@@ -505,6 +524,7 @@
         function attachAuthoritativeSnapshotBridge(targetWindow) {
             if (snapshotBridgeInstalled) return false;
             var eventTarget = targetWindow || opts.eventTarget || window;
+            if (isElectronPetHostWindow(eventTarget)) return false;
             if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return false;
             snapshotBridgeInstalled = true;
             eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event) {

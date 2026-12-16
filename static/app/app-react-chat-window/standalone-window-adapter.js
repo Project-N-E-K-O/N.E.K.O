@@ -150,6 +150,22 @@
             return false;
         }
 
+        function applyLegacyMinHBounds(fallbackMinH) {
+            var W = getLegacyWindowBridge();
+            if (!W || typeof W.getBounds !== 'function' || typeof W.setBounds !== 'function') return;
+            try {
+                Promise.resolve(W.getBounds()).then(function (b) {
+                    if (destroyed || !b) return;
+                    if (!isStandaloneElectronWindow()) return;
+                    if (isReactElectronCollapsed()) return;
+                    var targetMinH = Number.isFinite(Number(fallbackMinH)) ? Number(fallbackMinH) : currentMinH();
+                    if (b.width <= ELECTRON_COLLAPSED_MAX_SIZE && b.height <= ELECTRON_COLLAPSED_MAX_SIZE) return;
+                    if (b.height >= targetMinH) return;
+                    W.setBounds(b.x, b.y, b.width, targetMinH);
+                }).catch(function () {});
+            } catch (_) {}
+        }
+
         function syncWindowToMinH() {
             if (destroyed) return;
             if (!isStandaloneElectronWindow()) return;
@@ -168,7 +184,7 @@
                 if (isReactElectronCollapsed()) return;
                 if (b.width <= ELECTRON_COLLAPSED_MAX_SIZE && b.height <= ELECTRON_COLLAPSED_MAX_SIZE) return;
                 if (b.height >= minH) return;
-                proto.dispatchCommand({
+                Promise.resolve(proto.dispatchCommand({
                     kind: 'request-bounds',
                     bounds: {
                         x: b.x,
@@ -178,26 +194,20 @@
                     },
                     clampToWorkArea: true,
                     reason: 'sync-window-min-height'
-                });
+                })).then(function (reply) {
+                    if (destroyed) return;
+                    if (reply && reply.accepted === false && reply.reason === 'unsupported-sender-role') {
+                        applyLegacyMinHBounds(currentMinH());
+                    }
+                }).catch(function () {});
                 return;
             }
 
-            var W = getLegacyWindowBridge();
-            if (!W || typeof W.getBounds !== 'function' || typeof W.setBounds !== 'function') return;
-            try {
-                Promise.resolve(W.getBounds()).then(function (b) {
-                    if (destroyed || !b) return;
-                    if (!isStandaloneElectronWindow()) return;
-                    if (isReactElectronCollapsed()) return;
-                    if (b.width <= ELECTRON_COLLAPSED_MAX_SIZE && b.height <= ELECTRON_COLLAPSED_MAX_SIZE) return;
-                    if (b.height >= minH) return;
-                    W.setBounds(b.x, b.y, b.width, minH);
-                }).catch(function () {});
-            } catch (_) {}
+            applyLegacyMinHBounds(minH);
         }
 
         function init() {
-            if (initialized || destroyed) return false;
+            if (initialized || destroyed || isElectronPetHost()) return false;
             if (!hasElectronChatBridge()) return false;
             initialized = true;
 

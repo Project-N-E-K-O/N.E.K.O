@@ -177,6 +177,8 @@
         var connected = false;
         var capabilitiesReported = false;
         var initialSnapshotRequested = false;
+        var machineUnsubscribe = null;
+        var syncingFromIngest = false;
 
         var latestSnapshot = null;
         var pendingBufferedSnapshot = null;
@@ -315,38 +317,92 @@
             }
         }
 
+        function extractSnapshotEpochKey(snapshot) {
+            if (!snapshot || typeof snapshot !== 'object') return null;
+            var raw = snapshot.hostSession !== undefined && snapshot.hostSession !== null
+                ? String(snapshot.hostSession).trim()
+                : (snapshot.epoch !== undefined && snapshot.epoch !== null ? String(snapshot.epoch).trim() : '');
+            return raw || null;
+        }
+
+        function recordSnapshotCache(frozenSnapshot, incomingEpoch, snapSeq, shouldNotify) {
+            if (incomingEpoch && lastSeenEpochKey && incomingEpoch !== lastSeenEpochKey) {
+                retiredEpochKeys[lastSeenEpochKey] = true;
+            }
+            if (incomingEpoch) {
+                lastSeenEpochKey = incomingEpoch;
+            }
+            lastSeenSeq = snapSeq;
+            latestSnapshot = frozenSnapshot;
+            if (shouldNotify) {
+                notifySnapshotListeners(latestSnapshot);
+            }
+        }
+
+        function handleMachineEvent(change) {
+            if (syncingFromIngest || isElectronPetHost()) return;
+            if (!change || change.kind !== 'authoritative-snapshot') return;
+            var snap = change.snapshot;
+            if (!isValidIncomingSnapshot(snap)) return;
+            var snapSeq = Number(snap.seq);
+            var incomingEpoch = extractSnapshotEpochKey(snap);
+            if (snapSeq === lastSeenSeq && incomingEpoch === lastSeenEpochKey) {
+                return;
+            }
+            recordSnapshotCache(Object.freeze(cloneSnapshot(snap)), incomingEpoch, snapSeq, true);
+        }
+
+        function ensureMachineSubscription() {
+            if (isElectronPetHost() || machineUnsubscribe) return false;
+            var machine = getMachine();
+            if (!machine || typeof machine.subscribe !== 'function') return false;
+            machineUnsubscribe = machine.subscribe(handleMachineEvent);
+            return true;
+        }
+
         function ingestSnapshot(snapshot) {
+            if (isElectronPetHost()) {
+                return { applied: false, reason: 'pet-host-ignored' };
+            }
             if (!isValidIncomingSnapshot(snapshot)) {
                 return { applied: false, reason: 'invalid-snapshot' };
             }
+            ensureMachineSubscription();
             var snapSeq = Number(snapshot.seq);
-            var rawEpoch = snapshot.hostSession !== undefined && snapshot.hostSession !== null
-                ? String(snapshot.hostSession).trim()
-                : (snapshot.epoch !== undefined && snapshot.epoch !== null ? String(snapshot.epoch).trim() : '');
-            var incomingEpoch = rawEpoch || null;
+            var incomingEpoch = extractSnapshotEpochKey(snapshot);
             var frozen = Object.freeze(cloneSnapshot(snapshot));
 
             var machine = getMachine();
             var machineResult = null;
             if (machine && typeof machine.applyAuthoritativeSnapshot === 'function') {
                 pendingBufferedSnapshot = null;
-                machineResult = machine.applyAuthoritativeSnapshot(frozen);
+                syncingFromIngest = true;
+                try {
+                    machineResult = machine.applyAuthoritativeSnapshot(frozen);
+                } finally {
+                    syncingFromIngest = false;
+                }
                 if (!machineResult || machineResult.applied !== true) {
+                    // If ChatShellStateMachine already absorbed this exact snapshot from
+                    // another entry point (e.g. dispatchAuthoritativeCommand reply) before
+                    // surfaceProtocol subscribed, align local cache & listeners now.
+                    var ms = typeof machine.getState === 'function' ? machine.getState() : null;
+                    if (
+                        ms
+                        && ms.authoritativeSnapshotActive
+                        && ms.lastSnapshotSeq === snapSeq
+                        && (ms.lastSnapshotEpoch || null) === incomingEpoch
+                        && (lastSeenSeq !== snapSeq || lastSeenEpochKey !== incomingEpoch)
+                    ) {
+                        recordSnapshotCache(frozen, incomingEpoch, snapSeq, true);
+                    }
                     return {
                         applied: false,
                         reason: (machineResult && machineResult.reason) || 'stale-seq',
                         machineResult: machineResult
                     };
                 }
-                if (incomingEpoch && lastSeenEpochKey && incomingEpoch !== lastSeenEpochKey) {
-                    retiredEpochKeys[lastSeenEpochKey] = true;
-                }
-                if (incomingEpoch) {
-                    lastSeenEpochKey = incomingEpoch;
-                }
-                lastSeenSeq = snapSeq;
-                latestSnapshot = frozen;
-                notifySnapshotListeners(latestSnapshot);
+                recordSnapshotCache(frozen, incomingEpoch, snapSeq, true);
                 return {
                     applied: true,
                     snapshot: latestSnapshot,
@@ -374,16 +430,8 @@
             if (!epochChanged && snapSeq <= lastSeenSeq) {
                 return { applied: false, reason: 'stale-seq' };
             }
-            if (epochChanged && lastSeenEpochKey) {
-                retiredEpochKeys[lastSeenEpochKey] = true;
-            }
-            if (incomingEpoch) {
-                lastSeenEpochKey = incomingEpoch;
-            }
-            lastSeenSeq = snapSeq;
-            latestSnapshot = frozen;
-            pendingBufferedSnapshot = latestSnapshot;
-            notifySnapshotListeners(latestSnapshot);
+            pendingBufferedSnapshot = frozen;
+            recordSnapshotCache(frozen, incomingEpoch, snapSeq, true);
             return {
                 applied: true,
                 snapshot: latestSnapshot,
@@ -425,6 +473,7 @@
         }
 
         function consumeCommandReplySnapshot(reply) {
+            if (isElectronPetHost()) return false;
             // Contract A6.2: ALWAYS consume the accompanying snapshot regardless of
             // whether `reply.accepted` is true or false.
             if (!reply || typeof reply !== 'object') return false;
@@ -522,11 +571,17 @@
                 return Promise.resolve([]);
             }
             attachListener();
+            ensureMachineSubscription();
             var machine = getMachine();
             if (pendingBufferedSnapshot && machine && typeof machine.applyAuthoritativeSnapshot === 'function') {
                 var buffered = pendingBufferedSnapshot;
                 pendingBufferedSnapshot = null;
-                machine.applyAuthoritativeSnapshot(buffered);
+                syncingFromIngest = true;
+                try {
+                    machine.applyAuthoritativeSnapshot(buffered);
+                } finally {
+                    syncingFromIngest = false;
+                }
             }
             if (isSnapshotDriven()) {
                 hydrateLatestSnapshotSync();
@@ -559,16 +614,23 @@
         }
 
         function getHostKind() {
+            var machine = getMachine();
+            var ms = machine && typeof machine.getState === 'function' ? machine.getState() : null;
+            if (
+                ms
+                && ms.authoritativeSnapshotActive
+                && ms.lastSnapshotSeq >= 0
+                && (ms.lastSnapshotSeq > lastSeenSeq || (ms.lastSnapshotEpoch || null) !== lastSeenEpochKey)
+                && VALID_HOST_KINDS.indexOf(ms.hostKind) >= 0
+            ) {
+                return ms.hostKind;
+            }
             var snap = latestSnapshot;
             if (snap && typeof snap.hostKind === 'string' && VALID_HOST_KINDS.indexOf(snap.hostKind) >= 0) {
                 return snap.hostKind;
             }
-            var machine = getMachine();
-            if (machine && typeof machine.getState === 'function') {
-                var ms = machine.getState();
-                if (ms && ms.authoritativeSnapshotActive && ms.lastSnapshotSeq >= 0 && VALID_HOST_KINDS.indexOf(ms.hostKind) >= 0) {
-                    return ms.hostKind;
-                }
+            if (ms && ms.authoritativeSnapshotActive && ms.lastSnapshotSeq >= 0 && VALID_HOST_KINDS.indexOf(ms.hostKind) >= 0) {
+                return ms.hostKind;
             }
             var surface = getDesktopChatSurface();
             if (surface && typeof surface.getGeometry === 'function') {
@@ -652,6 +714,7 @@
 
         function subscribe(listener) {
             if (typeof listener !== 'function') return function () {};
+            ensureMachineSubscription();
             listeners.push(listener);
             return function unsubscribe() {
                 var idx = listeners.indexOf(listener);
@@ -660,6 +723,10 @@
         }
 
         function destroy() {
+            if (typeof machineUnsubscribe === 'function') {
+                try { machineUnsubscribe(); } catch (_) {}
+                machineUnsubscribe = null;
+            }
             if (domListenerAttached && targetWindow && typeof targetWindow.removeEventListener === 'function') {
                 targetWindow.removeEventListener(STATE_SNAPSHOT_DOM_EVENT, handleSnapshotDomEvent);
             }

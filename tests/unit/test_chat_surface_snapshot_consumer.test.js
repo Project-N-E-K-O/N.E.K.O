@@ -750,7 +750,7 @@ test('templates/chat.html and templates/index.html have zero legacy inline polli
   }
 });
 
-test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads reconcile-game-state without claiming managesOwnAutoOpen or mounting chat overlay', async (t) => {
+test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads reconcile-game-state without claiming managesOwnAutoOpen, consuming snapshots, or mounting chat overlay', async (t) => {
   const dom = new JSDOM(
     '<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"><div id="react-chat-window-overlay" hidden><div id="react-chat-window-shell"><div id="react-chat-window-root"></div></div></div></body></html>',
     { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
@@ -771,7 +771,10 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
       getLatestSnapshot: () => makeSnapshot({ seq: 5, visible: true, renderActive: true, hostKind: 'pet' }),
       dispatchCommand: async (cmd) => {
         dispatched.push(cmd);
-        return { accepted: true, snapshot: makeSnapshot({ seq: 6 }) };
+        return {
+          accepted: true,
+          snapshot: makeSnapshot({ seq: 10, visible: true, renderActive: true, surfaceMode: 'compact', hostKind: 'pet' }),
+        };
       },
     },
   };
@@ -784,19 +787,203 @@ test('Electron Pet host (index.html with __LANLAN_IS_ELECTRON_PET__) uploads rec
   w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
   w.eval(read('static/app/app-react-chat-window/standalone-window-adapter.js'));
   w.eval(read('static/app/app-react-chat-window/game-lease-bridge.js'));
+  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const machineSnapshotEvents = [];
+  machine.subscribe((ev) => {
+    if (ev && ev.kind === 'authoritative-snapshot') machineSnapshotEvents.push(ev);
+  });
+
   w.nekoChatSurfaceProtocol.connect();
-  w.nekoStandaloneWindowAdapter.init();
+  const standaloneInitResult = w.nekoStandaloneWindowAdapter.init();
   w.nekoGameLeaseBridge.init();
   w.eval(read('static/app/game-route-sync.js'));
   await flush();
 
+  // Also simulate an unsolicited STATE_SNAPSHOT DOM event arriving on Pet.
+  w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: makeSnapshot({ seq: 11, visible: true, renderActive: true, hostKind: 'pet' }),
+  }));
+  await flush();
+
+  assert.equal(standaloneInitResult, false, 'standalone-window-adapter init() must bail on Electron Pet host');
+  assert.equal(Object.prototype.hasOwnProperty.call(w, '__nekoChatMinH'), false, 'Pet host must not define __nekoChatMinH');
   assert.equal(dispatched.some((c) => c.kind === 'client-capabilities'), false, 'Pet host must not claim managesOwnAutoOpen');
   assert.equal(dispatched.some((c) => c.kind === 'get-snapshot'), false, 'Pet host must not pull chat surface snapshots into Pet overlay');
   assert.equal(w.nekoStandaloneWindowAdapter.isStandaloneElectronWindow(), false);
   assert.equal(w.document.getElementById('react-chat-window-overlay').hidden, true);
+  assert.equal(machine.getState().lastSnapshotSeq, -1, 'Pet shellStateMachine must never ingest chat snapshots');
+  assert.equal(machine.getState().visible, false, 'Pet shellStateMachine must stay hidden');
+  assert.equal(machine.getState().authoritativeSnapshotActive, false);
+  assert.equal(w.nekoChatSurfaceProtocol.getStatus().lastSeenSeq, -1, 'Pet surfaceProtocol must not cache command-reply snapshots');
+  assert.equal(machineSnapshotEvents.length, 0, 'Pet must fire zero authoritative-snapshot DOM reconcile callbacks');
   assert.equal(
     dispatched.filter((c) => c.kind === 'reconcile-game-state' && c.active === false).length,
     1,
     'Pet GameRouteSync must still upload reconcile-game-state({ active: false }) via chatSurface.dispatchCommand'
   );
+});
+
+test('GameRouteSync does not send active:false on HTTP 5xx/4xx transient failure, and reconciles once valid JSON returns', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>',
+    { url: 'http://127.0.0.1:48911/', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
+
+  const dispatched = [];
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        return { accepted: true };
+      },
+    },
+  };
+
+  let fetchResponse = { ok: false, status: 503, json: async () => ({ error: 'unavailable' }) };
+  w.fetch = async () => fetchResponse;
+
+  w.eval(read('static/app/game-route-sync.js'));
+  await flush();
+
+  assert.equal(
+    dispatched.length,
+    0,
+    'HTTP 503 must NOT send reconcile-game-state({ active: false }) and clobber an active game'
+  );
+
+  // Subsequent valid JSON response with { active: false } DOES trigger A3.2 reconciliation.
+  fetchResponse = { ok: true, status: 200, json: async () => ({ active: false }) };
+  await w.nekoGameRouteSync.reconcileNow('reconnect');
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].kind, 'reconcile-game-state');
+  assert.equal(dispatched[0].active, false);
+});
+
+test('surfaceProtocol stays synchronized with ChatShellStateMachine when machine ingests reply snapshots directly (before DOM broadcast)', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body class="electron-chat-window neko-electron-runtime"><div id="react-chat-window-overlay" hidden></div></body>',
+    { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const seq1 = makeSnapshot({ seq: 1, hostKind: 'standalone', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' });
+  const seq2 = makeSnapshot({ seq: 2, hostKind: 'pet', surfaceMode: 'compact', effectiveSurfaceMode: 'minimized' });
+
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+      getLatestSnapshot: () => seq1,
+      dispatchCommand: async (cmd) => {
+        if (cmd.kind === 'request-surface-mode') {
+          return { accepted: true, snapshot: seq2 };
+        }
+        return { accepted: true, snapshot: seq1 };
+      },
+    },
+  };
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+
+  const proto = w.nekoChatSurfaceProtocol;
+  const machine = w.__appReactChatWindowParts.shellStateMachine;
+  const receivedSeqs = [];
+  const unsubscribe = proto.subscribe((snap) => receivedSeqs.push(snap.seq));
+  proto.connect();
+  await flush();
+
+  assert.equal(proto.getHostKind(), 'standalone');
+  assert.equal(proto.isSameWindowHost(), false);
+
+  // Advance machine directly via requestSurfaceMode reply (seq=2, hostKind='pet').
+  const req = machine.requestSurfaceMode('minimized');
+  await req.promise;
+
+  assert.equal(machine.getState().lastSnapshotSeq, 2);
+  assert.equal(machine.getState().hostKind, 'pet');
+  assert.equal(proto.getHostKind(), 'pet', 'surfaceProtocol.getHostKind() must stay synced with machine');
+  assert.equal(proto.isSameWindowHost(), true, 'surfaceProtocol.isSameWindowHost() must reflect pet hostKind');
+  assert.equal(proto.getLatestSnapshot().seq, 2, 'surfaceProtocol.getLatestSnapshot() must advance to seq=2');
+  assert.deepEqual(receivedSeqs, [2], 'surfaceProtocol.subscribe() must receive seq=2 from machine sync');
+
+  // Subsequent DOM broadcast for seq=2 must be deduplicated cleanly (no duplicate notification).
+  w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: seq2 }));
+  assert.deepEqual(receivedSeqs, [2]);
+
+  // Verify unsubscribe + destroy clean up machine subscription without leaks.
+  unsubscribe();
+  proto.destroy();
+  const seq3 = makeSnapshot({ seq: 3, hostKind: 'screen', surfaceMode: 'compact', effectiveSurfaceMode: 'compact' });
+  machine.applyAuthoritativeSnapshot(seq3);
+  assert.deepEqual(receivedSeqs, [2]);
+});
+
+test('standalone-window-adapter falls back to legacy getBounds/setBounds when main rejects request-bounds with unsupported-sender-role (full-chat)', async (t) => {
+  const dom = new JSDOM(
+    '<!doctype html><body class="electron-chat-window neko-electron-runtime" data-chat-host-kind="full"><div id="react-chat-window-overlay"><div id="react-chat-window-shell"></div></div></body>',
+    { url: 'http://127.0.0.1:48911/chat_full', runScripts: 'outside-only' }
+  );
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  const dispatched = [];
+  const legacySetBounds = [];
+  let currentLegacyBounds = { x: 120, y: 140, width: 420, height: 260 };
+
+  w.nekoChatWindow = {
+    getBounds: async () => ({ ...currentLegacyBounds }),
+    setBounds: (x, y, width, height) => {
+      legacySetBounds.push({ x, y, width, height });
+      currentLegacyBounds = { x, y, width, height };
+    },
+  };
+  const standaloneSnap = makeSnapshot({
+    seq: 4,
+    hostKind: 'standalone',
+    surfaceMode: 'full',
+    effectiveSurfaceMode: 'full',
+    bounds: { x: 120, y: 140, width: 420, height: 260 },
+  });
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true, supportsWorkAreaClamp: true },
+      getLatestSnapshot: () => standaloneSnap,
+      dispatchCommand: async (cmd) => {
+        dispatched.push(cmd);
+        if (cmd.kind === 'request-bounds') {
+          return { accepted: false, reason: 'unsupported-sender-role', snapshot: standaloneSnap };
+        }
+        return { accepted: true, snapshot: standaloneSnap };
+      },
+    },
+  };
+
+  w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+  w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+  w.eval(read('static/app/app-react-chat-window/standalone-window-adapter.js'));
+  w.nekoChatSurfaceProtocol.connect();
+  w.nekoStandaloneWindowAdapter.init();
+  await flush();
+
+  w.document.body.classList.add('galgame-mode-enabled');
+  w.dispatchEvent(new w.Event('react-chat-window:galgame-mode-change'));
+  await flush();
+
+  assert.equal(dispatched.filter((c) => c.kind === 'request-bounds').length, 1);
+  assert.equal(legacySetBounds.length, 1, 'unsupported-sender-role must fall back to legacy setBounds');
+  assert.deepEqual(legacySetBounds[0], { x: 120, y: 140, width: 420, height: 385 });
+
+  // Collapsed 88x88 standalone window (<= ELECTRON_COLLAPSED_MAX_SIZE=90) must still be guarded on fallback.
+  currentLegacyBounds = { x: 120, y: 140, width: 88, height: 88 };
+  w.document.body.classList.add('composer-has-attachments');
+  w.dispatchEvent(new w.Event('react-chat-window:composer-attachments-change'));
+  await flush();
+  assert.equal(legacySetBounds.length, 1, '88x88 collapsed window must not be stretched on fallback');
 });

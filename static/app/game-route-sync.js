@@ -333,6 +333,9 @@
                     if (destroyed || generationAtRequest !== activeReconcileGeneration) {
                         return null;
                     }
+                    if (!data || typeof data !== 'object') {
+                        return null;
+                    }
                     if (
                         routeRevisionAtBootstrap >= 0
                         && readGameRouteStateRevision() !== routeRevisionAtBootstrap
