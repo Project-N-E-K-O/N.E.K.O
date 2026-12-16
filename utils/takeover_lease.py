@@ -179,6 +179,7 @@ class TakeoverLease:
     _registry: Optional["TakeoverLeaseRegistry"] = field(default=None, repr=False)
     _legacy_managed: bool = field(default=False, repr=False)
     _explicit_draining: bool = field(default=False, repr=False)
+    _draining_tracks_token: bool = field(default=False, repr=False)
 
     @property
     def is_live(self) -> bool:
@@ -353,6 +354,18 @@ class TakeoverLeaseRegistry:
         elif lease.kind is TakeoverKind.ICEBREAKER:
             bound_state["icebreaker_active"] = False
 
+    def _legacy_game_holds_takeover_token_locked(self, lease: TakeoverLease) -> bool:
+        """True when a legacy GAME lease's bound state still lives in _game_states with _takeover_token."""
+        if not lease._legacy_managed or lease.kind is not TakeoverKind.GAME:
+            return False
+        bound_state = lease.payload.get("state")
+        if not isinstance(bound_state, dict) or bound_state.get("_takeover_token") is None:
+            return False
+        return any(
+            slot_lanlan == lease.lanlan_name and state is bound_state
+            for (slot_lanlan, _game), state in self._game_states.items()
+        )
+
     def _promote_remaining_legacy_exclusive_locked(self, key: str) -> TakeoverLease | None:
         """If ``key`` holds no live EXCLUSIVE lease, promote any remaining active legacy slot."""
         existing = self._exclusive_leases.get(key)
@@ -433,8 +446,13 @@ class TakeoverLeaseRegistry:
             return lease
 
         # 3. Active ICEBREAKER slot.
+        # ICEBREAKER leases are keyed by stripped name; never mutate a
+        # different character key when ``key`` carries surrounding whitespace.
         ice_key = self._icebreaker_key(key)
-        if ice_key:
+        if ice_key and ice_key == key:
+            ice_existing = self._exclusive_leases.get(ice_key)
+            if ice_existing is not None and ice_existing.is_live:
+                return ice_existing
             active_ice = next(
                 (
                     st for slot_key, st in self._icebreaker_states.items()
@@ -490,6 +508,15 @@ class TakeoverLeaseRegistry:
                     hooks.extend(self._pop_hooks_locked(lease))
                     return
                 if lease._explicit_draining:
+                    if bound_state.get("_takeover_token") is not None:
+                        lease._draining_tracks_token = True
+                        lease.phase = LeasePhase.DRAINING
+                        return
+                    if lease._draining_tracks_token:
+                        self._exclusive_leases.pop(key, None)
+                        lease.phase = LeasePhase.RELEASED
+                        hooks.extend(self._pop_hooks_locked(lease))
+                        return
                     lease.phase = LeasePhase.DRAINING
                     return
                 if bound_state.get("game_route_active"):
@@ -1007,6 +1034,8 @@ class TakeoverLeaseRegistry:
             lease.phase = LeasePhase.DRAINING
             lease._explicit_draining = True
             if lease._legacy_managed:
+                if self._legacy_game_holds_takeover_token_locked(lease):
+                    lease._draining_tracks_token = True
                 self._deactivate_legacy_slots_for_lease_locked(lease)
             return True
 
@@ -1027,12 +1056,28 @@ class TakeoverLeaseRegistry:
             return True
 
     def release(self, lease: TakeoverLease, *, now: float | None = None) -> bool:
-        """Release ``lease`` if it is still the current holder; stale handles are a no-op."""
+        """Release ``lease`` if it is still the current holder; stale handles are a no-op.
+
+        When ``lease`` is a legacy-managed ``GAME`` lease whose bound state dict
+        still holds ``_takeover_token`` in ``_game_route_states``, ``release()``
+        keeps the character locked until ``game_router`` returns that token: it
+        deactivates ``game_route_active`` in place, transitions the same handle
+        to ``DRAINING`` (preserving its generation and ``on_release`` hooks),
+        and returns ``False``. Once ``_takeover_token`` is popped, either a
+        later ``release()`` call or the next registry query transitions the
+        lease to ``RELEASED`` and invokes its hooks outside the lock.
+        """
         current = time.monotonic() if now is None else now
         hooks: list[Callable[[], None]] = []
         released = False
         with self._lock:
             if not self._is_current_holder_locked(lease) or not lease.is_live:
+                return False
+            if self._legacy_game_holds_takeover_token_locked(lease):
+                lease.phase = LeasePhase.DRAINING
+                lease._explicit_draining = True
+                lease._draining_tracks_token = True
+                self._deactivate_legacy_slots_for_lease_locked(lease)
                 return False
             released = True
             lease.phase = LeasePhase.RELEASED

@@ -915,3 +915,152 @@ def test_theater_same_claim_id_across_characters_preserves_prior_character_until
     assert theater_activity.mark_theater_activity("Lan", now=1121.0, activity_claim_id="w") is False
 
 
+def test_explicit_draining_legacy_game_lease_releases_when_takeover_token_popped(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Explicitly draining a legacy GAME lease with _takeover_token must release once the token is popped."""
+    key = game_route_state._route_state_key("Lan", "soccer")
+    token = object()
+    state = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "g-tok-drain",
+        "game_route_active": True,
+        "_takeover_token": token,
+    }
+    game_route_state._game_route_states[key] = state
+    lease = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME)
+    assert lease is not None
+    hooks: list[str] = []
+    lease.add_on_release_hook(lambda: hooks.append("game-drained"))
+
+    assert lease.enter_draining() is True
+    assert lease.phase is LeasePhase.DRAINING
+    assert state["game_route_active"] is False
+    assert clean_global_registry.is_active("Lan", kind=TakeoverKind.GAME) is False
+    assert clean_global_registry.is_locked("Lan") is True
+    assert clean_global_registry.get_exclusive_lease("Lan") is lease
+    assert hooks == []
+
+    # game_router pops _takeover_token while leaving the finished dict in _game_route_states.
+    state.pop("_takeover_token")
+    assert game_route_state._game_route_states.get(key) is state
+    assert clean_global_registry.is_locked("Lan") is False
+    assert clean_global_registry.get_exclusive_lease("Lan") is None
+    assert lease.phase is LeasePhase.RELEASED
+    assert hooks == ["game-drained"]
+
+
+def test_whitespace_query_does_not_overwrite_stripped_exclusive_lease(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Querying a whitespace-padded name must never clobber a live lease at the stripped key."""
+    # Case 1: legacy ICEBREAKER lease at "Lan" queried with trailing whitespace "Lan ".
+    icebreaker_route_state.activate_icebreaker_route("Lan", "ice-ws")
+    l1 = clean_global_registry.get_exclusive_lease("Lan")
+    assert l1 is not None and l1.kind is TakeoverKind.ICEBREAKER
+    gen1 = l1.generation
+    hooks1: list[str] = []
+    l1.add_on_release_hook(lambda: hooks1.append("ice-released"))
+
+    for _ in range(3):
+        assert clean_global_registry.is_locked("Lan ") is False
+        assert clean_global_registry.get_exclusive_lease("Lan ") is None
+        assert external_route_registry.is_external_route_locked("Lan ") is False
+
+    assert clean_global_registry.get_exclusive_lease("Lan") is l1
+    assert l1.generation == gen1
+    assert l1.phase is LeasePhase.ACTIVE
+    assert hooks1 == []
+
+    icebreaker_route_state.finalize_icebreaker_route("Lan", "ice-ws")
+    assert l1.phase is LeasePhase.RELEASED
+    assert hooks1 == ["ice-released"]
+
+    # Case 2: explicit GAME lease at "Lan" with a background legacy icebreaker dict.
+    hooks2: list[str] = []
+    explicit_game = clean_global_registry.acquire(
+        "Lan",
+        TakeoverKind.GAME,
+        owner_id="explicit-game",
+        on_release=lambda: hooks2.append("game-released"),
+    )
+    gen2 = explicit_game.generation
+    icebreaker_route_state.activate_icebreaker_route("Lan", "ice-bg")
+
+    assert clean_global_registry.is_locked("Lan ") is False
+    assert clean_global_registry.get_exclusive_lease("Lan ") is None
+    assert clean_global_registry.get_exclusive_lease("Lan") is explicit_game
+    assert explicit_game.generation == gen2
+    assert explicit_game.phase is LeasePhase.ACTIVE
+    assert hooks2 == []
+
+
+def test_release_legacy_game_with_takeover_token_defers_to_draining_until_token_returned(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """release() on a legacy GAME lease still holding _takeover_token transitions it to DRAINING and returns False."""
+    # Path A: token popped then reconciled by a registry query.
+    key = game_route_state._route_state_key("Lan", "soccer")
+    tok1 = object()
+    state1 = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "s-tok-1",
+        "game_route_active": True,
+        "_takeover_token": tok1,
+    }
+    game_route_state._game_route_states[key] = state1
+    lease1 = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME)
+    assert lease1 is not None
+    gen1 = lease1.generation
+    hooks1: list[str] = []
+    lease1.add_on_release_hook(lambda: hooks1.append("tok1-released"))
+
+    assert lease1.release() is False
+    assert lease1.phase is LeasePhase.DRAINING
+    assert state1["game_route_active"] is False
+    assert state1["_takeover_token"] is tok1
+    assert game_route_state._game_route_states.get(key) is state1
+    assert clean_global_registry.is_active("Lan") is False
+    assert clean_global_registry.is_locked("Lan") is True
+    assert clean_global_registry.get_exclusive_lease("Lan") is lease1
+    assert lease1.generation == gen1
+    assert hooks1 == []
+
+    state1.pop("_takeover_token")
+    assert clean_global_registry.is_locked("Lan") is False
+    assert clean_global_registry.get_exclusive_lease("Lan") is None
+    assert lease1.phase is LeasePhase.RELEASED
+    assert hooks1 == ["tok1-released"]
+    assert lease1.release() is False
+    assert hooks1 == ["tok1-released"]
+
+    # Path B: token popped then release() called again directly without intermediate query.
+    tok2 = object()
+    state2 = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "s-tok-2",
+        "game_route_active": True,
+        "_takeover_token": tok2,
+    }
+    game_route_state._game_route_states[key] = state2
+    lease2 = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME)
+    assert lease2 is not None
+    hooks2: list[str] = []
+    lease2.add_on_release_hook(lambda: hooks2.append("tok2-released"))
+
+    assert lease2.release() is False
+    assert lease2.phase is LeasePhase.DRAINING
+    assert hooks2 == []
+
+    state2.pop("_takeover_token")
+    assert lease2.release() is True
+    assert lease2.phase is LeasePhase.RELEASED
+    assert hooks2 == ["tok2-released"]
+    assert game_route_state._game_route_states.get(key) is None
+    assert clean_global_registry.is_locked("Lan") is False
+
+
+
