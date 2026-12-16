@@ -1020,13 +1020,25 @@
             waitForSameWindowViewport(reason, false, null);
             return Boolean(view.isOpen() || pendingViewportWait);
         }
+        const sessionBeforeRoom = readCurrentHostSessionKey();
         const syncResult = reserveSameWindowPreviewRoom();
+        const sessionAfterRoom = readCurrentHostSessionKey();
+        const sessionChangedDuringRoom = Boolean(
+            sessionAfterRoom && sessionAfterRoom !== sessionBeforeRoom
+        );
+        if (sessionChangedDuringRoom) {
+            syncCommittedHostSession(sessionAfterRoom);
+            closeStaleHostSessionPreviewLocally();
+            return false;
+        }
         if (!canPreview() || !hasPreviewContent()) {
             hovering = false;
             closePreview();
             return false;
         }
         if (!view.isOpen()) {
+            hovering = false;
+            if (panel) panel.hidden = true;
             if (syncResult.applied && syncResult.viewportChanged) {
                 requestPreviewClosedShrink();
             }
@@ -1220,6 +1232,11 @@
             const sessionChangedDuringRoom = Boolean(
                 sessionAfterRoom && sessionAfterRoom !== sessionBeforeRoom
             );
+            if (sessionChangedDuringRoom) {
+                syncCommittedHostSession(sessionAfterRoom);
+                closeStaleHostSessionPreviewLocally();
+                return false;
+            }
             // syncBounds 同步回包可能已携带 visible:false / hostDragActive:true 等状态，必须立即复核。
             if (!canPreview() || !hasPreviewContent()) {
                 hovering = false;
@@ -1227,7 +1244,7 @@
                 if (panel) panel.hidden = true;
                 if (I.minimized && (
                     pendingDragShrinkCleanup
-                    || (wasClosingPanel && !sessionChangedDuringRoom)
+                    || wasClosingPanel
                     || (syncResult.applied && syncResult.viewportChanged)
                 )) {
                     requestPreviewClosedShrink();
@@ -1237,7 +1254,7 @@
             if (!syncResult.applied) {
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
-                if (I.minimized && wasClosingPanel && !sessionChangedDuringRoom) {
+                if (I.minimized && wasClosingPanel) {
                     requestPreviewClosedShrink();
                 }
                 return false;

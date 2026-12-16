@@ -3204,3 +3204,153 @@ test('PR #4945 CodeRabbit R5: null-to-non-null hostSession cancels unbound wait 
   await pageB.deliverViewportResizeObserver();
   assert.equal(pageB.isOpen(), true, 'Part C: fresh hover reopens cleanly in session 3');
 });
+
+test('PR #4945 Greptile P1 pc=4954086384: hostSession change during preview-room never sends preview-closed shrink into replacement host', async (t) => {
+  // Part A (replaceOpenPreview): preview is open in session 1 (expanded bounds). A longer reply
+  // calls replaceOpenPreview('preview-update') -> reserveSameWindowPreviewRoom(), whose reply
+  // returns a new hostSession with replacement bounds (92x92 != expanded -> applied:true &
+  // viewportChanged:true). handleAuthoritativeSnapshot closes old preview locally; replaceOpenPreview
+  // MUST return false WITHOUT sending preview-closed into the replacement hostSession.
+  let switchOnRelayoutRoom = false;
+  const replacementBoundsA = { x: 200, y: 150, width: 92, height: 92 };
+  const pageA = await createWeb5Harness(t, {
+    text: { width: 160, height: 80 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && switchOnRelayoutRoom) {
+        switchOnRelayoutRoom = false;
+        state.hostSession = 'host-session-replacement-A';
+        state.seq = 1;
+        state.visible = true;
+        state.hostDragActive = false;
+        state.bounds = { ...replacementBoundsA };
+        state.viewportRevision = 1;
+        return {
+          accepted: true,
+          ok: true,
+          viewportChanged: true,
+          bounds: { ...replacementBoundsA },
+          snapshot: buildCurrentSnapshot('replacement-host-on-relayout-room'),
+        };
+      }
+      return null;
+    },
+  });
+  pageA.setMessage({ key: 'r11-greptile-a1', text: 'short open preview in session 1' });
+  await pageA.hoverBall();
+  await pageA.deliverViewportResizeObserver();
+  assert.equal(pageA.isOpen(), true, 'Part A: preview open in session 1');
+  assert.deepEqual(pageA.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-open']);
+
+  switchOnRelayoutRoom = true;
+  pageA.state.text = { width: 260, height: 220 };
+  pageA.setMessage({ key: 'r11-greptile-a2', text: 'longer reply whose preview-room returns replacement hostSession' });
+  await flush();
+
+  assert.equal(pageA.isOpen(), false, 'Part A: old preview closed locally on session switch during preview-room');
+  assert.equal(pageA.bubble().hidden, true, 'Part A: panel hidden immediately');
+  assert.deepEqual(
+    pageA.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room'],
+    'Part A: MUST NOT emit preview-closed shrink into replacement hostSession',
+  );
+  assert.deepEqual(
+    pageA.state.bounds,
+    replacementBoundsA,
+    'Part A: replacement host bounds remain completely untouched',
+  );
+
+  // Advance past fallback/animation window and verify fresh hover opens cleanly in replacement session.
+  await pageA.clock.advance(250);
+  await flush();
+  assert.deepEqual(
+    pageA.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room'],
+    'Part A: zero delayed preview-closed emitted into replacement hostSession',
+  );
+  pageA.setCssViewport(92, 92);
+  await pageA.hoverBall();
+  await pageA.deliverViewportResizeObserver();
+  assert.equal(pageA.isOpen(), true, 'Part A: fresh hover in replacement hostSession opens cleanly');
+
+  // Part B (symmetric showPreview): hover calls reserveSameWindowPreviewRoom(), whose reply returns
+  // a new hostSession with visible:false and different bounds (applied:true & viewportChanged:true).
+  // showPreview MUST NOT emit preview-closed (nor arm deferred shrink) into the replacement session.
+  let switchOnShowRoom = false;
+  const replacementBoundsB = { x: 220, y: 180, width: 120, height: 120 };
+  const pageB = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && switchOnShowRoom) {
+        switchOnShowRoom = false;
+        state.hostSession = 'host-session-replacement-B';
+        state.seq = 1;
+        state.visible = false;
+        state.hostDragActive = false;
+        state.bounds = { ...replacementBoundsB };
+        state.viewportRevision = 1;
+        return {
+          accepted: true,
+          ok: true,
+          viewportChanged: true,
+          bounds: { ...replacementBoundsB },
+          snapshot: buildCurrentSnapshot('replacement-hidden-on-show-room'),
+        };
+      }
+      return null;
+    },
+  });
+  pageB.setMessage({ key: 'r11-greptile-b1', text: 'showPreview room reply switches session + hidden' });
+  switchOnShowRoom = true;
+  await pageB.hoverBall();
+  await flush();
+  assert.equal(pageB.isOpen(), false, 'Part B: preview does not open on session switch during showPreview room');
+  assert.equal(pageB.bubble().hidden, true, 'Part B: panel stays hidden');
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part B: showPreview MUST NOT emit preview-closed into replacement hostSession',
+  );
+  // Replacement session becoming visible must NOT trigger deferred preview-closed shrink either.
+  pageB.pushSnapshot({
+    hostSession: 'host-session-replacement-B',
+    visible: true,
+    hostDragActive: false,
+    bounds: { ...replacementBoundsB },
+  });
+  await flush();
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'Part B: replacement session becoming visible does not replay stale preview-closed shrink',
+  );
+  assert.deepEqual(pageB.state.bounds, replacementBoundsB, 'Part B: replacement host bounds untouched');
+
+  // Part C (same-session control): if view closes synchronously during replaceOpenPreview's
+  // preview-room WITHIN THE SAME hostSession while canPreview() stays true and room expanded,
+  // replaceOpenPreview still shrinks back via preview-closed.
+  let closeSameSessionDuringRoom = false;
+  const pageC = await createWeb5Harness(t, {
+    text: { width: 160, height: 80 },
+    onSyncBounds: ({ reason }) => {
+      if (reason === 'preview-room' && closeSameSessionDuringRoom) {
+        closeSameSessionDuringRoom = false;
+        // Simulate same-session panel close before preview-room reply returns (keeping canPreview() true).
+        pageC.bubble().removeAttribute('data-preview-open');
+      }
+      return null;
+    },
+  });
+  pageC.setMessage({ key: 'r11-greptile-c1', text: 'short open preview in same session' });
+  await pageC.hoverBall();
+  await pageC.deliverViewportResizeObserver();
+  assert.equal(pageC.isOpen(), true);
+  closeSameSessionDuringRoom = true;
+  pageC.state.text = { width: 260, height: 220 };
+  pageC.setMessage({ key: 'r11-greptile-c2', text: 'same-session close during relayout room still shrinks' });
+  await flush();
+  assert.deepEqual(
+    pageC.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room', 'preview-closed'],
+    'Part C control: same-session close during expanded preview-room still shrinks back cleanly',
+  );
+});
