@@ -1,0 +1,1161 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Validate production frontend dist bundles for source-mode launchers.
+
+Covers all three frontend build pipelines symmetrically:
+
+* ``app-shell`` (``frontend/app-shell`` -> ``static/dist/app-shell``)
+* ``react-neko-chat`` (``frontend/react-neko-chat`` -> ``static/react/neko-chat``)
+* ``plugin-manager`` (``frontend/plugin-manager`` -> ``frontend/plugin-manager/dist``)
+
+Checks required non-empty dist files, source-to-dist mtime freshness, and
+template / ``domain-sources.json`` / built IIFE domain-registration consistency.
+Frozen packaged distributions (Nuitka / PyInstaller) do not ship frontend source
+trees and are unconditionally exempted when ``is_frozen=True``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from html.parser import HTMLParser
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from collections.abc import Iterable, Sequence
+
+#: Required non-empty outputs for ``frontend/app-shell``.
+APP_SHELL_REQUIRED_FILES: tuple[str, ...] = (
+    "neko-pet-shell.iife.js",
+    "neko-chat-shell.iife.js",
+    "neko-avatar-buttons-base.iife.js",
+    "neko-minimized-preview.iife.js",
+    "init.js",
+)
+
+#: Required non-empty outputs for ``frontend/react-neko-chat``.
+REACT_CHAT_REQUIRED_FILES: tuple[str, ...] = (
+    "neko-chat-window.iife.js",
+    "neko-chat-window.css",
+)
+
+#: Required non-empty outputs for ``frontend/plugin-manager``.
+PLUGIN_MANAGER_REQUIRED_FILES: tuple[str, ...] = (
+    "index.html",
+)
+
+#: Issue codes indicating missing or empty dist artifacts.
+MISSING_ISSUE_CODES: frozenset[str] = frozenset({
+    "missing_output",
+    "empty_output",
+})
+
+#: Issue codes indicating source inputs are newer than built dist outputs.
+STALE_ISSUE_CODES: frozenset[str] = frozenset({
+    "stale_bundle",
+})
+
+#: Issue codes indicating template / manifest / bundle contract incompatibility.
+CONTRACT_ISSUE_CODES: frozenset[str] = frozenset({
+    "manifest_missing",
+    "manifest_invalid",
+    "manifest_bundle_missing",
+    "manifest_domain_missing_in_bundle",
+    "template_asset_missing",
+    "template_domain_undeclared",
+    "template_missing_shell_bundle",
+    "template_domain_missing_in_bundle",
+})
+
+#: Directory names excluded when walking frontend source trees for mtime freshness.
+_IGNORED_SOURCE_DIRS: frozenset[str] = frozenset({
+    "node_modules",
+    "dist",
+    ".vite",
+    ".cache",
+    "coverage",
+    "playwright-report",
+    "test-results",
+    "__pycache__",
+    ".git",
+    "tests",
+    "__tests__",
+    "e2e",
+    "test",
+})
+
+#: Exact filenames excluded from source mtime freshness checks.
+_IGNORED_SOURCE_FILENAMES: frozenset[str] = frozenset({
+    ".ds_store",
+    "thumbs.db",
+    ".gitignore",
+    ".editorconfig",
+    ".gitattributes",
+    ".prettierrc",
+    ".prettierrc.json",
+    "eslint.config.ts",
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "playwright.config.ts",
+    "playwright.boot.config.ts",
+    "tsconfig.tsbuildinfo",
+})
+
+#: Test/doc file suffixes excluded from source mtime freshness checks.
+_IGNORED_SOURCE_SUFFIXES: tuple[str, ...] = (
+    ".md",
+    ".log",
+    ".tsbuildinfo",
+    ".test.ts",
+    ".test.tsx",
+    ".test.js",
+    ".test.jsx",
+    ".test.mjs",
+    ".test.cjs",
+    ".spec.ts",
+    ".spec.tsx",
+    ".spec.js",
+    ".spec.jsx",
+    ".spec.mjs",
+    ".spec.cjs",
+)
+
+#: Environment variables for runtime launcher preflight control.
+SKIP_CHECK_ENV = "NEKO_SKIP_FRONTEND_BUNDLE_CHECK"
+STRICT_CHECK_ENV = "NEKO_STRICT_FRONTEND_BUNDLES"
+
+_REGISTER_DOMAIN_CALL_RE = re.compile(
+    r"(?:\??\.registerDomain|\??\.\[\s*['\"]registerDomain['\"]\s*\]|\[\s*['\"]registerDomain['\"]\s*\])"
+    r"(?:\?\.)?\s*\(\s*"
+    r"(?:"
+    r"(?P<quote>['\"`])(?P<literal>[^'\"`\\\r\n]+)(?P=quote)"
+    r"|(?P<obj>[A-Za-z_$][\w$]*)\.(?P<prop>[A-Za-z_$][\w$]*)"
+    r"|(?P<ident>[A-Za-z_$][\w$]*)"
+    r")\s*,"
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class FrontendBundleSpec:
+    """Declarative build-input and dist-output contract for one frontend bundle."""
+
+    name: str
+    source_dir: str
+    output_dir: str
+    required_files: tuple[str, ...]
+    extra_source_dirs: tuple[str, ...] = ()
+    extra_source_files: tuple[str, ...] = ()
+    extra_source_globs: tuple[str, ...] = ()
+    template_url_prefix: str | None = None
+    domain_manifest: str | None = None
+    html_entrypoint: str | None = None
+    html_base_url_prefix: str | None = None
+
+
+FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
+    FrontendBundleSpec(
+        name="app-shell",
+        source_dir="frontend/app-shell",
+        output_dir="static/dist/app-shell",
+        required_files=APP_SHELL_REQUIRED_FILES,
+        extra_source_dirs=("frontend/shared-contracts",),
+        template_url_prefix="/static/dist/app-shell/",
+        domain_manifest="frontend/app-shell/domain-sources.json",
+    ),
+    FrontendBundleSpec(
+        name="react-neko-chat",
+        source_dir="frontend/react-neko-chat",
+        output_dir="static/react/neko-chat",
+        required_files=REACT_CHAT_REQUIRED_FILES,
+        extra_source_dirs=("frontend/shared/plugin-motifs",),
+        template_url_prefix="/static/react/neko-chat/",
+    ),
+    FrontendBundleSpec(
+        name="plugin-manager",
+        source_dir="frontend/plugin-manager",
+        output_dir="frontend/plugin-manager/dist",
+        required_files=PLUGIN_MANAGER_REQUIRED_FILES,
+        extra_source_dirs=(
+            "frontend/shared/plugin-motifs",
+            "static/assets/ui",
+        ),
+        extra_source_files=(
+            "static/plugin-ui-sdk/display.js",
+            "static/css/neko-ui.css",
+            "static/neko-ui.js",
+        ),
+        extra_source_globs=(
+            "static/assets/tutorial/highlight/*.png",
+            "static/assets/tutorial/ghost-cursor/*.png",
+        ),
+        html_entrypoint="index.html",
+        html_base_url_prefix="/ui/",
+    ),
+)
+
+BUNDLE_SPECS_BY_NAME: dict[str, FrontendBundleSpec] = {
+    spec.name: spec for spec in FRONTEND_BUNDLE_SPECS
+}
+
+BUNDLE_NAMES: tuple[str, ...] = tuple(spec.name for spec in FRONTEND_BUNDLE_SPECS)
+
+
+@dataclasses.dataclass(frozen=True)
+class BundleIssue:
+    """One concrete frontend dist validation problem."""
+
+    bundle: str
+    code: str
+    summary: str
+    path: str = ""
+    detail: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class BundleValidationReport:
+    """Structured result of validating frontend dist bundles."""
+
+    root: Path
+    issues: tuple[BundleIssue, ...] = ()
+    checked_bundles: tuple[str, ...] = ()
+    skipped: bool = False
+    skip_reason: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return len(self.issues) == 0
+
+    @property
+    def has_missing_outputs(self) -> bool:
+        return any(issue.code in MISSING_ISSUE_CODES for issue in self.issues)
+
+    @property
+    def has_stale_bundles(self) -> bool:
+        return any(issue.code in STALE_ISSUE_CODES for issue in self.issues)
+
+    @property
+    def has_contract_mismatches(self) -> bool:
+        return any(issue.code in CONTRACT_ISSUE_CODES for issue in self.issues)
+
+
+@dataclasses.dataclass(frozen=True)
+class _ParsedAssetRef:
+    tag: str
+    url: str
+    init_domains: tuple[str, ...] = ()
+
+
+class _HtmlAssetParser(HTMLParser):
+    """Extract script/link asset URLs and ``data-init-domain`` slots in document order."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.refs: list[_ParsedAssetRef] = []
+        self.has_document_shell: bool = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        if tag_lower in {"html", "head", "body"}:
+            self.has_document_shell = True
+            return
+        if tag_lower not in {"script", "link"}:
+            return
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag_lower == "script":
+            src = attr_map.get("src", "").strip()
+            raw_domains = attr_map.get("data-init-domain", "").strip()
+            domains = tuple(
+                part.strip() for part in raw_domains.split(",") if part.strip()
+            )
+            if src or domains:
+                self.refs.append(_ParsedAssetRef(tag="script", url=src, init_domains=domains))
+        elif tag_lower == "link":
+            href = attr_map.get("href", "").strip()
+            if href:
+                self.refs.append(_ParsedAssetRef(tag="link", url=href))
+
+
+def _env_truthy(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def rebuild_command_hint(platform_name: str | None = None) -> str:
+    """Return the platform-appropriate frontend build script command."""
+    plat = sys.platform if platform_name is None else platform_name
+    return "build_frontend.bat" if plat == "win32" else "./build_frontend.sh"
+
+
+def bundle_names_for_projects(project_paths: Sequence[str]) -> tuple[str, ...]:
+    """Map project names or repo-relative paths (e.g. ``frontend/plugin-manager``) to bundle names."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in project_paths:
+        normalized = raw.replace("\\", "/").strip().strip("/")
+        candidate = normalized.rsplit("/", 1)[-1]
+        if candidate in BUNDLE_SPECS_BY_NAME and candidate not in seen:
+            seen.add(candidate)
+            names.append(candidate)
+    return tuple(names)
+
+
+def has_source_frontend_layout(root: Path) -> bool:
+    """True when ``root`` looks like a source checkout with frontend sources or templates."""
+    if (root / "templates").is_dir():
+        return True
+    return any((root / spec.source_dir).is_dir() for spec in FRONTEND_BUNDLE_SPECS)
+
+
+def _strip_url_query_and_fragment(url: str) -> str:
+    no_fragment = url.split("#", 1)[0]
+    return no_fragment.split("?", 1)[0].strip()
+
+
+def _has_template_expression(text: str) -> bool:
+    return "{{" in text or "{%" in text or "}}" in text or "%}" in text
+
+
+def _safe_resolve_under(base: Path, relative_posix: str) -> Path | None:
+    """Resolve ``relative_posix`` under ``base``; return None if it escapes ``base``."""
+    cleaned = relative_posix.replace("\\", "/").strip()
+    if not cleaned or cleaned.startswith("/") or re.match(r"^[A-Za-z]:", cleaned):
+        return None
+    try:
+        base_resolved = base.resolve()
+        candidate = (base_resolved / cleaned).resolve()
+    except OSError:
+        return None
+    if not candidate.is_relative_to(base_resolved):
+        return None
+    return candidate
+
+
+def _rel_posix(root: Path, target: Path) -> str:
+    try:
+        return target.resolve().relative_to(root.resolve()).as_posix()
+    except (OSError, ValueError):
+        return target.as_posix()
+
+
+def _is_ignored_source_file(filename: str) -> bool:
+    lowered = filename.lower()
+    if lowered in _IGNORED_SOURCE_FILENAMES:
+        return True
+    if lowered.startswith(".env"):
+        return True
+    return lowered.endswith(_IGNORED_SOURCE_SUFFIXES)
+
+
+def _iter_bundle_source_files(
+    root: Path,
+    spec: FrontendBundleSpec,
+    extra_manifest_sources: Sequence[str] = (),
+) -> Iterable[Path]:
+    """Yield build-affecting source files for ``spec``."""
+    output_resolved = (root / spec.output_dir).resolve()
+    seen: set[Path] = set()
+
+    for rel_dir in (spec.source_dir, *spec.extra_source_dirs):
+        base_dir = root / rel_dir
+        if not base_dir.is_dir():
+            continue
+        for current_root, dirnames, filenames in os.walk(base_dir):
+            current_path = Path(current_root)
+            kept_dirs: list[str] = []
+            for dirname in dirnames:
+                if dirname.lower() in _IGNORED_SOURCE_DIRS:
+                    continue
+                child = current_path / dirname
+                try:
+                    if child.resolve() == output_resolved:
+                        continue
+                except OSError:
+                    continue
+                kept_dirs.append(dirname)
+            dirnames[:] = kept_dirs
+            for filename in filenames:
+                if _is_ignored_source_file(filename):
+                    continue
+                file_path = current_path / filename
+                try:
+                    resolved = file_path.resolve()
+                except OSError:
+                    continue
+                if resolved in seen:
+                    continue
+                seen.add(resolved)
+                yield file_path
+
+    for rel_file in (*spec.extra_source_files, *extra_manifest_sources):
+        resolved_file = _safe_resolve_under(root, rel_file)
+        if resolved_file is None or not resolved_file.is_file():
+            continue
+        if resolved_file not in seen:
+            seen.add(resolved_file)
+            yield resolved_file
+
+    for pattern in spec.extra_source_globs:
+        for matched in root.glob(pattern):
+            if not matched.is_file():
+                continue
+            try:
+                resolved = matched.resolve()
+            except OSError:
+                continue
+            if resolved not in seen:
+                seen.add(resolved)
+                yield matched
+
+
+def _check_html_entrypoint_assets(
+    root: Path,
+    spec: FrontendBundleSpec,
+    entrypoint_path: Path,
+) -> list[BundleIssue]:
+    """Verify assets referenced under ``spec.html_base_url_prefix`` in an HTML dist entrypoint."""
+    prefix = spec.html_base_url_prefix
+    if not prefix:
+        return []
+    try:
+        html_text = entrypoint_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return [
+            BundleIssue(
+                bundle=spec.name,
+                code="missing_output",
+                path=f"{spec.output_dir}/{spec.html_entrypoint}",
+                summary=f"{spec.name} entrypoint unreadable: {spec.output_dir}/{spec.html_entrypoint}",
+                detail=str(exc),
+            )
+        ]
+
+    parser = _HtmlAssetParser()
+    parser.feed(html_text)
+    parser.close()
+
+    output_dir = root / spec.output_dir
+    issues: list[BundleIssue] = []
+    seen_rel: set[str] = set()
+    for ref in parser.refs:
+        cleaned_url = _strip_url_query_and_fragment(ref.url)
+        if not cleaned_url or not cleaned_url.startswith(prefix):
+            continue
+        rel_asset = cleaned_url[len(prefix):].lstrip("/")
+        if not rel_asset or _has_template_expression(rel_asset) or rel_asset in seen_rel:
+            continue
+        seen_rel.add(rel_asset)
+        target = _safe_resolve_under(output_dir, rel_asset)
+        asset_rel_display = f"{spec.output_dir}/{rel_asset}"
+        if target is None or not target.is_file():
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="missing_output",
+                    path=asset_rel_display,
+                    summary=f"{spec.name} entrypoint references missing dist asset: {asset_rel_display}",
+                    detail=f"Referenced by {spec.output_dir}/{spec.html_entrypoint}",
+                )
+            )
+            continue
+        try:
+            size = target.stat().st_size
+        except OSError:
+            size = 0
+        if size == 0:
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="empty_output",
+                    path=asset_rel_display,
+                    summary=f"{spec.name} entrypoint references empty dist asset: {asset_rel_display}",
+                    detail=f"Referenced by {spec.output_dir}/{spec.html_entrypoint}",
+                )
+            )
+    return issues
+
+
+def _check_spec_required_outputs(root: Path, spec: FrontendBundleSpec) -> list[BundleIssue]:
+    """Verify every required dist file for ``spec`` exists and is non-empty."""
+    issues: list[BundleIssue] = []
+    output_dir = root / spec.output_dir
+    for filename in spec.required_files:
+        rel_path = f"{spec.output_dir}/{filename}"
+        target = output_dir / filename
+        if not target.is_file():
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="missing_output",
+                    path=rel_path,
+                    summary=f"{spec.name} missing required dist output: {rel_path}",
+                )
+            )
+            continue
+        try:
+            size = target.stat().st_size
+        except OSError as exc:
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="missing_output",
+                    path=rel_path,
+                    summary=f"{spec.name} dist output unreadable: {rel_path}",
+                    detail=str(exc),
+                )
+            )
+            continue
+        if size == 0:
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="empty_output",
+                    path=rel_path,
+                    summary=f"{spec.name} dist output is empty (0 bytes): {rel_path}",
+                )
+            )
+
+    if spec.html_entrypoint and not issues:
+        entrypoint = output_dir / spec.html_entrypoint
+        if entrypoint.is_file():
+            issues.extend(_check_html_entrypoint_assets(root, spec, entrypoint))
+
+    return issues
+
+
+def bundle_outputs_missing(
+    root: Path,
+    *,
+    exclude_bundles: Sequence[str] = (),
+) -> bool:
+    """True when any required dist file (or entrypoint asset) is missing or empty."""
+    excluded = set(exclude_bundles)
+    for spec in FRONTEND_BUNDLE_SPECS:
+        if spec.name in excluded:
+            continue
+        if _check_spec_required_outputs(root, spec):
+            return True
+    return False
+
+
+def _oldest_required_output_mtime_ns(root: Path, spec: FrontendBundleSpec) -> tuple[int, str] | None:
+    """Return ``(oldest_mtime_ns, rel_path)`` across existing required outputs for ``spec``."""
+    output_dir = root / spec.output_dir
+    oldest: tuple[int, str] | None = None
+    for filename in spec.required_files:
+        target = output_dir / filename
+        if not target.is_file():
+            continue
+        try:
+            stat = target.stat()
+        except OSError:
+            continue
+        if stat.st_size == 0:
+            continue
+        candidate = (stat.st_mtime_ns, f"{spec.output_dir}/{filename}")
+        if oldest is None or candidate[0] < oldest[0]:
+            oldest = candidate
+    return oldest
+
+
+def _newest_source_mtime_ns(
+    root: Path,
+    spec: FrontendBundleSpec,
+    extra_manifest_sources: Sequence[str] = (),
+) -> tuple[int, str] | None:
+    """Return ``(newest_mtime_ns, rel_path)`` across build-affecting sources for ``spec``."""
+    newest: tuple[int, str] | None = None
+    for path in _iter_bundle_source_files(root, spec, extra_manifest_sources=extra_manifest_sources):
+        try:
+            mtime_ns = path.stat().st_mtime_ns
+        except OSError:
+            continue
+        if newest is None or mtime_ns > newest[0]:
+            newest = (mtime_ns, _rel_posix(root, path))
+    return newest
+
+
+def _bundle_registers_domain(bundle_text: str, domain: str) -> bool:
+    """Return True when built JS bundle text registers ``domain`` via ``registerDomain``."""
+    for match in _REGISTER_DOMAIN_CALL_RE.finditer(bundle_text):
+        literal = match.group("literal")
+        if literal is not None:
+            if literal == domain:
+                return True
+            continue
+
+        ident = match.group("ident")
+        if ident is not None:
+            assign_re = re.compile(
+                rf"(?:^|[\s,;({{]){re.escape(ident)}\s*=\s*(?P<q>['\"`])(?P<val>[^'\"`\\\r\n]+)(?P=q)(?=$|[\s,;)}}\]])"
+            )
+            prefix_text = bundle_text[: match.start()]
+            preceding = list(assign_re.finditer(prefix_text))
+            if preceding:
+                if preceding[-1].group("val") == domain:
+                    return True
+                continue
+            # Fallback for hoisted `var ident = "..."` declared after the call site.
+            for hoisted in assign_re.finditer(bundle_text, match.end()):
+                if hoisted.group("val") == domain:
+                    return True
+            continue
+
+        prop = match.group("prop")
+        if prop is not None:
+            prop_re = re.compile(
+                rf"(?:^|[\s,{{])(?:['\"])?{re.escape(prop)}(?:['\"])?\s*:\s*(?P<q>['\"`])(?P<val>[^'\"`\\\r\n]+)(?P=q)(?=$|[\s,;}}])"
+            )
+            prefix_text = bundle_text[: match.start()]
+            preceding_props = list(prop_re.finditer(prefix_text))
+            if preceding_props and preceding_props[-1].group("val") == domain:
+                return True
+            if not preceding_props:
+                for later in prop_re.finditer(bundle_text, match.end()):
+                    if later.group("val") == domain:
+                        return True
+    return False
+
+
+def _read_text_cached(path: Path, cache: dict[Path, str]) -> str | None:
+    resolved = path.resolve()
+    if resolved in cache:
+        return cache[resolved]
+    try:
+        text = resolved.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    cache[resolved] = text
+    return text
+
+
+def _extract_manifest_bundle_paths(entry: dict[str, object]) -> list[str] | None:
+    """Return declared bundle path(s) from a manifest entry, or None when malformed."""
+    bundles: list[str] = []
+    raw_single = entry.get("bundle")
+    if raw_single is not None:
+        if not isinstance(raw_single, str) or not raw_single.strip():
+            return None
+        bundles.append(raw_single.strip())
+    raw_multi = entry.get("bundles")
+    if raw_multi is not None:
+        if not isinstance(raw_multi, list) or not raw_multi or not all(
+            isinstance(item, str) and item.strip() for item in raw_multi
+        ):
+            return None
+        bundles.extend(item.strip() for item in raw_multi)
+    if not bundles:
+        return None
+    return list(dict.fromkeys(bundles))
+
+
+def _load_and_validate_app_shell_manifest(
+    root: Path,
+    spec: FrontendBundleSpec,
+    bundle_text_cache: dict[Path, str],
+) -> tuple[dict[str, object] | None, list[str], list[BundleIssue]]:
+    """Parse ``frontend/app-shell/domain-sources.json`` and verify its declared bundles.
+
+    Returns ``(parsed_domains_map_or_None, extra_source_paths, issues)``.
+    ``parsed_domains_map_or_None`` is ``None`` when the manifest file does not exist
+    or could not be parsed cleanly.
+    """
+    if not spec.domain_manifest:
+        return None, [], []
+    manifest_path = root / spec.domain_manifest
+    if not manifest_path.is_file():
+        return None, [], []
+
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, [], [
+            BundleIssue(
+                bundle=spec.name,
+                code="manifest_invalid",
+                path=spec.domain_manifest,
+                summary=f"{spec.name} domain manifest is unreadable or invalid JSON: {spec.domain_manifest}",
+                detail=str(exc),
+            )
+        ]
+
+    if not isinstance(raw, dict):
+        return None, [], [
+            BundleIssue(
+                bundle=spec.name,
+                code="manifest_invalid",
+                path=spec.domain_manifest,
+                summary=f"{spec.name} domain manifest must be a JSON object: {spec.domain_manifest}",
+            )
+        ]
+
+    domains = raw.get("domains")
+    if not isinstance(domains, dict):
+        return None, [], [
+            BundleIssue(
+                bundle=spec.name,
+                code="manifest_invalid",
+                path=spec.domain_manifest,
+                summary=f"{spec.name} domain manifest missing 'domains' object: {spec.domain_manifest}",
+            )
+        ]
+
+    issues: list[BundleIssue] = []
+    extra_sources: list[str] = []
+
+    def _validate_declared_domain(domain_name: str, entry: object, context: str) -> None:
+        if not isinstance(entry, dict):
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="manifest_invalid",
+                    path=spec.domain_manifest or "",
+                    summary=f"{spec.name} manifest entry '{context}' must be an object",
+                )
+            )
+            return
+        bundle_paths = _extract_manifest_bundle_paths(entry)
+        if bundle_paths is None:
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="manifest_invalid",
+                    path=spec.domain_manifest or "",
+                    summary=f"{spec.name} manifest entry '{context}' missing valid 'bundle' path",
+                )
+            )
+            return
+
+        init_script = entry.get("initScript")
+        if init_script is not None:
+            if not isinstance(init_script, str) or not init_script.strip():
+                issues.append(
+                    BundleIssue(
+                        bundle=spec.name,
+                        code="manifest_invalid",
+                        path=spec.domain_manifest or "",
+                        summary=f"{spec.name} manifest entry '{context}' has invalid 'initScript'",
+                    )
+                )
+            else:
+                init_target = _safe_resolve_under(root, init_script)
+                if init_target is None or not init_target.is_file() or init_target.stat().st_size == 0:
+                    issues.append(
+                        BundleIssue(
+                            bundle=spec.name,
+                            code="manifest_bundle_missing",
+                            path=init_script,
+                            summary=f"{spec.name} manifest initScript missing or empty for domain '{domain_name}': {init_script}",
+                        )
+                    )
+
+        for bundle_rel in bundle_paths:
+            bundle_target = _safe_resolve_under(root, bundle_rel)
+            if bundle_target is None:
+                issues.append(
+                    BundleIssue(
+                        bundle=spec.name,
+                        code="manifest_invalid",
+                        path=bundle_rel,
+                        summary=f"{spec.name} manifest bundle path escapes repo for domain '{domain_name}': {bundle_rel}",
+                    )
+                )
+                continue
+            if not bundle_target.is_file() or bundle_target.stat().st_size == 0:
+                issues.append(
+                    BundleIssue(
+                        bundle=spec.name,
+                        code="manifest_bundle_missing",
+                        path=bundle_rel,
+                        summary=f"{spec.name} manifest bundle missing or empty for domain '{domain_name}': {bundle_rel}",
+                    )
+                )
+                continue
+            text = _read_text_cached(bundle_target, bundle_text_cache)
+            if text is None or not _bundle_registers_domain(text, domain_name):
+                issues.append(
+                    BundleIssue(
+                        bundle=spec.name,
+                        code="manifest_domain_missing_in_bundle",
+                        path=bundle_rel,
+                        summary=(
+                            f"{spec.name} built bundle does not register manifest domain "
+                            f"'{domain_name}': {bundle_rel}"
+                        ),
+                        detail=f"Declared in {spec.domain_manifest}; rebuild app-shell dist.",
+                    )
+                )
+
+    for domain_name, entry in sorted(domains.items()):
+        if not isinstance(domain_name, str) or not domain_name.strip():
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="manifest_invalid",
+                    path=spec.domain_manifest,
+                    summary=f"{spec.name} manifest contains an empty domain key",
+                )
+            )
+            continue
+        _validate_declared_domain(domain_name.strip(), entry, f"domains.{domain_name}")
+
+    directories = raw.get("directories")
+    if directories is not None:
+        if not isinstance(directories, dict):
+            issues.append(
+                BundleIssue(
+                    bundle=spec.name,
+                    code="manifest_invalid",
+                    path=spec.domain_manifest,
+                    summary=f"{spec.name} domain manifest 'directories' must be an object",
+                )
+            )
+        else:
+            for dir_key, dir_entry in sorted(directories.items()):
+                if not isinstance(dir_entry, dict):
+                    issues.append(
+                        BundleIssue(
+                            bundle=spec.name,
+                            code="manifest_invalid",
+                            path=spec.domain_manifest,
+                            summary=f"{spec.name} manifest directories entry '{dir_key}' must be an object",
+                        )
+                    )
+                    continue
+                sources = dir_entry.get("sources")
+                if isinstance(sources, list):
+                    extra_sources.extend(
+                        s.strip() for s in sources if isinstance(s, str) and s.strip()
+                    )
+                dir_domains: list[str] = []
+                single = dir_entry.get("domain")
+                if isinstance(single, str) and single.strip():
+                    dir_domains.append(single.strip())
+                multi = dir_entry.get("domains")
+                if isinstance(multi, list):
+                    dir_domains.extend(
+                        item.strip() for item in multi if isinstance(item, str) and item.strip()
+                    )
+                for domain_name in dict.fromkeys(dir_domains):
+                    if domain_name not in domains:
+                        _validate_declared_domain(domain_name, dir_entry, f"directories.{dir_key}")
+
+    return domains, extra_sources, issues
+
+
+def _validate_templates(
+    root: Path,
+    *,
+    excluded_bundles: set[str],
+    manifest_present: bool,
+    manifest_domains: dict[str, object] | None,
+    bundle_text_cache: dict[Path, str],
+) -> list[BundleIssue]:
+    """Validate template references to built dist assets and ``data-init-domain`` contracts."""
+    templates_dir = root / "templates"
+    if not templates_dir.is_dir():
+        return []
+
+    prefix_to_spec: list[tuple[str, FrontendBundleSpec]] = [
+        (spec.template_url_prefix, spec)
+        for spec in FRONTEND_BUNDLE_SPECS
+        if spec.template_url_prefix and spec.name not in excluded_bundles
+    ]
+    if not prefix_to_spec:
+        return []
+
+    app_shell_spec = BUNDLE_SPECS_BY_NAME["app-shell"]
+    check_app_shell = "app-shell" not in excluded_bundles
+    issues: list[BundleIssue] = []
+    reported_missing_manifest = False
+
+    for html_path in sorted(templates_dir.rglob("*.html")):
+        if not html_path.is_file():
+            continue
+        template_rel = _rel_posix(root, html_path)
+        try:
+            html_text = html_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+
+        parser = _HtmlAssetParser()
+        parser.feed(html_text)
+        parser.close()
+
+        loaded_shell_bundles: list[tuple[str, Path | None]] = []
+        reported_missing_assets: set[tuple[str, str]] = set()
+
+        for ref in parser.refs:
+            cleaned_url = _strip_url_query_and_fragment(ref.url)
+            matched_spec: FrontendBundleSpec | None = None
+            matched_rel_asset: str | None = None
+            for prefix, spec in prefix_to_spec:
+                if cleaned_url.startswith(prefix):
+                    matched_spec = spec
+                    matched_rel_asset = cleaned_url[len(prefix):].lstrip("/")
+                    break
+
+            if matched_spec is not None and matched_rel_asset and not _has_template_expression(matched_rel_asset):
+                asset_display = f"{matched_spec.output_dir}/{matched_rel_asset}"
+                output_root = root / matched_spec.output_dir
+                target = _safe_resolve_under(output_root, matched_rel_asset)
+                exists_nonempty = False
+                if target is not None and target.is_file():
+                    try:
+                        exists_nonempty = target.stat().st_size > 0
+                    except OSError:
+                        exists_nonempty = False
+                if not exists_nonempty:
+                    key = (template_rel, asset_display)
+                    if key not in reported_missing_assets:
+                        reported_missing_assets.add(key)
+                        issues.append(
+                            BundleIssue(
+                                bundle=matched_spec.name,
+                                code="template_asset_missing",
+                                path=asset_display,
+                                summary=(
+                                    f"Template {template_rel} references missing or empty "
+                                    f"{matched_spec.name} dist asset: {asset_display}"
+                                ),
+                            )
+                        )
+                if (
+                    matched_spec.name == "app-shell"
+                    and ref.tag == "script"
+                    and matched_rel_asset != "init.js"
+                    and not ref.init_domains
+                ):
+                    loaded_shell_bundles.append((asset_display, target if exists_nonempty else None))
+
+            if check_app_shell and ref.tag == "script" and ref.init_domains:
+                if not manifest_present and not reported_missing_manifest and app_shell_spec.domain_manifest:
+                    reported_missing_manifest = True
+                    issues.append(
+                        BundleIssue(
+                            bundle=app_shell_spec.name,
+                            code="manifest_missing",
+                            path=app_shell_spec.domain_manifest,
+                            summary=(
+                                f"Template {template_rel} activates data-init-domain, "
+                                f"but {app_shell_spec.domain_manifest} is missing"
+                            ),
+                        )
+                    )
+                for domain in ref.init_domains:
+                    if manifest_domains is not None and domain not in manifest_domains:
+                        issues.append(
+                            BundleIssue(
+                                bundle=app_shell_spec.name,
+                                code="template_domain_undeclared",
+                                path=template_rel,
+                                summary=(
+                                    f"Template {template_rel} activates data-init-domain='{domain}', "
+                                    f"which is not declared in {app_shell_spec.domain_manifest}"
+                                ),
+                            )
+                        )
+
+                    if not loaded_shell_bundles:
+                        if parser.has_document_shell:
+                            issues.append(
+                                BundleIssue(
+                                    bundle=app_shell_spec.name,
+                                    code="template_missing_shell_bundle",
+                                    path=template_rel,
+                                    summary=(
+                                        f"Template {template_rel} activates data-init-domain='{domain}' "
+                                        "before loading any /static/dist/app-shell/*.js bundle"
+                                    ),
+                                )
+                            )
+                        continue
+
+                    # Skip bundle-content mismatch when a loaded bundle is itself missing
+                    # (already reported as template_asset_missing).
+                    if any(target is None for _, target in loaded_shell_bundles):
+                        continue
+
+                    registered = False
+                    for _, target in loaded_shell_bundles:
+                        assert target is not None
+                        text = _read_text_cached(target, bundle_text_cache)
+                        if text is not None and _bundle_registers_domain(text, domain):
+                            registered = True
+                            break
+                    if not registered:
+                        bundle_list = ", ".join(display for display, _ in loaded_shell_bundles)
+                        issues.append(
+                            BundleIssue(
+                                bundle=app_shell_spec.name,
+                                code="template_domain_missing_in_bundle",
+                                path=loaded_shell_bundles[0][0],
+                                summary=(
+                                    f"Template {template_rel} activates data-init-domain='{domain}', "
+                                    f"but loaded dist bundle(s) [{bundle_list}] do not register it"
+                                ),
+                                detail=(
+                                    "Built app-shell bundle is stale or out of sync with template; "
+                                    f"run {rebuild_command_hint()}."
+                                ),
+                            )
+                        )
+
+    return issues
+
+
+def validate_frontend_bundles(
+    root: Path,
+    *,
+    is_frozen: bool = False,
+    check_missing: bool = True,
+    check_freshness: bool = True,
+    check_templates: bool = True,
+    exclude_bundles: Sequence[str] = (),
+    exclude_freshness_bundles: Sequence[str] = (),
+) -> BundleValidationReport:
+    """Validate dist presence, source freshness, and template/manifest contracts.
+
+    Parameters
+    ----------
+    root:
+        Repository or bundle root directory.
+    is_frozen:
+        When True (packaged Nuitka/PyInstaller runtime), immediately return an OK
+        skipped report because frontend source trees are not shipped in frozen builds.
+    check_missing:
+        When True, require every bundle's required dist files (and entrypoint assets)
+        to exist and be non-empty.
+    check_freshness:
+        When True, flag bundles whose build-affecting source inputs are newer than
+        their oldest existing required dist output.
+    check_templates:
+        When True, verify ``frontend/app-shell/domain-sources.json`` and HTML
+        templates referencing built dist assets / ``data-init-domain`` attributes.
+    exclude_bundles:
+        Bundle names skipped from all checks.
+    exclude_freshness_bundles:
+        Bundle names skipped only from source-vs-dist mtime freshness checks
+        (used by dev mode for bundles currently served live by Vite).
+    """
+    if is_frozen:
+        return BundleValidationReport(
+            root=root,
+            issues=(),
+            checked_bundles=(),
+            skipped=True,
+            skip_reason="frozen",
+        )
+
+    excluded = set(exclude_bundles)
+    excluded_freshness = excluded | set(exclude_freshness_bundles)
+    checked = tuple(spec.name for spec in FRONTEND_BUNDLE_SPECS if spec.name not in excluded)
+
+    issues: list[BundleIssue] = []
+    bundle_text_cache: dict[Path, str] = {}
+    manifest_domains: dict[str, object] | None = None
+    manifest_extra_sources: list[str] = []
+    app_shell_manifest_rel = BUNDLE_SPECS_BY_NAME["app-shell"].domain_manifest
+    manifest_present = bool(app_shell_manifest_rel and (root / app_shell_manifest_rel).is_file())
+
+    if check_templates and "app-shell" not in excluded:
+        manifest_domains, manifest_extra_sources, manifest_issues = _load_and_validate_app_shell_manifest(
+            root,
+            BUNDLE_SPECS_BY_NAME["app-shell"],
+            bundle_text_cache,
+        )
+        issues.extend(manifest_issues)
+
+    for spec in FRONTEND_BUNDLE_SPECS:
+        if spec.name in excluded:
+            continue
+        if check_missing:
+            issues.extend(_check_spec_required_outputs(root, spec))
+        if check_freshness and spec.name not in excluded_freshness:
+            oldest_output = _oldest_required_output_mtime_ns(root, spec)
+            if oldest_output is not None:
+                extra_sources = manifest_extra_sources if spec.name == "app-shell" else ()
+                newest_source = _newest_source_mtime_ns(root, spec, extra_manifest_sources=extra_sources)
+                if newest_source is not None and newest_source[0] > oldest_output[0]:
+                    issues.append(
+                        BundleIssue(
+                            bundle=spec.name,
+                            code="stale_bundle",
+                            path=oldest_output[1],
+                            summary=(
+                                f"{spec.name} dist bundle is stale: source {newest_source[1]} "
+                                f"is newer than dist {oldest_output[1]}"
+                            ),
+                            detail=f"Rebuild frontend dist with {rebuild_command_hint()}.",
+                        )
+                    )
+
+    if check_templates:
+        issues.extend(
+            _validate_templates(
+                root,
+                excluded_bundles=excluded,
+                manifest_present=manifest_present,
+                manifest_domains=manifest_domains,
+                bundle_text_cache=bundle_text_cache,
+            )
+        )
+
+    return BundleValidationReport(
+        root=root,
+        issues=tuple(issues),
+        checked_bundles=checked,
+        skipped=False,
+    )
+
+
+def format_bundle_issues(report: BundleValidationReport, *, max_issues: int = 12) -> tuple[str, ...]:
+    """Render concise, single-line human-readable diagnostics for a validation report."""
+    lines = [f"[{issue.bundle}:{issue.code}] {issue.summary}" for issue in report.issues[:max_issues]]
+    remaining = len(report.issues) - max_issues
+    if remaining > 0:
+        lines.append(f"... and {remaining} more frontend bundle issue(s)")
+    return tuple(lines)
+
+
+def format_launcher_warning_banner(
+    report: BundleValidationReport,
+    *,
+    strict: bool = False,
+) -> str:
+    """Build a high-visibility diagnostic banner for ``launcher.py`` startup logs."""
+    level = "ERROR" if strict else "WARNING"
+    hint = rebuild_command_hint()
+    lines = [
+        "=" * 60,
+        f"[Launcher] {level}: Frontend dist bundle validation failed ({len(report.issues)} issue(s))",
+        "-" * 60,
+    ]
+    for item in format_bundle_issues(report):
+        lines.append(f"  * {item}")
+    lines.append("-" * 60)
+    lines.append(f"  Fix: run `{hint}` in the repository root to rebuild frontend dist bundles.")
+    if strict:
+        lines.append(
+            f"  Startup aborted because {STRICT_CHECK_ENV}=1 is enabled. "
+            f"Unset {STRICT_CHECK_ENV} or set {SKIP_CHECK_ENV}=1 to bypass."
+        )
+    else:
+        lines.append(
+            f"  Continuing in degraded mode; set {STRICT_CHECK_ENV}=1 to fail fast "
+            f"or {SKIP_CHECK_ENV}=1 to silence this check."
+        )
+    lines.append("=" * 60)
+    return "\n".join(lines)

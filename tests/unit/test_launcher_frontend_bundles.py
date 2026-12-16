@@ -1,0 +1,1001 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+
+"""Unit tests for frontend dist bundle validation in launcher_core and dev_launcher."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+import pytest
+
+from launcher_core import frontend_bundles as fb
+from launcher_core import runtime as launcher_runtime
+from scripts import check_nuitka_dist, maintain_local
+from scripts.dev_launcher import __main__ as cli
+from scripts.dev_launcher import backend as backend_mod
+from scripts.dev_launcher import frontend as dev_frontend
+from scripts.dev_launcher import gitops
+from scripts.dev_launcher.config import (
+    ConfigError,
+    FastGithubConfig,
+    FrontendConfig,
+    LaunchConfig,
+    LauncherConfig,
+    RepoConfig,
+    UpdateConfig,
+    example_toml,
+    load_config,
+)
+from scripts.dev_launcher.errors import classify
+from scripts.dev_launcher.logbus import LogBus
+from scripts.dev_launcher.pipeline import KIND_FRONTEND, Pipeline
+from scripts.dev_launcher.state import LaunchState
+
+_OLD_NS = 1_700_000_000_000_000_000
+_DIST_NS = 1_700_000_100_000_000_000
+_NEW_NS = 1_700_000_200_000_000_000
+
+
+def _write_timed(path: Path, content: str | bytes, mtime_ns: int) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+    return path
+
+
+def _make_healthy_repo(
+    root: Path,
+    *,
+    with_interpage: bool = False,
+    pet_bundle_js: str | None = None,
+    chat_bundle_js: str | None = None,
+    source_ns: int = _OLD_NS,
+    dist_ns: int = _DIST_NS,
+) -> Path:
+    """Create a complete synthetic checkout covering all three frontend pipelines."""
+    # 1. app-shell sources + manifest
+    _write_timed(
+        root / "frontend/app-shell/package.json",
+        '{"name":"@neko/app-shell"}\n',
+        source_ns,
+    )
+    _write_timed(
+        root / "frontend/app-shell/src/entries/pet-shell.ts",
+        "export const pet = true;\n",
+        source_ns,
+    )
+    _write_timed(
+        root / "frontend/shared-contracts/index.ts",
+        "export type AppShellDomainName = 'interpage';\n",
+        source_ns,
+    )
+    manifest: dict[str, object] = {
+        "version": 1,
+        "domains": (
+            {
+                "interpage": {
+                    "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                    "initScript": "static/dist/app-shell/init.js",
+                    "requiresGlobals": [],
+                }
+            }
+            if with_interpage
+            else {}
+        ),
+        "directories": {},
+        "files": {},
+    }
+    _write_timed(
+        root / "frontend/app-shell/domain-sources.json",
+        json.dumps(manifest, indent=2) + "\n",
+        source_ns,
+    )
+
+    # 2. react-neko-chat sources
+    _write_timed(
+        root / "frontend/react-neko-chat/package.json",
+        '{"name":"react-neko-chat"}\n',
+        source_ns,
+    )
+    _write_timed(
+        root / "frontend/react-neko-chat/src/App.tsx",
+        "export const App = () => null;\n",
+        source_ns,
+    )
+    _write_timed(
+        root / "frontend/shared/plugin-motifs/index.ts",
+        "export const MOTIFS = [];\n",
+        source_ns,
+    )
+
+    # 3. plugin-manager sources + external static inputs
+    _write_timed(
+        root / "frontend/plugin-manager/package.json",
+        '{"name":"plugin-manager"}\n',
+        source_ns,
+    )
+    _write_timed(
+        root / "frontend/plugin-manager/src/App.vue",
+        "<template><div /></template>\n",
+        source_ns,
+    )
+    _write_timed(root / "static/plugin-ui-sdk/display.js", "window.display = 1;\n", source_ns)
+    _write_timed(root / "static/css/neko-ui.css", ":root { --nk-bg: #fff; }\n", source_ns)
+    _write_timed(root / "static/neko-ui.js", "window.NekoUI = {};\n", source_ns)
+    _write_timed(root / "static/assets/ui/icon.svg", "<svg></svg>\n", source_ns)
+    _write_timed(root / "static/assets/tutorial/highlight/paw.png", b"\x89PNG", source_ns)
+    _write_timed(root / "static/assets/tutorial/ghost-cursor/cursor.png", b"\x89PNG", source_ns)
+
+    # Dist outputs for all three pipelines
+    default_shell = (
+        '(function(){var r=window.__NEKO_APP_SHELL__;r.registerDomain("interpage",{init(){}});})();\n'
+        if with_interpage
+        else "(function(){window.__NEKO_APP_SHELL__={registerDomain(n,d){}};})();\n"
+    )
+    for filename in fb.APP_SHELL_REQUIRED_FILES:
+        if filename == "neko-pet-shell.iife.js":
+            body = pet_bundle_js if pet_bundle_js is not None else default_shell
+        elif filename == "neko-chat-shell.iife.js":
+            body = chat_bundle_js if chat_bundle_js is not None else default_shell
+        else:
+            body = f"(function(){{/* {filename} */}})();\n"
+        _write_timed(root / "static/dist/app-shell" / filename, body, dist_ns)
+
+    _write_timed(
+        root / "static/react/neko-chat/neko-chat-window.iife.js",
+        "(function(){window.NekoChatWindow={};})();\n",
+        dist_ns,
+    )
+    _write_timed(
+        root / "static/react/neko-chat/neko-chat-window.css",
+        ".neko-chat { display: block; }\n",
+        dist_ns,
+    )
+    _write_timed(
+        root / "frontend/plugin-manager/dist/index.html",
+        (
+            '<!doctype html><html><head>'
+            '<link rel="stylesheet" href="/ui/assets/app-css2-abc.css">'
+            '<script type="module" src="/ui/assets/main-abc.js"></script>'
+            "</head><body></body></html>\n"
+        ),
+        dist_ns,
+    )
+    _write_timed(
+        root / "frontend/plugin-manager/dist/assets/main-abc.js",
+        "console.log('pm');\n",
+        dist_ns,
+    )
+    _write_timed(
+        root / "frontend/plugin-manager/dist/assets/app-css2-abc.css",
+        "body { margin: 0; }\n",
+        dist_ns,
+    )
+
+    # Templates
+    index_extra = (
+        '<script src="/static/dist/app-shell/neko-pet-shell.iife.js?v={{ app_shell_asset_version }}"></script>\n'
+        '<script src="/static/dist/app-shell/init.js?v={{ app_shell_asset_version }}" data-init-domain="interpage"></script>\n'
+        if with_interpage
+        else ""
+    )
+    chat_extra = (
+        '<script src="/static/dist/app-shell/neko-chat-shell.iife.js?v={{ app_shell_asset_version }}"></script>\n'
+        '<script src="/static/dist/app-shell/init.js?v={{ app_shell_asset_version }}" data-init-domain="interpage"></script>\n'
+        if with_interpage
+        else ""
+    )
+    _write_timed(
+        root / "templates/index.html",
+        (
+            "<!doctype html><html><head>"
+            '<link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">'
+            "</head><body>"
+            '<script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>\n'
+            f"{index_extra}"
+            "</body></html>\n"
+        ),
+        source_ns,
+    )
+    _write_timed(
+        root / "templates/chat.html",
+        (
+            "<!doctype html><html><head>"
+            '<link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">'
+            "</head><body>"
+            '<script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>\n'
+            f"{chat_extra}"
+            "</body></html>\n"
+        ),
+        source_ns,
+    )
+    return root
+
+
+def _init_git_repo(repo: Path) -> None:
+    def _git(*args: str) -> None:
+        completed = subprocess.run(
+            ["git", "-c", "user.name=T", "-c", "user.email=t@example.invalid", *args],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert completed.returncode == 0, completed.stderr
+
+    _git("init", "-b", "main")
+    _git("add", "-A")
+    _git("commit", "-m", "initial")
+
+
+def _dev_launcher_config(work: Path, **overrides) -> LauncherConfig:
+    base = dict(
+        repo=RepoConfig(path=work, branch="main"),
+        update=UpdateConfig(enabled=False),
+        frontend=FrontendConfig(),
+        fastgithub=FastGithubConfig(),
+        launch=LaunchConfig(enabled=False),
+    )
+    base.update(overrides)
+    return LauncherConfig(**base)
+
+
+# --------------------------------------------------------------------------- #
+# Declarative spec parity
+# --------------------------------------------------------------------------- #
+
+
+def test_bundle_specs_cover_all_three_pipelines_and_match_repo_contracts() -> None:
+    assert fb.BUNDLE_NAMES == ("app-shell", "react-neko-chat", "plugin-manager")
+    assert fb.APP_SHELL_REQUIRED_FILES == (
+        "neko-pet-shell.iife.js",
+        "neko-chat-shell.iife.js",
+        "neko-avatar-buttons-base.iife.js",
+        "neko-minimized-preview.iife.js",
+        "init.js",
+    )
+    assert fb.REACT_CHAT_REQUIRED_FILES == (
+        "neko-chat-window.iife.js",
+        "neko-chat-window.css",
+    )
+    assert fb.PLUGIN_MANAGER_REQUIRED_FILES == ("index.html",)
+
+    assert {spec.output_dir for spec in fb.FRONTEND_BUNDLE_SPECS} == set(maintain_local.BUILD_OUTPUTS)
+    assert fb.APP_SHELL_REQUIRED_FILES == maintain_local.APP_SHELL_REQUIRED_FILES
+
+    nuitka_assets = set(check_nuitka_dist._REQUIRED_ASSETS)
+    for spec in fb.FRONTEND_BUNDLE_SPECS:
+        for required_file in spec.required_files:
+            assert (spec.output_dir, required_file) in nuitka_assets
+
+
+# --------------------------------------------------------------------------- #
+# Missing & empty outputs
+# --------------------------------------------------------------------------- #
+
+
+def test_healthy_repo_passes_full_validation(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path, with_interpage=True)
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is True
+    assert report.issues == ()
+    assert report.checked_bundles == ("app-shell", "react-neko-chat", "plugin-manager")
+    assert dev_frontend.frontend_outputs_missing(tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    ("bundle", "rel_path"),
+    [
+        ("app-shell", "static/dist/app-shell/neko-pet-shell.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-chat-shell.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-avatar-buttons-base.iife.js"),
+        ("app-shell", "static/dist/app-shell/neko-minimized-preview.iife.js"),
+        ("app-shell", "static/dist/app-shell/init.js"),
+        ("react-neko-chat", "static/react/neko-chat/neko-chat-window.iife.js"),
+        ("react-neko-chat", "static/react/neko-chat/neko-chat-window.css"),
+        ("plugin-manager", "frontend/plugin-manager/dist/index.html"),
+        ("plugin-manager", "frontend/plugin-manager/dist/assets/main-abc.js"),
+        ("plugin-manager", "frontend/plugin-manager/dist/assets/app-css2-abc.css"),
+    ],
+)
+def test_missing_single_required_file_is_detected(tmp_path: Path, bundle: str, rel_path: str) -> None:
+    _make_healthy_repo(tmp_path)
+    (tmp_path / rel_path).unlink()
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert report.has_missing_outputs is True
+    assert any(
+        issue.bundle == bundle and issue.code == "missing_output" and issue.path == rel_path
+        for issue in report.issues
+    )
+    assert dev_frontend.frontend_outputs_missing(tmp_path) is True
+
+
+@pytest.mark.parametrize(
+    ("bundle", "rel_path"),
+    [
+        ("app-shell", "static/dist/app-shell/init.js"),
+        ("react-neko-chat", "static/react/neko-chat/neko-chat-window.css"),
+        ("plugin-manager", "frontend/plugin-manager/dist/index.html"),
+        ("plugin-manager", "frontend/plugin-manager/dist/assets/main-abc.js"),
+    ],
+)
+def test_empty_zero_byte_dist_output_is_detected(tmp_path: Path, bundle: str, rel_path: str) -> None:
+    _make_healthy_repo(tmp_path)
+    _write_timed(tmp_path / rel_path, "", _DIST_NS)
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert report.has_missing_outputs is True
+    assert any(
+        issue.bundle == bundle and issue.code == "empty_output" and issue.path == rel_path
+        for issue in report.issues
+    )
+    assert dev_frontend.frontend_outputs_missing(tmp_path) is True
+
+
+def test_plugin_manager_entrypoint_rejects_parent_path_traversal(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path)
+    _write_timed(tmp_path / "outside.js", "secret();\n", _DIST_NS)
+    _write_timed(
+        tmp_path / "frontend/plugin-manager/dist/index.html",
+        '<!doctype html><html><head><script src="/ui/../../../outside.js"></script></head></html>\n',
+        _DIST_NS,
+    )
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert any(
+        issue.bundle == "plugin-manager" and issue.code == "missing_output"
+        for issue in report.issues
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Freshness (source mtime > dist mtime)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("bundle", "source_rel"),
+    [
+        ("app-shell", "frontend/app-shell/src/entries/pet-shell.ts"),
+        ("app-shell", "frontend/app-shell/domain-sources.json"),
+        ("app-shell", "frontend/shared-contracts/index.ts"),
+        ("react-neko-chat", "frontend/react-neko-chat/src/App.tsx"),
+        ("react-neko-chat", "frontend/shared/plugin-motifs/index.ts"),
+        ("plugin-manager", "frontend/plugin-manager/src/App.vue"),
+        ("plugin-manager", "frontend/shared/plugin-motifs/index.ts"),
+        ("plugin-manager", "static/plugin-ui-sdk/display.js"),
+        ("plugin-manager", "static/css/neko-ui.css"),
+        ("plugin-manager", "static/neko-ui.js"),
+        ("plugin-manager", "static/assets/ui/icon.svg"),
+        ("plugin-manager", "static/assets/tutorial/highlight/paw.png"),
+        ("plugin-manager", "static/assets/tutorial/ghost-cursor/cursor.png"),
+    ],
+)
+def test_stale_bundle_detected_when_source_is_newer_than_dist(
+    tmp_path: Path,
+    bundle: str,
+    source_rel: str,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    os.utime(tmp_path / source_rel, ns=(_NEW_NS, _NEW_NS))
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert report.has_stale_bundles is True
+    assert any(
+        issue.bundle == bundle and issue.code == "stale_bundle" and source_rel in issue.summary
+        for issue in report.issues
+    )
+
+
+def test_ignored_non_build_files_do_not_trigger_staleness(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path)
+    ignored = (
+        "frontend/app-shell/node_modules/pkg/index.js",
+        "frontend/app-shell/src/runtime-registry.test.ts",
+        "frontend/react-neko-chat/src/App.test.tsx",
+        "frontend/react-neko-chat/README.md",
+        "frontend/plugin-manager/tests/e2e.spec.ts",
+        "frontend/plugin-manager/playwright.config.ts",
+        "frontend/plugin-manager/.gitignore",
+        "frontend/plugin-manager/tsconfig.tsbuildinfo",
+    )
+    for rel in ignored:
+        _write_timed(tmp_path / rel, "updated\n", _NEW_NS)
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is True
+    assert report.issues == ()
+
+
+def test_equal_source_and_dist_timestamps_are_not_stale(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path, source_ns=_DIST_NS, dist_ns=_DIST_NS)
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is True
+
+
+def test_exclude_freshness_bundles_only_defers_freshness_for_named_bundles(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path)
+    os.utime(tmp_path / "frontend/plugin-manager/src/App.vue", ns=(_NEW_NS, _NEW_NS))
+
+    deferred = fb.validate_frontend_bundles(
+        tmp_path,
+        exclude_freshness_bundles=("plugin-manager",),
+    )
+    assert deferred.ok is True
+
+    # Other bundles are still checked for freshness.
+    os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(_NEW_NS, _NEW_NS))
+    still_checked = fb.validate_frontend_bundles(
+        tmp_path,
+        exclude_freshness_bundles=("plugin-manager",),
+    )
+    assert still_checked.ok is False
+    assert [issue.bundle for issue in still_checked.issues] == ["app-shell"]
+
+    # Missing outputs on the excluded-freshness bundle are still caught.
+    (tmp_path / "frontend/plugin-manager/dist/index.html").unlink()
+    missing = fb.validate_frontend_bundles(
+        tmp_path,
+        exclude_freshness_bundles=("plugin-manager",),
+    )
+    assert any(
+        issue.bundle == "plugin-manager" and issue.code == "missing_output"
+        for issue in missing.issues
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Template & domain-sources.json consistency (PR #4949 scenario)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "bundle_js",
+    [
+        '(function(){var e=window.__NEKO_APP_SHELL__;e.registerDomain("interpage",{init(){}});})();\n',
+        "(function(){const a=1,t='interpage',b=2;window.__NEKO_APP_SHELL__.registerDomain(t,{init(){}});})();\n",
+        '(function(){const C={NAME:"interpage"};window.__NEKO_APP_SHELL__?.registerDomain(C.NAME,{init(){}});})();\n',
+        '(function(){window.__NEKO_APP_SHELL__["registerDomain"]("interpage",{init(){}});})();\n',
+    ],
+)
+def test_domain_registration_detection_handles_minified_esbuild_forms(
+    tmp_path: Path,
+    bundle_js: str,
+) -> None:
+    _make_healthy_repo(
+        tmp_path,
+        with_interpage=True,
+        pet_bundle_js=bundle_js,
+        chat_bundle_js=bundle_js,
+    )
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is True, report.issues
+
+
+def test_stale_app_shell_missing_interpage_domain_fails_even_with_newer_mtime(
+    tmp_path: Path,
+) -> None:
+    old_bundle = "(function(){window.__NEKO_APP_SHELL__={registerDomain(n,d){}};})();\n"
+    _make_healthy_repo(
+        tmp_path,
+        with_interpage=True,
+        pet_bundle_js=old_bundle,
+        chat_bundle_js=old_bundle,
+        source_ns=_OLD_NS,
+        dist_ns=_NEW_NS,
+    )
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert report.has_stale_bundles is False
+    assert report.has_contract_mismatches is True
+    codes = {(issue.code, issue.path) for issue in report.issues}
+    assert ("manifest_domain_missing_in_bundle", "static/dist/app-shell/neko-pet-shell.iife.js") in codes
+    assert ("template_domain_missing_in_bundle", "static/dist/app-shell/neko-pet-shell.iife.js") in codes
+    assert ("template_domain_missing_in_bundle", "static/dist/app-shell/neko-chat-shell.iife.js") in codes
+
+
+def test_stale_chat_shell_caught_even_when_manifest_pet_shell_is_updated(tmp_path: Path) -> None:
+    updated_pet = '(function(){window.__NEKO_APP_SHELL__.registerDomain("interpage",{init(){}});})();\n'
+    stale_chat = "(function(){window.__NEKO_APP_SHELL__={registerDomain(n,d){}};})();\n"
+    _make_healthy_repo(
+        tmp_path,
+        with_interpage=True,
+        pet_bundle_js=updated_pet,
+        chat_bundle_js=stale_chat,
+    )
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert any(
+        issue.code == "template_domain_missing_in_bundle"
+        and issue.path == "static/dist/app-shell/neko-chat-shell.iife.js"
+        for issue in report.issues
+    )
+
+
+def test_unrelated_string_literal_in_other_scope_does_not_satisfy_domain_check(
+    tmp_path: Path,
+) -> None:
+    bundle = (
+        '(function(){function a(){const t="ui";return t}'
+        'function b(e){const t="interpage";e.registerDomain(t,{init(){}})}})();\n'
+    )
+    _make_healthy_repo(tmp_path, with_interpage=True, pet_bundle_js=bundle, chat_bundle_js=bundle)
+    _write_timed(
+        tmp_path / "templates/index.html",
+        (
+            "<!doctype html><html><body>"
+            '<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>'
+            '<script src="/static/dist/app-shell/init.js" data-init-domain="interpage, ui"></script>'
+            "</body></html>\n"
+        ),
+        _OLD_NS,
+    )
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert any(
+        issue.code == "template_domain_undeclared" and "'ui'" in issue.summary
+        for issue in report.issues
+    )
+    assert any(
+        issue.code == "template_domain_missing_in_bundle" and "'ui'" in issue.summary
+        for issue in report.issues
+    )
+
+
+def test_missing_or_invalid_domain_manifest_is_reported(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path, with_interpage=True)
+
+    # 1. Missing domain-sources.json while templates activate data-init-domain
+    (tmp_path / "frontend/app-shell/domain-sources.json").unlink()
+    missing_report = fb.validate_frontend_bundles(tmp_path)
+    assert missing_report.ok is False
+    assert any(issue.code == "manifest_missing" for issue in missing_report.issues)
+
+    # 2. Invalid JSON
+    _write_timed(tmp_path / "frontend/app-shell/domain-sources.json", "{bad json", _OLD_NS)
+    invalid_report = fb.validate_frontend_bundles(tmp_path)
+    assert invalid_report.ok is False
+    assert any(issue.code == "manifest_invalid" for issue in invalid_report.issues)
+
+    # 3. Path traversal in manifest bundle path
+    _write_timed(
+        tmp_path / "frontend/app-shell/domain-sources.json",
+        json.dumps({"version": 1, "domains": {"interpage": {"bundle": "../outside.js"}}}),
+        _OLD_NS,
+    )
+    traversal_report = fb.validate_frontend_bundles(tmp_path)
+    assert traversal_report.ok is False
+    assert any(issue.code == "manifest_invalid" for issue in traversal_report.issues)
+
+
+def test_template_script_ordering_and_html_comments(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path, with_interpage=True)
+    # init.js placed BEFORE the shell bundle must fail; commented-out domain must be ignored.
+    _write_timed(
+        tmp_path / "templates/index.html",
+        (
+            "<!doctype html><html><body>"
+            '<!-- <script src="/static/dist/app-shell/init.js" data-init-domain="ghost"></script> -->'
+            '<script src="/static/dist/app-shell/init.js" data-init-domain="interpage"></script>'
+            '<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>'
+            "</body></html>\n"
+        ),
+        _OLD_NS,
+    )
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert any(issue.code == "template_missing_shell_bundle" for issue in report.issues)
+    assert not any("ghost" in issue.summary for issue in report.issues)
+
+
+def test_template_missing_react_chat_asset_reports_template_asset_missing(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path)
+    (tmp_path / "static/react/neko-chat/neko-chat-window.css").unlink()
+
+    report = fb.validate_frontend_bundles(tmp_path)
+
+    assert report.ok is False
+    assert any(
+        issue.bundle == "react-neko-chat"
+        and issue.code == "template_asset_missing"
+        and issue.path == "static/react/neko-chat/neko-chat-window.css"
+        for issue in report.issues
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Frozen exemption & launcher_core.runtime preflight
+# --------------------------------------------------------------------------- #
+
+
+def test_frozen_builds_are_exempted_by_validator_and_runtime_preflight(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    # Empty directory would fail every source check if not frozen.
+    direct = fb.validate_frontend_bundles(tmp_path, is_frozen=True)
+    assert direct.ok is True
+    assert direct.skipped is True
+    assert direct.skip_reason == "frozen"
+
+    monkeypatch.setattr(launcher_runtime, "IS_FROZEN", True)
+    monkeypatch.setenv(fb.STRICT_CHECK_ENV, "1")
+    called: list[bool] = []
+    monkeypatch.setattr(
+        launcher_runtime,
+        "validate_frontend_bundles",
+        lambda *a, **k: called.append(True) or direct,
+    )
+    monkeypatch.setattr(
+        launcher_runtime,
+        "report_startup_failure",
+        lambda *a, **k: pytest.fail("frozen build must never abort on frontend bundle check"),
+    )
+
+    assert launcher_runtime._preflight_frontend_bundles(tmp_path) is True
+    assert called == []
+    assert capsys.readouterr().out == ""
+
+
+def test_runtime_preflight_warns_without_blocking_no_node_source_run(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    (tmp_path / "static/dist/app-shell/init.js").unlink()
+
+    monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
+    monkeypatch.delenv(fb.STRICT_CHECK_ENV, raising=False)
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+    monkeypatch.setattr(
+        launcher_runtime,
+        "report_startup_failure",
+        lambda *a, **k: pytest.fail("default source preflight must warn, not abort"),
+    )
+
+    assert launcher_runtime._preflight_frontend_bundles(tmp_path) is True
+    out = capsys.readouterr().out
+    assert "[Launcher] WARNING: Frontend dist bundle validation failed" in out
+    assert "app-shell:missing_output" in out
+    assert fb.rebuild_command_hint() in out
+
+
+def test_runtime_preflight_fails_fast_when_strict_env_is_set(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    os.utime(tmp_path / "frontend/react-neko-chat/src/App.tsx", ns=(_NEW_NS, _NEW_NS))
+
+    monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
+    monkeypatch.setenv(fb.STRICT_CHECK_ENV, "1")
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+    failures: list[str] = []
+    monkeypatch.setattr(
+        launcher_runtime,
+        "report_startup_failure",
+        lambda msg, **k: failures.append(msg),
+    )
+
+    assert launcher_runtime._preflight_frontend_bundles(tmp_path) is False
+    out = capsys.readouterr().out
+    assert "[Launcher] ERROR: Frontend dist bundle validation failed" in out
+    assert "react-neko-chat:stale_bundle" in out
+    assert len(failures) == 1
+    assert "react-neko-chat:stale_bundle" in failures[0]
+
+
+def test_runtime_preflight_skips_for_non_frontend_dir_or_skip_env(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
+    monkeypatch.setenv(fb.STRICT_CHECK_ENV, "1")
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+
+    # Empty dir without frontend/ or templates/ skips cleanly (pure backend tests).
+    assert launcher_runtime._preflight_frontend_bundles(tmp_path) is True
+    assert capsys.readouterr().out == ""
+
+    # Explicit opt-out env skips even a broken source checkout.
+    _make_healthy_repo(tmp_path)
+    (tmp_path / "static/react/neko-chat/neko-chat-window.css").unlink()
+    monkeypatch.setenv(fb.SKIP_CHECK_ENV, "1")
+    assert launcher_runtime._preflight_frontend_bundles(tmp_path) is True
+    assert capsys.readouterr().out == ""
+
+
+# --------------------------------------------------------------------------- #
+# dev_launcher build_frontend + Pipeline integration
+# --------------------------------------------------------------------------- #
+
+
+def _write_noop_build_script(repo: Path, body_py: str) -> str:
+    runner = repo / "_fake_build.py"
+    runner.write_text(body_py, encoding="utf-8")
+    if sys.platform == "win32":
+        script = repo / "fake_build.bat"
+        script.write_text(f'@"{sys.executable}" "{runner}"\n', encoding="utf-8")
+    else:
+        script = repo / "fake_build.sh"
+        script.write_text(
+            f"#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(runner))}\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+    return script.name
+
+
+def test_build_frontend_rejects_zero_exit_when_outputs_remain_broken(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path)
+    (tmp_path / "static/react/neko-chat/neko-chat-window.css").unlink()
+    script_name = _write_noop_build_script(tmp_path, "import sys; sys.exit(0)\n")
+    config = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(build_script=script_name),
+    )
+    bus = LogBus()
+
+    ok = dev_frontend.build_frontend(config, bus, dry_run=False)
+
+    assert ok is False
+    assert "产物校验未通过" in bus.text()
+    assert "neko-chat-window.css" in bus.text()
+
+
+def test_build_frontend_succeeds_when_script_refreshes_stale_dist(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path, with_interpage=True)
+    os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(_NEW_NS, _NEW_NS))
+    script_name = _write_noop_build_script(
+        tmp_path,
+        (
+            "import os, pathlib\n"
+            f"ts = {_NEW_NS + 10_000_000}\n"
+            "for p in pathlib.Path('static/dist/app-shell').glob('*'):\n"
+            "    os.utime(p, ns=(ts, ts))\n"
+        ),
+    )
+    config = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(build_script=script_name),
+    )
+    bus = LogBus()
+
+    ok = dev_frontend.build_frontend(config, bus, dry_run=False)
+
+    assert ok is True
+    assert "前端构建完成" in bus.text()
+
+
+def test_pipeline_triggers_rebuild_when_build_would_otherwise_be_skipped_for_stale_dist(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    # Local uncommitted edit newer than dist with zero git commit diff.
+    os.utime(tmp_path / "frontend/react-neko-chat/src/App.tsx", ns=(_NEW_NS, _NEW_NS))
+
+    builds: list[bool] = []
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: builds.append(True) or True)
+
+    result = Pipeline(_dev_launcher_config(tmp_path), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert builds == [True]
+    assert result.report.frontend_action == "build"
+
+
+def test_pipeline_failed_build_with_missing_outputs_fails_fast_and_does_not_launch_backend(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    (tmp_path / "static/dist/app-shell/init.js").unlink()
+
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: False)
+    monkeypatch.setattr(
+        backend_mod.Backend,
+        "try_attach",
+        lambda self: pytest.fail("broken frontend dist must fail fast before try_attach"),
+    )
+    monkeypatch.setattr(
+        backend_mod.Backend,
+        "spawn",
+        lambda self: pytest.fail("broken frontend dist must fail fast before spawn"),
+    )
+
+    state = LaunchState()
+    config = _dev_launcher_config(tmp_path, launch=LaunchConfig(enabled=True, command=("noop",)))
+    result = Pipeline(config, LogBus(), state=state).run(dry_run=False)
+
+    assert result.ok is False
+    assert result.kind == KIND_FRONTEND
+    assert result.report.frontend_degraded is True
+    assert any("app-shell:missing_output" in item for item in result.report.frontend_issues)
+    assert state.frontend_pending is True
+    assert result.failure is not None
+    assert "前端构建产物" in classify(result.failure.detail)
+
+
+def test_pipeline_failed_build_with_stale_bundle_fails_fast_by_default(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    os.utime(tmp_path / "frontend/plugin-manager/src/App.vue", ns=(_NEW_NS, _NEW_NS))
+
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: False)
+    monkeypatch.setattr(
+        backend_mod.Backend,
+        "try_attach",
+        lambda self: pytest.fail("stale frontend dist must fail fast before try_attach"),
+    )
+
+    state = LaunchState()
+    config = _dev_launcher_config(tmp_path, launch=LaunchConfig(enabled=True, command=("noop",)))
+    result = Pipeline(config, LogBus(), state=state).run(dry_run=False)
+
+    assert result.ok is False
+    assert result.kind == KIND_FRONTEND
+    assert result.report.frontend_degraded is True
+    assert any("plugin-manager:stale_bundle" in item for item in result.report.frontend_issues)
+    assert state.frontend_pending is True
+
+
+def test_pipeline_failed_build_with_template_domain_mismatch_fails_fast(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    old_bundle = "(function(){window.__NEKO_APP_SHELL__={registerDomain(n,d){}};})();\n"
+    _make_healthy_repo(
+        tmp_path,
+        with_interpage=True,
+        pet_bundle_js=old_bundle,
+        chat_bundle_js=old_bundle,
+        source_ns=_OLD_NS,
+        dist_ns=_NEW_NS,
+    )
+    _init_git_repo(tmp_path)
+
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: False)
+    monkeypatch.setattr(
+        backend_mod.Backend,
+        "try_attach",
+        lambda self: pytest.fail("template/domain mismatch must fail fast before try_attach"),
+    )
+
+    state = LaunchState()
+    config = _dev_launcher_config(tmp_path, launch=LaunchConfig(enabled=True, command=("noop",)))
+    result = Pipeline(config, LogBus(), state=state).run(dry_run=False)
+
+    assert result.ok is False
+    assert result.kind == KIND_FRONTEND
+    assert result.report.frontend_degraded is True
+    assert any(
+        "app-shell:template_domain_missing_in_bundle" in item
+        for item in result.report.frontend_issues
+    )
+    assert state.frontend_pending is True
+
+
+def test_pipeline_warn_policy_and_cli_override_allow_degraded_startup(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    os.utime(tmp_path / "frontend/react-neko-chat/src/App.tsx", ns=(_NEW_NS, _NEW_NS))
+
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: False)
+    monkeypatch.setattr(
+        backend_mod.Backend,
+        "try_attach",
+        lambda self: backend_mod.HealthSnapshot(True, "inst-warn", {"MAIN_SERVER_PORT": "main"}, ()),
+    )
+
+    base_config = _dev_launcher_config(
+        tmp_path,
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+    )
+    args = cli.build_parser().parse_args(["--allow-degraded-frontend"])
+    warn_config = cli.apply_overrides(base_config, args)
+    assert warn_config.frontend.on_build_failure == "warn"
+
+    bus = LogBus()
+    state = LaunchState()
+    result = Pipeline(warn_config, bus, state=state).run(dry_run=False)
+
+    assert result.ok is True
+    assert result.report.attached is True
+    assert result.report.frontend_degraded is True
+    assert any("react-neko-chat:stale_bundle" in item for item in result.report.frontend_issues)
+    assert state.frontend_pending is True
+    assert "on_build_failure='warn'" in bus.text()
+
+
+def test_pipeline_dev_mode_defers_vite_served_staleness_but_enforces_static_bundles(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+
+    # Stale plugin-manager (served by Vite in dev mode) must NOT force a static build.
+    os.utime(tmp_path / "frontend/plugin-manager/src/App.vue", ns=(_NEW_NS, _NEW_NS))
+    builds: list[bool] = []
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: builds.append(True) or False)
+    dev_cfg = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
+    )
+
+    first = Pipeline(dev_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
+    assert first.ok is True
+    assert builds == []
+
+    # Stale app-shell (always served statically by backend) MUST trigger build and fail fast on failure.
+    os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(_NEW_NS, _NEW_NS))
+    second = Pipeline(dev_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
+    assert second.ok is False
+    assert second.kind == KIND_FRONTEND
+    assert builds == [True]
+    assert any("app-shell:stale_bundle" in item for item in second.report.frontend_issues)
+
+
+def test_config_validates_on_build_failure_and_example_toml_round_trips(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "dev_launcher.toml"
+    cfg_path.write_text(example_toml(), encoding="utf-8")
+    loaded = load_config(cfg_path)
+    assert loaded.frontend.on_build_failure == "fail"
+
+    warn_path = tmp_path / "warn.toml"
+    warn_path.write_text('[repo]\npath = "x"\n[frontend]\non_build_failure = "warn"\n', encoding="utf-8")
+    assert load_config(warn_path).frontend.on_build_failure == "warn"
+
+    bad_path = tmp_path / "bad.toml"
+    bad_path.write_text('[repo]\npath = "x"\n[frontend]\non_build_failure = "ignore"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="on_build_failure"):
+        load_config(bad_path)

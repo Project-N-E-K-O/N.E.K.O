@@ -44,7 +44,7 @@ uv run --no-sync python -m scripts.dev_launcher --config dev_launcher.toml
 `--no-update` 只跳过拉取，不能修复缺失的基准。旧基准已清除或仍可解析时，普通启动即可重试待办。
 需要只重新准备环境时可加 `--no-launch`；加 `--dry-run` 只预览，不修改状态。
 
-退出码：`0` 就绪或未启动；`1` 后端启动失败；`2` 配置 / 仓库问题；`130` 被 Ctrl+C 中断。
+退出码：`0` 就绪或未启动；`1` 前端构建校验或后端启动失败；`2` 配置 / 仓库问题；`130` 被 Ctrl+C 中断。
 
 ## 配置
 
@@ -67,6 +67,7 @@ mode = "build"             # build | dev
 dev_servers = ["plugin-manager"]
 dev_port = 5173
 dev_start_timeout_seconds = 60
+on_build_failure = "fail"  # fail | warn（产物缺失/过期/与模板不一致时的策略）
 
 [fastgithub]
 # 默认关闭。不安装 FastGithub、不装根证书，只探测本机是否已有实例在监听。
@@ -107,8 +108,7 @@ slow_seconds = 180
   避免启动时再隐式同步一次又失败（例如离线）。
 - **先记待办，成功再清**：算完本次 diff 就把「欠 uv sync / 欠一次前端构建 / 欠一次 npm 安装」
   写进状态文件，任何一步被跳过（复用后端、`--no-launch`）或中途按了 Ctrl+C，下次启动都会补上。
-- **前端按需**：`frontend/`、打包时嵌入的静态 SDK 或构建脚本有变化，或 `maintain_local.BUILD_OUTPUTS` 缺失时才构建；
-  失败同样下次重试。构建失败且产物仍缺失时只降级警告（页面可能不可用），不阻止启动。
+- **前端按需与产物一致性校验**：覆盖 `app-shell`（`static/dist/app-shell` 全部 5 个产物与 `domain-sources.json` / 模板 `data-init-domain`）、`react-neko-chat`（`neko-chat-window.iife.js` + `.css`）和 `plugin-manager`（`dist/index.html` 与引用的资源）。源码或外部构建输入有变化、关键 dist 缺失/空文件、源码晚于 dist（过期）或模板与 `domain-sources.json` / 已构建产物失配时都会触发构建，构建脚本返回 0 后同样会校验产物是否真的完整且同步。默认 `frontend.on_build_failure = "fail"`：若构建失败后后端所需产物仍缺失、过期或与模板/manifest 失配，启动器立即中止并输出具体诊断，不会静默拉起或复用失配的后端（`frontend_pending` 保留供下次重试）。无 Node 或纯后端调试场景可在配置中设为 `on_build_failure = "warn"` 或传入 `--allow-degraded-frontend`，以高可见度告警降级继续。直接运行 `launcher.py` 时在源码模式下也会做启动前校验（默认输出高可见度告警，设置 `NEKO_STRICT_FRONTEND_BUNDLES=1` 可 fail-fast，冻结打包版自动豁免）。
 - **dev 模式**：产物缺失、上次构建失败、或**改动落在 dev server 项目之外**（例如主聊天界面
   `frontend/react-neko-chat`，后端直接提供它的打包产物）时，先构建一次再启动 `npm run dev`；
   落在 dev server 项目里的改动交给 vite，暂不触发完整构建。启动器按项目记录待更新的打包产物；

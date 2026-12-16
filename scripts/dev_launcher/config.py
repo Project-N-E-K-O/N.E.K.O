@@ -59,6 +59,7 @@ class FrontendConfig:
     dev_start_timeout_seconds: float = 60.0
     build_script: str | None = None
     build_timeout_seconds: float = DEFAULT_BUILD_TIMEOUT_SECONDS
+    on_build_failure: str = "fail"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -186,6 +187,9 @@ def load_config(path: Path) -> LauncherConfig:
     mode = frontend_raw.get("mode", "build")
     if mode not in {"build", "dev"}:
         raise ConfigError("'frontend.mode' must be 'build' or 'dev'")
+    on_build_failure = frontend_raw.get("on_build_failure", "fail")
+    if on_build_failure not in {"fail", "warn"}:
+        raise ConfigError("'frontend.on_build_failure' must be 'fail' or 'warn'")
     frontend = FrontendConfig(
         mode=str(mode),
         dev_servers=_str_list(frontend_raw.get("dev_servers"), "frontend.dev_servers")
@@ -198,6 +202,7 @@ def load_config(path: Path) -> LauncherConfig:
         build_timeout_seconds=_num(
             frontend_raw.get("build_timeout_seconds", 1800), "frontend.build_timeout_seconds"
         ),
+        on_build_failure=str(on_build_failure),
     )
 
     fastgithub_raw = _table(raw, "fastgithub")
@@ -272,6 +277,7 @@ mode = "build"             # build | dev
 dev_servers = ["plugin-manager"]
 dev_port = 5173
 dev_start_timeout_seconds = 60
+on_build_failure = "fail"  # fail | warn（产物缺失/过期/与模板不一致时的策略）
 
 [fastgithub]
 # 默认关闭。本工具不安装 FastGithub、不装根证书，只探测本机是否已有实例在监听。
