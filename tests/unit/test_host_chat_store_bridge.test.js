@@ -1,0 +1,1108 @@
+'use strict';
+
+/**
+ * Targeted behavioral tests for Track 1B-A3a:
+ * 1. Incremental NekoChatWindow.createStore / mountWithStore host bridge
+ *    (bypassing ingestLegacyProps and full-list scans on append/patch/remove/slice updates).
+ * 2. Smooth fallback to legacy NekoChatWindow.mount() / mountChatWindow().
+ * 3. Deep-frozen ReadonlyChatMessage isolation between store snapshots and host I.state.messages.
+ * 4. Preservation of yui-guide-* undefined turnId and baseAvatarUrl contracts.
+ * 5. Replacement of 100ms _realisticGeminiQueue setInterval polling with
+ *    AssistantTurnPipeline.whenDrained() (normal drain, cancel on reset, timeout,
+ *    and safe fallback without AssistantTurnPipeline).
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '../..');
+const GEOMETRY_PATH = path.join(ROOT, 'static/app/app-react-chat-window/geometry-and-messages.js');
+const ACTIONS_PATH = path.join(ROOT, 'static/app/app-react-chat-window/message-bundle-actions-and-prompts.js');
+const TEXT_UTILS_PATH = path.join(ROOT, 'static/app/app-chat-text-utils.js');
+const ADAPTER_PATH = path.join(ROOT, 'static/app/app-chat-adapter.js');
+
+const GEOMETRY_SRC = fs.readFileSync(GEOMETRY_PATH, 'utf8');
+const ACTIONS_SRC = fs.readFileSync(ACTIONS_PATH, 'utf8');
+const TEXT_UTILS_SRC = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
+const ADAPTER_SRC = fs.readFileSync(ADAPTER_PATH, 'utf8');
+
+function deepCloneAndFreeze(value, seen = new WeakMap()) {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value);
+  if (Array.isArray(value)) {
+    const out = value.map((item) => deepCloneAndFreeze(item, seen));
+    seen.set(value, out);
+    return Object.freeze(out);
+  }
+  const out = {};
+  seen.set(value, out);
+  for (const key of Object.keys(value)) {
+    out[key] = deepCloneAndFreeze(value[key], seen);
+  }
+  return Object.freeze(out);
+}
+
+/**
+ * Instrumented ChatStore faithful to #4918 chat-store.ts semantics:
+ * - Deeply freezes every stored message (without freezing caller input).
+ * - Preserves optional turnId without fabricating one.
+ * - Counts every slice & legacy-bridge call so tests can assert O(1) incremental paths.
+ */
+function createInstrumentedChatStore(options = {}) {
+  const counts = {
+    appendMessage: 0,
+    patchMessage: 0,
+    removeMessages: 0,
+    replaceMessages: 0,
+    patchSurface: 0,
+    patchComposer: 0,
+    patchExtensions: 0,
+    patchChrome: 0,
+    setHandlers: 0,
+    ingestLegacyProps: 0,
+    dispose: 0,
+  };
+  const calls = [];
+  let disposed = false;
+  let snapshot = Object.freeze({
+    messages: Object.freeze([]),
+    caption: null,
+    surface: Object.freeze({}),
+    composer: Object.freeze({}),
+    extensions: Object.freeze({ avatarToolRequests: Object.freeze({}) }),
+    chrome: Object.freeze({}),
+    handlers: Object.freeze({}),
+  });
+
+  function stripHostOnlyFields(raw) {
+    if (!raw || typeof raw !== 'object' || !raw.id) return null;
+    if (typeof options.validateMessage === 'function' && !options.validateMessage(raw)) {
+      return null;
+    }
+    const copy = {};
+    for (const key of Object.keys(raw)) {
+      if (key === 'baseAvatarUrl') continue;
+      if (raw[key] !== undefined) copy[key] = raw[key];
+    }
+    return deepCloneAndFreeze(copy);
+  }
+
+  function updateSnapshot(patch) {
+    snapshot = Object.freeze({ ...snapshot, ...patch });
+  }
+
+  const store = {
+    counts,
+    calls,
+    isDisposed() {
+      return disposed;
+    },
+    getSnapshot() {
+      return snapshot;
+    },
+    appendMessage(raw) {
+      counts.appendMessage += 1;
+      calls.push({ op: 'appendMessage', id: raw && raw.id });
+      const validated = stripHostOnlyFields(raw);
+      if (!validated) return null;
+      updateSnapshot({ messages: Object.freeze([...snapshot.messages, validated]) });
+      return validated;
+    },
+    patchMessage(id, patch) {
+      counts.patchMessage += 1;
+      calls.push({ op: 'patchMessage', id });
+      if (options.forcePatchMessageNull && options.forcePatchMessageNull(id, patch)) {
+        return null;
+      }
+      const idx = snapshot.messages.findIndex((m) => m.id === id);
+      if (idx < 0) return null;
+      const merged = { ...snapshot.messages[idx], ...patch, id: snapshot.messages[idx].id };
+      const validated = stripHostOnlyFields(merged);
+      if (!validated) return null;
+      const next = snapshot.messages.slice();
+      next[idx] = validated;
+      updateSnapshot({ messages: Object.freeze(next) });
+      return validated;
+    },
+    removeMessages(ids) {
+      counts.removeMessages += 1;
+      calls.push({ op: 'removeMessages', ids: ids.slice() });
+      const idSet = new Set(ids);
+      const next = snapshot.messages.filter((m) => !idSet.has(m.id));
+      updateSnapshot({ messages: Object.freeze(next) });
+    },
+    replaceMessages(rawList) {
+      counts.replaceMessages += 1;
+      calls.push({ op: 'replaceMessages', length: Array.isArray(rawList) ? rawList.length : -1 });
+      const next = [];
+      for (const item of rawList || []) {
+        const validated = stripHostOnlyFields(item);
+        if (validated) next.push(validated);
+      }
+      updateSnapshot({ messages: Object.freeze(next) });
+    },
+    patchSurface(patch) {
+      counts.patchSurface += 1;
+      calls.push({ op: 'patchSurface' });
+      updateSnapshot({ surface: Object.freeze({ ...snapshot.surface, ...patch }) });
+    },
+    patchComposer(patch) {
+      counts.patchComposer += 1;
+      calls.push({ op: 'patchComposer' });
+      updateSnapshot({ composer: Object.freeze({ ...snapshot.composer, ...patch }) });
+    },
+    patchExtensions(patch) {
+      counts.patchExtensions += 1;
+      calls.push({ op: 'patchExtensions' });
+      const nextReqs = patch && patch.avatarToolRequests
+        ? Object.freeze({ ...snapshot.extensions.avatarToolRequests, ...patch.avatarToolRequests })
+        : snapshot.extensions.avatarToolRequests;
+      updateSnapshot({
+        extensions: Object.freeze({ ...snapshot.extensions, ...patch, avatarToolRequests: nextReqs }),
+      });
+    },
+    patchChrome(patch) {
+      counts.patchChrome += 1;
+      calls.push({ op: 'patchChrome' });
+      updateSnapshot({ chrome: Object.freeze({ ...snapshot.chrome, ...patch }) });
+    },
+    setHandlers(patch) {
+      counts.setHandlers += 1;
+      calls.push({ op: 'setHandlers' });
+      updateSnapshot({ handlers: Object.freeze({ ...snapshot.handlers, ...patch }) });
+    },
+    ingestLegacyProps(rawProps) {
+      counts.ingestLegacyProps += 1;
+      calls.push({ op: 'ingestLegacyProps' });
+      if (rawProps && Array.isArray(rawProps.messages)) {
+        store.replaceMessages(rawProps.messages);
+      }
+    },
+    dispose() {
+      counts.dispose += 1;
+      disposed = true;
+    },
+  };
+
+  return store;
+}
+
+function createHostHarness(options = {}) {
+  const {
+    storeMode = 'store', // 'store' | 'legacy-mount' | 'legacy-mountChatWindow' | 'invalid-store' | 'none'
+    overlayHidden = false,
+    withAdapter = false,
+    storeOptions = {},
+  } = options;
+
+  const listeners = new Map();
+  const events = [];
+  const timeouts = new Map();
+  let nextTimeoutId = 1;
+  let setIntervalCalls = 0;
+  let clearIntervalCalls = 0;
+
+  const mountCalls = [];
+  const mountWithStoreCalls = [];
+  const createdStores = [];
+  const audioLeaseSyncs = [];
+  let catLocalActive = false;
+  let catLocalDisplayMessages = [];
+
+  const rootEl = {
+    id: 'react-chat-window-root',
+    querySelector: () => null,
+    contains: () => false,
+  };
+  const overlayEl = {
+    id: 'react-chat-window-overlay',
+    hidden: overlayHidden,
+  };
+  const shellEl = {
+    id: 'react-chat-window-shell',
+    dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    setAttribute() {},
+    removeAttribute() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 420, height: 320 }),
+  };
+
+  const domById = new Map([
+    ['react-chat-window-root', rootEl],
+    ['react-chat-window-overlay', overlayEl],
+    ['react-chat-window-shell', shellEl],
+  ]);
+
+  const storage = new Map();
+  const localStorageObj = {
+    getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => { storage.set(k, String(v)); },
+    removeItem: (k) => { storage.delete(k); },
+    get length() { return storage.size; },
+    key: (i) => Array.from(storage.keys())[i] || null,
+  };
+
+  const I = {
+    BUNDLE_SRC: '/static/react/neko-chat/neko-chat-window.iife.js',
+    EVENT_PREFIX: 'react-chat-window:',
+    GALGAME_HISTORY_LIMIT: 6,
+    loadedPromise: null,
+    mounted: false,
+    _sortKeySeq: 0,
+    tutorialChatRequestSeq: 0,
+    compactUnfoldFrom: null,
+    lastRestorableChatSurfaceMode: 'compact',
+    state: {
+      viewProps: null,
+      messages: [],
+      composerAttachments: [],
+      composerHidden: false,
+      goodbyeComposerHidden: false,
+      homeTutorialInteractionLocked: false,
+      homeTutorialInputLocked: false,
+      galgameModeEnabled: false,
+      galgameOptions: [],
+      galgameOptionsLoading: false,
+      galgameTemporarilyDisabled: false,
+      _galgameRequestSeq: 0,
+      choicePrompt: null,
+      _launchedMiniGameSessionIds: Object.create(null),
+      pendingIcebreakerGalgameHandoffMessageId: '',
+      pendingRollbackDrafts: Object.create(null),
+      rollbackDraft: '',
+      _rollbackKey: '',
+      _avatarToolDeactivationKey: '',
+      pendingAvatarInteractions: [],
+      chatSurfaceMode: 'compact',
+      compactChatState: 'default',
+      audioMessageActive: false,
+      audioMessagePhase: 'idle',
+      audioMessageTarget: '',
+      deferredAudioMessageTarget: null,
+      onComposerAudioMessage: null,
+      onTheaterSubmit: null,
+      onTheaterSuggestedInputSelect: null,
+    },
+    shellStateMachine: {
+      syncAudioMessageLease(active, phase) {
+        audioLeaseSyncs.push({ active, phase });
+      },
+    },
+    $: (id) => domById.get(id) || null,
+    isMobileWidth: () => false,
+    getCurrentChatSurfaceMode: () => I.state.chatSurfaceMode,
+    getCurrentCompactChatState: () => I.state.compactChatState,
+    normalizeCompactChatState: (s) => (s === 'input' || s === 'options' ? s : 'default'),
+    coerceChatSurfaceModeForHost: (m) => (m === 'full' || m === 'minimized' ? m : 'compact'),
+    resetCompactChatState: () => { I.state.compactChatState = 'default'; },
+    setCompactChatState: (s) => { I.state.compactChatState = s; },
+    persistChatSurfaceModePreference: () => {},
+    syncChatSurfaceModeUI: () => {},
+    seedCompactSurfaceAnchorForRender: () => {},
+    getEffectiveComposerHidden: () => !!(I.state.composerHidden || I.state.goodbyeComposerHidden),
+    getEffectiveComposerAttachmentsVisible: () => !I.getEffectiveComposerHidden() && I.state.composerAttachments.length > 0,
+    syncComposerAttachmentsVisibility: () => {},
+    applyGalgameBodyClass: () => {},
+    persistGalgameModePreference: () => {},
+    readGalgameModePreference: () => false,
+    getEffectiveGalgameEnabled: () => !!I.state.galgameModeEnabled && !I.getEffectiveComposerHidden(),
+    isCatLocalChatActive: () => catLocalActive,
+    getCatLocalChatDisplayMessages: () => catLocalDisplayMessages,
+    isVisitChatActive: () => false,
+    getVisitChatView: () => null,
+    shouldDelayCompactSurfaceOpenForModel: () => false,
+    isCompactHomeMinimizeBallEnabled: () => false,
+    isHomeCompactMinimizeBallRoute: () => false,
+    dispatchCompactSurfaceLayoutChange: () => {},
+    syncCompactSurfaceAnchor: () => {},
+    scheduleCompactMinimizeBallTracking: () => {},
+    restoreHomeTutorialCompactChatState: () => {},
+  };
+
+  function makeNekoChatWindowApi(mode) {
+    if (mode === 'none') return undefined;
+    if (mode === 'legacy-mount') {
+      return {
+        mount(root, props) {
+          mountCalls.push({ root, props });
+        },
+        unmount() {},
+      };
+    }
+    if (mode === 'legacy-mountChatWindow') {
+      return {
+        mountChatWindow(root, props) {
+          mountCalls.push({ root, props });
+        },
+      };
+    }
+    if (mode === 'invalid-store') {
+      return {
+        createStore() {
+          return { invalid: true, dispose() {} };
+        },
+        mountWithStore(root, store) {
+          mountWithStoreCalls.push({ root, store });
+        },
+        mount(root, props) {
+          mountCalls.push({ root, props });
+        },
+      };
+    }
+    return {
+      createStore(initialProps) {
+        const store = createInstrumentedChatStore(storeOptions);
+        if (initialProps !== undefined) {
+          store.ingestLegacyProps(initialProps);
+        }
+        createdStores.push(store);
+        return store;
+      },
+      mountWithStore(root, store) {
+        mountWithStoreCalls.push({ root, store });
+      },
+      mount(root, props) {
+        mountCalls.push({ root, props });
+      },
+      unmount() {},
+    };
+  }
+
+  class FakeEvent {
+    constructor(type) {
+      this.type = type;
+    }
+  }
+
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+
+  const bodyClassList = { add() {}, remove() {}, contains: () => false };
+  const docElStyle = { setProperty() {}, removeProperty() {} };
+  const documentObj = {
+    readyState: 'complete',
+    body: {
+      classList: bodyClassList,
+      appendChild() {},
+      matches: () => false,
+    },
+    documentElement: {
+      style: docElStyle,
+      dataset: {},
+    },
+    getElementById: (id) => domById.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => ({
+      tagName: String(tag).toUpperCase(),
+      dataset: {},
+      style: {},
+      classList: { add() {}, remove() {}, contains: () => false },
+      addEventListener() {},
+      removeEventListener() {},
+      setAttribute() {},
+      getAttribute: () => null,
+      appendChild() {},
+    }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  function fakeSetTimeout(fn, delay) {
+    const id = nextTimeoutId++;
+    timeouts.set(id, { fn, delay: Number(delay) || 0 });
+    return id;
+  }
+  function fakeClearTimeout(id) {
+    timeouts.delete(id);
+  }
+  function fakeSetInterval() {
+    setIntervalCalls += 1;
+    return 9999;
+  }
+  function fakeClearInterval() {
+    clearIntervalCalls += 1;
+  }
+
+  const windowObj = {
+    __appReactChatWindowParts: I,
+    reactChatWindowHost: {},
+    NekoChatWindow: makeNekoChatWindowApi(storeMode),
+    appState: { lanlan_name: 'Neko' },
+    lanlan_config: { lanlan_name: 'Neko' },
+    master_display_name: 'Alice',
+    location: { pathname: '/', search: '', origin: 'http://127.0.0.1:48911' },
+    innerWidth: 1280,
+    innerHeight: 720,
+    localStorage: localStorageObj,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    setInterval: fakeSetInterval,
+    clearInterval: fakeClearInterval,
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(ev) {
+      events.push(ev);
+      const list = (listeners.get(ev.type) || []).slice();
+      for (const fn of list) fn(ev);
+      return true;
+    },
+    getCurrentTimeString: () => '12:00:00',
+  };
+  windowObj.window = windowObj;
+  windowObj.document = documentObj;
+
+  const ctx = vm.createContext({
+    window: windowObj,
+    self: windowObj,
+    document: documentObj,
+    localStorage: localStorageObj,
+    console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
+    Event: FakeEvent,
+    CustomEvent: FakeCustomEvent,
+    URLSearchParams,
+    AbortController,
+    Promise,
+    Map,
+    Set,
+    WeakMap,
+    Date,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    JSON,
+    Error,
+    RegExp,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    setInterval: fakeSetInterval,
+    clearInterval: fakeClearInterval,
+  });
+  ctx.globalThis = ctx;
+
+  vm.runInContext(GEOMETRY_SRC, ctx, { filename: 'geometry-and-messages.js', timeout: 5000 });
+  vm.runInContext(ACTIONS_SRC, ctx, { filename: 'message-bundle-actions-and-prompts.js', timeout: 5000 });
+
+  // Bind public host methods the same way resize-drag-and-api.js does so tests can call either I.* or host.*.
+  Object.assign(windowObj.reactChatWindowHost, {
+    ensureBundleLoaded: I.ensureBundleLoaded,
+    setViewProps: I.setViewProps,
+    setMessages: I.setMessages,
+    setComposerAttachments: I.setComposerAttachments,
+    setComposerHidden: I.setComposerHidden,
+    setGoodbyeComposerHidden: I.setGoodbyeComposerHidden,
+    setGalgameModeEnabled: I.setGalgameModeEnabled,
+    setTranslateEnabled: I.setTranslateEnabled,
+    setMiniGameInvitePrompt: I.setMiniGameInvitePrompt,
+    setCompactHistoryOpen: I.setCompactHistoryOpen,
+    deactivateAvatarTool: I.deactivateAvatarTool,
+    rollbackLastDraft: I.rollbackLastDraft,
+    appendMessage: I.appendMessage,
+    updateMessage: I.updateMessage,
+    removeMessage: I.removeMessage,
+    clearGuideMessages: I.clearGuideMessages,
+    clearMessages: I.clearMessages,
+    captureSwitchSnapshot: I.captureSwitchSnapshot,
+    restoreSwitchSnapshot: I.restoreSwitchSnapshot,
+    getState: I.getStateSnapshot,
+  });
+
+  if (withAdapter) {
+    vm.runInContext(TEXT_UTILS_SRC, ctx, { filename: 'app-chat-text-utils.js', timeout: 5000 });
+    vm.runInContext(ADAPTER_SRC, ctx, { filename: 'app-chat-adapter.js', timeout: 5000 });
+  }
+
+  return {
+    I,
+    host: windowObj.reactChatWindowHost,
+    window: windowObj,
+    rootEl,
+    overlayEl,
+    domById,
+    events,
+    listeners,
+    timeouts,
+    mountCalls,
+    mountWithStoreCalls,
+    createdStores,
+    audioLeaseSyncs,
+    makeNekoChatWindowApi,
+    get setIntervalCalls() { return setIntervalCalls; },
+    get clearIntervalCalls() { return clearIntervalCalls; },
+    setCatLocal(active, msgs = []) {
+      catLocalActive = active;
+      catLocalDisplayMessages = msgs;
+    },
+    fireAllTimeouts() {
+      const entries = Array.from(timeouts.entries());
+      timeouts.clear();
+      for (const [, entry] of entries) {
+        entry.fn();
+      }
+    },
+  };
+}
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 12; i += 1) {
+    await Promise.resolve();
+  }
+}
+
+test('createStore + mountWithStore mounts once and routes appendMessage/updateMessage/removeMessage incrementally without ingestLegacyProps', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+
+  assert.equal(h.I.mountWindow(), true);
+  assert.equal(h.createdStores.length, 1);
+  assert.equal(h.mountWithStoreCalls.length, 1);
+  assert.equal(h.mountWithStoreCalls[0].root, h.rootEl);
+  assert.equal(h.mountCalls.length, 0, 'legacy mount() must not be called when createStore+mountWithStore exist');
+
+  const store = h.createdStores[0];
+  assert.equal(store.counts.ingestLegacyProps, 0, 'ingestLegacyProps must never be called on store path');
+  assert.equal(store.counts.replaceMessages, 1, 'initial mount populates messages once');
+
+  // Hot path #1: append 15 messages incrementally.
+  const surfaceBefore = store.counts.patchSurface;
+  const composerBefore = store.counts.patchComposer;
+  const chromeBefore = store.counts.patchChrome;
+  const handlersBefore = store.counts.setHandlers;
+  for (let i = 1; i <= 15; i += 1) {
+    h.host.appendMessage({
+      id: `msg-${i}`,
+      role: 'assistant',
+      blocks: [{ type: 'text', text: `line ${i}` }],
+      status: 'streaming',
+    });
+  }
+  assert.equal(store.counts.appendMessage, 15, 'every append should hit incremental store.appendMessage');
+  assert.equal(store.counts.replaceMessages, 1, 'incremental appends must bypass store.replaceMessages');
+  assert.equal(store.counts.ingestLegacyProps, 0, 'incremental appends must bypass store.ingestLegacyProps');
+  assert.equal(store.counts.patchSurface, surfaceBefore);
+  assert.equal(store.counts.patchComposer, composerBefore);
+  assert.equal(store.counts.patchChrome, chromeBefore);
+  assert.equal(store.counts.setHandlers, handlersBefore);
+  assert.equal(store.getSnapshot().messages.length, 15);
+
+  // Hot path #2: stream 20 chunks via updateMessage.
+  for (let chunk = 1; chunk <= 20; chunk += 1) {
+    h.host.updateMessage('msg-15', {
+      blocks: [{ type: 'text', text: `line 15 chunk ${chunk}` }],
+      status: chunk < 20 ? 'streaming' : 'sent',
+    });
+  }
+  assert.equal(store.counts.patchMessage, 20, 'every streaming chunk should hit incremental store.patchMessage');
+  assert.equal(store.counts.replaceMessages, 1, 'streaming updateMessage must bypass store.replaceMessages');
+  assert.equal(store.counts.ingestLegacyProps, 0, 'streaming updateMessage must bypass store.ingestLegacyProps');
+  assert.equal(store.getSnapshot().messages[14].blocks[0].text, 'line 15 chunk 20');
+  assert.equal(store.getSnapshot().messages[14].status, 'sent');
+
+  // Hot path #3: removeMessage & clearGuideMessages hit store.removeMessages incrementally.
+  h.host.appendMessage({
+    id: 'yui-guide-intro',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'guide line' }],
+  });
+  assert.equal(store.counts.appendMessage, 16);
+  assert.equal(h.host.clearGuideMessages(), true);
+  assert.equal(store.counts.removeMessages, 1);
+  assert.equal(store.counts.replaceMessages, 1);
+  assert.equal(store.getSnapshot().messages.some((m) => m.id === 'yui-guide-intro'), false);
+
+  assert.equal(h.host.removeMessage('msg-1'), true);
+  assert.equal(store.counts.removeMessages, 2);
+  assert.equal(store.counts.replaceMessages, 1);
+  assert.equal(store.counts.ingestLegacyProps, 0);
+  assert.equal(store.getSnapshot().messages.length, 14);
+});
+
+test('50-message MAX_MESSAGES eviction stays incremental; out-of-order sortKey, patchMessage null, and catLocal messages reconcile via replaceMessages', () => {
+  let forcePatchNull = false;
+  const h = createHostHarness({
+    storeMode: 'store',
+    storeOptions: {
+      forcePatchMessageNull: () => forcePatchNull,
+    },
+  });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  // Fill to 50 messages with monotonic sortKeys.
+  for (let i = 1; i <= 50; i += 1) {
+    h.host.appendMessage({
+      id: `m-${i}`,
+      role: 'assistant',
+      sortKey: i * 10,
+      blocks: [{ type: 'text', text: `msg ${i}` }],
+    });
+  }
+  assert.equal(store.counts.appendMessage, 50);
+  assert.equal(store.counts.removeMessages, 0);
+  assert.equal(store.counts.replaceMessages, 1);
+
+  // Message #51 evicts m-1 incrementally (removeMessages + appendMessage, still 0 replaceMessages).
+  h.host.appendMessage({
+    id: 'm-51',
+    role: 'assistant',
+    sortKey: 510,
+    blocks: [{ type: 'text', text: 'msg 51' }],
+  });
+  assert.equal(store.counts.removeMessages, 1);
+  assert.equal(store.counts.appendMessage, 51);
+  assert.equal(store.counts.replaceMessages, 1);
+  assert.equal(store.getSnapshot().messages.length, 50);
+  assert.equal(store.getSnapshot().messages[0].id, 'm-2');
+  assert.equal(store.getSnapshot().messages[49].id, 'm-51');
+
+  // Out-of-order append falls back cleanly to replaceMessages to preserve sorted order.
+  h.host.appendMessage({
+    id: 'm-early',
+    role: 'assistant',
+    sortKey: 25,
+    blocks: [{ type: 'text', text: 'inserted early' }],
+  });
+  assert.equal(store.counts.replaceMessages, 2);
+  assert.equal(store.getSnapshot().messages[0].id, 'm-early');
+
+  // updateMessage that reorders sortKey falls back to replaceMessages.
+  h.host.updateMessage('m-51', { sortKey: 22 });
+  assert.equal(store.counts.replaceMessages, 3);
+  assert.equal(store.getSnapshot().messages[0].id, 'm-51');
+
+  // patchMessage returning null reconciles via replaceMessages so store never holds stale state.
+  forcePatchNull = true;
+  h.host.updateMessage('m-51', { blocks: [{ type: 'text', text: 'reconciled text' }] });
+  forcePatchNull = false;
+  assert.equal(store.counts.replaceMessages, 4);
+  assert.equal(store.getSnapshot().messages[0].blocks[0].text, 'reconciled text');
+
+  // Cat-local messages enter and exit cleanly via general renderWindow().
+  const catMsg = h.I.normalizeMessage({
+    id: 'cat-local-1',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'meow~' }],
+  }, 9999);
+  h.setCatLocal(true, [catMsg]);
+  h.I.renderWindow();
+  assert.equal(store.counts.replaceMessages, 5);
+  assert.equal(store.getSnapshot().messages[store.getSnapshot().messages.length - 1].id, 'cat-local-1');
+
+  h.setCatLocal(false, []);
+  h.I.renderWindow();
+  assert.equal(store.counts.replaceMessages, 6);
+  assert.equal(store.getSnapshot().messages.some((m) => m.id === 'cat-local-1'), false);
+  assert.equal(store.counts.ingestLegacyProps, 0);
+});
+
+test('host I.state.messages stays isolated from deeply frozen store ReadonlyChatMessage snapshots', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  const appended = h.host.appendMessage({
+    id: 'iso-1',
+    role: 'assistant',
+    avatarUrl: 'data:image/png;base64,BASE',
+    blocks: [{ type: 'text', text: 'hello' }],
+  });
+
+  const storeMsg = store.getSnapshot().messages[0];
+  assert.equal(Object.isFrozen(storeMsg), true, 'store snapshot message must be frozen');
+  assert.equal(Object.isFrozen(storeMsg.blocks), true, 'store snapshot blocks must be deeply frozen');
+  assert.equal(Object.isFrozen(h.I.state.messages[0]), false, 'host I.state.messages entry must stay mutable and isolated');
+  assert.notStrictEqual(h.I.state.messages[0], storeMsg);
+  assert.strictEqual(h.I.state.messages[0], appended);
+
+  // Mutating host-owned copy or getState() clone never touches frozen store snapshot.
+  const hostClone = h.host.getState().messages[0];
+  hostClone.blocks[0].text = 'mutated-clone';
+  assert.equal(store.getSnapshot().messages[0].blocks[0].text, 'hello');
+
+  // Feeding deeply frozen store messages back into host APIs never throws in strict mode.
+  assert.doesNotThrow(() => {
+    h.host.appendMessage(storeMsg);
+    h.host.updateMessage('iso-1', Object.freeze({ blocks: Object.freeze([Object.freeze({ type: 'text', text: 'patched' })]) }));
+    h.host.setMessages([storeMsg]);
+    h.window.appChatAvatar = { getCurrentAvatarDataUrl: () => 'data:image/png;base64,CUSTOM' };
+    h.I.refreshAssistantAvatarUrls();
+    h.host.restoreSwitchSnapshot({ messages: [storeMsg] });
+  });
+  assert.equal(store.counts.ingestLegacyProps, 0);
+});
+
+test('yui-guide-* direct host.appendMessage / updateMessage never fabricates turnId in host or store', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  h.host.appendMessage({
+    id: 'yui-guide-step-1',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'Look over here!' }],
+    status: 'streaming',
+  });
+  assert.equal(h.I.state.messages[0].turnId, undefined);
+  assert.equal(store.getSnapshot().messages[0].turnId, undefined);
+
+  h.host.updateMessage('yui-guide-step-1', {
+    blocks: [{ type: 'text', text: 'Look over here! Ready?' }],
+    status: 'sent',
+  });
+  assert.equal(h.I.state.messages[0].turnId, undefined);
+  assert.equal(store.getSnapshot().messages[0].turnId, undefined);
+
+  // Contrast: explicit turnId on an ordinary message is preserved intact.
+  h.host.appendMessage({
+    id: 'normal-1',
+    role: 'assistant',
+    turnId: 'turn-explicit-42',
+    blocks: [{ type: 'text', text: 'Normal reply' }],
+  });
+  assert.equal(h.I.state.messages[1].turnId, 'turn-explicit-42');
+  assert.equal(store.getSnapshot().messages[1].turnId, 'turn-explicit-42');
+  assert.equal(store.counts.ingestLegacyProps, 0);
+});
+
+test('non-message slice updates patch only target slices, hidden mutations reconcile on reveal, and store switch releases audio lease', () => {
+  const h = createHostHarness({ storeMode: 'store' });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+  const base = { ...store.counts };
+
+  // setViewProps with surface-only key patches ONLY surface slice.
+  h.host.setViewProps({ chatSurfaceMode: 'full' });
+  assert.equal(store.counts.patchSurface, base.patchSurface + 1);
+  assert.equal(store.counts.patchComposer, base.patchComposer);
+  assert.equal(store.counts.patchExtensions, base.patchExtensions);
+  assert.equal(store.counts.patchChrome, base.patchChrome);
+  assert.equal(store.counts.setHandlers, base.setHandlers);
+  assert.equal(store.counts.replaceMessages, base.replaceMessages);
+  assert.equal(store.getSnapshot().surface.chatSurfaceMode, 'full');
+
+  // Composer-only mutation patches ONLY composer slice.
+  h.host.setComposerHidden(true);
+  assert.equal(store.counts.patchComposer, base.patchComposer + 1);
+  assert.equal(store.counts.patchSurface, base.patchSurface + 1);
+  assert.equal(store.counts.replaceMessages, base.replaceMessages);
+  assert.equal(store.getSnapshot().composer.composerHidden, true);
+
+  // Extensions-only mutation patches ONLY extensions slice.
+  h.host.setTranslateEnabled(true, { persist: false, syncBridge: false });
+  assert.equal(store.counts.patchExtensions, base.patchExtensions + 1);
+  assert.equal(store.counts.replaceMessages, base.replaceMessages);
+  assert.equal(store.getSnapshot().extensions.translateEnabled, true);
+
+  // Mutations while overlay is hidden do not touch store until revealed.
+  h.overlayEl.hidden = true;
+  const countsWhenHidden = { ...store.counts };
+  h.host.appendMessage({
+    id: 'hidden-msg-1',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'arrived while hidden' }],
+  });
+  h.host.setComposerHidden(false);
+  assert.equal(store.counts.appendMessage, countsWhenHidden.appendMessage);
+  assert.equal(store.counts.replaceMessages, countsWhenHidden.replaceMessages);
+  assert.equal(store.counts.patchComposer, countsWhenHidden.patchComposer);
+
+  // Revealing overlay reconciles hidden changes without ingestLegacyProps.
+  h.overlayEl.hidden = false;
+  h.I.renderWindow();
+  assert.equal(store.getSnapshot().messages.some((m) => m.id === 'hidden-msg-1'), true);
+  assert.equal(store.getSnapshot().composer.composerHidden, false);
+  assert.equal(store.counts.ingestLegacyProps, 0);
+
+  // Scalar drift: participant name change syncs chrome automatically on next incremental append.
+  const chromeBeforeNameChange = store.counts.patchChrome;
+  h.window.appState.lanlan_name = 'Yui';
+  h.host.appendMessage({
+    id: 'post-rename-1',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'new name' }],
+  });
+  assert.equal(store.counts.patchChrome, chromeBeforeNameChange + 1);
+  assert.equal(store.getSnapshot().chrome.assistantName, 'Yui');
+
+  // Switching NekoChatWindow API releases active audio lease and disposes old store before re-mounting.
+  h.I.handleAudioMessageActiveChange(true, 'recording');
+  assert.equal(h.I.state.audioMessageActive, true);
+  h.window.NekoChatWindow = h.makeNekoChatWindowApi('store');
+  assert.equal(h.I.mountWindow(), true);
+  assert.equal(store.isDisposed(), true, 'old owned ChatStore must be disposed on switch');
+  assert.equal(h.I.state.audioMessageActive, false, 'active audio lease must be released before switching store');
+  assert.deepEqual(
+    h.audioLeaseSyncs[h.audioLeaseSyncs.length - 1],
+    { active: false, phase: 'idle' },
+  );
+  assert.equal(h.createdStores.length, 2);
+});
+
+test('falls back smoothly to NekoChatWindow.mount() / mountChatWindow() when createStore/mountWithStore are absent or invalid', async () => {
+  // 1) Legacy mount() fallback.
+  const legacy = createHostHarness({ storeMode: 'legacy-mount' });
+  assert.equal(legacy.I.mountWindow(), true);
+  assert.equal(legacy.mountCalls.length, 1);
+  assert.equal(legacy.mountCalls[0].root, legacy.rootEl);
+  legacy.host.appendMessage({
+    id: 'legacy-1',
+    role: 'assistant',
+    blocks: [{ type: 'text', text: 'via legacy mount' }],
+  });
+  assert.equal(legacy.mountCalls.length, 2);
+  assert.equal(legacy.mountCalls[1].props.messages.length, 1);
+
+  // 2) Legacy mountChatWindow() fallback.
+  const legacyAlias = createHostHarness({ storeMode: 'legacy-mountChatWindow' });
+  assert.equal(legacyAlias.I.mountWindow(), true);
+  assert.equal(legacyAlias.mountCalls.length, 1);
+
+  // 3) Invalid store stub falls back to mount() without throwing.
+  const invalidStore = createHostHarness({ storeMode: 'invalid-store' });
+  assert.equal(invalidStore.I.mountWindow(), true);
+  assert.equal(invalidStore.mountWithStoreCalls.length, 0);
+  assert.equal(invalidStore.mountCalls.length, 1);
+
+  // 4) ensureBundleLoaded accepts a store-only NekoChatWindow API without legacy mount().
+  const storeOnly = createHostHarness({ storeMode: 'none' });
+  storeOnly.window.NekoChatWindow = {
+    createStore: () => createInstrumentedChatStore(),
+    mountWithStore: () => {},
+  };
+  const api = await storeOnly.I.ensureBundleLoaded();
+  assert.strictEqual(api, storeOnly.window.NekoChatWindow);
+});
+
+test('waitForAssistantBubblesFlushed uses AssistantTurnPipeline.whenDrained() without setInterval polling on normal drain and reset cancel', async () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: true });
+  assert.equal(typeof h.window.AssistantTurnPipeline.whenDrained, 'function');
+
+  // 1) Normal drain: enqueue realistic bubble -> wait -> flushNow -> resolves drained:true with 0 leaked timers & 0 setInterval.
+  h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-drain-1' });
+  h.window._realisticGeminiQueue.push({ text: 'First sentence.', turnId: 'turn-drain-1' });
+  const timeoutsBeforeNormal = h.timeouts.size;
+  let resolvedNormal = null;
+  const normalWait = h.I.waitForAssistantBubblesFlushed(4000).then((res) => {
+    resolvedNormal = res;
+    return res;
+  });
+  await flushMicrotasks();
+  assert.equal(resolvedNormal, null, 'must stay pending while queue has unsent realistic bubbles');
+  assert.equal(h.timeouts.size, timeoutsBeforeNormal + 1, 'exactly one deadline timeout should be armed while waiting');
+  assert.equal(h.setIntervalCalls, 0, 'must never use 100ms setInterval polling');
+
+  h.window.AssistantTurnPipeline.flushNow();
+  const normalResult = await normalWait;
+  assert.deepEqual({ ...normalResult }, { drained: true, cancelled: false });
+  assert.equal(h.timeouts.size, timeoutsBeforeNormal, 'deadline timeout must be cleared when whenDrained resolves');
+  assert.equal(h.setIntervalCalls, 0);
+
+  // 2) Cancel on character-switch reset: revealPendingCompactSurfaceOpen and external seq-checked callers both abort cleanly.
+  let galgameFetchCount = 0;
+  h.I.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
+    galgameFetchCount += 1;
+  };
+  h.I.state.galgameModeEnabled = true;
+  h.I.compactSurfacePendingModelOpen = true;
+  h.overlayEl.hidden = true;
+
+  h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-1' });
+  h.window._realisticGeminiQueue.push({ text: 'About to be interrupted.', turnId: 'turn-cancel-1' });
+
+  const timeoutsBeforeCancel = h.timeouts.size;
+  const seqBeforeReveal = h.I.state._galgameRequestSeq;
+  assert.equal(h.I.revealPendingCompactSurfaceOpen(), true);
+
+  // Also simulate an external caller (like resize-drag-and-api.js turn-end) that relies on _galgameRequestSeq.
+  let externalFetchCalled = false;
+  const externalSeq = h.I.state._galgameRequestSeq;
+  const cancelWait = h.I.waitForAssistantBubblesFlushed(4000).then((res) => {
+    if (h.I.state._galgameRequestSeq === externalSeq) {
+      externalFetchCalled = true;
+    }
+    return res;
+  });
+
+  await flushMicrotasks();
+  assert.equal(h.setIntervalCalls, 0);
+
+  // Character switch cancels the pipeline mid-wait.
+  h.window.AssistantTurnPipeline.reset('character-switch');
+  const cancelResult = await cancelWait;
+  await flushMicrotasks();
+
+  assert.deepEqual({ ...cancelResult }, { drained: false, cancelled: true });
+  assert.equal(h.timeouts.size, timeoutsBeforeCancel, 'deadline timeouts must be cleared on cancel');
+  assert.ok(
+    h.I.state._galgameRequestSeq > seqBeforeReveal,
+    'cancelled wait must advance _galgameRequestSeq so all callers abort stale fetches',
+  );
+  assert.equal(galgameFetchCount, 0, 'revealPendingCompactSurfaceOpen must NOT fetch galgame options after cancel');
+  assert.equal(externalFetchCalled, false, 'external seq-checked callers must NOT fetch galgame options after cancel');
+  assert.equal(h.setIntervalCalls, 0);
+
+  // Positive control: when queue drains normally instead of cancelling, revealPendingCompactSurfaceOpen DOES fetch.
+  h.I.compactSurfacePendingModelOpen = true;
+  h.overlayEl.hidden = true;
+  h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-reveal-ok' });
+  h.window._realisticGeminiQueue.push({ text: 'Completed cleanly.', turnId: 'turn-reveal-ok' });
+  assert.equal(h.I.revealPendingCompactSurfaceOpen(), true);
+  h.window.AssistantTurnPipeline.flushNow();
+  await flushMicrotasks();
+  assert.equal(galgameFetchCount, 1, 'normal drain must allow revealPendingCompactSurfaceOpen to fetch galgame options');
+
+  // 3) Stale cancel must NOT clobber a newer turn's _galgameRequestSeq.
+  let resolveStaleDrain;
+  h.window.AssistantTurnPipeline = {
+    whenDrained: () => new Promise((resolve) => { resolveStaleDrain = resolve; }),
+  };
+  const timeoutsBeforeStale = h.timeouts.size;
+  const waitWithOldSeq = h.I.waitForAssistantBubblesFlushed(4000);
+  // Newer turn advances seq before the stale wait resolves as cancelled.
+  h.I.invalidatePendingGalgameRequest();
+  const newerSeq = h.I.state._galgameRequestSeq;
+  resolveStaleDrain({ drained: false, cancelled: true });
+  const staleCancelResult = await waitWithOldSeq;
+  assert.deepEqual({ ...staleCancelResult }, { drained: false, cancelled: true });
+  assert.equal(h.I.state._galgameRequestSeq, newerSeq, 'stale cancel must not clobber newer turn seq');
+  assert.equal(h.timeouts.size, timeoutsBeforeStale);
+
+  // 4) Hard timeout cap resolves without hanging and ignores late cancel.
+  let resolveHungDrain;
+  h.window.AssistantTurnPipeline = {
+    whenDrained: () => new Promise((resolve) => { resolveHungDrain = resolve; }),
+  };
+  const seqBeforeTimeout = h.I.state._galgameRequestSeq;
+  const existingTimerIds = new Set(h.timeouts.keys());
+  const hungWait = h.I.waitForAssistantBubblesFlushed(1500);
+  const addedTimerIds = Array.from(h.timeouts.keys()).filter((id) => !existingTimerIds.has(id));
+  assert.equal(addedTimerIds.length, 1, 'waitForAssistantBubblesFlushed must arm exactly one deadline timer');
+  const deadlineEntry = h.timeouts.get(addedTimerIds[0]);
+  h.timeouts.delete(addedTimerIds[0]);
+  deadlineEntry.fn();
+  const timedOutResult = await hungWait;
+  assert.deepEqual({ ...timedOutResult }, { drained: false, cancelled: false, timedOut: true });
+  assert.equal(h.timeouts.has(addedTimerIds[0]), false);
+  resolveHungDrain({ drained: false, cancelled: true });
+  await flushMicrotasks();
+  assert.equal(h.I.state._galgameRequestSeq, seqBeforeTimeout, 'late cancel after timeout must not bump seq');
+});
+
+test('waitForAssistantBubblesFlushed falls back safely without setInterval when AssistantTurnPipeline is absent', async () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: false });
+  assert.equal(h.window.AssistantTurnPipeline, undefined);
+
+  // 1) Already drained queue collapses immediately with 0 timers.
+  const immediate = await h.I.waitForAssistantBubblesFlushed(2000);
+  assert.deepEqual({ ...immediate }, { drained: true, cancelled: false });
+  assert.equal(h.timeouts.size, 0);
+  assert.equal(h.setIntervalCalls, 0);
+
+  // 2) Busy legacy queue wakes on neko-realistic-queue-idle without polling and clears timers/listeners.
+  h.window._realisticGeminiQueue = [{ text: 'pending' }];
+  h.window._isProcessingRealisticQueue = true;
+  const idleWait = h.I.waitForAssistantBubblesFlushed(2000);
+  assert.equal(h.setIntervalCalls, 0);
+  assert.equal(h.timeouts.size, 1);
+
+  h.window._realisticGeminiQueue = [];
+  h.window._isProcessingRealisticQueue = false;
+  h.window.dispatchEvent({ type: 'neko-realistic-queue-idle' });
+  const idleResult = await idleWait;
+  assert.deepEqual({ ...idleResult }, { drained: true, cancelled: false });
+  assert.equal(h.timeouts.size, 0);
+  assert.equal((h.listeners.get('neko-realistic-queue-idle') || []).length, 0, 'idle listener must be removed');
+
+  // 3) Busy legacy queue without idle event settles on maxWaitMs timeout and cleans up listener.
+  h.window._realisticGeminiQueue = [{ text: 'stuck' }];
+  const timeoutWait = h.I.waitForAssistantBubblesFlushed(1000);
+  assert.equal(h.setIntervalCalls, 0);
+  assert.equal(h.timeouts.size, 1);
+  h.fireAllTimeouts();
+  const timeoutResult = await timeoutWait;
+  assert.deepEqual({ ...timeoutResult }, { drained: false, cancelled: false, timedOut: true });
+  assert.equal(h.timeouts.size, 0);
+  assert.equal((h.listeners.get('neko-realistic-queue-idle') || []).length, 0);
+});
+
+test('static guard: message-bundle-actions-and-prompts.js contains zero setInterval polling in waitForAssistantBubblesFlushed', () => {
+  const fnStart = ACTIONS_SRC.indexOf('I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed');
+  assert.ok(fnStart >= 0, 'waitForAssistantBubblesFlushed definition must exist');
+  const fnEnd = ACTIONS_SRC.indexOf('function isNewUserIcebreakerChatMessage', fnStart);
+  assert.ok(fnEnd > fnStart);
+  const fnBody = ACTIONS_SRC.slice(fnStart, fnEnd);
+  assert.equal(/\bsetInterval\s*\(/.test(fnBody), false, '100ms setInterval polling must be completely removed');
+  assert.equal(fnBody.includes('AssistantTurnPipeline'), true, 'must prefer AssistantTurnPipeline.whenDrained()');
+  assert.equal(fnBody.includes('whenDrained'), true);
+});
+
+test('clearMessages, rollbackDraft drift, and cancelled wait with visible galgame loading reconcile cleanly via slice APIs', async () => {
+  const h = createHostHarness({ storeMode: 'store', withAdapter: true });
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+
+  // Seed rollbackDraft, then clear via handleComposerSubmit without an explicit composer renderWindow().
+  h.I.state.pendingRollbackDrafts['req-rb-1'] = 'draft text';
+  h.host.rollbackLastDraft('req-rb-1');
+  assert.equal(store.getSnapshot().composer.rollbackDraft, 'draft text');
+
+  h.I.state.onComposerSubmit = () => true;
+  const composerBeforeSubmit = store.counts.patchComposer;
+  h.I.handleComposerSubmit({ text: 'new message', requestId: 'req-rb-2', submitMethod: 'enter' });
+  h.host.appendMessage({
+    id: 'user-after-submit',
+    role: 'user',
+    blocks: [{ type: 'text', text: 'new message' }],
+    status: 'sent',
+  });
+  assert.equal(store.counts.patchComposer, composerBeforeSubmit + 1, 'cleared rollbackDraft must drift-sync composer slice');
+  assert.equal(store.getSnapshot().composer.rollbackDraft, undefined);
+
+  // Visible galgame loading state is cleared and extensions patched when waitForAssistantBubblesFlushed cancels.
+  h.I.state.galgameModeEnabled = true;
+  h.I.state.galgameOptionsLoading = true;
+  h.I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+  assert.equal(store.getSnapshot().extensions.galgameOptionsLoading, true);
+
+  h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-cancel-loading' });
+  h.window._realisticGeminiQueue.push({ text: 'Mid-turn', turnId: 'turn-cancel-loading' });
+  const extBeforeCancel = store.counts.patchExtensions;
+  const cancelledWait = h.I.waitForAssistantBubblesFlushed(4000);
+  h.window.AssistantTurnPipeline.reset('voice-interrupt');
+  const cancelRes = await cancelledWait;
+  assert.deepEqual({ ...cancelRes }, { drained: false, cancelled: true });
+  assert.equal(store.counts.patchExtensions, extBeforeCancel + 1);
+  assert.equal(store.getSnapshot().extensions.galgameOptionsLoading, false);
+
+  // clearMessages reconciles empty messages and cleared choicePrompt without ingestLegacyProps.
+  h.host.setMiniGameInvitePrompt({
+    sessionId: 'sess-1',
+    gameType: 'soccer',
+    options: [{ choice: 'accept', label: 'Play' }],
+  });
+  assert.ok(store.getSnapshot().extensions.choicePrompt);
+  h.host.clearMessages();
+  assert.equal(store.getSnapshot().messages.length, 0);
+  assert.equal(store.getSnapshot().extensions.choicePrompt, null);
+  assert.equal(store.counts.ingestLegacyProps, 0);
+});
