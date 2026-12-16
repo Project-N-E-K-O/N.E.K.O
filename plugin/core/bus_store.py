@@ -268,7 +268,15 @@ class BusChangeHub:
         op_str = str(op)
         for cb in subs:
             try:
-                cb(op_str, isolate_bus_payload(payload))
+                cb_payload = isolate_bus_payload(payload)
+            except Exception:
+                _facade_logger().bind(component="server").debug(
+                    f"BusChangeHub payload isolation failed for bus={b}; falling back to shallow copy",
+                    exc_info=True,
+                )
+                cb_payload = dict(payload) if isinstance(payload, Mapping) else {}
+            try:
+                cb(op_str, cb_payload)
             except Exception:
                 _facade_logger().bind(component="server").debug(
                     f"BusChangeHub callback failed for bus={b}", exc_info=True

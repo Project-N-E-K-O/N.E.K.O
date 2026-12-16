@@ -18,9 +18,15 @@ such as ``app/agent_server`` and ``plugin/runs``:
   lock, zero blocking I/O).
 - ``PluginSummaryView.lifecycle_state`` is compatible with both pre- and
   post-``PluginLifecycleState`` runtimes: it reads an explicit
-  ``lifecycle_state`` field when available and deterministically derives one
-  from ``plugin_status``, frozen state, load metadata, and ``is_alive`` when
-  absent, without importing ``PluginLifecycleState``.
+  ``lifecycle_state`` field when available (such as ``1C2-PR2`` registry
+  getters, ``meta["lifecycle_state"]``, or ``host.lifecycle_state``) and
+  deterministically derives one from frozen state, load/source metadata, and
+  host liveness/exitcode when absent, without importing
+  ``PluginLifecycleState``. Fine-grained transitional/standby states
+  (``starting``, ``stopping``, ``standby``) are supplied once ``1C2-PR2``
+  exposes its registry lifecycle state accessors; neither unwritten legacy
+  ``state.plugin_status`` nor child-reported ``status_manager._plugin_status``
+  (which is never cleared on stop) is used for lifecycle derivation.
 """
 
 from __future__ import annotations
@@ -31,8 +37,6 @@ from enum import Enum
 import importlib
 import sys
 from typing import Any, Callable, Dict, Optional
-
-_TRANSITIONAL_LIVE_STATES = frozenset({"starting", "stopping", "freezing"})
 
 
 @dataclass(frozen=True)
@@ -119,53 +123,6 @@ def _extract_display_name(meta: Any) -> Optional[str]:
     return None
 
 
-def _extract_status_token(status_entry: Any) -> Optional[str]:
-    if isinstance(status_entry, str):
-        return _normalize_state_token(status_entry)
-    if not isinstance(status_entry, Mapping):
-        return None
-    nested = status_entry.get("status")
-    if isinstance(nested, Mapping):
-        return _normalize_state_token(nested.get("status"))
-    return _normalize_state_token(nested)
-
-
-def _extract_explicit_status_lifecycle(status_entry: Any) -> Optional[str]:
-    if not isinstance(status_entry, Mapping):
-        return None
-    top = _normalize_state_token(status_entry.get("lifecycle_state"))
-    if top is not None:
-        return top
-    nested = status_entry.get("status")
-    if isinstance(nested, Mapping):
-        return _normalize_state_token(nested.get("lifecycle_state"))
-    return None
-
-
-def _try_snapshot_plugin_status_nowait(state_obj: Any) -> Optional[Dict[str, Any]]:
-    """Snapshot ``plugin_status`` without blocking; return ``None`` if lock is contended."""
-    status_map = getattr(state_obj, "plugin_status", None)
-    if not isinstance(status_map, Mapping):
-        return {}
-    lock = getattr(state_obj, "plugin_status_lock", None)
-    if lock is None or not hasattr(lock, "acquire"):
-        try:
-            return dict(status_map)
-        except Exception:
-            return None
-    try:
-        if not lock.acquire(blocking=False):
-            return None
-    except Exception:
-        return None
-    try:
-        return dict(status_map)
-    except Exception:
-        return None
-    finally:
-        lock.release()
-
-
 def _try_snapshot_frozen_plugins_nowait(state_obj: Any) -> Optional[frozenset[str]]:
     """Snapshot ``_frozen_plugins`` without blocking; return ``None`` if lock is contended."""
     frozen = getattr(state_obj, "_frozen_plugins", None)
@@ -239,10 +196,17 @@ def _resolve_lifecycle_state(
     is_frozen: bool,
     runtime_source_missing: bool,
     runtime_load_state: str,
-    status_entry: Any,
     batch_lifecycle_states: Mapping[str, str],
 ) -> str:
-    """Resolve lifecycle state, preferring explicit fields and falling back deterministically."""
+    """Resolve lifecycle state, preferring explicit fields and falling back deterministically.
+
+    Before ``1C2-PR2`` exposes authoritative lifecycle state accessors on
+    ``runtime_registry``, this fallback derives ``failed``, ``freezing``,
+    ``running``, ``frozen``, ``stopped``, or ``unloaded`` from load/source
+    metadata, host liveness/exitcode, and ``_frozen_plugins``. Transitional
+    states such as ``starting``, ``stopping``, and ``standby`` come from the
+    explicit lifecycle state sources once ``1C2-PR2`` lands.
+    """
     explicit = batch_lifecycle_states.get(plugin_id)
     if explicit is None:
         explicit = _try_get_single_lifecycle_state_nowait(state_obj, plugin_id)
@@ -253,26 +217,19 @@ def _resolve_lifecycle_state(
             explicit = _normalize_state_token(getattr(host, "lifecycle_state", None))
         except Exception:
             explicit = None
-    if explicit is None:
-        explicit = _extract_explicit_status_lifecycle(status_entry)
     if explicit is not None:
         return explicit
 
     if runtime_source_missing or runtime_load_state == "failed":
         return "failed"
 
-    status_token = _extract_status_token(status_entry)
     if is_alive:
         if _safe_host_is_freezing(host):
             return "freezing"
-        if status_token in _TRANSITIONAL_LIVE_STATES:
-            return status_token
         return "running"
 
     if is_frozen:
         return "frozen"
-    if status_token is not None and status_token != "running":
-        return status_token
     if host is not None:
         exitcode = _safe_host_exitcode(host)
         if exitcode is not None and exitcode != 0:
@@ -301,7 +258,6 @@ class PluginHostReadFacade:
         state_obj: Any,
         meta: Any,
         host: Any,
-        status_snapshot: Mapping[str, Any],
         frozen_plugins: frozenset[str],
         batch_lifecycle_states: Mapping[str, str],
     ) -> PluginSummaryView:
@@ -325,7 +281,6 @@ class PluginHostReadFacade:
             is_frozen=plugin_id in frozen_plugins,
             runtime_source_missing=runtime_source_missing,
             runtime_load_state=runtime_load_state,
-            status_entry=status_snapshot.get(plugin_id),
             batch_lifecycle_states=batch_lifecycle_states,
         )
         return PluginSummaryView(
@@ -389,18 +344,19 @@ class PluginHostReadFacade:
         """Return an immutable tuple of ``PluginSummaryView`` objects without blocking.
 
         Returns ``None`` if any required runtime snapshot (``plugins``,
-        ``plugin_hosts``, ``plugin_status``, or ``_frozen_plugins``) is
-        unavailable without blocking, so callers never mistake lock contention
-        for a real lifecycle state change.
+        ``plugin_hosts``, or ``_frozen_plugins``) is unavailable without
+        blocking, so callers never mistake lock contention for a real lifecycle
+        state change. Transitional states (``starting``, ``stopping``,
+        ``standby``) are populated once ``1C2-PR2`` exposes registry lifecycle
+        getters.
         """
         state_obj = self._resolve_state()
         plugins_meta = state_obj.get_plugins_snapshot_nowait()
         hosts = state_obj.get_plugin_hosts_snapshot_nowait()
         if plugins_meta is None or hosts is None:
             return None
-        status_snapshot = _try_snapshot_plugin_status_nowait(state_obj)
         frozen_plugins = _try_snapshot_frozen_plugins_nowait(state_obj)
-        if status_snapshot is None or frozen_plugins is None:
+        if frozen_plugins is None:
             return None
         batch_lifecycle_states = _try_snapshot_lifecycle_states_nowait(state_obj)
 
@@ -411,7 +367,6 @@ class PluginHostReadFacade:
                 state_obj=state_obj,
                 meta=plugins_meta.get(raw_pid),
                 host=hosts.get(raw_pid),
-                status_snapshot=status_snapshot,
                 frozen_plugins=frozen_plugins,
                 batch_lifecycle_states=batch_lifecycle_states,
             )
@@ -423,8 +378,10 @@ class PluginHostReadFacade:
         """Return one frozen ``PluginSummaryView`` without blocking, or ``None``.
 
         Returns ``None`` for unknown plugins or whenever any required runtime
-        snapshot (``plugins``, ``plugin_hosts``, ``plugin_status``, or
-        ``_frozen_plugins``) cannot be read without blocking.
+        snapshot (``plugins``, ``plugin_hosts``, or ``_frozen_plugins``) cannot
+        be read without blocking. Transitional states (``starting``,
+        ``stopping``, ``standby``) are populated once ``1C2-PR2`` exposes
+        registry lifecycle getters.
         """
         if not isinstance(plugin_id, str) or not plugin_id.strip():
             return None
@@ -435,9 +392,8 @@ class PluginHostReadFacade:
             return None
         if plugin_id not in plugins_meta and plugin_id not in hosts:
             return None
-        status_snapshot = _try_snapshot_plugin_status_nowait(state_obj)
         frozen_plugins = _try_snapshot_frozen_plugins_nowait(state_obj)
-        if status_snapshot is None or frozen_plugins is None:
+        if frozen_plugins is None:
             return None
         batch_lifecycle_states = _try_snapshot_lifecycle_states_nowait(state_obj)
         return self._build_summary_view(
@@ -445,7 +401,6 @@ class PluginHostReadFacade:
             state_obj=state_obj,
             meta=plugins_meta.get(plugin_id),
             host=hosts.get(plugin_id),
-            status_snapshot=status_snapshot,
             frozen_plugins=frozen_plugins,
             batch_lifecycle_states=batch_lifecycle_states,
         )

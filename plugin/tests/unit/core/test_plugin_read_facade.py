@@ -10,8 +10,8 @@ Covers the ``1C2-PR3`` contracts:
    blocking when snapshots are contended on a cold cache.
 4. ``PluginSummaryView.lifecycle_state`` works both with explicit
    ``lifecycle_state`` fields (post-``1C2-PR2``) and deterministic fallback from
-   ``plugin_status`` / ``is_alive`` / frozen state (pre-``1C2-PR2``), without
-   importing ``PluginLifecycleState``.
+   load/source metadata, host liveness/exitcode, and frozen state (pre-``1C2-PR2``),
+   without importing ``PluginLifecycleState``.
 5. ``subscribe_lifecycle_changes`` late-binds through
    ``plugin.core.state.state.bus_change_hub.subscribe`` so monkeypatches remain
    effective, and ``BusChangeHub.emit`` delivers deeply-isolated payload copies
@@ -321,12 +321,8 @@ def test_lifecycle_state_compatibility_with_explicit_and_derived_modes() -> None
     gs.plugins["derived_frozen"] = {"id": "derived_frozen", "name": "Frozen"}
     gs.mark_plugin_frozen("derived_frozen")
 
-    gs.plugins["derived_status_standby"] = {"id": "derived_status_standby", "name": "Standby"}
-    gs.plugin_status["derived_status_standby"] = {"status": {"status": "standby"}}
-
     gs.plugins["derived_dead_crash"] = {"id": "derived_dead_crash", "name": "Crashed"}
     gs.plugin_hosts["derived_dead_crash"] = _FakeHost(alive=False, exitcode=137)
-    gs.plugin_status["derived_dead_crash"] = {"status": {"status": "running"}}
 
     gs.plugins["derived_dead_clean"] = {"id": "derived_dead_clean", "name": "CleanExit"}
     gs.plugin_hosts["derived_dead_clean"] = _FakeHost(alive=False, exitcode=0)
@@ -358,7 +354,6 @@ def test_lifecycle_state_compatibility_with_explicit_and_derived_modes() -> None
     assert by_id["derived_running"].is_alive is True
     assert by_id["derived_freezing"].lifecycle_state == "freezing"
     assert by_id["derived_frozen"].lifecycle_state == "frozen"
-    assert by_id["derived_status_standby"].lifecycle_state == "standby"
     assert by_id["derived_dead_crash"].lifecycle_state == "failed"
     assert by_id["derived_dead_clean"].lifecycle_state == "stopped"
     assert by_id["derived_missing_src"].lifecycle_state == "failed"
@@ -375,20 +370,17 @@ def test_lifecycle_state_compatibility_with_explicit_and_derived_modes() -> None
     assert refreshed is not None
     assert refreshed.lifecycle_state == "running"
 
-    # Single-plugin non-blocking lifecycle getter, host.lifecycle_state, and status lifecycle_state.
+    # Single-plugin non-blocking lifecycle getter and host.lifecycle_state take precedence.
     gs2 = GlobalState()
     gs2.plugins["p_single"] = {"id": "p_single", "name": "Single"}
     gs2.plugins["p_host_lc"] = {"id": "p_host_lc", "name": "HostLC"}
     gs2.plugin_hosts["p_host_lc"] = _FakeHost(alive=True, lifecycle_state="STOPPING")
-    gs2.plugins["p_status_lc"] = {"id": "p_status_lc", "name": "StatusLC"}
-    gs2.plugin_status["p_status_lc"] = {"status": {"lifecycle_state": "FREEZING"}}
     gs2.runtime_registry.get_lifecycle_state_nowait = (  # type: ignore[attr-defined]
         lambda pid: _SimulatedLifecycleEnum.STANDBY if pid == "p_single" else None
     )
     facade2 = PluginHostReadFacade(gs2)
     assert facade2.get_plugin_summary_nowait("p_single").lifecycle_state == "standby"  # type: ignore[union-attr]
     assert facade2.get_plugin_summary_nowait("p_host_lc").lifecycle_state == "stopping"  # type: ignore[union-attr]
-    assert facade2.get_plugin_summary_nowait("p_status_lc").lifecycle_state == "freezing"  # type: ignore[union-attr]
 
     # Contended cold hosts cache returns None for summary (never fabricates partial is_alive=False).
     gs3 = GlobalState()
@@ -405,20 +397,17 @@ def test_lifecycle_state_compatibility_with_explicit_and_derived_modes() -> None
         thread.join(timeout=2.0)
 
 
-def test_get_plugin_summaries_nowait_returns_none_without_blocking_on_contended_aux_locks() -> None:
+def test_get_plugin_summaries_nowait_returns_none_without_blocking_on_contended_frozen_lock() -> None:
     gs = GlobalState()
     gs.plugins["p_frozen"] = {"id": "p_frozen", "name": "Frozen Plugin"}
     gs.mark_plugin_frozen("p_frozen")
-    gs.plugins["p_standby"] = {"id": "p_standby", "name": "Standby Plugin"}
-    gs.plugin_status["p_standby"] = {"status": {"status": "standby"}}
     facade = PluginHostReadFacade(gs)
 
-    # Warm primary snapshots first so only auxiliary locks are contested.
+    # Warm primary snapshots first so only _frozen_plugins_lock is contended.
     warm = facade.get_plugin_summaries_nowait()
     assert warm is not None
     warm_by_id = {v.plugin_id: v for v in warm}
     assert warm_by_id["p_frozen"].lifecycle_state == "frozen"
-    assert warm_by_id["p_standby"].lifecycle_state == "standby"
 
     # Contended _frozen_plugins_lock must return None immediately rather than
     # misreporting a frozen plugin (without host or explicit lifecycle_state) as "stopped".
@@ -436,27 +425,9 @@ def test_get_plugin_summaries_nowait_returns_none_without_blocking_on_contended_
     assert single_frozen is None
     assert elapsed_frozen < 0.2
 
-    # Contended plugin_status_lock must also return None immediately rather than
-    # misreporting a standby plugin as "stopped".
-    t_status, rel_status = _hold_mutex(gs.plugin_status_lock)
-    try:
-        t0 = time.monotonic()
-        summaries_status = facade.get_plugin_summaries_nowait()
-        single_status = facade.get_plugin_summary_nowait("p_standby")
-        elapsed_status = time.monotonic() - t0
-    finally:
-        rel_status.set()
-        t_status.join(timeout=2.0)
-
-    assert summaries_status is None
-    assert single_status is None
-    assert elapsed_status < 0.2
-
-    # Once locks are released, exact frozen / standby states return immediately.
+    # Once the lock is released, the exact frozen state returns immediately.
     after_frozen = facade.get_plugin_summary_nowait("p_frozen")
-    after_standby = facade.get_plugin_summary_nowait("p_standby")
     assert after_frozen is not None and after_frozen.lifecycle_state == "frozen"
-    assert after_standby is not None and after_standby.lifecycle_state == "standby"
 
 
 def test_subscribe_lifecycle_changes_late_binds_bus_change_hub_monkeypatch(
@@ -552,6 +523,43 @@ def test_bus_change_hub_deep_payload_isolation_and_lock_free_dispatch() -> None:
 
     assert seen_after[0]["record"]["detail"]["nested"] == ["ok"]
     assert gs.list_lifecycle_records()[-1]["detail"]["nested"] == ["ok"]
+
+
+def test_bus_change_hub_emit_falls_back_to_shallow_copy_when_isolation_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core import bus_store
+
+    hub = BusChangeHub()
+    original: Dict[str, Any] = {"rev": 7, "kind": "reload"}
+    received: list[tuple[str, Dict[str, Any]]] = []
+
+    def _boom(_payload: Any) -> Dict[str, Any]:
+        raise RecursionError("simulated deep payload")
+
+    monkeypatch.setattr(bus_store, "isolate_bus_payload", _boom)
+
+    def _first(op: str, data: Dict[str, Any]) -> None:
+        data["extra"] = "mutated"
+        received.append((op, data))
+
+    def _second(op: str, data: Dict[str, Any]) -> None:
+        received.append((op, data))
+
+    unsub1 = hub.subscribe("lifecycle", _first)
+    unsub2 = hub.subscribe("lifecycle", _second)
+    try:
+        hub.emit("lifecycle", "add", original)
+    finally:
+        unsub1()
+        unsub2()
+
+    assert len(received) == 2
+    assert received[0][0] == "add"
+    assert received[1] == ("add", {"rev": 7, "kind": "reload"})
+    assert received[1][1] is not original
+    assert "extra" not in original
+    assert "extra" not in received[1][1]
 
 
 def test_record_user_context_event_isolates_payload_and_routes_api_runtime(
