@@ -1339,6 +1339,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 disposeAvatarToolClickWaiter(waiter);
                 return;
             }
+            if (Date.now() >= waiter.buttonWaitDeadlineAt) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
             if (!waiter.openInvoked) {
                 const lateHost = getReactChatWindowHost();
                 if (lateHost && typeof lateHost.openWindow === 'function') {
@@ -1464,6 +1468,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                 disposeAvatarToolClickWaiter(waiter);
                 return;
             }
+            if (waiter.deferredDeadlineAt > 0 && Date.now() >= waiter.deferredDeadlineAt) {
+                disposeAvatarToolClickWaiter(waiter);
+                return;
+            }
             if (typeof rt.isMainUIHiddenByModelManager === 'function' && rt.isMainUIHiddenByModelManager()) {
                 return;
             }
@@ -1547,6 +1555,10 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
             return true;
         }
         if (!isYuiGuideAvatarToolClickLifecycleValid(waiter)) {
+            disposeAvatarToolClickWaiter(waiter);
+            return false;
+        }
+        if (waiter.deferredDeadlineAt > 0 && Date.now() >= waiter.deferredDeadlineAt) {
             disposeAvatarToolClickWaiter(waiter);
             return false;
         }

@@ -100,7 +100,7 @@ function createInterpageSandbox(options?: {
   const omit = new Set(options?.omitGlobals ?? []);
   const bus = createMockCrossWindowBus();
   let nextTimerId = 1;
-  const activeTimers = new Map<number, { fn: () => void; delayMs: number }>();
+  const activeTimers = new Map<number, { fn: () => void; delayMs: number; dueAt: number }>();
   const localStorageMap = new Map<string, string>();
   const localStorageWrites: Array<[string, string]> = [];
   let nowMs = typeof options?.initialNowMs === 'number' ? options.initialNowMs : Date.now();
@@ -225,7 +225,8 @@ function createInterpageSandbox(options?: {
   function scheduleTimer(fn: () => void, delayMs = 0): number {
     const id = nextTimerId;
     nextTimerId += 1;
-    activeTimers.set(id, { fn, delayMs: Number(delayMs) || 0 });
+    const safeDelay = Math.max(0, Number(delayMs) || 0);
+    activeTimers.set(id, { fn, delayMs: safeDelay, dueAt: nowMs + safeDelay });
     return id;
   }
 
@@ -380,13 +381,71 @@ function createInterpageSandbox(options?: {
   };
   const context = vm.createContext(sandbox);
 
+  function popEarliestTimer(maxDueAt: number): { fn: () => void; delayMs: number; dueAt: number } | null {
+    let earliestId: number | null = null;
+    let earliestEntry: { fn: () => void; delayMs: number; dueAt: number } | null = null;
+    for (const [id, entry] of activeTimers.entries()) {
+      if (entry.dueAt <= maxDueAt) {
+        if (
+          !earliestEntry
+          || entry.dueAt < earliestEntry.dueAt
+          || (entry.dueAt === earliestEntry.dueAt && id < earliestId!)
+        ) {
+          earliestId = id;
+          earliestEntry = entry;
+        }
+      }
+    }
+    if (earliestId === null || !earliestEntry) {
+      return null;
+    }
+    activeTimers.delete(earliestId);
+    return earliestEntry;
+  }
+
+  function runDueTimers(maxSteps = 500): number {
+    let executed = 0;
+    while (executed < maxSteps) {
+      const entry = popEarliestTimer(nowMs);
+      if (!entry) {
+        break;
+      }
+      entry.fn();
+      executed += 1;
+    }
+    return executed;
+  }
+
+  function advanceTimersByTime(ms: number, maxSteps = 500): number {
+    const targetNow = nowMs + Math.max(0, Number(ms) || 0);
+    let executed = 0;
+    while (executed < maxSteps) {
+      const entry = popEarliestTimer(targetNow);
+      if (!entry) {
+        break;
+      }
+      if (entry.dueAt > nowMs) {
+        nowMs = entry.dueAt;
+      }
+      entry.fn();
+      executed += 1;
+    }
+    if (targetNow > nowMs) {
+      nowMs = targetNow;
+    }
+    return executed;
+  }
+
   function flushTimers(maxRounds = 10) {
     for (let round = 0; round < maxRounds && activeTimers.size > 0; round += 1) {
-      const batch = Array.from(activeTimers.entries());
-      activeTimers.clear();
-      for (const [, entry] of batch) {
-        entry.fn();
+      const entry = popEarliestTimer(Number.POSITIVE_INFINITY);
+      if (!entry) {
+        break;
       }
+      if (entry.dueAt > nowMs) {
+        nowMs = entry.dueAt;
+      }
+      entry.fn();
     }
   }
 
@@ -409,6 +468,8 @@ function createInterpageSandbox(options?: {
     context,
     localStorageWrites,
     flushTimers,
+    runDueTimers,
+    advanceTimersByTime,
     triggerMutations,
     advanceNow,
     activeTimerCount: () => activeTimers.size,
@@ -1257,16 +1318,20 @@ describe('interpage app-shell domain contract', () => {
     expect(envA.activeObserverCount()).toBe(1);
     expect(envA.getWinListenerCount('react-chat-window:opened')).toBe(1);
 
-    // Still unmounted for 2 ticks -> stays waiting without clicking.
-    envA.advanceNow(100);
-    envA.flushTimers(2);
+    // Before the first 50ms retry delay elapses, no timer fires.
+    expect(envA.advanceTimersByTime(49)).toBe(0);
+    expect(clicksA).toBe(0);
+
+    // Still unmounted across 2 retry ticks (100ms total) -> stays waiting without clicking.
+    expect(envA.advanceTimersByTime(51)).toBe(2);
     expect(clicksA).toBe(0);
     expect(envA.activeObserverCount()).toBe(1);
 
-    // Mounts on tick 3 -> clicks exactly once and disconnects observer + removes listener.
+    // Mounts before tick 3 (150ms): 49ms does not fire yet, then at 150ms clicks once and cleans up.
     mountedA = true;
-    envA.advanceNow(50);
-    envA.flushTimers(1);
+    expect(envA.advanceTimersByTime(49)).toBe(0);
+    expect(clicksA).toBe(0);
+    expect(envA.advanceTimersByTime(1)).toBe(1);
     expect(clicksA).toBe(1);
     expect(envA.activeObserverCount()).toBe(0);
     expect(envA.getWinListenerCount('react-chat-window:opened')).toBe(0);
@@ -1397,14 +1462,19 @@ describe('interpage app-shell domain contract', () => {
     await Promise.resolve();
     expect(envC.activeObserverCount()).toBe(1);
 
-    // Exhaust retry count cap (40 retries) without advancing wall clock -> cleanly terminates.
-    envC.flushTimers(50);
+    // Stepping through 1999ms fires 39 retries without prematurely terminating; 2000ms terminates cleanly.
+    expect(envC.advanceTimersByTime(1999)).toBe(39);
+    expect(clicksC).toBe(0);
+    expect(envC.activeObserverCount()).toBe(1);
+    expect(envC.activeTimerCount()).toBe(1);
+    expect(envC.advanceTimersByTime(1)).toBe(1);
     expect(clicksC).toBe(0);
     expect(envC.activeObserverCount()).toBe(0);
     expect(envC.getWinListenerCount('react-chat-window:opened')).toBe(0);
     expect(envC.activeTimerCount()).toBe(0);
 
-    // Wall-clock deadline cap also terminates cleanly after 2000ms.
+    // Background-tab stall past 2000ms deadline: even if button mounts before the delayed retry
+    // callback fires, the deadline check runs BEFORE clicking and cleanly disposes the waiter.
     const wallClockCmd = {
       action: 'yui_guide_click_avatar_tool_button',
       tutorialRunId: 'run-timeout-c',
@@ -1415,19 +1485,25 @@ describe('interpage app-shell domain contract', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(envC.activeObserverCount()).toBe(1);
-    envC.advanceNow(2001);
-    envC.flushTimers(1);
+    envC.advanceNow(30000);
+    mountedC = true;
+    expect(envC.runDueTimers()).toBe(1);
     expect(clicksC).toBe(0);
     expect(envC.activeObserverCount()).toBe(0);
     expect(envC.getWinListenerCount('react-chat-window:opened')).toBe(0);
     expect(envC.activeTimerCount()).toBe(0);
 
-    // Neither timeout marked completed: once button mounts, replaying retryBoundCmd clicks once.
-    mountedC = true;
-    envC.bus.emitIncoming('interpage', retryBoundCmd);
+    // Neither timeout marked completed: replaying wallClockCmd while mounted clicks once.
+    envC.bus.emitIncoming('interpage', wallClockCmd);
     await Promise.resolve();
     await Promise.resolve();
     expect(clicksC).toBe(1);
+
+    // First command also was not marked completed by its timeout.
+    envC.bus.emitIncoming('interpage', retryBoundCmd);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksC).toBe(2);
   });
 
   it('yui_guide_click_avatar_tool_button handles deferred opens, host-authoritative pending opens, and duplicate/supersede coalescing', async () => {
@@ -1690,6 +1766,7 @@ describe('interpage app-shell domain contract', () => {
     const envD = createInterpageSandbox({
       pathname: '/chat',
       enableMutationObserver: true,
+      initialNowMs: 500000,
       reactChatWindowHost: {
         openWindow() {
           return Promise.resolve({ opened: false, deferred: 'model-manager-hidden' });
@@ -1718,11 +1795,31 @@ describe('interpage app-shell domain contract', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
-    envD.flushTimers(1);
+    // 10s deferred timeout must NOT fire prematurely before 10000ms elapse.
+    expect(envD.advanceTimersByTime(9999)).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
+    expect(envD.advanceTimersByTime(1)).toBe(1);
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
     expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
     (envD.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
     expect(clicksD).toBe(0);
+
+    // Overdue react-chat-window:opened after 10s stall (before deferred timer ran) must dispose without clicking.
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'deferred-stalled-opened',
+      timestamp: 900213,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    envD.advanceNow(10001);
+    (envD.win.dispatchEvent as (evt: unknown) => boolean)({ type: 'react-chat-window:opened' });
+    expect(clicksD).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envD.activeTimerCount()).toBe(0);
 
     // Repeated hidden:false while still deferred is strictly bounded by reopen cap and leaves zero leaked listeners.
     let reopenCallsD = 0;
@@ -1752,7 +1849,7 @@ describe('interpage app-shell domain contract', () => {
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
     expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
 
-    // Hung openWindow promise also times out cleanly without leaking listeners or clicking on late resolution.
+    // Hung openWindow promise respects the 10s timeout without firing early or leaking listeners.
     let resolveHungD!: (value: unknown) => void;
     envD.win.reactChatWindowHost = {
       openWindow() {
@@ -1769,13 +1866,39 @@ describe('interpage app-shell domain contract', () => {
     });
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
     expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(1);
-    envD.flushTimers(1);
+    expect(envD.advanceTimersByTime(9999)).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(1);
+    expect(envD.advanceTimersByTime(1)).toBe(1);
     expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
     expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
     resolveHungD({ opened: true });
     await Promise.resolve();
     await Promise.resolve();
     expect(clicksD).toBe(0);
+
+    // Overdue openWindow resolution after 10s stall (before timer ran) also disposes without clicking.
+    let resolveOverdueD!: (value: unknown) => void;
+    envD.win.reactChatWindowHost = {
+      openWindow() {
+        return new Promise((resolve) => {
+          resolveOverdueD = resolve;
+        });
+      },
+    };
+    envD.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-deferred-timeout',
+      reason: 'overdue-open-promise',
+      timestamp: 900216,
+    });
+    envD.advanceNow(10001);
+    resolveOverdueD({ opened: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(clicksD).toBe(0);
+    expect(envD.getWinListenerCount('react-chat-window:opened')).toBe(0);
+    expect(envD.getWinListenerCount('neko:main-ui-hidden-by-model-manager-changed')).toBe(0);
+    expect(envD.activeTimerCount()).toBe(0);
 
     // Case 2E: Host-authoritative delegatedToHost+accepted waits for react-chat-window:opened (coalescing duplicates),
     // catches pre-resolution opened events, and rejects accepted:false cleanly.
@@ -2354,6 +2477,7 @@ describe('interpage app-shell domain contract', () => {
     const env = createInterpageSandbox({
       pathname: '/chat',
       enableMutationObserver: true,
+      initialNowMs: 600000,
       querySelector(selector) {
         if (mounted && selector === '.compact-input-tool-item-avatar button') return btn;
         return null;
@@ -2384,12 +2508,45 @@ describe('interpage app-shell domain contract', () => {
         return Promise.resolve({ opened: true });
       },
     };
-    env.flushTimers(1);
+    // Retry delay is 50ms: must not invoke late host before 50ms elapse.
+    expect(env.advanceTimersByTime(49)).toBe(0);
+    expect(openCalls).toEqual([]);
+    expect(env.advanceTimersByTime(1)).toBe(1);
     await Promise.resolve();
     await Promise.resolve();
     expect(openCalls).toEqual([{ source: 'tutorial' }]);
     expect(clicks).toBe(1);
     expect(env.activeObserverCount()).toBe(0);
+
+    // Expire the first command's 5s dedup-TTL timer cleanly before testing the stalled-deadline subcase.
+    expect(env.advanceTimersByTime(5000)).toBe(1);
+    expect(env.activeTimerCount()).toBe(0);
+
+    // Late host installed only AFTER the 2s deadline must NOT be opened when the stalled retry runs.
+    env.win.reactChatWindowHost = null;
+    mounted = false;
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-late-host',
+      reason: 'host-after-deadline',
+      timestamp: 900402,
+    });
+    expect(env.activeObserverCount()).toBe(1);
+    env.advanceNow(30000);
+    env.win.reactChatWindowHost = {
+      openWindow(opts?: unknown) {
+        openCalls.push(opts);
+        mounted = true;
+        return Promise.resolve({ opened: true });
+      },
+    };
+    expect(env.runDueTimers()).toBe(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openCalls).toEqual([{ source: 'tutorial' }]);
+    expect(clicks).toBe(1);
+    expect(env.activeObserverCount()).toBe(0);
+    expect(env.activeTimerCount()).toBe(0);
   });
 
   it('replays buffered tutorial chat messages to late-opened /chat_full on yui_guide_chat_ready with zero localStorage writes', () => {
