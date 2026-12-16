@@ -489,27 +489,44 @@ class GlobalState:
         now = time.time()
         with self._snapshot_cache_lock:
             cache = self._snapshot_cache[cache_type]
-            prior_cached = cache["data"]
-            if not force and prior_cached is not None and (now - cache["timestamp"]) < self._snapshot_cache_ttl:
-                return dict(prior_cached)
+            cached = cache["data"]
+            if (
+                not force
+                and cached is not None
+                and cache["timestamp"] > 0.0
+                and (now - cache["timestamp"]) < self._snapshot_cache_ttl
+            ):
+                return dict(cached)
             generation = self._snapshot_cache_gen[cache_type]
 
         if not rwlock.acquire_read(timeout=timeout):
+            stale_snapshot: Optional[Dict[str, Any]] = None
+            if not force:
+                with self._snapshot_cache_lock:
+                    cache = self._snapshot_cache[cache_type]
+                    if cache["data"] is not None and cache["timestamp"] > 0.0:
+                        stale_snapshot = dict(cache["data"])
+            if stale_snapshot is not None:
+                logger.warning(
+                    "Failed to acquire {} read lock within {}s, skipping cache update and returning stale cached snapshot",
+                    label,
+                    timeout,
+                )
+                return stale_snapshot
             logger.warning(
-                "Failed to acquire {} read lock within {}s, skipping cache update",
+                "Failed to acquire {} read lock within {}s, skipping cache update and returning empty snapshot",
                 label,
                 timeout,
             )
-            if not force and prior_cached is not None:
-                return dict(prior_cached)
             return {}
 
         try:
             snapshot = dict(source)
+            captured_at = time.time()
         finally:
             rwlock.release_read()
 
-        self._store_snapshot_cache(cache_type, snapshot, time.time(), generation)
+        self._store_snapshot_cache(cache_type, snapshot, captured_at, generation)
         return dict(snapshot)
 
     def get_plugins_snapshot_cached(self, timeout: float = 2.0, force: bool = False) -> Dict[str, Dict[str, Any]]:
