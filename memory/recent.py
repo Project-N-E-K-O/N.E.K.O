@@ -1203,7 +1203,14 @@ class _AppendRows:
             target, boundary_id = self.boundary
             if target is not None:
                 row = self.raw[target]
-                if "type" in row and "data" in row and not isinstance(row["data"], dict):
+                if isinstance(row, str):
+                    # The fallback reader accepts bare strings as human messages.
+                    self.raw[target] = messages_to_dict([merged[target]])[0]
+                elif "type" in row and "data" not in row and row["type"] == merged[target].type:
+                    # Add only the missing container. Keep extension fields in place
+                    # and never reinterpret a conflicting legacy role.
+                    row["data"] = messages_to_dict([merged[target]])[0]["data"]
+                elif "type" in row and "data" in row and not isinstance(row["data"], dict):
                     # Legacy scalar data needs a container for its first marker.
                     row["data"] = {"content": row["data"]}
             recent_file.replace_stored_summary_boundary(self.raw, target, boundary_id)

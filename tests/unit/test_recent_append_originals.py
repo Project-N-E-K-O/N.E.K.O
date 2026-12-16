@@ -97,6 +97,29 @@ async def test_legacy_scalar_is_wrapped_only_when_it_needs_a_marker(archive):
     assert _read(path) == [{**scalar, "data": {"content": scalar["data"], "metadata": {MARKER: "settle"}}}]
 
 
+@pytest.mark.parametrize("legacy", [
+    "  早期原句 🖋\n",
+    {"type": "human", "content": " 原句 ", "extension": {"v": [1, 2]}},
+])
+async def test_legacy_fallback_row_can_settle_and_append(archive, tmp_path, legacy):
+    manager, name, path, rows = archive
+    path.write_text(json.dumps([rows[0], legacy], ensure_ascii=False), encoding="utf-8")
+    previous = messages_from_dict([legacy])[0]
+    await manager.update_history([], name, compress=False, boundary_id="settle")
+    assert messages_from_dict(_read(path))[1].metadata[MARKER] == "settle"
+    await manager.update_history([HumanMessage("third")], name, compress=False)
+    stored = _read(path)
+    del rows[0]["data"]["metadata"][MARKER]
+    assert stored[0] == rows[0]
+    assert stored[2:] == messages_to_dict([HumanMessage("third")])
+    if isinstance(legacy, dict):
+        assert all(stored[1][key] == value for key, value in legacy.items())
+    reopened, _, _ = _make_manager(tmp_path)
+    settled = reopened.get_recent_history(name)[1]
+    assert (settled.type, settled.content) == (previous.type, previous.content)
+    assert settled.metadata[MARKER] == "settle"
+
+
 async def test_flush_before_rename_keeps_unchanged_disk_prefix(archive, monkeypatch):
     manager, name, path, rows = archive
 
