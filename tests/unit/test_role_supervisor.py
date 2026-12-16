@@ -221,3 +221,59 @@ async def test_model_reuse_opt_in_is_stateless_and_does_not_replace_dedicated_se
     with pytest.raises(RuntimeError):
         await bridge.invoke("instruction", "question")
     assert invoke.await_count == 1
+
+
+@pytest.mark.parametrize("mode", ["off", "offline", "no_model", "legacy", "host", "declined", "session"])
+async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode):
+    from main_logic.role_runtime import review_input
+    from main_logic.role_runtime.deliberation import MessageReasoner
+
+    # Only a local settings view and an in-memory session object participate.
+    env = {"NEKO_ROLE_RUNTIME": "1", "NEKO_DELIBERATION_SESSION_MODEL": "synthetic"}
+    if mode != "off":
+        env["NEKO_DELIBERATION"] = "1"
+    if mode == "offline":
+        env["NEKO_OFFLINE_REVIEW"] = "1"
+    if mode == "legacy":
+        env["NEKO_DELIBERATION_MODEL"] = "synthetic"
+    if mode == "no_model":
+        del env["NEKO_DELIBERATION_SESSION_MODEL"]
+    monkeypatch.setattr(settings, "os", SimpleNamespace(getenv=env.get))
+    monkeypatch.setattr(review_input, "os", SimpleNamespace(environ=env))
+    monkeypatch.setattr(settings, "_reasoner_factory", None)
+    monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget(deliberations=12))
+    monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
+    chosen = []
+
+    async def answer(instruction, data):
+        chosen.append(json.loads(data))
+        return reply("", chosen[-1]["facts"])
+
+    async def invoke(messages):
+        assert [role for role, _ in messages] == ["system", "human"]
+        return SimpleNamespace(content=await answer(messages[0][1], messages[1][1]))
+
+    if mode in {"off", "offline", "declined", "host"}:
+        def factory():
+            assert mode not in {"off", "offline"}
+            return None if mode == "declined" else MessageReasoner(answer)
+        settings.configure_reasoner_factory(factory)
+    session = SimpleNamespace(model="synthetic", llm=SimpleNamespace(ainvoke=AsyncMock(side_effect=invoke)))
+    manager = SimpleNamespace(
+        lanlan_name="A", lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
+        session=session,
+    )
+    owner = runtime.get_runtime(manager)
+    try:
+        host = owner.component("reviews")
+        read = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+        if mode in {"session", "host"}:
+            assert host and read and "advice" not in json.loads(read())
+            await collect(host)
+            assert len(chosen) == 1 and set(chosen[0]) == {"question", "facts"}
+            assert json.loads(say(owner, "刚才的建议呢？")())["advice"]["suggestion"] == "Wait"
+        else:
+            assert host is None and not chosen
+        assert session.llm.ainvoke.await_count == int(mode == "session")
+    finally:
+        await owner.aclose()

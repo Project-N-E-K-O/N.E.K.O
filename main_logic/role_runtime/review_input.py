@@ -86,8 +86,15 @@ def configured_reasoner(owner):
         callback = settings.configured_reasoner()
     except Exception:
         return None
-    if callback is not None:
+    if isinstance(callback, MessageReasoner):
+        return callback if callable(callback.invoke) else None
+    if callback is not None or settings.has_reasoner_factory():
         return callback if callable(callback) else None
+    return _session_reasoner(owner)
+
+
+def _session_reasoner(owner):
+    """Default role factory, available only with a separately selected text model."""
     model = os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip()
     if not model or os.environ.get("NEKO_DELIBERATION_MODEL") or os.environ.get("NEKO_OFFLINE_REVIEW") == "1":
         return None
@@ -100,8 +107,10 @@ def configured_reasoner(owner):
                 or os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip() != model
                 or os.environ.get("NEKO_DELIBERATION_MODEL") or getattr(session, "model", None) != model):
             raise RuntimeError("No selected judgment instance")
-        response = await session.llm.ainvoke([("system", instruction), ("human", data)])
-        if session is not getattr(owner.manager, "session", None) or getattr(response, "tool_calls", None):
+        llm = session.llm
+        response = await llm.ainvoke([("system", instruction), ("human", data)])
+        if (session is not getattr(owner.manager, "session", None) or llm is not getattr(session, "llm", None)
+                or getattr(session, "model", None) != model or getattr(response, "tool_calls", None)):
             raise RuntimeError("Unavailable judgment")
         return response.content
 
