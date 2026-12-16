@@ -154,6 +154,12 @@ function createPipelineHarness(options = {}) {
         fetch: options.fetch || (async () => ({ ok: true, json: async () => ({}) })),
         Date: FakeDate,
     };
+    if (options.disableWeakSet === true) {
+        context.WeakSet = undefined;
+    }
+    if (options.disableSet === true) {
+        context.Set = undefined;
+    }
 
     vm.createContext(context);
     if (options.loadTextUtils !== false) {
@@ -1574,28 +1580,34 @@ test('flushNow reports failure when pending-host 50-item cap evicts a batch item
     assert.equal(flushEvents2.length, 1);
 
     // 3) Host mounts mid-batch: item 1 moves from pending queue to host during item 2 -> still allRetained=true, zero duplicates
-    const h3 = createPipelineHarness({ mergeMessages: false, hostReady: false });
-    const p3 = h3.window.AssistantTurnPipeline;
-    p3.beginTurn({ turnId: 'turn-mid-mount' });
-    h3.window._realisticGeminiQueue.push(
-        { text: 'Pre-mount item 1.', turnId: 'turn-mid-mount' },
-        { text: 'Post-mount item 2.', turnId: 'turn-mid-mount' },
-    );
-    let mounted = false;
-    const flushEvents3 = [];
-    p3.subscribe((_snap, evt) => {
-        if (evt.type === 'flush') flushEvents3.push(evt);
-        if (!mounted && evt.type === 'bubble-created') {
-            mounted = true;
-            h3.window.reactChatWindowHost = h3.host;
-        }
-    });
-    assert.equal(p3.flushNow(), true, 'item 1 delivered to newly mounted host must count as retained, not evicted');
-    assert.equal(flushEvents3.length, 1);
-    assert.deepEqual(
-        h3.messages.map((m) => m.blocks[0].text),
-        ['Pre-mount item 1.', 'Post-mount item 2.'],
-    );
+    //    Verified both with standard Set/WeakSet AND with WeakSet/Set unavailable (compat fallback)
+    for (const compatOpts of [
+        {},
+        { disableWeakSet: true, disableSet: true },
+    ]) {
+        const h3 = createPipelineHarness(Object.assign({ mergeMessages: false, hostReady: false }, compatOpts));
+        const p3 = h3.window.AssistantTurnPipeline;
+        p3.beginTurn({ turnId: 'turn-mid-mount' });
+        h3.window._realisticGeminiQueue.push(
+            { text: 'Pre-mount item 1.', turnId: 'turn-mid-mount' },
+            { text: 'Post-mount item 2.', turnId: 'turn-mid-mount' },
+        );
+        let mounted = false;
+        const flushEvents3 = [];
+        p3.subscribe((_snap, evt) => {
+            if (evt.type === 'flush') flushEvents3.push(evt);
+            if (!mounted && evt.type === 'bubble-created') {
+                mounted = true;
+                h3.window.reactChatWindowHost = h3.host;
+            }
+        });
+        assert.equal(p3.flushNow(), true, 'item 1 delivered to newly mounted host must count as retained, not evicted');
+        assert.equal(flushEvents3.length, 1);
+        assert.deepEqual(
+            h3.messages.map((m) => m.blocks[0].text),
+            ['Pre-mount item 1.', 'Post-mount item 2.'],
+        );
+    }
 });
 
 test('sealTurnEnd patches pending-host message when mounted host.updateMessage returns null before replay', () => {
