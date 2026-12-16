@@ -620,6 +620,7 @@ class LLMSessionManager(
         # _push_focus_indicator is idempotent on this cached state so the two
         # layers never double-fire.
         self._focus_indicator_active = False
+        self._focus_thinking_lock = asyncio.Lock()
         self.state.subscribe(SessionEvent.FOCUS_ENTER, self._on_focus_transition)
         self.state.subscribe(SessionEvent.FOCUS_EXIT, self._on_focus_transition)
         self.state.subscribe(SessionEvent.PROACTIVE_DONE, self._on_proactive_done_for_stickers)

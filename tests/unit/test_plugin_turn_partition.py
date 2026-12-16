@@ -245,6 +245,67 @@ async def test_realtime_plugin_dispatch_precedes_and_invalidates_delayed_bubbles
     assert not getattr(chat, "_tool_wait_bubble", False)
 
 
+@pytest.mark.parametrize("first", ["blocked", "overlap", "visible", "already_visible"])
+async def test_realtime_plugin_bubble_cache_matches_what_the_window_saw(chat, first):
+    from starlette.websockets import WebSocketState
+
+    from main_logic.core.focus import FocusMixin
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    chat.session = Mock(spec=OmniRealtimeClient)
+    chat.current_speech_id = "same-turn"
+    shown = asyncio.Event()
+    chat.websocket = Mock(
+        client_state=WebSocketState.CONNECTED, send_json=AsyncMock(side_effect=lambda _: shown.set()),
+    )
+    chat.websocket_lock = asyncio.Lock()
+    chat._push_focus_thinking = FocusMixin._push_focus_thinking.__get__(chat)
+    tasks = []
+    executed = []
+    entered = {name: asyncio.Event() for name in ("A", "B")}
+
+    def fire(coro):
+        tasks.append(asyncio.create_task(coro))
+        return tasks[-1]
+
+    async def local(args):
+        name = args["name"]
+        executed.append(name)
+        await asyncio.sleep(0)  # Let the bubble attempt delivery before the plugin finishes.
+        entered[name].set()
+        if first == "overlap":
+            # B is already running when A ends. B stays live until the window sees its bubble.
+            await (entered["B"] if name == "A" else shown).wait()
+        return {"score": 7}
+
+    chat._fire_task = fire
+    _register_local(chat, local)
+    invoke = chat._make_tool_call_handler(chat.session)
+    if first == "already_visible":
+        await chat._push_focus_thinking(True)
+    if first != "visible":
+        await chat.websocket_lock.acquire()
+    a = asyncio.create_task(invoke(ToolCall("score", {"name": "A"}, "a")))
+    b = None
+    try:
+        if first == "overlap":
+            await asyncio.wait_for(entered["A"].wait(), 1)
+            b = asyncio.create_task(invoke(ToolCall("score", {"name": "B"}, "b")))
+        result_a = await asyncio.wait_for(a, 1)
+        assert chat.websocket.send_json.await_count == int(first in {"visible", "already_visible"})
+    finally:
+        if first != "visible":
+            chat.websocket_lock.release()
+    if b is None:
+        b = invoke(ToolCall("score", {"name": "B"}, "b"))
+    result_b = await asyncio.wait_for(b, 1)
+    outcomes = await asyncio.gather(*tasks, return_exceptions=True)
+    assert all(value is None or isinstance(value, asyncio.CancelledError) for value in outcomes)
+    assert not result_a.is_error and not result_b.is_error and executed == ["A", "B"]
+    chat.websocket.send_json.assert_awaited_once_with({"type": "focus_thinking", "active": True})
+    assert chat._focus_thinking_active
+
+
 async def test_realtime_plugin_still_dispatches_if_the_bubble_cannot_be_scheduled(chat):
     import inspect
 
