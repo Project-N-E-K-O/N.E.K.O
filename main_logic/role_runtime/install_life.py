@@ -163,7 +163,7 @@ class Studio:
             self._since = now
             self._arm()
 
-    def prepare(self, turn):
+    def prepare(self, turn, *, local_card=False):
         if self._closed or not turn.current() or not turn.can_read_advice:
             return None
         if self._last == turn.revision:
@@ -181,12 +181,16 @@ class Studio:
         self._last, self._read_receipt = turn.revision, None
         # A comparison also ends the reference to a single displayed cover.
         self._shown = None
-        if command not in desk_intent.STUDIO_INTENTS and command not in _SHOW and command != "read":
+        if command in _SHOW:
+            # Only the typed dispatcher has checked for mixed media. Ordinary
+            # expression readers must never schedule a second, local reply.
+            if not local_card:
+                return None
+            self._read_receipt = asyncio.get_running_loop().create_future()
+        elif command not in desk_intent.STUDIO_INTENTS and command != "read":
             return None
         if command in _CHOOSE:
             self._checkpoint()
-        if command in _SHOW:
-            self._read_receipt = asyncio.get_running_loop().create_future()
         self._recent = None
         session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
         self._submit(_Change(command, self.today(), turn=turn, sample=sample,
@@ -357,6 +361,13 @@ class Studio:
             sent = await self.owner.manager.render_chat_blocks(
                 parts, request_id="hobby:" + uuid4().hex, source="system", source_name="N.E.K.O.",
             )
+            if sent is False and not self._closed and change.card_current():
+                # The local command stays consumed. Report failure once without
+                # resending the original or making it a reference for feedback.
+                notice, = await asyncio.to_thread(self._unavailable, None)
+                if not self._closed and change.card_current():
+                    await self.owner.manager.send_status(notice["text"])
+                return
             if sent and sample is not None and change.turn is not None and change.card_current():
                 # Keep only the successfully displayed cover and a text-free
                 # anchor for the next input in this conversation.
@@ -431,7 +442,7 @@ async def try_local_read(owner, text: str) -> bool:
         return False
     turn = expression.Turn(owner, text, "text", owner.input_revision)
     # Retried dispatches for this input observe one job and one acceptance.
-    studio.prepare(turn)
+    studio.prepare(turn, local_card=True)
     receipt = studio._read_receipt
     return receipt is not None and await asyncio.shield(receipt)
 

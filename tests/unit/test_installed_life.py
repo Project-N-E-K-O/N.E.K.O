@@ -41,6 +41,12 @@ def desk(tmp_path, monkeypatch):
     return open_role, settings, now, day
 
 
+async def _show(owner, text):
+    runtime.interrupt(owner.manager)
+    assert await install_life.try_local_read(owner, text)
+    await owner.component("life").settle()
+
+
 @pytest.mark.asyncio
 async def test_autonomous_resume_and_show_original(desk):
     open_role, settings, now, day = desk
@@ -67,8 +73,7 @@ async def test_autonomous_resume_and_show_original(desk):
     await other.aclose()
     assert fresh.work.id == first.id and fresh.work.complete
     user, last = open_role()
-    _say(user, "/neko show " + first.kind)
-    await last.settle()
+    await _show(user, "/neko show " + first.kind)
     shown = user.manager.render_chat_blocks
     shown.assert_awaited_once()
     card, = shown.await_args.args[0]
@@ -79,8 +84,7 @@ async def test_autonomous_resume_and_show_original(desk):
         assert card["text"] == last.work.content and card["plain_text"]
     else:
         assert base64.b64decode(card["url"].split(",")[1]).decode() == last.work.content
-    _say(user, "/neko show book")
-    await last.settle()
+    await _show(user, "/neko show book")
     assert first.title in shown.await_args.args[0][0]["text"]
     current = _say(user, "/neko book")
     await last.settle()
@@ -123,7 +127,7 @@ async def test_feedback_is_per_original_and_next_cover_only(desk):
     assert (await act(compare))["completed_works"] == {"status": "insufficient_completed_works"}
     single = await transcript(compare)
     assert json.loads(single())["completed_works"] == {"status": "insufficient_completed_works"}
-    await act("/neko show cover")
+    await _show(owner, "/neko show cover")
     assert single() is None
     ack = await act("这次标题很好下次用蓝色")
     assert ack["studio"] == "ready"
@@ -161,7 +165,7 @@ async def test_feedback_is_per_original_and_next_cover_only(desk):
     titles = await act("你最近画完的两张歌单封面分别叫什么名字？")
     assert titles["completed_works"]["previous"] == {"title": first.title}
     assert titles["completed_works"]["latest"] == {"title": second.title}
-    await act("/neko show cover")
+    await _show(owner, "/neko show cover")
     names = await transcript("你最近画完的两张歌单封面分别叫什么名字？")
     assert json.loads(names())["completed_works"] == titles["completed_works"]
     # Comparing two titles breaks the reference to the previously shown cover.
@@ -196,7 +200,7 @@ async def test_feedback_cannot_refer_to_a_cover_from_an_earlier_conversation(des
         await act("/neko prefer palette orange")
         now[0] += 2700
         await act("/neko leisure")
-        await act("/neko show cover")
+        await _show(owner, "/neko show cover")
         owner.manager.render_chat_blocks.assert_awaited_once()
         if boundary == "session":
             owner.manager.session = object()

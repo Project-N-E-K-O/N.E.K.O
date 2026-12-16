@@ -92,9 +92,10 @@ async def test_original_card_seals_one_command_then_normal_chat_resumes(chat):
     await chat.aclose()
 
 
-@pytest.mark.parametrize("case", ["off", "images", "attachments", "different-text"])
+@pytest.mark.parametrize("case", ["off", "images", "plugin-images", "attachments", "different-text"])
 async def test_mixed_or_disabled_reads_remain_ordinary_text(chat, monkeypatch, case):
     manager = chat.manager
+    life = chat.component("life")
     hook = AsyncMock(return_value=True)
     monkeypatch.setattr(install_life, "try_local_read", hook)
     message = _input()
@@ -102,14 +103,51 @@ async def test_mixed_or_disabled_reads_remain_ordinary_text(chat, monkeypatch, c
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     elif case == "images":
         manager.session._pending_images.append("image")
+    elif case == "plugin-images":
+        manager.session._pending_plugin_images = ["image"]
     elif case == "attachments":
         message["attachments"] = ["image"]
     else:
         message["memory_text"] = "the visible message"
 
     await manager._process_stream_input(message)
+    await life.settle()
     hook.assert_not_awaited()
     manager.session.stream_text.assert_awaited_once()
+    manager.render_chat_blocks.assert_not_awaited()
+    await chat.aclose()
+
+
+@pytest.mark.parametrize("new_input", [False, True])
+async def test_failed_artwork_card_keeps_command_local(chat, new_input):
+    from utils.locale_text import get_locale_text
+
+    life = chat.component("life")
+    manager = chat.manager
+    manager.user_language = "zh-CN"
+    ledger = HobbyLedger(*life.identity)
+    draft = ledger.visit(date(2026, 12, 12), choice="cover")
+    assert ledger.advance(draft.id, seconds=2700, event_id=draft.id, selection=draft.selection).complete
+
+    async def refused(*args, **kwargs):
+        if new_input:
+            runtime.interrupt(manager)
+        return False
+
+    manager.render_chat_blocks.side_effect = refused
+    manager.send_status = AsyncMock(return_value=True)
+    marker = Mock()
+    await manager._process_stream_input(_input(data="/neko show cover"), on_dispatch_attempted=marker)
+    await life.settle()
+    marker.assert_called_once_with()
+    manager.session.stream_text.assert_not_awaited()
+    manager.render_chat_blocks.assert_awaited_once()
+    assert manager.render_chat_blocks.await_args.args[0][0]["type"] == "image"
+    assert life._shown is None
+    if new_input:
+        manager.send_status.assert_not_awaited()
+    else:
+        manager.send_status.assert_awaited_once_with(get_locale_text("zh-CN", "chat.workReadUnavailable", ""))
     await chat.aclose()
 
 
