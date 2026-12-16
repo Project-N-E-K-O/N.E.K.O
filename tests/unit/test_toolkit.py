@@ -1059,20 +1059,44 @@ def test_routine_receipts_go_to_the_model_without_the_builtin_toolkit(monkeypatc
 
 
 def test_every_turn_she_starts_records_its_speech_id():
+    import ast
+
     sources = {
-        "proactive.py": ("async def prepare_proactive_delivery(", "async def _deliver_agent_callbacks_text("),
+        "proactive.py": ("prepare_proactive_delivery", "_deliver_agent_callbacks_text"),
         "greeting.py": (
-            "async def handle_avatar_interaction(", "async def trigger_greeting(",
-            "async def trigger_cat_greeting(", "async def trigger_new_character_greeting(",
+            "handle_avatar_interaction", "trigger_greeting",
+            "trigger_cat_greeting", "trigger_new_character_greeting",
         ),
     }
     for module, functions in sources.items():
-        source = (REPO_ROOT / "main_logic" / "core" / module).read_text(encoding="utf-8")
+        tree = ast.parse(
+            (REPO_ROOT / "main_logic" / "core" / module).read_bytes(),
+            filename=module,
+        )
+        funcs_by_name = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
         for function in functions:
-            start = source.index(function)
-            rotation = source.index("self.current_speech_id = str(uuid4())", start)
-            window = source[rotation:rotation + 300]
-            assert "self._assistant_turn_speech_id = self.current_speech_id" in window, (module, function)
+            fn_node = funcs_by_name[function]
+            rotate_calls = [
+                call
+                for call in ast.walk(fn_node)
+                if isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "rotate_manager_speech_id"
+            ]
+            assert rotate_calls, (module, function)
+            assert any(
+                any(
+                    kw.arg == "assistant_initiated"
+                    and isinstance(kw.value, ast.Constant)
+                    and kw.value.value is True
+                    for kw in call.keywords
+                )
+                for call in rotate_calls
+            ), (module, function)
 
 
 def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():

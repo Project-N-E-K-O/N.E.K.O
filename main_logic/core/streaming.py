@@ -28,7 +28,15 @@ from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.music_context import bind_listening_packet, reset_listening_packet
-from main_logic.session_state import ProactivePhase, SessionEvent, session_reply_in_progress
+from main_logic.session_state import (
+    ProactivePhase,
+    SessionEvent,
+    begin_manager_session_start,
+    end_manager_session_start,
+    rotate_manager_speech_id,
+    session_reply_in_progress,
+    set_manager_session_ready,
+)
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
 from utils.language_utils import get_global_language_full
@@ -841,9 +849,8 @@ class StreamingMixin:
         # this, concurrent microphone work can recreate an audio session before
         # the attachment/text handoff starts its offline replacement.
         async with self.input_cache_lock:
-            self.session_ready = False
-        self._starting_session_count += 1
-        self._starting_input_mode = "text"
+            set_manager_session_ready(self, False)
+        begin_manager_session_start(self, "text")
         try:
             if self.session:
                 # preserve_pending_input: this teardown is a step in replacing the session in place with offline,
@@ -863,9 +870,7 @@ class StreamingMixin:
                     preserve_pending_input=True,
                 )
         finally:
-            self._starting_session_count = max(0, self._starting_session_count - 1)
-            if self._starting_session_count == 0:
-                self._starting_input_mode = None
+            end_manager_session_start(self, reset_count=False)
         # Do not await between releasing the guard and entering start_session;
         # its synchronous prologue reacquires the startup ownership.
         try:
@@ -1279,10 +1284,7 @@ class StreamingMixin:
                                 )
                             sticker_requeued = True
                         else:
-                            self.current_speech_id = str(uuid4())
-                            self._tts_done_queued_for_turn = False
-                            self._tts_done_pending_until_ready = False
-                            new_user_sid = self.current_speech_id
+                            new_user_sid = rotate_manager_speech_id(self, str(uuid4()))
                             # Like handle_new_message: synchronously flip _preempted in the same critical section
                             # as writing sid, preventing prepare_proactive_delivery from intervening between lock
                             # release and fire() to overwrite the new user sid.

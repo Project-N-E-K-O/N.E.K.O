@@ -83,6 +83,12 @@ class LLMSessionManager(
     ):
         # Host-owned output; None preserves the desktop transport.
         self._dialogue_output = dialogue_output
+        self.lanlan_name = lanlan_name
+        # Event-driven state machine centralizes turn-ownership & Stage 2
+        # playback/lifecycle flags. Initialized first so every Stage 2
+        # property assignment in __init__ writes directly into self.state
+        # without touching the __new__ test-double fallback.
+        self.state = SessionStateMachine(lanlan_name=lanlan_name)
         self.websocket = None
         self.sync_message_queue = sync_message_queue
         self.session = None
@@ -184,7 +190,6 @@ class LLMSessionManager(
         self.emotion_pattern = re.compile('<(.*?)>')
 
         self.lanlan_prompt = lanlan_prompt
-        self.lanlan_name = lanlan_name
         # Get character-related configuration.
         self._config_manager = get_config_manager()
 
@@ -602,11 +607,6 @@ class LLMSessionManager(
         self._pending_ai_voice_echo_chunks = deque()
         self._confirmed_ai_voice_echo_audio_speech_ids: set[str] = set()
 
-        # Event-driven state machine centralizes turn-ownership signals, letting proactive pipeline
-        # frequently check is_proactive_preempted with O(1) reads. Emission sites include
-        # handle_new_message / stream_text entry / prepare_proactive_delivery /
-        # finish_proactive_delivery / system_router.proactive_chat, etc.
-        self.state = SessionStateMachine(lanlan_name=lanlan_name)
         # Focus mode: mirror enter/exit to the frontend as a subtle cognition
         # indicator (very faint glow badge; see react-neko-chat). Inert by default: the
         # SM only enters Focus when FOCUS_MODE_ENABLED. The badge needs only

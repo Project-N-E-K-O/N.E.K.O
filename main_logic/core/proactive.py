@@ -30,7 +30,12 @@ from main_logic.omni_realtime_client import (
 )
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
-from main_logic.session_state import SessionEvent, ProactivePhase, session_reply_in_progress
+from main_logic.session_state import (
+    ProactivePhase,
+    SessionEvent,
+    rotate_manager_speech_id,
+    session_reply_in_progress,
+)
 from main_logic.agent_event_bus import conversation_reply_observation, conversation_reply_origin
 from services.chat_sync.source import mark_turn_origin
 from main_logic.proactive_delivery import (
@@ -1702,12 +1707,10 @@ class ProactiveMixin:
                     self.lanlan_name,
                 )
                 return False
-            self.current_speech_id = str(uuid4())
             # A turn she starts herself: the toolkit refuses calls from it.
-            self._assistant_turn_speech_id = self.current_speech_id
-            self._tts_done_queued_for_turn = False
-            self._tts_done_pending_until_ready = False
-            claim_sid = self.current_speech_id
+            claim_sid = rotate_manager_speech_id(
+                self, str(uuid4()), assistant_initiated=True
+            )
             claim_user_engagement_time = self.last_user_engagement_time
         # State machine formally claims turn. Subscribers (diagnostics/frontend sync) now
         # observe proactive_sid matching current_speech_id.
@@ -3209,12 +3212,10 @@ class ProactiveMixin:
                     logger.info("[%s] trigger_agent_callbacks: preempted before sid claim, skipping", self.lanlan_name)
                     self.pending_agent_callbacks.extend(active_callbacks)
                     return False
-                self.current_speech_id = str(uuid4())
                 # A turn she starts herself: the toolkit refuses calls from it.
-                self._assistant_turn_speech_id = self.current_speech_id
-                self._tts_done_queued_for_turn = False
-                self._tts_done_pending_until_ready = False
-                proactive_sid = self.current_speech_id
+                proactive_sid = rotate_manager_speech_id(
+                    self, str(uuid4()), assistant_initiated=True
+                )
             # SM fires CLAIM, exposing proactive_sid to diagnostics/subscribers,
             # then PHASE2 immediately because prompt_ephemeral has no separable phase1/phase2 boundary.
             await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)

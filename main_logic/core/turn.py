@@ -34,7 +34,15 @@ from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
 from utils.game_route_state import get_active_game_route_generation_identity
 from utils.external_route_registry import is_route_slot_taken
-from main_logic.session_state import SessionEvent, TurnOwner
+from main_logic.session_state import (
+    SessionEvent,
+    TurnOwner,
+    reset_manager_tts_done,
+    rotate_manager_speech_id,
+    set_manager_assistant_turn_speech_id,
+    set_manager_hot_swap_imminent,
+    set_manager_voice_turn_wrap_up_hold,
+)
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin, save_original
 from main_logic.agent_event_bus import (
     dispatch_user_utterance,
@@ -399,8 +407,7 @@ class TurnMixin:
         # publication predates this text, even if it is still waiting for ready.
         # Consume this marker only on input, never when replaying buffered text.
         self._tts_retry_waiting_for_text = None
-        self._tts_done_queued_for_turn = False
-        self._tts_done_pending_until_ready = False
+        reset_manager_tts_done(self)
         self._tts_replay_done = False
 
     async def handle_new_message(self, *, still_owned: Callable[[], bool] | None = None) -> bool:
@@ -435,8 +442,7 @@ class TurnMixin:
         # interrupted workers falsely marked queued. Redundant reset here catches concurrent
         # True assignments in that ~20ms window. pending_until_ready clears with tts_pending_chunks
         # at pipeline cleanup end; this is likewise defensive.
-        self._tts_done_queued_for_turn = False  # Reset TTS ending markers for new rounds.
-        self._tts_done_pending_until_ready = False
+        reset_manager_tts_done(self)  # Reset TTS ending markers for new rounds.
         # Clear previous AI text accumulator at new-round entry, even if old turn-end cleared it;
         # abnormal proactive-abort paths may miss cleanup, so resetting here is safest.
         self._reset_ai_turn_buffer()
@@ -452,8 +458,7 @@ class TurnMixin:
             # and the rotation below cannot interleave with it.
             if still_owned is not None and not still_owned():
                 return False
-            self.current_speech_id = str(uuid4())
-            new_sid = self.current_speech_id
+            new_sid = rotate_manager_speech_id(self, str(uuid4()))
             # Synchronously set _preempted under self.lock, making new sid+preempt atomically visible
             # to prepare_proactive_delivery rechecking is_proactive_preempted under the same lock;
             # otherwise proactive work can overwrite user sid between unlock and fire().
@@ -524,11 +529,10 @@ class TurnMixin:
         # preventing long utterance finalization. handle_new_message's speech_stopped
         # path resets identically; after main_logic/core.py was split, both methods
         # live in main_logic/core/turn.py. Keep them symmetric.
-        self._tts_done_queued_for_turn = False
-        self._tts_done_pending_until_ready = False
+        reset_manager_tts_done(self)
         async with self.lock:
             previous_speech_id = self.current_speech_id
-            self.current_speech_id = str(uuid4())
+            rotate_manager_speech_id(self, str(uuid4()))
             # A response that called a tool is continued under the new id;
             # the toolkit still counts the continuation as the same turn.
             # Only when a response ended: a proactive inject rotating to
@@ -1198,7 +1202,7 @@ class TurnMixin:
             return False
         if turn_id in (getattr(self, "_core_multimodal_turns", None) or {}):
             return True
-        self._voice_turn_wrap_up_hold = None
+        set_manager_voice_turn_wrap_up_hold(self, None)
         return False
 
     def _on_offline_session_idle(self) -> None:
@@ -1776,7 +1780,7 @@ class TurnMixin:
         # A turn she started herself stays hers under the new id.
         hers = bool(previous_speech_id) and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id
         if hers:
-            self._assistant_turn_speech_id = self.current_speech_id
+            set_manager_assistant_turn_speech_id(self, self.current_speech_id)
         # The same turn for the toolkit too: a play still looking up its song
         # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
         remember = getattr(self, "_remember_bounded", None)
@@ -2019,7 +2023,7 @@ class TurnMixin:
                         (not self.final_swap_task or self.final_swap_task.done()):
                     logger.info(
                         "Main Listener: OLD session completed a turn & PENDING session is warmed up. Triggering FINAL SWAP sequence.")
-                    self.is_hot_swap_imminent = True
+                    set_manager_hot_swap_imminent(self, True)
                     self.pending_session_final_prime_complete_event = asyncio.Event()
                     self.final_swap_task = asyncio.create_task(
                         self._perform_final_swap_sequence()
@@ -2272,10 +2276,7 @@ class TurnMixin:
                 if self.use_tts:
                     async with self.lock:
                         replaced_speech_id = self.current_speech_id
-                        recovery_turn_id = str(uuid4())
-                        self.current_speech_id = recovery_turn_id
-                        self._tts_done_queued_for_turn = False
-                        self._tts_done_pending_until_ready = False
+                        recovery_turn_id = rotate_manager_speech_id(self, str(uuid4()))
                         # Only speech id changed within the same turn; this reply retains ownership.
                         self._carry_reply_turn(replaced_speech_id, reply_in_progress=True)
                 else:
@@ -3863,7 +3864,7 @@ class TurnMixin:
             if not self._takeover_active:
                 return
             interrupted_speech_id = self.current_speech_id
-            self.current_speech_id = str(uuid4())
+            rotate_manager_speech_id(self, str(uuid4()), reset_tts_done=False)
         self.audio_resampler.clear()
         await self._clear_tts_pipeline()
         self.release_speech_playback_gain(interrupted_speech_id)
@@ -3988,10 +3989,7 @@ class TurnMixin:
             await self.interrupt_mirror_speech()
 
         async with self.lock:
-            self.current_speech_id = str(uuid4())
-            self._tts_done_queued_for_turn = False
-            self._tts_done_pending_until_ready = False
-            turn_id = self.current_speech_id
+            turn_id = rotate_manager_speech_id(self, str(uuid4()))
             self.state.mark_user_input_preempt()
         normalized_playback_gain = self.remember_speech_playback_gain(turn_id, playback_gain)
         await self.state.fire(SessionEvent.USER_INPUT, sid=turn_id)
