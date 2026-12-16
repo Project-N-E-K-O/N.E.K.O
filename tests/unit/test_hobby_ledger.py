@@ -38,6 +38,56 @@ def test_autonomous_visit_needs_no_task_and_earns_nothing_while_away(tmp_path):
     assert ledger.visit(LATER + timedelta(days=1)).id != work.id
 
 
+def test_reentry_resumes_another_draft_before_keeping_todays_finished_work(tmp_path):
+    book = HobbyLedger(tmp_path, "A")
+    story = book.visit(DAY, choice="journal")
+    book.advance(story.id, seconds=45.5, event_id="story-progress")
+    cover = _finish(book, book.visit(DAY, choice="cover"))
+    assert cover.complete
+
+    reopened = HobbyLedger(tmp_path, "A")
+    resumed = reopened.visit(DAY)
+    assert resumed.id == story.id and resumed.seconds == 45.5
+    assert resumed.selection > cover.selection
+    assert reopened.visit(DAY) == resumed
+    done = _finish(reopened, resumed)
+    assert reopened.visit(DAY) == done
+    assert len(reopened.shelf()) == 2
+
+
+@pytest.mark.parametrize("baseline, minutes, earned, balance, gap", [
+    (0, 15, 0.5, 900, 0),       # 899.5 seconds needed and available
+    (59.5, 14, 0.25, 840, 1),   # a real half-second deficit
+    (59, 14, 0.5, 840, 1),      # exactly one second short
+    (0, 1, 60.5, 0, 840),       # already spent the entire allowance
+    (60, 14, 1, 839, 0),        # exactly funded, integral
+])
+def test_stage_and_draft_comparison_agree_on_fractional_work(tmp_path, baseline, minutes, earned, balance, gap):
+    from main_logic.role_runtime.goal_pair import describe
+    from main_logic.role_runtime.stage_time import stage_settlement
+
+    book = HobbyLedger(tmp_path, "A")
+    story = book.visit(DAY, choice="journal")
+    if baseline:
+        story = book.advance(story.id, seconds=baseline, event_id="before-budget")
+    assert book.change_stage_goal(story.goal, cancel=False)
+    assert book.change_stage_budget(book.read().budget, minutes=minutes)
+    budget = book.advance(story.id, seconds=earned, event_id="after-budget").budget
+    assert budget.credited_s == baseline + earned and budget.baseline_s == baseline
+    assert budget.remaining_s == balance
+    stage = stage_settlement({
+        "needed_s_since_settlement": str(budget.needed_s),
+        "budget_s_since_settlement": str(budget.remaining_s),
+    })
+    assert stage["stage_shortfall_s"] == gap
+
+    cover = book.visit(DAY, choice="cover")
+    assert book.change_stage_goal(cover.goal, cancel=False)
+    pair = describe(book.snapshot(include_draft=True)[0])
+    assert pair["stage_comparison"] == "ready"
+    assert pair["journal"]["shortfall_s"] == gap
+
+
 def test_read_by_id_distinguishes_unselected_from_active_revision_zero(tmp_path):
     book = HobbyLedger(tmp_path, "A")
     previous = book.visit(DAY, choice="journal")

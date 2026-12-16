@@ -237,7 +237,12 @@ class StageBudget:
     def remaining_s(self) -> int | None:
         if self.minutes is None:
             return None
-        return max(0, math.floor(round(self.minutes * 60 - (self.credited_s - self.baseline_s), 6)))
+        balance = max(0, round(self.minutes * 60 - (self.credited_s - self.baseline_s), 6))
+        needed = self.goal.stage * _STEP - self.credited_s
+        # Both projections subtract the displayed seconds. Round the actual
+        # deficit once so equal fractions cancel and a real fraction still counts.
+        shortfall = math.ceil(max(0, round(needed - balance, 6)))
+        return max(math.floor(balance), self.needed_s - shortfall)
 
 
 def _budget_table(db) -> bool | None:
@@ -1082,18 +1087,16 @@ class HobbyLedger:
             active = _active(db)
             today = day.isoformat()
             last = db.execute("SELECT visited FROM book").fetchone()[0]
-            # Repeated visits never spawn more gifts. An explicit request can.
-            if (
-                active
-                and choice is None
-                and (active["seconds"] < _FINISH or today <= last)
-            ):
+            if active and choice is None and active["seconds"] < _FINISH:
                 row = active
             else:
                 row = db.execute(
                     "SELECT * FROM works WHERE seconds < ? AND (? IS NULL OR kind=?) ORDER BY rowid DESC LIMIT 1",
                     (_FINISH, choice, choice),
                 ).fetchone()
+                # Resume a resting draft before keeping today's finished work.
+                if row is None and active and choice is None and today <= last:
+                    row = active
             new_blank = False
             paired = None
             if row is None:
