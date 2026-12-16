@@ -410,8 +410,8 @@ jobs:
             exit 1
           fi
 
-  # The three frontend jobs below (plugin-manager vitest, plugin-manager boot e2e,
-  # react-neko-chat vitest) run after merge only: push to main and manual runs.
+  # The four frontend jobs below (plugin-manager vitest, plugin-manager boot e2e,
+  # react-neko-chat vitest, app-shell checks) run after merge only: push to main and manual runs.
   # They used to run on every push to every PR, which made a single PR review
   # trigger them again and again, each on its own runner, while the related
   # Python tests already cover what a typical PR touches. A failure on main is
@@ -565,3 +565,33 @@ jobs:
       - name: Run react-neko-chat unit suite
         working-directory: frontend/react-neko-chat
         run: npm test
+
+  app-shell-checks:
+    name: App shell typecheck, vitest & build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/app-shell/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend/app-shell
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: frontend/app-shell
+        run: npm run typecheck
+
+      - name: Run app-shell unit suite
+        working-directory: frontend/app-shell
+        run: npm test
+
+      - name: Build app-shell bundles
+        working-directory: frontend/app-shell
+        run: npm run build
