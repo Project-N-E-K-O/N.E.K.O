@@ -192,6 +192,7 @@ _PAIR = re.compile(
 class Command:
     op: str
     body: str = field(default="", repr=False)
+    explicit: bool = False
 
 
 def parse(text, *, working: bool, bookmarked: bool = False) -> Command | None:
@@ -203,10 +204,10 @@ def parse(text, *, working: bool, bookmarked: bool = False) -> Command | None:
     if head.startswith(prefix):
         tail = text[len(prefix):].strip()
         if tail.lower() in ("read", "hint", "clear", "dismiss", "remind", "cancel", "on-stuck", "cancel-stuck"):
-            return Command(tail.lower())
+            return Command(tail.lower(), explicit=True)
         if tail.lower().startswith("save "):
-            return Command("save", tail[5:].strip())
-        return Command("invalid")
+            return Command("save", tail[5:].strip(), explicit=True)
+        return Command("invalid", explicit=True)
     if working:
         for start in _SAVE:
             if head.startswith(start):
@@ -359,7 +360,7 @@ async def consume(desk, text, enabled):
         if item is None or not item.on_stuck or not states_difficulty(text):
             return False
         command = Command("stuck")
-    if not text.startswith("/neko bookmark") and (
+    if not command.explicit and (
         command.op == "invalid" or (not item and command.op in ("read", "hint", "dismiss"))
     ):
         return False

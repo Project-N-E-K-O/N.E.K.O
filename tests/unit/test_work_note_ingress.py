@@ -152,6 +152,31 @@ async def test_bookmark_save_phrases_outside_work_stay_in_chat(desk, mode):
         await owner.aclose()
 
 
+@pytest.mark.parametrize("op", ["read", "hint", "dismiss", "invalid"])
+async def test_explicit_bookmark_command_without_note_stays_local(desk, op):
+    owner, _ = desk
+    try:
+        expected = await send(owner, "/neko bookmark " + op)
+        assert expected
+        for text in ("/NEKO BOOKMARK " + op, "  /NeKo Bookmark " + op.upper() + "  "):
+            assert await send(owner, text) == expected
+        owner.manager.session.stream_text.assert_not_awaited()
+        owner.manager._start_turn_context.assert_not_called()
+    finally:
+        await owner.aclose()
+
+
+async def test_bookmark_command_normalization_preserves_body(desk):
+    owner, _ = desk
+    body = "Next Step: Check MixedCase  One\n再核对一遍"
+    try:
+        await send(owner, "  /NeKo BookMark SAVE " + body + "  ")
+        assert body in await send(owner, "/NEKO BOOKMARK READ")
+        owner.manager.session.stream_text.assert_not_awaited()
+    finally:
+        await owner.aclose()
+
+
 async def test_quotes_and_unrelated_requests_stay_in_chat(desk):
     owner, _ = desk
     for text in ("请帮我翻译“刚才做到哪了”", "给我一点提示", "我卡住了", "接下来做什么"):
