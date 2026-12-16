@@ -698,8 +698,16 @@ test('app-interpage delivers tutorial & icebreaker messages to /chat_full via Cr
         isMounted: () => true,
     };
 
-    const legacyIcebreakerActions = [];
-    pet.win.nekoElectronIcebreakerBridge = { send(msg) { legacyIcebreakerActions.push(msg && msg.action); } };
+    const electronIcebreakerMessages = [];
+    pet.win.nekoElectronIcebreakerBridge = {
+        send(msg) {
+            electronIcebreakerMessages.push(msg);
+            // Simulate main-process stateful replay fan-out to verify receiver dedupes (no double render).
+            if (msg && msg.action && msg.action !== 'icebreaker_page_ready') {
+                full.win.dispatchEvent(new full.win.CustomEvent('neko:electron-icebreaker-bridge', { detail: structuredClone(msg) }));
+            }
+        },
+    };
 
     for (const peer of [pet, full]) {
         peer.run(BUS_SRC, 'cross-window-bus.js');
@@ -715,7 +723,7 @@ test('app-interpage delivers tutorial & icebreaker messages to /chat_full via Cr
     }
 
     // Startup hydration handshake may notify icebreaker_page_ready; clear before publish checks.
-    legacyIcebreakerActions.length = 0;
+    electronIcebreakerMessages.length = 0;
 
     // 1. Yui guide message reaches /chat_full via CrossWindowBus without any localStorage writes.
     const guidePosted = pet.win.__appInterpageParts.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
@@ -724,19 +732,43 @@ test('app-interpage delivers tutorial & icebreaker messages to /chat_full via Cr
     assert.equal(guidePosted, true);
     assert.equal(pet.localStorageWrites.length, 0, 'must not write to localStorage queue');
 
-    // 2. Icebreaker message reaches /chat_full via CrossWindowBus without redundant legacy bridge or localStorage writes.
+    // 2. Icebreaker publishes via CrossWindowBus AND notifies stateful nekoElectronIcebreakerBridge
+    //    (keeping Electron main-process icebreakerReplayState populated), with ZERO localStorage writes
+    //    and receiver-side deduplication preventing duplicate append.
     pet.win.__appInterpageParts.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
         message: { id: 'ib-1', role: 'assistant', blocks: [{ type: 'text', text: 'icebreaker hello' }] },
     });
-    assert.deepEqual(legacyIcebreakerActions, [], 'new Electron bus must not double-send via legacy icebreaker bridge');
-    assert.equal(pet.localStorageWrites.length, 0, 'must not write icebreaker to localStorage when CrossWindowBus is active');
+    assert.deepEqual(
+        electronIcebreakerMessages.map((m) => m && m.action),
+        ['icebreaker_append_chat_message'],
+        'electron-ipc mode must still report icebreaker events to stateful nekoElectronIcebreakerBridge',
+    );
+    assert.equal(pet.localStorageWrites.length, 0, 'must not write icebreaker to localStorage when CrossWindowBus or bridge delivered');
 
     assert.equal(relay.publishCalls.filter((c) => c.topic === 'interpage').length, 2);
     assert.equal(relay.publishCalls[0].targetScope, 'chat');
 
-    // Wait for queued chat host flush on /chat_full and verify both messages actually rendered.
+    // Wait for queued chat host flush on /chat_full and verify both messages rendered exactly once.
     await new Promise((resolve) => setTimeout(resolve, 25));
     assert.deepEqual(fullHostAppends.map((m) => m.id), ['g-1', 'ib-1']);
+
+    // 3. When CrossWindowBus returns { ok: false } (e.g. bus-destroyed), postIcebreakerBridgeEvent must NOT swallow it:
+    //    it falls back to nekoElectronIcebreakerBridge, and if bridge is also absent, falls back to localStorage.
+    electronIcebreakerMessages.length = 0;
+    const origPostMessage = pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage;
+    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage = () => ({ ok: false, reason: 'bus-destroyed' });
+    pet.win.__appInterpageParts.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
+        message: { id: 'ib-fallback-bridge', role: 'assistant', blocks: [{ type: 'text', text: 'via bridge' }] },
+    });
+    assert.deepEqual(electronIcebreakerMessages.map((m) => m && m.action), ['icebreaker_append_chat_message']);
+    assert.equal(pet.localStorageWrites.length, 0);
+
+    delete pet.win.nekoElectronIcebreakerBridge;
+    pet.win.__appInterpageParts.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
+        message: { id: 'ib-fallback-storage', role: 'assistant', blocks: [{ type: 'text', text: 'via storage' }] },
+    });
+    assert.equal(pet.localStorageWrites.length, 1, 'must fall back to localStorage when both bus and bridge fail');
+    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage = origPostMessage;
 });
 
 test('app-theater-runtime and theater/curtain/mirror communicate over CrossWindowBus without BroadcastChannel', () => {
@@ -880,4 +912,135 @@ test('pagehide defers bus destruction to microtask so later teardown listeners s
     assert.equal(pmReceived.length, 0);
     webPeer.win.dispatchEvent({ type: 'message', origin: 'http://127.0.0.1:48911', data: { __nekoCrossWindowBusV1: true, envelope: forgedEnvelope } });
     assert.equal(pmReceived.length, 1);
+});
+
+test('cross-window-chat-mirror never pollutes user or other-character inline data: avatars with current catgirl custom avatar', () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const fullReg = relay.registerPeer(3, 'full-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
+    const full = createWindowSandbox({ pathname: '/chat_full', hostBus: fullReg.hostBus });
+
+    const uid = 'uid-neko-main';
+    const catgirlCustomAvatar = 'data:image/png;base64,CATGIRL_CUSTOM_AVATAR';
+    for (const peer of [pet, full]) {
+        peer.win.lanlan_config = { lanlan_name: 'Neko' };
+        peer.win.appChatAvatarState = {
+            getIdentity: () => ({ uid, name: 'Neko', identityEpoch: 1 }),
+            getRecord: () => ({ revision: 'rev-7' }),
+            getDataUrl: () => catgirlCustomAvatar,
+        };
+        peer.win.appChatAvatar = { getCurrentAvatarDataUrl: () => catgirlCustomAvatar };
+    }
+
+    const fullAppends = [];
+    full.win.reactChatWindowHost = { appendMessage(m) { fullAppends.push(m); }, updateMessage() {} };
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    pet.run(MIRROR_SRC, 'cross-window-chat-mirror.js');
+    full.run(BUS_SRC, 'cross-window-bus.js');
+    full.run(MIRROR_SRC, 'cross-window-chat-mirror.js');
+
+    // 1. User message carrying inline data: avatar must not bind to catgirl avatar on wire or receiver.
+    pet.win.__nekoMirrorChatAppend(null, {
+        id: 'u-1',
+        role: 'user',
+        author: 'Master',
+        avatarUrl: 'data:image/png;base64,' + 'U'.repeat(20_000),
+        blocks: [{ type: 'text', text: 'hi from user' }],
+    });
+
+    // 2. Foreign-character assistant message carrying inline data: avatar must not bind to current catgirl avatar.
+    pet.win.__nekoMirrorChatAppend(null, {
+        id: 'visit-1',
+        role: 'assistant',
+        author: 'VisitingCat',
+        avatarUrl: 'data:image/png;base64,' + 'V'.repeat(20_000),
+        blocks: [{ type: 'text', text: 'hi from visiting cat' }],
+    });
+
+    assert.equal(relay.publishCalls.length, 2);
+    assert.deepEqual(collectDataUrls(relay.publishCalls[0].payload), []);
+    assert.deepEqual(collectDataUrls(relay.publishCalls[1].payload), []);
+    assert.equal(relay.publishCalls[0].payload.message.avatarRef.kind, 'user-avatar-ref');
+    assert.equal(relay.publishCalls[1].payload.message.avatarRef.kind, 'local-avatar-cache');
+    assert.equal(relay.publishCalls[1].payload.message.avatarRef.author, 'VisitingCat');
+
+    assert.equal(fullAppends.length, 2);
+    assert.equal(fullAppends[0].id, 'u-1');
+    assert.equal(fullAppends[0].avatarUrl, undefined, 'user message must never receive catgirl avatar');
+    assert.equal(fullAppends[0].avatarRef, undefined);
+    assert.equal(fullAppends[1].id, 'visit-1');
+    assert.equal(fullAppends[1].avatarUrl, undefined, 'foreign-character message must never receive current catgirl avatar');
+    assert.equal(fullAppends[1].avatarRef, undefined);
+});
+
+test('app-theater-runtime mirrors theater:start-failed to neko_page_channel for selector and closes state.channel on pagehide', async () => {
+    const relay = createPcPr3HostRelay();
+    const chatReg = relay.registerPeer(2, 'compact-chat');
+    const bcHub = createFakeBroadcastHub();
+
+    const closedChannels = [];
+    class TrackingBroadcastChannel extends bcHub.FakeBroadcastChannel {
+        close() {
+            closedChannels.push(this.name);
+            super.close();
+        }
+    }
+
+    const chat = createWindowSandbox({
+        pathname: '/chat',
+        hostBus: chatReg.hostBus,
+        BroadcastChannelCtor: TrackingBroadcastChannel,
+    });
+    // Force performStart to fail so real theater:start-failed emission runs.
+    chat.win.fetch = async () => { throw new Error('simulated network failure'); };
+    chat.win.reactChatWindowHost = {
+        setViewProps() {},
+        openWindow() {},
+        closeWindow() {},
+        setOnTheaterSubmit() {},
+        setOnTheaterSuggestedInputSelect() {},
+        setOnTheaterEnd() {},
+    };
+
+    const selectorPeer = new TrackingBroadcastChannel('neko_page_channel');
+    const selectorInbox = [];
+    selectorPeer.addEventListener('message', (ev) => selectorInbox.push(ev.data));
+
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(THEATER_TRANSPORT_SRC, 'theater_transport.js');
+    chat.run(THEATER_RUNTIME_SRC, 'app-theater-runtime.js');
+
+    // Trigger real theater:start-request from selector over neko_page_channel -> fails -> emits theater:start-failed.
+    selectorPeer.postMessage(chat.win.nekoTheaterTransport.createMessage('theater-selector', {
+        action: 'theater:start-request',
+        launch_id: 'launch-fail-42',
+        story_id: 'story-x',
+        session_id: 'sess-fail-42',
+    }));
+
+    // Wait for async start promise chain to settle.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const startAcceptedMirror = selectorInbox.find(
+        (m) => m && m.action === 'theater:start-accepted' && m.launch_id === 'launch-fail-42',
+    );
+    const startFailedMirror = selectorInbox.find(
+        (m) => m && m.action === 'theater:start-failed' && m.launch_id === 'launch-fail-42',
+    );
+    assert.ok(startAcceptedMirror, 'theater:start-accepted must be mirrored to neko_page_channel');
+    assert.ok(startFailedMirror, 'theater:start-failed must be mirrored to neko_page_channel for theater_selector.js');
+    assert.equal(startFailedMirror.__nekoBusMirrored, true);
+
+    // Persisted pagehide must keep state.channel open; non-persisted pagehide must close neko_page_channel.
+    chat.firePageHide(true);
+    assert.equal(closedChannels.filter((n) => n === 'neko_page_channel').length, 0);
+    chat.firePageHide(false);
+    assert.ok(
+        closedChannels.filter((n) => n === 'neko_page_channel').length >= 1,
+        'non-persisted pagehide must close state.channel (neko_page_channel)',
+    );
+    selectorPeer.close();
 });

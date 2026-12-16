@@ -811,36 +811,30 @@
             lanlan_name: I.getCurrentLanlanName(),
             timestamp: Date.now()
         }, payload || {});
-        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
-            && I.isElectronCrossWindowBusActive();
-        if (electronBusActive && I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
-            try {
-                I.nekoBroadcastChannel.postMessage(message);
-                return;
-            } catch (error) {
-                console.warn('[NewUserIcebreaker] CrossWindowBus bridge post failed:', action, error);
-            }
-        }
         var deliveredViaChannel = false;
         if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
             try {
                 var channelRes = I.nekoBroadcastChannel.postMessage(message);
                 deliveredViaChannel = !(channelRes && typeof channelRes === 'object' && channelRes.ok === false);
             } catch (error) {
-                console.warn('[NewUserIcebreaker] BroadcastChannel bridge post failed:', action, error);
+                console.warn('[NewUserIcebreaker] CrossWindowBus bridge post failed:', action, error);
             }
         }
-        var deliveredViaLegacyElectron = false;
+        // Always notify window.nekoElectronIcebreakerBridge when present so the
+        // Electron main process keeps stateful icebreakerReplayState up to date
+        // for late-opened or compact<->full switched chat windows; receiver-side
+        // handleIcebreakerBridgeData deduplicates by (action, timestamp).
+        var deliveredViaElectron = false;
         try {
             var electronBridge = window.nekoElectronIcebreakerBridge;
             if (electronBridge && typeof electronBridge.send === 'function') {
                 electronBridge.send(message);
-                deliveredViaLegacyElectron = true;
+                deliveredViaElectron = true;
             }
         } catch (error) {
             console.warn('[NewUserIcebreaker] Electron bridge post failed:', action, error);
         }
-        if (!deliveredViaChannel && !deliveredViaLegacyElectron) {
+        if (!deliveredViaChannel && !deliveredViaElectron) {
             try {
                 localStorage.setItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY, JSON.stringify(message));
                 setTimeout(function () {

@@ -76,12 +76,27 @@
     }
 
     function buildAvatarRef(sourceObj) {
+        if (sourceObj && sourceObj.role === 'user') {
+            return { kind: 'user-avatar-ref' };
+        }
         const identity = window.appChatAvatarState?.getIdentity?.() || null;
         const record = window.appChatAvatarState?.getRecord?.() || null;
-        const uid = (sourceObj && (sourceObj.characterUid || sourceObj.character_uid))
-            || (identity && identity.uid)
+        const explicitUid = (sourceObj && (sourceObj.characterUid || sourceObj.character_uid)) || '';
+        const author = (sourceObj && typeof sourceObj.author === 'string') ? sourceObj.author.trim() : '';
+        const currentName = (identity && typeof identity.name === 'string' && identity.name)
+            || (window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string' && window.lanlan_config.lanlan_name)
             || '';
-        const revision = record && typeof record.revision === 'string' ? record.revision : '';
+        if (!explicitUid && author && currentName && author !== currentName) {
+            return {
+                kind: 'local-avatar-cache',
+                author: author,
+            };
+        }
+        const uid = explicitUid || (identity && identity.uid) || '';
+        const revision = (!explicitUid || (identity && identity.uid === explicitUid))
+            && record && typeof record.revision === 'string'
+            ? record.revision
+            : '';
         if (uid) {
             const url = '/api/characters/by-uid/' + encodeURIComponent(String(uid)) + '/chat-avatar'
                 + (revision ? '?rev=' + encodeURIComponent(revision) : '');
@@ -95,7 +110,7 @@
         }
         return {
             kind: 'local-avatar-cache',
-            author: (sourceObj && typeof sourceObj.author === 'string') ? sourceObj.author : '',
+            author: author,
         };
     }
 
@@ -185,18 +200,36 @@
     }
 
     function resolveLocalAvatarFromRef(avatarRef, role) {
-        if (!avatarRef || typeof avatarRef !== 'object') return '';
+        if (!avatarRef || typeof avatarRef !== 'object' || role === 'user' || avatarRef.kind === 'user-avatar-ref') {
+            return '';
+        }
         try {
-            if (avatarRef.kind === 'character-chat-avatar' && avatarRef.uid) {
+            if (avatarRef.kind === 'character-chat-avatar') {
+                if (!avatarRef.uid) return '';
                 const state = window.appChatAvatarState;
                 const identity = state && typeof state.getIdentity === 'function' ? state.getIdentity() : null;
-                if (identity && identity.uid === avatarRef.uid && typeof state.getDataUrl === 'function') {
+                if (!identity || identity.uid !== avatarRef.uid) return '';
+                if (typeof state.getDataUrl === 'function') {
                     const customUrl = state.getDataUrl();
                     if (customUrl) return customUrl;
                 }
+                if (window.appChatAvatar && typeof window.appChatAvatar.getCurrentAvatarDataUrl === 'function') {
+                    return window.appChatAvatar.getCurrentAvatarDataUrl() || '';
+                }
+                return '';
             }
-            if (role !== 'user' && window.appChatAvatar && typeof window.appChatAvatar.getCurrentAvatarDataUrl === 'function') {
-                return window.appChatAvatar.getCurrentAvatarDataUrl() || '';
+            if (avatarRef.kind === 'local-avatar-cache') {
+                const author = typeof avatarRef.author === 'string' ? avatarRef.author.trim() : '';
+                const identity = window.appChatAvatarState?.getIdentity?.() || null;
+                const currentName = (identity && typeof identity.name === 'string' && identity.name)
+                    || (window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string' && window.lanlan_config.lanlan_name)
+                    || '';
+                if (author && (!currentName || author !== currentName)) {
+                    return '';
+                }
+                if (window.appChatAvatar && typeof window.appChatAvatar.getCurrentAvatarDataUrl === 'function') {
+                    return window.appChatAvatar.getCurrentAvatarDataUrl() || '';
+                }
             }
         } catch (_) {}
         return '';

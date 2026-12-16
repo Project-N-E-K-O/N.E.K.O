@@ -82,6 +82,7 @@
         'theater:start-accepted': true,
         'theater:launch-ready': true,
         'theater:start-ready': true,
+        'theater:start-failed': true,
         'theater:post-end': true
     });
     function getCrossWindowBus() {
@@ -2049,6 +2050,10 @@
         if (mirrorChan && typeof mirrorChan.close === 'function') {
             try { mirrorChan.close(); } catch (_) {}
             mirrorChan = null;
+        }
+        if (state.channel && typeof state.channel.close === 'function') {
+            try { state.channel.close(); } catch (_) {}
+            state.channel = null;
         }
     });
     window.addEventListener('beforeunload', withdrawSpeechAllowlistOnUnload);
