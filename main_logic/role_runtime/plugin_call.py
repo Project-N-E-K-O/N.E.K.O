@@ -8,6 +8,10 @@ from .partitions import Partition
 from .runtime import SessionScope, get_runtime
 from .sessions import SessionError
 
+# The host bounds the entire handoff, including images. A plugin's execution
+# timeout does not expire its receipt. The branch closes on leaving work().
+_PLUGIN_CALL = Partition("plugin_call", priority=65, ttl=3600, max_bytes=64, concurrency=4)
+
 
 def unavailable(call, *, attempted=False):
     # A missing receipt cannot tell us whether the plugin performed its action.
@@ -39,20 +43,15 @@ def capture(manager, session, call):
     async def invoke():
         attempted = False
         try:
-            try:
-                ttl = float(tool.metadata.get("timeout_seconds") or 30)
-            except (ValueError, TypeError, OverflowError):
-                return unavailable(call)
-            slot = Partition("plugin_call", priority=65, ttl=ttl, max_bytes=64, concurrency=4)
             if not current():
                 return unavailable(call)
-            with slot.work(host) as branch:
+            with _PLUGIN_CALL.work(host) as branch:
                 attempted = True
                 result = await manager.tool_registry.execute(call)
                 if not current():
                     return unavailable(call, attempted=True)
                 receipt = {"ok": not result.is_error}
-                revision = host.kernel.publish(branch, receipt, ttl=ttl, expected_revision=0)
+                revision = host.kernel.publish(branch, receipt, ttl=_PLUGIN_CALL.ttl, expected_revision=0)
 
                 def abandoned():
                     try:

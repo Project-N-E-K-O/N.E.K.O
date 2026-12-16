@@ -247,3 +247,47 @@ async def test_disabled_partition_preserves_local_callback_and_result(chat, monk
     assert (await ask(chat)).output == {"score": 8}
     handler.assert_awaited_once_with({})
     assert getattr(chat, "_role_runtime", None) is None
+
+
+@pytest.mark.parametrize("timeout, work_s, image_s, expired", [
+    pytest.param(None, 35, 0, False, id="slow-local"),
+    pytest.param(10, 9, 2, False, id="picture-after-plugin-timeout"),
+    pytest.param(None, 3601, 0, True, id="host-expired-during-work"),
+    pytest.param(3600, 3599, 2, True, id="host-expired-during-picture"),
+])
+async def test_plugin_partition_uses_its_own_deadline(chat, monkeypatch, timeout, work_s, image_s, expired):
+    host = get_runtime(chat)
+    clock = Mock(return_value=host.kernel._clock())
+    monkeypatch.setattr(host.kernel, "_clock", clock)
+    metadata = {"source": "plugin:fixture"}
+    if timeout is not None:
+        metadata["timeout_seconds"] = timeout
+
+    async def local(_):
+        clock.return_value += work_s
+        score = {"score": 3}
+        if not image_s:
+            return score
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        return {"output": score, "images": [{"data_b64": png, "mime": "image/png"}]}
+
+    async def route(result, *, invoking_session, abandon_if):
+        assert invoking_session is chat.session and len(result.images) == 1
+        assert not abandon_if()
+        clock.return_value += image_s
+        assert abandon_if() is expired
+
+    handler = AsyncMock(side_effect=local)
+    chat.tool_registry.register(ToolDefinition(
+        name="score", description="Local score", handler=handler, metadata=metadata,
+    ))
+    chat._route_tool_images = AsyncMock(side_effect=route)
+    result = await ask(chat)
+    handler.assert_awaited_once_with({})
+    assert chat._route_tool_images.await_count == int(bool(image_s))
+    if expired:
+        assert result.is_error and result.output == {"error": "plugin_outcome_unknown", "retry": False}
+        assert not result.images
+    else:
+        assert not result.is_error and result.output == {"score": 3}
+    assert not any(s.kind == "plugin_call" for s in host.kernel.list_sessions())
