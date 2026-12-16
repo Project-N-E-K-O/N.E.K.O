@@ -471,6 +471,9 @@ jobs:
           cd ../react-neko-chat
           npm ci
           npm run build
+          cd ../app-shell
+          npm ci
+          npm run build
 
       # --- Build with Nuitka ---
       - name: Build with Nuitka (Unix)

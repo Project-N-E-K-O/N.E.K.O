@@ -23,6 +23,7 @@ from typing import Any
 
 from main_logic.topic.common import ZH_TOPIC_STOP_CHARS, clean_text, topic_units
 from main_logic.topic.materials import enrich_topic_materials_online
+from main_logic.topic.research import ResearchStatus, Resolver, TopicResearch
 from main_logic.topic.signals import TopicSignalStore
 from utils.file_utils import atomic_write_json
 from utils.tokenize import truncate_to_tokens
@@ -306,6 +307,7 @@ class TopicHookPool:
         daily_topic_limit: int = _MAX_DAILY_TOPIC_TRIGGERS,
         signal_store_path: Any | None = None,
         delivery_available: DeliveryAvailable | None = None,
+        research_resolver: Resolver | None = None,
     ) -> None:
         self._analyzer = analyzer or _default_analyzer
         self._topic_trigger = topic_trigger
@@ -333,6 +335,7 @@ class TopicHookPool:
             min_user_turns_for_topic=min_user_turns_for_topic,
             persistence_path=signal_store_path or None,
         )
+        self._research = TopicResearch(signal_store_path, research_resolver)
         self._used_topics_path = _used_topics_path_for_signal_store(signal_store_path)
         self._langs: dict[str, str] = {}
         self._materials: dict[str, list[dict[str, Any]]] = {}
@@ -441,6 +444,7 @@ class TopicHookPool:
     def _purge_character_state(self, name: str) -> None:
         """Drop all topic state for a character."""
         self._purge_generation[name] += 1
+        self._research.purge(name)
         self._signal_store.clear(name)
         self._materials.pop(name, None)
         self._dirty.discard(name)
@@ -474,14 +478,19 @@ class TopicHookPool:
 
     def purge_accumulated_signals(self, lanlan_name: str) -> None:
         """Public hook for explicit candidate-evidence cleanup."""
-        self._purge_accumulated_signals(str(lanlan_name or "default"))
+        name = str(lanlan_name or "default")
+        self._research.purge(name)
+        self._purge_accumulated_signals(name)
 
     async def purge_accumulated_signals_async(self, lanlan_name: str) -> None:
         """Async hook for explicit candidate-evidence cleanup."""
-        await self._purge_accumulated_signals_async(str(lanlan_name or "default"))
+        name = str(lanlan_name or "default")
+        await self._research.purge_async(name)
+        await self._purge_accumulated_signals_async(name)
 
     def purge_all_accumulated_signals(self) -> None:
         """Drop accumulated candidate evidence for every known character."""
+        self._research.purge()
         # A character can hold backoff state and nothing else: the readiness
         # path drops it from _dirty, and its evidence can later age out of the
         # store, leaving it in neither set. A global purge that skipped it
@@ -496,6 +505,7 @@ class TopicHookPool:
 
     async def purge_all_accumulated_signals_async(self) -> None:
         """Async hook for explicit cleanup across every known character."""
+        await self._research.purge_async()
         # A character can hold backoff state and nothing else: the readiness
         # path drops it from _dirty, and its evidence can later age out of the
         # store, leaving it in neither set. A global purge that skipped it
@@ -1002,7 +1012,7 @@ class TopicHookPool:
 
     async def _deepen_material(
         self, name: str, material: dict[str, Any], lang: str
-    ) -> None:
+    ) -> ResearchStatus | None:
         """Delivery-time deep search: derive a focused query and re-enrich.
 
         Idempotent per material (``deep_search_done``) so a rescheduled trigger
@@ -1015,6 +1025,25 @@ class TopicHookPool:
         if material.get("deep_search_done"):
             return
         material["deep_search_done"] = True
+        status = None
+        if self._enable_deep_search:
+            generation = self._purge_generation.get(name, 0)
+            status = await self._research.prepare(
+                name, material, lang,
+                current=lambda: self._purge_generation.get(name, 0) == generation,
+                fallback=lambda candidate: self._deepen_single(name, candidate, lang),
+            )
+        if status is not None:
+            logger.debug("Topic research outcome: %s", status)
+        if status == "interrupted":
+            # A later delivery retry can start fresh. Do not revive this attempt
+            # or reset the budget after a timeout.
+            material.pop("deep_search_done", None)
+        elif status in (None, "missing_executor"):
+            await self._deepen_single(name, material, lang)
+        return status
+
+    async def _deepen_single(self, name: str, material: dict[str, Any], lang: str) -> None:
         if self._enable_deep_search:
             try:
                 from main_logic.activity.llm_enrichment import derive_deep_search_query

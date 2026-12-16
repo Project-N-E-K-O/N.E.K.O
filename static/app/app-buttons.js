@@ -908,6 +908,76 @@
         return true;
     };
 
+    // Migrated from legacy templates/chat.html inline script: receive screenshot
+    // results captured by the Pet window proxy in multi-window Electron mode and
+    // route through the shared 720p compression + React attachment pipeline.
+    mod.handleProxyScreenshotResult = function handleProxyScreenshotResult(event) {
+        var body = typeof document !== 'undefined' ? document.body : null;
+        var isElectronChatPage = !!(body && body.classList && body.classList.contains('electron-chat-window'));
+        if (window.__LANLAN_IS_ELECTRON_PET__ === true && !isElectronChatPage) {
+            return;
+        }
+        if (
+            !isElectronChatPage
+            && !window.nekoChatWindow
+            && !(window.nekoDesktopHost && window.nekoDesktopHost.chatSurface)
+        ) {
+            return;
+        }
+        var result = event && event.detail;
+        if (!result || typeof result !== 'object') return;
+        if (result.dataUrl) {
+            if (typeof mod.enqueueCapturedScreenshotResult === 'function') {
+                Promise.resolve(mod.enqueueCapturedScreenshotResult(result)).catch(function (error) {
+                    console.warn('[Screenshot] proxy result queue failed:', error);
+                    if (typeof window.showStatusToast === 'function') {
+                        window.showStatusToast(
+                            typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25',
+                            5000
+                        );
+                    }
+                });
+                return;
+            }
+            if (
+                window.reactChatWindowHost
+                && typeof window.reactChatWindowHost.getState === 'function'
+                && typeof window.reactChatWindowHost.setComposerAttachments === 'function'
+            ) {
+                var state = window.reactChatWindowHost.getState();
+                var attachments = (state && state.composerAttachments) ? state.composerAttachments.slice() : [];
+                attachments.push({
+                    id: 'screenshot-' + Date.now(),
+                    url: result.dataUrl,
+                    alt: (typeof window.t === 'function'
+                        ? window.t('chat.pendingImageAlt', { index: attachments.length + 1 })
+                        : '') || ('\u56FE\u7247 ' + (attachments.length + 1))
+                });
+                window.reactChatWindowHost.setComposerAttachments(attachments);
+                if (typeof window.showStatusToast === 'function') {
+                    window.showStatusToast(
+                        typeof window.t === 'function'
+                            ? window.t('app.screenshotAdded')
+                            : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
+                        3000
+                    );
+                }
+            }
+        } else if (result.error) {
+            if (typeof window.showStatusToast === 'function') {
+                window.showStatusToast(
+                    (typeof window.t === 'function' ? window.t('app.screenshotFailed') : '\u622A\u56FE\u5931\u8D25')
+                        + (result.error ? ': ' + result.error : ''),
+                    5000
+                );
+            }
+        }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:screenshot-result', mod.handleProxyScreenshotResult);
+    }
+
     /**
      * Remove a screenshot item from the list with animation.
      * @param {HTMLElement} item

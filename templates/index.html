@@ -448,6 +448,7 @@
     <script src="/static/app/app-agent.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-character.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-websocket.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/game-route-sync.js?v={{ static_asset_version }}"></script>
     <!-- 串门（docs/design/visit-infrastructure.md §5 PR-13）：已播进度回报、估时口型、设置分组；chat.html 不加载 -->
     <script src="/static/visit/visit-pacer.js?v={{ static_asset_version }}"></script>
     <script src="/static/visit/text-mouth-driver.js?v={{ static_asset_version }}"></script>
@@ -483,6 +484,7 @@
     <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
     <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/bootstrap-01-surface-protocol.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/bootstrap-state-and-geometry.js?v={{ react_chat_asset_version }}"></script>
@@ -494,6 +496,9 @@
     <script src="/static/app/app-react-chat-window/minimized-message-preview.js?v={{ react_chat_asset_version }}"></script>
     <!-- 毛线球和聊天条同窗时才起作用（只在桌面聊天页里）；这里加载只是保持两页的宿主脚本一致 -->
     <script src="/static/app/app-react-chat-window/same-window-host.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/standalone-window-adapter.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/legacy-desktop-shim.js?v={{ react_chat_asset_version }}"></script>
+    <script src="/static/app/app-react-chat-window/game-lease-bridge.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat-lexicon.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/app/app-react-chat-window/cat-local-chat.js?v={{ react_chat_asset_version }}"></script>
     <!-- 串门聊天面（必须在 resize-drag-and-api.js 之前：它最后会删掉 __appReactChatWindowParts）与串门人设面板 -->
@@ -636,61 +641,15 @@
             var detail = ev && ev.detail ? ev.detail : {};
             applyGameWindowState(detail.action || '');
         });
-        // Bootstrap reconciliation：edge-triggered WS 事件只在 activate /
-        // finalize 推送，pet 主窗加载时若 game 已经先跑起来了会听不到历史
-        // opened，body class 不会加 neko-game-active → live2d/vrm/mmd 仍可见
-        // 挡屏。init 路径主动查 /api/game/route/active 对齐。codex P1。
-        // chat.html 用同一逻辑（在该模板 IIFE 内独立实现一份）。
-        function syncGameWindowStateOnInit() {
-            var lan = '';
-            try {
-                if (window.appState && typeof window.appState.lanlan_name === 'string') {
-                    lan = window.appState.lanlan_name;
-                }
-                if (!lan && window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string') {
-                    lan = window.lanlan_config.lanlan_name;
-                }
-            } catch (_) {}
-            if (!lan) { setTimeout(syncGameWindowStateOnInit, 100); return; }
-            // Bootstrap snapshot vs. live socket: this fetch can start while route
-            // A is active and resolve after A's `closed` event has already been
-            // handled, and the dispatch below would then re-open a dead route on
-            // this page. Every close path advances the route state revision, so
-            // compare it across the request the same way the reconnect
-            // reconciliation in app-websocket.js does.
-            var routeRevisionAtBootstrap = -1;
-            try {
-                if (window.appState) {
-                    routeRevisionAtBootstrap = Number(window.appState.gameRouteStateRevision) || 0;
-                }
-            } catch (_) {}
-            fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
-                .then(function(resp) { return resp && resp.ok ? resp.json() : null; })
-                .then(function(data) {
-                    if (!data || !data.active) return;
-                    try {
-                        if (routeRevisionAtBootstrap >= 0 && window.appState
-                            && (Number(window.appState.gameRouteStateRevision) || 0)
-                                !== routeRevisionAtBootstrap) {
-                            console.log('[GameWindow] 忽略晚到的启动路由快照');
-                            return;
-                        }
-                    } catch (_) {}
-                    try {
-                        window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
-                            detail: {
-                                action: 'opened',
-                                lanlanName: data.lanlan_name || lan,
-                                gameType: data.game_type || '',
-                                sessionId: data.session_id || '',
-                                routeInstanceId: data.sdk_route_instance_id || ''
-                            }
-                        }));
-                    } catch (_) {}
-                })
-                .catch(function() {});
-        }
-        syncGameWindowStateOnInit();
+        try {
+            var initialGameRoute = window.nekoGameRouteSync
+                && typeof window.nekoGameRouteSync.getActiveRouteDetail === 'function'
+                ? window.nekoGameRouteSync.getActiveRouteDetail()
+                : null;
+            if (initialGameRoute && initialGameRoute.action === 'opened') {
+                applyGameWindowState('opened');
+            }
+        } catch (_) {}
     })();
     </script>
     <!-- 注意：初始化由 app.js 统一处理，避免重复初始化 -->

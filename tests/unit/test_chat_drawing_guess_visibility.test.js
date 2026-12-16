@@ -17,16 +17,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-function drawingGuessVisibilitySource() {
+function legacyDesktopShimSource() {
   const templatePath = path.resolve(__dirname, '../../templates/chat.html');
-  const source = fs.readFileSync(templatePath, 'utf8');
-  const start = source.indexOf('        var _drawingGuessChatHiddenSnap = null;');
-  const end = source.indexOf(
-    "        window.addEventListener('neko-game-window-state-change'",
-    start,
-  );
-  assert(start >= 0 && end > start, 'drawing-guess chat visibility block was not found');
-  return source.slice(start, end);
+  const templateSource = fs.readFileSync(templatePath, 'utf8');
+  assert(!templateSource.includes('_drawingGuessChatHiddenSnap'),
+    'legacy _drawingGuessChatHiddenSnap must be stripped from templates/chat.html');
+  const shimPath = path.resolve(__dirname, '../../static/app/app-react-chat-window/legacy-desktop-shim.js');
+  return fs.readFileSync(shimPath, 'utf8');
 }
 
 function createHarness({
@@ -34,6 +31,7 @@ function createHarness({
   getBounds,
   exposeAvailability = true,
   deferVisibilityCommands = false,
+  supportsSurfaceSnapshot = false,
 }) {
   const calls = [];
   let bridgeVisible = visible;
@@ -62,40 +60,75 @@ function createHarness({
     W.isIdleTargetAvailable = () => bridgeVisible;
     W.getIdleTargetAvailabilityEpoch = () => availabilityEpoch;
   }
-  const document = {};
+  const document = {
+    body: { classList: { contains: () => false }, matches: () => false },
+  };
   Object.defineProperty(document, 'hidden', { get: () => !bridgeVisible });
   document.addEventListener = (type, callback) => {
     if (!documentListeners.has(type)) documentListeners.set(type, new Set());
     documentListeners.get(type).add(callback);
   };
+  document.removeEventListener = (type, callback) => {
+    if (documentListeners.has(type)) documentListeners.get(type).delete(callback);
+  };
+  const windowObj = {
+    nekoChatWindow: W,
+    document,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    requestAnimationFrame(callback) { callback(); return 1; },
+    cancelAnimationFrame() {},
+  };
   const context = {
-    W,
+    window: windowObj,
     document,
     Promise,
     String,
-    savedWH: { w: 420, h: 360 },
-    animating: false,
-    _gameWindowActive: false,
-    _gameMinimizeForGame() { calls.push(['fallbackMinimize']); },
-    _gameRestoreAfterGame() { calls.push(['fallbackRestore']); },
-    isSameWindowChat: () => false,
-    requestAnimationFrame(callback) { callback(); return 1; },
+    Number,
+    Object,
+    Math,
+    Date,
+    setTimeout,
+    clearTimeout,
   };
   context.globalThis = context;
-  const instrumented = `${drawingGuessVisibilitySource()}
-    globalThis.__drawingGuessVisibility = {
-      open: function () { _gameWindowActive = true; _hideChatForDrawingGuess(); },
-      repeatOpen: function () { _hideChatForDrawingGuess(); },
-      close: function () { _gameWindowActive = false; _restoreChatAfterDrawingGuess(); },
-      snapshot: function () { return _drawingGuessChatHiddenSnap; }
-    };
-  `;
-  vm.runInNewContext(instrumented, context, {
-    filename: 'templates/chat.html#drawing-guess-visibility',
+  vm.runInNewContext(legacyDesktopShimSource(), context, {
+    filename: 'static/app/app-react-chat-window/legacy-desktop-shim.js',
     timeout: 5000,
   });
+
+  let gameWindowActive = false;
+  const shim = windowObj.__appReactChatWindowParts.createLegacyDesktopShim({
+    window: windowObj,
+    document,
+    surfaceProtocol: {
+      isSnapshotDriven: () => supportsSurfaceSnapshot,
+      supportsWorkAreaClamp: () => true,
+      hasAuthoritativeSnapshot: () => supportsSurfaceSnapshot,
+      isSameWindowHost: () => false,
+    },
+  });
+  shim.init();
+  const api = {
+    open() {
+      gameWindowActive = true;
+      shim.hideChatForDrawingGuess(() => gameWindowActive);
+    },
+    repeatOpen() {
+      shim.hideChatForDrawingGuess(() => gameWindowActive);
+    },
+    close() {
+      gameWindowActive = false;
+      shim.restoreChatAfterDrawingGuess();
+    },
+    snapshot() {
+      return shim.getDrawingGuessHiddenSnap();
+    },
+  };
   return {
-    api: context.__drawingGuessVisibility,
+    api,
     calls,
     flushVisibilityCommands() {
       while (visibilityCommands.length) applyVisibility(visibilityCommands.shift());

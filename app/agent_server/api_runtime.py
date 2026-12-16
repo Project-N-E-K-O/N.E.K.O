@@ -73,7 +73,7 @@ from .api_shared import (  # noqa: F401
 )
 
 
-def _plugin_list_change_token() -> tuple:
+def _plugin_list_change_token() -> tuple[tuple[int, int], tuple[str, ...]]:
     """Cheap in-process change signal for the host's cached plugin list.
 
     The plugin server is embedded in this process. Its lifecycle bus revision
@@ -83,9 +83,10 @@ def _plugin_list_change_token() -> tuple:
     ``running``) is part of the token too.
 
     Called synchronously on the event loop, so it must never wait on the
-    plugin-hosts read/write lock: the snapshot is taken without blocking and,
-    when no snapshot is available at all, the token is reported unreadable
-    (the host then refetches ``/plugins`` asynchronously).
+    plugin-hosts read/write lock: the read facade takes non-blocking snapshots
+    and evaluates ``host.is_alive()`` internally, returning immutable tuples
+    only. When no snapshot is available without blocking, the facade raises
+    ``RuntimeError`` so the host refetches ``/plugins`` asynchronously.
 
     A live process whose plugin ``GET /plugins`` would no longer report as
     ``running`` (``runtime_source_missing`` / ``runtime_load_state == "failed"``,
@@ -95,27 +96,9 @@ def _plugin_list_change_token() -> tuple:
     The handlers revision covers dynamic entry register/unregister (e.g.
     ``disable_entry``), which changes ``/plugins`` without a lifecycle event.
     """
-    from plugin.core.state import state as plugin_state
+    from plugin.core.read_facade import get_plugin_host_read_facade
 
-    hosts = plugin_state.get_plugin_hosts_snapshot_nowait()
-    plugins_meta = plugin_state.get_plugins_snapshot_nowait()
-    if hosts is None or plugins_meta is None:
-        raise RuntimeError("plugin snapshot unavailable without blocking")
-    alive = []
-    for plugin_id, host in hosts.items():
-        meta = plugins_meta.get(plugin_id)
-        if isinstance(meta, dict) and (
-            meta.get("runtime_source_missing") is True
-            or meta.get("runtime_load_state") == "failed"
-        ):
-            continue
-        try:
-            if host.is_alive():
-                alive.append(str(plugin_id))
-        except Exception:
-            continue
-    revision = (plugin_state.get_bus_rev("lifecycle"), plugin_state.get_event_handlers_revision())
-    return revision, tuple(sorted(alive))
+    return get_plugin_host_read_facade().get_alive_plugins_and_revision_nowait()
 
 
 def _check_agent_api_gate() -> Dict[str, Any]:
@@ -270,7 +253,7 @@ def _forward_user_context(event: Dict[str, Any]) -> None:
     if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
         return
     try:
-        from plugin.core.state import state
+        from plugin.core.read_facade import get_plugin_host_read_facade
 
         character = event.get("lanlan_name")
         payload = {
@@ -282,9 +265,10 @@ def _forward_user_context(event: Dict[str, Any]) -> None:
             "is_voice": metadata["is_voice"],
             "source": str(event.get("source") or "unknown"),
         }
+        facade = get_plugin_host_read_facade()
         for bucket in dict.fromkeys(("default", character)):
             if isinstance(bucket, str) and bucket:
-                state.add_user_context_event(bucket, payload)
+                facade.record_user_context_event(bucket, payload)
     except Exception:
         # This observer must not interrupt the conversation bus or log text.
         logger.debug("[UserContext] projection failed")

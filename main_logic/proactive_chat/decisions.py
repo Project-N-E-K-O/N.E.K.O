@@ -410,14 +410,27 @@ class SourceWeightSelection:
     suppressed: set[str]
 
 
+def _has_phase1_candidate(mode: str, source: Any) -> bool:
+    """Match the content that can enter Phase 1, before per-link selection."""
+    if not isinstance(source, dict):
+        return bool(source)
+    if mode in ("music", "meme"):
+        return bool(source.get("placeholder"))
+    if mode == "community":
+        return bool(source.get("links"))
+    return bool(source.get("links") or str(source.get("formatted_content") or "").strip())
+
+
 def _select_weighted_sources(
     lanlan_name: str,
     enabled_modes: Any,
     available_channels: Any,
     *,
     has_reminiscence: bool,
+    opening: Any = None,
+    followup: bool = False,
 ) -> SourceWeightSelection:
-    """Apply source-history decay without mutating fetched source payloads."""
+    """Admit one text candidate and apply source decay before model selection."""
     candidates = [
         mode
         for mode in enabled_modes
@@ -425,13 +438,22 @@ def _select_weighted_sources(
     ]
     if has_reminiscence:
         candidates.append("reminiscence")
-    if not candidates:
-        return SourceWeightSelection(weights={}, suppressed=set())
-    weights = _compute_source_weights(lanlan_name, candidates)
-    return SourceWeightSelection(
-        weights=weights,
-        suppressed=_filter_sources_by_weight(weights),
-    )
+    weights = _compute_source_weights(lanlan_name, candidates) if candidates else {}
+    suppressed = _filter_sources_by_weight(weights)
+    if opening is not None:
+        eligible = [
+            mode for mode in weights
+            if mode != "reminiscence" and mode not in suppressed
+            and _has_phase1_candidate(mode, available_channels.get(mode))
+        ]
+        # Vision is unweighted. Don't spend an opening if decay left nothing usable.
+        available = bool(eligible or ("vision" in enabled_modes and available_channels.get("vision")))
+        pace = opening.admit_candidate(followup=followup, available=available)
+        if pace == "steady":
+            # Reminiscence can accompany a topic but cannot supply one by itself.
+            freshest = max(eligible, key=weights.get, default=None)
+            suppressed.update(mode for mode in weights if mode not in (freshest, "reminiscence"))
+    return SourceWeightSelection(weights=weights, suppressed=suppressed)
 
 
 def _should_skip_source(url_hash: str) -> bool:

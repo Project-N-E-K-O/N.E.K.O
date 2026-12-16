@@ -319,6 +319,9 @@
                 // Only painted foreground rectangles obscure a border. App
                 // carriers are absent, so transparent gaps remain traversable.
                 for (const foreground of windows.slice(0, index)) {
+                    // Pinned surfaces stay solid in pinnedWindowExit regardless
+                    // of native order. Keep their outer edges solid as well.
+                    if (item.collisionOnly && !foreground.collisionOnly) continue;
                     const f = foreground.rect;
                     const min = axis === 'x' ? f.x : f.y;
                     const max = min + (axis === 'x' ? f.width : f.height);
@@ -391,9 +394,15 @@
                 : (direction > 0 ? 'right' : 'left');
             impact(state, Math.abs(state[velocity] - beforeVelocity), impactDirection,
                 edge.key, edge.axis, edge.line - offset, dt > 0 && (beforeVelocity - wallSpeed) * direction > 0);
-            if (edge.axis === 'y' && direction > 0 && speed < REST_SPEED && Math.abs(wallSpeed) < REST_SPEED) {
-                state.vy = 0;
-                state.grounded = true;
+            if (edge.axis === 'y' && direction > 0 && Math.abs(wallSpeed) < REST_SPEED) {
+                // Match the Playground floor: at low frame rates even a tiny
+                // rebound can land again next frame above the rest threshold.
+                const gravity = state.impactBody && !moving
+                    ? state.button?.__nekoIdleCat1PlaygroundDropState?.gravityPxPerSecond2 : 0;
+                if (speed < REST_SPEED || (gravity > 0 && state.vy + 0.5 * gravity * dt >= 0)) {
+                    state.vy = 0;
+                    state.grounded = true;
+                }
             }
         }
         // If moving windows squeeze away all clearance, the containing window

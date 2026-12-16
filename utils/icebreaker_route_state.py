@@ -12,11 +12,16 @@ reload reconciliation from treating an icebreaker as an open game window.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import MutableMapping
 import time
 from typing import Dict
 
+from utils.takeover_lease import get_takeover_lease_registry
 
-_icebreaker_route_states: Dict[str, dict] = {}
+
+_icebreaker_route_states: MutableMapping[str, dict] = (
+    get_takeover_lease_registry().make_icebreaker_states_view()
+)
 _icebreaker_route_locks: Dict[str, asyncio.Lock] = {}
 
 
@@ -69,6 +74,12 @@ def activate_icebreaker_route(lanlan_name: str, session_id: str) -> dict:
 def touch_icebreaker_route(state: dict | None) -> None:
     if state:
         state["last_activity"] = time.time()
+        lanlan_name = state.get("lanlan_name")
+        if lanlan_name:
+            get_takeover_lease_registry().touch_icebreaker_lease(
+                str(lanlan_name),
+                state=state,
+            )
 
 
 def finalize_icebreaker_route(lanlan_name: str, session_id: str = "", reason: str = "") -> dict | None:
@@ -83,3 +94,9 @@ def finalize_icebreaker_route(lanlan_name: str, session_id: str = "", reason: st
     state["end_reason"] = str(reason or "icebreaker_end")
     _icebreaker_route_states.pop(key, None)
     return state
+
+
+def _reset_for_tests() -> None:
+    """Clear icebreaker route slots and locks (unit tests only)."""
+    _icebreaker_route_states.clear()
+    _icebreaker_route_locks.clear()

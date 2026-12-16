@@ -1475,6 +1475,13 @@ try:
 except Exception:
     logger.warning("Failed to register topic session manager getter", exc_info=True)
 
+try:
+    from app.main_server.topic_research import register_topic_research
+
+    register_topic_research(_get_session_manager)
+except Exception:
+    logger.warning("Failed to register local topic research", exc_info=True)
+
 def _select_fallback_session_manager():
     """Return a single connected session manager as a safe fallback, if unambiguous."""
     connected = []

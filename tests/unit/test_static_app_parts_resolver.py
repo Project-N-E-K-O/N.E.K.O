@@ -1,0 +1,930 @@
+"""Contract tests for app-shell 1B-C0 test bridges, 5-entry alignment, and CI wiring."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from main_routers import pages_router
+from tests.node_harness import run_node_script
+from tests.static_app_parts import (
+    add_js_parts,
+    add_migrated_domain_bundle,
+    domain_source_paths,
+    js_part_paths,
+    load_domain_sources_manifest,
+    read_js_parts,
+    read_path_or_parts,
+    resolve_migrated_part_path,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+EXPECTED_APP_SHELL_BUNDLES = (
+    "neko-pet-shell.iife.js",
+    "neko-chat-shell.iife.js",
+    "neko-avatar-buttons-base.iife.js",
+    "neko-minimized-preview.iife.js",
+    "init.js",
+)
+
+
+class _FakePlaywrightPage:
+    def __init__(self) -> None:
+        self.script_tags: list[str] = []
+        self.evaluations: list[tuple[str, Any]] = []
+
+    def add_script_tag(self, *, path: str) -> None:
+        self.script_tags.append(path)
+
+    def evaluate(self, expression: str, arg: Any = None) -> Any:
+        self.evaluations.append((expression, arg))
+        return True
+
+
+def _load_module(name: str, rel_path: str):
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_repo_domain_sources_manifest_is_valid() -> None:
+    manifest = load_domain_sources_manifest()
+    assert manifest["version"] == 1
+    assert isinstance(manifest["domains"], dict)
+    assert isinstance(manifest["directories"], dict)
+    assert isinstance(manifest["files"], dict)
+
+
+def test_python_resolver_reads_migrated_ts_sources_even_after_legacy_dir_removed(
+    tmp_path: Path,
+) -> None:
+    ts_dir = tmp_path / "frontend" / "app-shell" / "src" / "interpage"
+    ts_dir.mkdir(parents=True)
+    part_a = ts_dir / "alpha.ts"
+    part_b = ts_dir / "beta.ts"
+    part_a.write_text("export interface Alpha { id: string }\nexport const A = 1 as const;\n", encoding="utf-8")
+    part_b.write_text("export function pick<T extends { id: string }>(x: T): string { return x.id; }\n", encoding="utf-8")
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {
+                    "interpage": {
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "initScript": "static/dist/app-shell/init.js",
+                    }
+                },
+                "directories": {
+                    "static/app/app-interpage": {
+                        "domain": "interpage",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "initScript": "static/dist/app-shell/init.js",
+                        "sources": [
+                            "frontend/app-shell/src/interpage/alpha.ts",
+                            "frontend/app-shell/src/interpage/beta.ts",
+                        ],
+                    }
+                },
+                "files": {
+                    "static/app/app-interpage/beta.js": "frontend/app-shell/src/interpage/beta.ts"
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    legacy_dir = tmp_path / "static" / "app" / "app-interpage"
+    assert not legacy_dir.exists()
+
+    paths = domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert paths == (part_a.resolve(), part_b.resolve())
+
+    with pytest.raises(AssertionError, match="only returns legacy .js files"):
+        js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+
+    combined = read_js_parts(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert "export interface Alpha" in combined
+    assert "function pick<T extends" in combined
+
+    via_path_or_parts = read_path_or_parts(
+        legacy_dir, repo_root=tmp_path, manifest_path=manifest_path
+    )
+    assert via_path_or_parts == combined
+
+    legacy_file = legacy_dir / "beta.js"
+    assert resolve_migrated_part_path(
+        legacy_file, repo_root=tmp_path, manifest_path=manifest_path
+    ) == part_b.resolve()
+    assert "function pick<T extends" in read_path_or_parts(
+        legacy_file, repo_root=tmp_path, manifest_path=manifest_path
+    )
+
+
+def test_python_resolver_supports_hybrid_migrated_and_manifest_parts(
+    tmp_path: Path,
+) -> None:
+    ts_file = tmp_path / "frontend" / "app-shell" / "src" / "chat-host" / "core.ts"
+    ts_file.parent.mkdir(parents=True)
+    ts_file.write_text("export const coreReady = true;\n", encoding="utf-8")
+
+    legacy_dir = tmp_path / "static" / "app" / "app-react-chat-window"
+    legacy_dir.mkdir(parents=True)
+    remaining_js = legacy_dir / "tail.js"
+    remaining_js.write_text("window.__tail = 1;\n", encoding="utf-8")
+    (legacy_dir / "parts-manifest.json").write_text(
+        json.dumps({"version": 1, "parts": ["tail.js"]}),
+        encoding="utf-8",
+    )
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/app-react-chat-window": {
+                        "domain": "chat-host-core",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": ["frontend/app-shell/src/chat-host/core.ts"],
+                    }
+                },
+                "files": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    paths = domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert paths == (ts_file.resolve(), remaining_js)
+    with pytest.raises(AssertionError, match="only returns legacy .js files"):
+        js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+
+
+def test_add_js_parts_injects_built_bundle_and_refuses_missing_or_ts_sources(
+    tmp_path: Path,
+) -> None:
+    ts_file = tmp_path / "frontend" / "app-shell" / "src" / "ui" / "mod.ts"
+    ts_file.parent.mkdir(parents=True)
+    ts_file.write_text("export const uiVersion: number = 1;\n", encoding="utf-8")
+
+    bundle = tmp_path / "static" / "dist" / "app-shell" / "neko-pet-shell.iife.js"
+    init_js = tmp_path / "static" / "dist" / "app-shell" / "init.js"
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {
+                    "ui": {
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "initScript": "static/dist/app-shell/init.js",
+                    }
+                },
+                "directories": {
+                    "static/app/app-ui": {
+                        "domains": ["ui", "ui-extras"],
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "initScript": "static/dist/app-shell/init.js",
+                        "sources": ["frontend/app-shell/src/ui/mod.ts"],
+                    }
+                },
+                "files": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    legacy_dir = tmp_path / "static" / "app" / "app-ui"
+    page = _FakePlaywrightPage()
+
+    # Missing built bundle must fail loudly with build instructions.
+    with pytest.raises(AssertionError, match="cd frontend/app-shell && npm ci && npm run build"):
+        add_js_parts(page, legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    with pytest.raises(AssertionError, match="cd frontend/app-shell && npm ci && npm run build"):
+        add_migrated_domain_bundle(
+            page, "ui", repo_root=tmp_path, manifest_path=manifest_path
+        )
+
+    # Attempting to pass a .ts file as bundle_path must be rejected before Chromium sees it.
+    with pytest.raises(AssertionError, match="Refusing to inject TypeScript source"):
+        add_migrated_domain_bundle(page, "ui", bundle_path=ts_file)
+
+    # Once built bundles exist, add_js_parts injects only the built IIFE and activates domains.
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    bundle.write_text("(function(){})();\n", encoding="utf-8")
+    init_js.write_text("(function(){})();\n", encoding="utf-8")
+
+    add_js_parts(page, legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert page.script_tags == [str(bundle.resolve())]
+    assert all(not tag.endswith(".ts") for tag in page.script_tags)
+    assert [arg for _, arg in page.evaluations] == ["ui", "ui-extras"]
+
+    page2 = _FakePlaywrightPage()
+    add_migrated_domain_bundle(
+        page2, "ui", repo_root=tmp_path, manifest_path=manifest_path
+    )
+    assert page2.script_tags == [str(bundle.resolve())]
+    assert [arg for _, arg in page2.evaluations] == ["ui"]
+
+
+def test_node_test_utils_esbuild_three_tier_fallback_and_single_file_helpers(
+    tmp_path: Path,
+) -> None:
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
+    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
+    existing_pkg = None
+    existing_nm = None
+    if (app_shell_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
+        existing_nm = app_shell_nm
+    elif (react_chat_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
+        existing_nm = react_chat_nm
+    if existing_pkg is None or existing_nm is None:
+        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
+
+    # Build a synthetic migrated workspace under tmp_path with complex TypeScript syntax.
+    ts_dir = tmp_path / "frontend" / "app-shell" / "src" / "sample"
+    ts_dir.mkdir(parents=True)
+    (ts_dir / "helper.ts").write_text(
+        "export interface Item<T> { readonly value: T }\n"
+        "export const MULTIPLIER = 3 as const;\n"
+        "export function scale<T extends number>(item: Item<T>): number {\n"
+        "  return item.value * MULTIPLIER;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "main.ts").write_text(
+        "import type { Item } from './helper';\n"
+        "import { scale } from './helper';\n"
+        "const sample: Item<number> = { value: 7 };\n"
+        "export function compute<T extends number>(v: T): number {\n"
+        "  return scale({ value: v }) + scale(sample);\n"
+        "}\n"
+        "(globalThis as unknown as { __computed?: number }).__computed = compute(5);\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "script-style.ts").write_text(
+        "interface Box { n: number }\n"
+        "const tuple = [10, 20] as const;\n"
+        "const misleadingHint = \"require('not-a-module')\";\n"
+        "function pickBox<T extends Box>(box: T): number { return box.n + tuple[1]; }\n"
+        "window.__scriptResult = pickBox({ n: 4 });\n"
+        "window.__hint = misleadingHint;\n",
+        encoding="utf-8",
+    )
+    # Two side-effect-only TS files without import/export declaring identical top-level const/function
+    # names must not collide and must not leak module-private symbols across files (moduleDetection: force).
+    (ts_dir / "isolated-a.ts").write_text(
+        "const sharedLocal = 'A';\n"
+        "function privateHelper(): string { return sharedLocal; }\n"
+        "window.__isolated = (window.__isolated || []).concat([privateHelper()]);\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "isolated-b.ts").write_text(
+        "const sharedLocal = 'B';\n"
+        "function privateHelper(): string { return sharedLocal; }\n"
+        "window.__isolated = (window.__isolated || []).concat([privateHelper()]);\n"
+        "window.__leakedPickBox = typeof (globalThis as Record<string, unknown>).pickBox;\n",
+        encoding="utf-8",
+    )
+    # Synthetic bare dependency installed under frontend/app-shell/node_modules.
+    synth_app_shell_pkg = tmp_path / "frontend" / "app-shell" / "package.json"
+    synth_app_shell_pkg.write_text('{"name":"synth-app-shell","private":true}\n', encoding="utf-8")
+    fake_dep_dir = tmp_path / "frontend" / "app-shell" / "node_modules" / "fake-app-shell-dep"
+    fake_dep_dir.mkdir(parents=True)
+    (fake_dep_dir / "package.json").write_text(
+        '{"name":"fake-app-shell-dep","version":"1.0.0","main":"index.js"}\n', encoding="utf-8"
+    )
+    (fake_dep_dir / "index.js").write_text("module.exports = { fromAppShell: 42 };\n", encoding="utf-8")
+    (ts_dir / "bare-import.ts").write_text(
+        "import dep from 'fake-app-shell-dep';\n"
+        "export const depValue: number = dep.fromAppShell;\n",
+        encoding="utf-8",
+    )
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/sample-domain": {
+                        "domain": "sample",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": [
+                            "frontend/app-shell/src/sample/helper.ts",
+                            "frontend/app-shell/src/sample/main.ts",
+                        ],
+                    },
+                    "static/app/isolated-domain": {
+                        "domain": "isolated",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": [
+                            "frontend/app-shell/src/sample/isolated-a.ts",
+                            "frontend/app-shell/src/sample/isolated-b.ts",
+                        ],
+                    },
+                },
+                "files": {
+                    "static/app/sample-domain/main.js": "frontend/app-shell/src/sample/main.ts",
+                    "static/app/sample-domain/script-style.js": "frontend/app-shell/src/sample/script-style.ts",
+                    "static/app/sample-domain/bare-import.js": "frontend/app-shell/src/sample/bare-import.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    node_script = (
+        """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+
+const tmpRoot = __TMP_ROOT__;
+const manifestPath = __MANIFEST__;
+const existingPkg = __EXISTING_PKG__;
+const existingNm = __EXISTING_NM__;
+const missingPkg = path.join(tmpRoot, 'does-not-exist', 'package.json');
+
+// 1. Tier 2 fallback (Tier 1 missing -> Tier 2 resolves esbuild).
+const tier2Esbuild = utils.resolveEsbuild({
+  appShellPackageJson: missingPkg,
+  reactChatPackageJson: existingPkg,
+  nodePath: '',
+});
+assert.equal(typeof tier2Esbuild.transformSync, 'function');
+
+// 2. Tier 3 fallback (Tier 1 & Tier 2 missing -> NODE_PATH resolves esbuild).
+const tier3Esbuild = utils.resolveEsbuild({
+  appShellPackageJson: missingPkg,
+  reactChatPackageJson: missingPkg,
+  nodePath: existingNm,
+});
+assert.equal(typeof tier3Esbuild.transformSync, 'function');
+
+// 3. All 3 tiers missing -> explicit diagnostic error.
+assert.throws(
+  () => utils.resolveEsbuild({
+    appShellPackageJson: missingPkg,
+    reactChatPackageJson: missingPkg,
+    nodePath: '',
+  }),
+  /Unable to resolve "esbuild"/
+);
+
+// 4. Directory-level runJsPartsInNewContext with forced Tier 2 fallback & relative TS import.
+const dirCtx = { window: {} };
+utils.runJsPartsInNewContext(
+  path.join(tmpRoot, 'static', 'app', 'sample-domain'),
+  dirCtx,
+  {
+    repoRoot: tmpRoot,
+    manifestPath,
+    appShellPackageJson: missingPkg,
+    reactChatPackageJson: existingPkg,
+    nodePath: '',
+  }
+);
+assert.equal(dirCtx.__computed, 36);
+
+// 5. Single-file helpers: resolveMigratedPartPath, readMigratedPartSource, runMigratedPartInContext.
+const opts = {
+  repoRoot: tmpRoot,
+  manifestPath,
+  appShellPackageJson: missingPkg,
+  reactChatPackageJson: existingPkg,
+  nodePath: '',
+};
+const resolvedMain = utils.resolveMigratedPartPath('static/app/sample-domain/main.js', opts);
+assert.ok(resolvedMain.endsWith(path.join('sample', 'main.ts')));
+
+const rawMain = utils.readMigratedPartSource('static/app/sample-domain/main.js', opts);
+assert.ok(rawMain.includes('compute<T extends number>'));
+
+const transpiledMain = utils.readMigratedPartSource('static/app/sample-domain/main.js', {
+  ...opts,
+  transpile: true,
+});
+assert.ok(!transpiledMain.includes('<T extends number>'));
+
+const singleModCtx = { window: {} };
+const exportsObj = utils.runMigratedPartInContext('static/app/sample-domain/main.js', singleModCtx, opts);
+assert.equal(exportsObj.compute(10), 51);
+assert.equal(singleModCtx.__computed, 36);
+
+// Side-effect-only TS file without import/export still executes in isolated module scope
+// (matching tsconfig moduleDetection: force) while preserving window.* writes.
+const scriptCtx = { window: {} };
+utils.runMigratedPartInContext('static/app/sample-domain/script-style.js', scriptCtx, opts);
+assert.equal(scriptCtx.window.__scriptResult, 24);
+assert.equal(scriptCtx.window.__hint, "require('not-a-module')");
+assert.equal(scriptCtx.pickBox, undefined);
+
+// Two TS files without import/export sharing identical top-level const/function names must
+// not collide or leak private bindings across files in runJsPartsInNewContext.
+const isoCtx = { window: {} };
+utils.runJsPartsInNewContext(
+  path.join(tmpRoot, 'static', 'app', 'isolated-domain'),
+  isoCtx,
+  opts
+);
+assert.deepEqual(Array.from(isoCtx.window.__isolated), ['A', 'B']);
+assert.equal(isoCtx.privateHelper, undefined);
+assert.equal(isoCtx.window.__leakedPickBox, 'undefined');
+
+// Bare package imports resolve via frontend/app-shell/package.json (app-shell/node_modules)
+// rather than static/.
+const bareCtx = { window: {} };
+const bareExports = utils.runMigratedPartInContext(
+  'static/app/sample-domain/bare-import.js',
+  bareCtx,
+  {
+    repoRoot: tmpRoot,
+    manifestPath,
+    appShellPackageJson: path.join(tmpRoot, 'frontend', 'app-shell', 'package.json'),
+    reactChatPackageJson: existingPkg,
+    nodePath: '',
+  }
+);
+assert.equal(bareExports.depValue, 42);
+"""
+        .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
+        .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
+        .replace("__MANIFEST__", json.dumps(str(manifest_path)))
+        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
+        .replace("__EXISTING_NM__", json.dumps(str(existing_nm)))
+    )
+    result = run_node_script(node_path, node_script, rerun_safe=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_app_shell_five_bundle_manifest_aligned_across_build_packaging_and_router() -> None:
+    build_mjs = (REPO_ROOT / "frontend" / "app-shell" / "scripts" / "build.mjs").read_text(encoding="utf-8")
+    build_sh = (REPO_ROOT / "build_frontend.sh").read_text(encoding="utf-8")
+    build_bat_bytes = (REPO_ROOT / "build_frontend.bat").read_bytes()
+    build_bat = build_bat_bytes.decode("utf-8")
+    verify_sh = (REPO_ROOT / "scripts" / "verify_frontend_build.sh").read_text(encoding="utf-8")
+
+    # Batch scripts on Windows must keep CRLF endings.
+    assert b"\r\n" in build_bat_bytes
+    assert b"\n" not in build_bat_bytes.replace(b"\r\n", b"")
+
+    nuitka_checker = _load_module("nuitka_checker_1bc0", "scripts/check_nuitka_dist.py")
+    required_assets = set(nuitka_checker._REQUIRED_ASSETS)
+
+    router_app_shell = {p.resolve() for p in pages_router._APP_SHELL_ASSET_VERSION_PATHS}
+    router_yui = {p.resolve() for p in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS}
+    router_react = {p.resolve() for p in pages_router._REACT_CHAT_ASSET_VERSION_PATHS}
+
+    for bundle_name in EXPECTED_APP_SHELL_BUNDLES:
+        assert bundle_name in build_mjs, f"missing {bundle_name} in scripts/build.mjs"
+        assert bundle_name in build_sh, f"missing {bundle_name} in build_frontend.sh"
+        assert bundle_name in build_bat, f"missing {bundle_name} in build_frontend.bat"
+        assert bundle_name in verify_sh, f"missing {bundle_name} in verify_frontend_build.sh"
+        assert ("static/dist/app-shell", bundle_name) in required_assets, (
+            f"missing ('static/dist/app-shell', {bundle_name!r}) in scripts/check_nuitka_dist.py"
+        )
+        expected_path = (REPO_ROOT / "static" / "dist" / "app-shell" / bundle_name).resolve()
+        assert expected_path in router_app_shell
+        assert expected_path in router_yui
+        assert expected_path in router_react
+
+    assert len(pages_router._APP_SHELL_ASSET_VERSION_PATHS) == len(EXPECTED_APP_SHELL_BUNDLES)
+
+
+def test_app_shell_packaging_guards_and_workflows_contract(tmp_path: Path) -> None:
+    maintain = _load_module("maintain_local_1bc0", "scripts/maintain_local.py")
+    assert "static/dist/app-shell" in maintain.BUILD_OUTPUTS
+    assert tuple(maintain.APP_SHELL_REQUIRED_FILES) == EXPECTED_APP_SHELL_BUNDLES
+
+    # Partial static/dist/app-shell directory (missing init.js) must be rejected by output_hashes.
+    for rel in ("static/react/neko-chat/a.js", "frontend/plugin-manager/dist/a.js"):
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("ok", encoding="utf-8")
+    for bundle_name in EXPECTED_APP_SHELL_BUNDLES[:-1]:
+        target = tmp_path / "static" / "dist" / "app-shell" / bundle_name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("(function(){})();\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="static/dist/app-shell/init.js"):
+        maintain.output_hashes(tmp_path)
+    (tmp_path / "static" / "dist" / "app-shell" / "init.js").write_text(
+        "(function(){})();\n", encoding="utf-8"
+    )
+    hashes = maintain.output_hashes(tmp_path)
+    assert "static/dist/app-shell/init.js" in hashes
+
+    from scripts.dev_launcher import frontend as dev_frontend
+
+    assert "frontend/app-shell" not in dev_frontend.NODE_PROJECTS
+    assert "app-shell" not in dev_frontend.NODE_PROJECTS
+
+    nonascii = _load_module("nonascii_1bc0", "scripts/check_no_nonascii_asset_names.py")
+    assert "frontend/app-shell/src" in nonascii.BUNDLED_ROOTS
+    assert "frontend/shared-contracts" in nonascii.BUNDLED_ROOTS
+
+    build_desktop = (REPO_ROOT / ".github" / "workflows" / "build-desktop.yml").read_text(encoding="utf-8")
+    assert "cd ../app-shell" in build_desktop
+
+    shards = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "unit-test-shards.yml").read_text(encoding="utf-8")
+    )
+    for job_id in ("cat-basic-interactions-browser", "minimized-message-bubble-browser"):
+        steps = shards["jobs"][job_id]["steps"]
+        assert any(
+            step.get("working-directory") == "frontend/app-shell"
+            and "npm run build" in step.get("run", "")
+            for step in steps
+        ), f"{job_id} must build frontend/app-shell before Chromium browser tests"
+
+    unit_wf = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "unit-tests.yml").read_text(encoding="utf-8")
+    )
+    assert "app-shell-checks" in unit_wf["jobs"]
+    assert unit_wf["jobs"]["app-shell-checks"]["if"] == "github.event_name != 'pull_request'"
+
+    pr_wf = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "frontend-app-shell.yml").read_text(encoding="utf-8")
+    )
+    assert "app-shell-checks" in pr_wf["jobs"]
+    on_cfg = pr_wf.get("on", pr_wf.get(True))
+    assert "frontend/app-shell/**" in on_cfg["pull_request"]["paths"]
+    assert "frontend/shared-contracts/**" in on_cfg["pull_request"]["paths"]
+
+    for dockerfile_name in ("Dockerfile", "Dockerfile.full"):
+        dockerfile_text = (REPO_ROOT / "docker" / dockerfile_name).read_text(encoding="utf-8")
+        assert "COPY frontend/shared-contracts /src/frontend/shared-contracts" in dockerfile_text, (
+            f"docker/{dockerfile_name} must copy frontend/shared-contracts into frontend-builder"
+        )
+        assert "COPY frontend/app-shell /src/frontend/app-shell" in dockerfile_text, (
+            f"docker/{dockerfile_name} must copy frontend/app-shell into frontend-builder"
+        )
+        assert "WORKDIR /src/frontend/app-shell\nRUN npm ci && npm run build" in dockerfile_text, (
+            f"docker/{dockerfile_name} must build frontend/app-shell in frontend-builder"
+        )
+        assert (
+            "COPY --from=frontend-builder /src/static/dist/app-shell /app/static/dist/app-shell"
+            in dockerfile_text
+        ), f"docker/{dockerfile_name} must copy built static/dist/app-shell into runtime image"
+
+    docker_ctx_test = _load_module(
+        "docker_ctx_1bc0", "tests/unit/test_docker_frontend_builder_context.py"
+    )
+    assert "app-shell" in docker_ctx_test.FRONTENDS
+
+
+def test_domain_sources_rejects_path_traversal(tmp_path: Path) -> None:
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/escape": {
+                        "domain": "escape",
+                        "bundle": "../outside.js",
+                        "sources": ["../outside.ts"],
+                    }
+                },
+                "files": {
+                    "static/app/escape/a.js": "../outside.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="escapes repository root"):
+        domain_source_paths(
+            tmp_path / "static" / "app" / "escape",
+            repo_root=tmp_path,
+            manifest_path=manifest_path,
+        )
+    with pytest.raises(AssertionError, match="escapes repository root"):
+        resolve_migrated_part_path(
+            tmp_path / "static" / "app" / "escape" / "a.js",
+            repo_root=tmp_path,
+            manifest_path=manifest_path,
+        )
+
+
+@pytest.mark.parametrize("bad_domains", [[""], ["   "], [None], [123], ["valid", ""]])
+def test_add_js_parts_rejects_invalid_domains_entries(
+    tmp_path: Path, bad_domains: list[Any]
+) -> None:
+    bundle = tmp_path / "static" / "dist" / "app-shell" / "neko-pet-shell.iife.js"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("(function(){})();\n", encoding="utf-8")
+
+    ts_file = tmp_path / "frontend" / "app-shell" / "src" / "ui" / "mod.ts"
+    ts_file.parent.mkdir(parents=True)
+    ts_file.write_text("export const x = 1;\n", encoding="utf-8")
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/app-ui": {
+                        "domains": bad_domains,
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": ["frontend/app-shell/src/ui/mod.ts"],
+                    }
+                },
+                "files": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    page = _FakePlaywrightPage()
+    with pytest.raises(AssertionError, match="must be non-empty strings"):
+        add_js_parts(
+            page,
+            tmp_path / "static" / "app" / "app-ui",
+            repo_root=tmp_path,
+            manifest_path=manifest_path,
+        )
+
+
+def test_node_run_js_parts_preserves_shared_module_singleton_and_js_ext_remap_and_bounds(
+    tmp_path: Path,
+) -> None:
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
+    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
+    existing_pkg = None
+    if (app_shell_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
+    elif (react_chat_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
+    if existing_pkg is None:
+        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
+
+    ts_dir = tmp_path / "frontend" / "app-shell" / "src" / "singleton"
+    ts_dir.mkdir(parents=True)
+    (ts_dir / "shared.ts").write_text(
+        "const g = globalThis as unknown as { __sharedRuns?: number };\n"
+        "g.__sharedRuns = (g.__sharedRuns ?? 0) + 1;\n"
+        "export const sharedState = { id: g.__sharedRuns };\n",
+        encoding="utf-8",
+    )
+    # Intentionally uses TS/ESM `.js` extension pointing to `shared.ts`.
+    (ts_dir / "consumerA.ts").write_text(
+        "import { sharedState } from './shared.js';\n"
+        "(globalThis as unknown as { __refA?: unknown }).__refA = sharedState;\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "consumerB.ts").write_text(
+        "import { sharedState } from './shared';\n"
+        "(globalThis as unknown as { __refB?: unknown }).__refB = sharedState;\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "escapeImport.ts").write_text(
+        "import { secret } from '../../../../../outside.js';\n"
+        "export const leaked = secret;\n",
+        encoding="utf-8",
+    )
+    (ts_dir / "escapeContractImport.ts").write_text(
+        "import { secret } from '@neko/shared-contracts/../../outside.js';\n"
+        "export const leaked = secret;\n",
+        encoding="utf-8",
+    )
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/singleton-domain": {
+                        "domain": "singleton",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": [
+                            "frontend/app-shell/src/singleton/consumerA.ts",
+                            "frontend/app-shell/src/singleton/shared.ts",
+                            "frontend/app-shell/src/singleton/consumerB.ts",
+                        ],
+                    }
+                },
+                "files": {
+                    "static/app/singleton-domain/escape.js": "frontend/app-shell/src/singleton/escapeImport.ts",
+                    "static/app/singleton-domain/escape-contract.js": "frontend/app-shell/src/singleton/escapeContractImport.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    node_script = (
+        """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+
+const tmpRoot = __TMP_ROOT__;
+const manifestPath = __MANIFEST__;
+const existingPkg = __EXISTING_PKG__;
+const opts = {
+  repoRoot: tmpRoot,
+  manifestPath,
+  appShellPackageJson: existingPkg,
+  reactChatPackageJson: existingPkg,
+  nodePath: '',
+};
+
+const ctx = { window: {} };
+utils.runJsPartsInNewContext(
+  path.join(tmpRoot, 'static', 'app', 'singleton-domain'),
+  ctx,
+  opts
+);
+assert.equal(ctx.__sharedRuns, 1);
+assert.strictEqual(ctx.__refA, ctx.__refB);
+assert.equal(ctx.__refA.id, 1);
+
+assert.throws(
+  () => utils.runMigratedPartInContext('static/app/singleton-domain/escape.js', { window: {} }, opts),
+  /escapes repository root/
+);
+assert.throws(
+  () => utils.runMigratedPartInContext('static/app/singleton-domain/escape-contract.js', { window: {} }, opts),
+  /escapes allowed root/
+);
+"""
+        .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
+        .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
+        .replace("__MANIFEST__", json.dumps(str(manifest_path)))
+        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
+    )
+    result = run_node_script(node_path, node_script, rerun_safe=True)
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_partial_migration_without_parts_manifest_keeps_remaining_sorted_js_and_skips_coexisting_mapped_js(
+    tmp_path: Path,
+) -> None:
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    app_shell_nm = REPO_ROOT / "frontend" / "app-shell" / "node_modules"
+    react_chat_nm = REPO_ROOT / "frontend" / "react-neko-chat" / "node_modules"
+    existing_pkg = None
+    if (app_shell_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "app-shell" / "package.json"
+    elif (react_chat_nm / "esbuild").exists():
+        existing_pkg = REPO_ROOT / "frontend" / "react-neko-chat" / "package.json"
+    if existing_pkg is None:
+        pytest.skip("esbuild node_modules not installed in app-shell or react-neko-chat")
+
+    ts_file = tmp_path / "frontend" / "app-shell" / "src" / "avatar" / "migrated.ts"
+    ts_file.parent.mkdir(parents=True)
+    ts_file.write_text(
+        "export const migratedLoaded = true;\n"
+        "(globalThis as unknown as { __order?: string[] }).__order = ['migrated-ts'];\n",
+        encoding="utf-8",
+    )
+
+    legacy_dir = tmp_path / "static" / "avatar" / "avatar-ui-buttons"
+    legacy_dir.mkdir(parents=True)
+    legacy_b = legacy_dir / "b-legacy.js"
+    legacy_a = legacy_dir / "a-legacy.js"
+    coexisting_js = legacy_dir / "migrated.js"
+    legacy_b.write_text("globalThis.__order.push('b-legacy');\n", encoding="utf-8")
+    legacy_a.write_text("globalThis.__order.push('a-legacy');\n", encoding="utf-8")
+    coexisting_js.write_text("globalThis.__order.push('DUPLICATE-SHOULD-BE-SKIPPED');\n", encoding="utf-8")
+
+    bundle = tmp_path / "static" / "dist" / "app-shell" / "neko-avatar-buttons-base.iife.js"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("(function(){})();\n", encoding="utf-8")
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/avatar/avatar-ui-buttons": {
+                        "domain": "avatar-ui-buttons-home-extras",
+                        "bundle": "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+                        "sources": ["frontend/app-shell/src/avatar/migrated.ts"],
+                    }
+                },
+                "files": {
+                    "static/avatar/avatar-ui-buttons/migrated.js": "frontend/app-shell/src/avatar/migrated.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Python domain_source_paths & read_js_parts include migrated TS + remaining sorted .js,
+    # skipping the coexisting .js that is already mapped in manifest["files"];
+    # js_part_paths explicitly rejects migrated directories.
+    py_paths = domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert py_paths == (ts_file.resolve(), legacy_a, legacy_b)
+    with pytest.raises(AssertionError, match="only returns legacy .js files"):
+        js_part_paths(legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+
+    # 2. Python add_js_parts injects built bundle + initDomain + remaining sorted unmigrated .js.
+    page = _FakePlaywrightPage()
+    add_js_parts(page, legacy_dir, repo_root=tmp_path, manifest_path=manifest_path)
+    assert page.script_tags == [str(bundle.resolve()), str(legacy_a), str(legacy_b)]
+    assert [arg for _, arg in page.evaluations] == ["avatar-ui-buttons-home-extras"]
+
+    # 3. Misconfigured files[rel] pointing to an existing .ts NOT in directories[dir].sources
+    # must fail loudly in Python (both domain_source_paths & add_js_parts without mutating page)
+    # and in Node (domainSourcePaths & runJsPartsInNewContext).
+    orphan_ts = tmp_path / "frontend" / "app-shell" / "src" / "avatar" / "orphan.ts"
+    orphan_ts.write_text("export const orphan = true;\n", encoding="utf-8")
+    bad_manifest_path = tmp_path / "frontend" / "app-shell" / "bad-domain-sources.json"
+    bad_manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/avatar/avatar-ui-buttons": {
+                        "domain": "avatar-ui-buttons-home-extras",
+                        "bundle": "static/dist/app-shell/neko-avatar-buttons-base.iife.js",
+                        "sources": ["frontend/app-shell/src/avatar/migrated.ts"],
+                    }
+                },
+                "files": {
+                    "static/avatar/avatar-ui-buttons/migrated.js": "frontend/app-shell/src/avatar/orphan.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="not listed in directories"):
+        domain_source_paths(legacy_dir, repo_root=tmp_path, manifest_path=bad_manifest_path)
+    bad_page = _FakePlaywrightPage()
+    with pytest.raises(AssertionError, match="not listed in directories"):
+        add_js_parts(bad_page, legacy_dir, repo_root=tmp_path, manifest_path=bad_manifest_path)
+    assert bad_page.script_tags == []
+
+    # 4. Node domainSourcePaths, jsPartPaths rejection, runJsPartsInNewContext, and bad mapping guard
+    # mirror Python exactly.
+    node_script = (
+        """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+
+const opts = {
+  repoRoot: __TMP_ROOT__,
+  manifestPath: __MANIFEST__,
+  appShellPackageJson: __EXISTING_PKG__,
+  reactChatPackageJson: __EXISTING_PKG__,
+  nodePath: '',
+};
+const legacyDir = __LEGACY_DIR__;
+const actualPaths = utils.domainSourcePaths(legacyDir, opts).map((p) => path.basename(p));
+assert.deepEqual(actualPaths, ['migrated.ts', 'a-legacy.js', 'b-legacy.js']);
+assert.throws(() => utils.jsPartPaths(legacyDir, opts), /only returns legacy \\.js files/);
+
+const ctx = { window: {} };
+utils.runJsPartsInNewContext(legacyDir, ctx, opts);
+assert.deepEqual(Array.from(ctx.__order), ['migrated-ts', 'a-legacy', 'b-legacy']);
+
+const badOpts = { ...opts, manifestPath: __BAD_MANIFEST__ };
+assert.throws(() => utils.domainSourcePaths(legacyDir, badOpts), /not listed in directories/);
+assert.throws(() => utils.runJsPartsInNewContext(legacyDir, { window: {} }, badOpts), /not listed in directories/);
+"""
+        .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
+        .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
+        .replace("__MANIFEST__", json.dumps(str(manifest_path)))
+        .replace("__BAD_MANIFEST__", json.dumps(str(bad_manifest_path)))
+        .replace("__EXISTING_PKG__", json.dumps(str(existing_pkg)))
+        .replace("__LEGACY_DIR__", json.dumps(str(legacy_dir)))
+    )
+    node_result = run_node_script(node_path, node_script, rerun_safe=True)
+    assert node_result.returncode == 0, node_result.stderr or node_result.stdout

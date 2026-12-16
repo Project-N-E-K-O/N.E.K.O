@@ -32,6 +32,8 @@
         queueToken: 0, pendingTurn: null, pendingEnd: null, channel: null, hostReadyTimer: 0,
         draftRestore: null, ordinaryDraftRestore: null, composerVisibilityRestore: null,
         chatSurfaceModeRestore: null, windowClaimed: false,
+        theaterLeaseId: '', theaterLeaseCompactState: '', theaterLeaseState: 'idle',
+        theaterLeaseRequestToken: 0, theaterLeaseRetryAttempt: 0,
         errorMessage: '', tokenUsage: null, endInFlight: null
     };
     var launchRequests = Object.create(null);
@@ -68,6 +70,11 @@
     var speechAllowlistRefreshTimer = 0;
     var speechAllowlistPublishSeq = 0;
     var speechEventRelays = [];
+    var THEATER_LEASE_RENEW_INTERVAL_MS = 15000;
+    var THEATER_LEASE_RETRY_BASE_MS = 5000;
+    var THEATER_LEASE_RETRY_MAX_MS = 30000;
+    var theaterLeaseRenewTimer = 0;
+    var theaterLeaseRetryTimer = 0;
 
     function t(key, fallback) {
         if (typeof window.t === 'function') {
@@ -201,6 +208,195 @@
     function captureChatSurfaceMode(chatHost) {
         if (state.chatSurfaceModeRestore !== null || !chatHost || typeof chatHost.getChatSurfaceMode !== 'function') return;
         state.chatSurfaceModeRestore = String(chatHost.getChatSurfaceMode() || 'compact');
+    }
+    function stopTheaterLeaseRenewal() {
+        if (theaterLeaseRenewTimer) {
+            window.clearInterval(theaterLeaseRenewTimer);
+            theaterLeaseRenewTimer = 0;
+        }
+    }
+    function stopTheaterLeaseRetry() {
+        if (theaterLeaseRetryTimer) {
+            window.clearTimeout(theaterLeaseRetryTimer);
+            theaterLeaseRetryTimer = 0;
+        }
+    }
+    function scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact) {
+        stopTheaterLeaseRetry();
+        if (!state.active) {
+            state.theaterLeaseState = 'idle';
+            state.theaterLeaseId = '';
+            state.theaterLeaseCompactState = '';
+            state.theaterLeaseRetryAttempt = 0;
+            return;
+        }
+        var attempt = state.theaterLeaseRetryAttempt;
+        var delayMs = Math.min(THEATER_LEASE_RETRY_MAX_MS, THEATER_LEASE_RETRY_BASE_MS * Math.pow(2, attempt));
+        state.theaterLeaseRetryAttempt = attempt + 1;
+        state.theaterLeaseId = expectedLeaseId;
+        state.theaterLeaseCompactState = desiredCompact;
+        if (typeof window.setTimeout !== 'function') {
+            state.theaterLeaseState = 'idle';
+            return;
+        }
+        state.theaterLeaseState = 'backoff';
+        var scheduledToken = state.theaterLeaseRequestToken;
+        theaterLeaseRetryTimer = window.setTimeout(function () {
+            theaterLeaseRetryTimer = 0;
+            if (
+                !state.active
+                || scheduledToken !== state.theaterLeaseRequestToken
+                || state.theaterLeaseState !== 'backoff'
+                || state.theaterLeaseId !== expectedLeaseId
+                || state.theaterLeaseCompactState !== desiredCompact
+            ) {
+                return;
+            }
+            state.theaterLeaseState = 'idle';
+            var activeHost = host();
+            if (activeHost && typeof activeHost.acquireLease === 'function') {
+                claimTheaterLease(activeHost, desiredCompact);
+            } else {
+                scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            }
+        }, delayMs);
+    }
+    function recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew) {
+        if (
+            !state.active
+            || tokenAtRenew !== state.theaterLeaseRequestToken
+            || state.theaterLeaseId !== activeLeaseId
+        ) {
+            return;
+        }
+        stopTheaterLeaseRenewal();
+        state.theaterLeaseState = 'idle';
+        state.theaterLeaseId = '';
+        state.theaterLeaseCompactState = '';
+        state.theaterLeaseRetryAttempt = 0;
+        var activeHost = host();
+        if (activeHost && typeof activeHost.acquireLease === 'function') {
+            claimTheaterLease(activeHost, activeCompactState);
+        } else {
+            scheduleTheaterLeaseRetry(activeLeaseId, activeCompactState);
+        }
+    }
+    function ensureTheaterLeaseRenewal() {
+        if (theaterLeaseRenewTimer || state.theaterLeaseState !== 'active' || !state.theaterLeaseId) return;
+        var proto = window.nekoChatSurfaceProtocol;
+        if (!proto || typeof proto.isSupported !== 'function' || !proto.isSupported() || typeof proto.dispatchCommand !== 'function') {
+            return;
+        }
+        theaterLeaseRenewTimer = window.setInterval(function () {
+            if (!state.active || state.theaterLeaseState !== 'active' || !state.theaterLeaseId) {
+                stopTheaterLeaseRenewal();
+                return;
+            }
+            var activeLeaseId = state.theaterLeaseId;
+            var activeCompactState = state.theaterLeaseCompactState;
+            var tokenAtRenew = state.theaterLeaseRequestToken;
+            try {
+                Promise.resolve(proto.dispatchCommand({
+                    kind: 'renew-lease',
+                    owner: 'theater',
+                    leaseId: activeLeaseId
+                })).then(function (reply) {
+                    if (reply && reply.accepted === false) {
+                        recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+                    }
+                }).catch(function () {
+                    recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+                });
+            } catch (_) {
+                recoverTheaterLeaseAfterRenewFailure(activeLeaseId, activeCompactState, tokenAtRenew);
+            }
+        }, THEATER_LEASE_RENEW_INTERVAL_MS);
+    }
+    function claimTheaterLease(chatHost, compactState) {
+        if (!state.active || !chatHost || typeof chatHost.acquireLease !== 'function') return;
+        var desiredCompact = compactState === 'input' ? 'input' : 'default';
+        var expectedLeaseId = 'theater:' + String(state.sessionId || runtimeInstanceId);
+        var sameTarget = state.theaterLeaseId === expectedLeaseId
+            && state.theaterLeaseCompactState === desiredCompact;
+        if (
+            sameTarget
+            && (
+                state.theaterLeaseState === 'active'
+                || state.theaterLeaseState === 'acquiring'
+                || state.theaterLeaseState === 'backoff'
+            )
+        ) {
+            return;
+        }
+        if (!sameTarget) {
+            stopTheaterLeaseRetry();
+            state.theaterLeaseRetryAttempt = 0;
+        }
+        stopTheaterLeaseRenewal();
+        state.theaterLeaseRequestToken += 1;
+        var requestToken = state.theaterLeaseRequestToken;
+        var res = null;
+        try {
+            res = chatHost.acquireLease({
+                owner: 'theater',
+                leaseId: expectedLeaseId,
+                desiredPresentation: 'expanded',
+                desiredCompactState: desiredCompact
+            });
+        } catch (_) {
+            scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            return;
+        }
+        if (res && res.delegatedToHost && res.promise && typeof res.promise.then === 'function') {
+            stopTheaterLeaseRetry();
+            state.theaterLeaseId = expectedLeaseId;
+            state.theaterLeaseCompactState = desiredCompact;
+            state.theaterLeaseState = 'acquiring';
+            Promise.resolve(res.promise).then(function (reply) {
+                if (requestToken !== state.theaterLeaseRequestToken || !state.active) return;
+                if (reply && reply.accepted === true) {
+                    state.theaterLeaseRetryAttempt = 0;
+                    stopTheaterLeaseRetry();
+                    state.theaterLeaseState = 'active';
+                    ensureTheaterLeaseRenewal();
+                } else {
+                    stopTheaterLeaseRenewal();
+                    scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+                }
+            }).catch(function () {
+                if (requestToken !== state.theaterLeaseRequestToken) return;
+                stopTheaterLeaseRenewal();
+                scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            });
+            return;
+        }
+        if (res && res.accepted === false) {
+            stopTheaterLeaseRenewal();
+            scheduleTheaterLeaseRetry(expectedLeaseId, desiredCompact);
+            return;
+        }
+        state.theaterLeaseRetryAttempt = 0;
+        stopTheaterLeaseRetry();
+        state.theaterLeaseId = expectedLeaseId;
+        state.theaterLeaseCompactState = desiredCompact;
+        state.theaterLeaseState = 'active';
+        ensureTheaterLeaseRenewal();
+    }
+    function releaseTheaterLease(chatHost) {
+        var leaseId = state.theaterLeaseId;
+        stopTheaterLeaseRenewal();
+        stopTheaterLeaseRetry();
+        state.theaterLeaseRequestToken += 1;
+        state.theaterLeaseId = '';
+        state.theaterLeaseCompactState = '';
+        state.theaterLeaseState = 'idle';
+        state.theaterLeaseRetryAttempt = 0;
+        if (!leaseId) return;
+        var targetHost = chatHost || host();
+        if (!targetHost || typeof targetHost.releaseLease !== 'function') return;
+        try {
+            targetHost.releaseLease('theater', { leaseId: leaseId });
+        } catch (_) {}
     }
     function restoreChatSurfaceMode(chatHost) {
         var mode = state.chatSurfaceModeRestore;
@@ -909,10 +1105,16 @@
         chatHost.setViewProps(viewProps);
         mirrorProps(viewProps);
         claimComposerVisibility(chatHost);
+        if (state.active) {
+            claimTheaterLease(chatHost, compactState);
+        }
         // 打字机每个字都会渲染；openWindow 会重挂窗口并重新请求普通 Galgame 选项，每个 Session 只需打开一次。
         if (state.active && !state.windowClaimed && typeof chatHost.openWindow === 'function') {
             state.windowClaimed = true;
-            chatHost.openWindow();
+            chatHost.openWindow({
+                source: 'theater',
+                desiredCompactState: 'input'
+            });
         }
         return true;
     }
@@ -1716,6 +1918,7 @@
         committedSnapshot = null;
         rememberPointer();
         var chatHost = host();
+        releaseTheaterLease(chatHost);
         restoreComposerVisibility(chatHost);
         restoreChatSurfaceMode(chatHost);
         if (chatHost && typeof chatHost.setViewProps === 'function') {
@@ -2160,6 +2363,7 @@
     window.addEventListener('message', handleCrossWindowMessage);
     window.addEventListener('pagehide', function (event) {
         withdrawSpeechAllowlistOnUnload();
+        releaseTheaterLease();
         if (event && event.persisted) return;
         while (theaterBusUnsubscribers.length) {
             var unsub = theaterBusUnsubscribers.pop();
@@ -2172,6 +2376,11 @@
         if (state.channel && typeof state.channel.close === 'function') {
             try { state.channel.close(); } catch (_) {}
             state.channel = null;
+        }
+    });
+    window.addEventListener('pageshow', function (event) {
+        if (event && event.persisted && state.active) {
+            render();
         }
     });
     window.addEventListener('beforeunload', withdrawSpeechAllowlistOnUnload);
