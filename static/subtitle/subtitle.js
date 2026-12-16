@@ -1417,22 +1417,6 @@ async function initSubtitleAfterStorageBarrier() {
     syncSubtitleRenderState('subtitle-dom-ready');
     window.addEventListener('neko-assistant-turn-start', onAssistantTurnStart);
     bindGoodbyeSubtitleVisibility();
-
-    // 通用引导管理器：index.html / chat.html 都加载 subtitle.js，
-    // 但自身模板没有 init 调用，历史上靠这里兜底（其他子页面模板各自 init）。
-    // 幂等保护防止跨页面重复 init。
-    if (!window.__universalTutorialManagerInitialized &&
-        typeof initUniversalTutorialManager === 'function') {
-        try {
-            const initialized = await initUniversalTutorialManager();
-            if (initialized !== false) {
-                window.__universalTutorialManagerInitialized = true;
-                console.log('[App] 通用引导管理器已初始化');
-            }
-        } catch (error) {
-            console.error('[App] 通用引导管理器初始化失败:', error);
-        }
-    }
 }
 
 // 初始化字幕模块（DOM 就绪后绑定拖拽 & turn 事件）
