@@ -1738,6 +1738,7 @@ class LazyActivationService:
         await asyncio.to_thread(_enter_freezing_state_sync)
 
         freeze_succeeded = False
+        freeze_failure_error: str | None = None
         try:
             # Re-confirm can_freeze after closing trigger admission under the
             # operation lock so work started between pre-probe and lock acquisition
@@ -1769,14 +1770,17 @@ class LazyActivationService:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                freeze_failure_error = str(exc) or type(exc).__name__
                 logger.warning("Idle freeze failed for plugin '{}': {}", plugin_id, exc)
                 return False
 
             if not isinstance(freeze_result, Mapping) or not freeze_result.get("success"):
+                err_msg = freeze_result.get("error") if isinstance(freeze_result, Mapping) else freeze_result
+                freeze_failure_error = str(err_msg) if err_msg else "idle freeze rejected"
                 logger.warning(
                     "Idle freeze rejected for plugin '{}': {}",
                     plugin_id,
-                    freeze_result.get("error") if isinstance(freeze_result, Mapping) else freeze_result,
+                    err_msg,
                 )
                 return False
             freeze_succeeded = True
@@ -1784,7 +1788,7 @@ class LazyActivationService:
             if not freeze_succeeded:
                 if callable(abort_freeze):
                     abort_freeze()
-                self._registry.abort_freeze(plugin_id)
+                self._registry.abort_freeze(plugin_id, error=freeze_failure_error)
 
         scheduled_wake = (
             _ScheduledWake(

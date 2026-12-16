@@ -14,8 +14,10 @@ Verifies:
 from __future__ import annotations
 
 import ast
+import asyncio
 import copy
 import threading
+import time
 import weakref
 from pathlib import Path
 from types import SimpleNamespace
@@ -357,11 +359,13 @@ def test_registry_register_plugin_and_writers_keep_state_machine_consistent(
     assert clean_global_registry.get_lifecycle_state("m1_demo") is PluginLifecycleState.RUNNING
     assert clean_global_registry.check_state_consistency() == []
 
-    # ID migration moves host, handlers, and lifecycle record atomically.
+    # ID migration moves host & handlers atomically while preserving old_id's
+    # record because old_id remains present in state.plugins (ID-collision rename).
     registry_module._migrate_plugin_id("m1_demo", "m1_demo_renamed", None, registry_module.logger)
     assert "m1_demo_renamed" in global_state.plugin_hosts
     assert clean_global_registry.get_lifecycle_state("m1_demo_renamed") is PluginLifecycleState.RUNNING
-    assert clean_global_registry.get_lifecycle_state("m1_demo") is PluginLifecycleState.UNLOADED
+    assert clean_global_registry.get_lifecycle_state("m1_demo") is PluginLifecycleState.REGISTERED
+    assert clean_global_registry.check_state_consistency() == []
 
     # Transaction uninstall removes host + handlers + meta atomically -> UNLOADED.
     transaction_module._default_remove_runtime_metadata("m1_demo")
@@ -688,4 +692,618 @@ def test_concurrent_readers_and_transactional_writers_respect_lock_order() -> No
         reader.join(timeout=5.0)
 
     assert errors == []
+    assert reg.check_state_consistency() == []
+
+
+# ── P1-1: SharedPluginHost idle freeze & post-unload failure consistency ──────
+
+
+@pytest.mark.asyncio
+async def test_shared_host_idle_freeze_commits_frozen_state_and_wake_alarm(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-1a: SharedPluginHost.freeze() unloads tenant and pops plugin_hosts before commit_freeze."""
+    from plugin.core import shared_host as shared_host_module
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    pid = "shared_freeze_ok"
+    clean_global_registry.register_plugin_meta(
+        pid,
+        {"id": pid, "name": "Shared Freeze OK", "activation": "on_demand", "idle_timeout_seconds": 60},
+    )
+
+    wake_at_iso = "2026-12-17T00:00:00+00:00"
+
+    class _FakeCommManager:
+        def send_plugin_response(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def send_can_freeze_command(self, timeout: float = 5.0) -> dict[str, Any]:
+            del timeout
+            return {"allow": True, "wake_at": wake_at_iso, "reason": "scheduled_alarm"}
+
+        async def send_freeze_command(self, timeout: float = 5.0) -> dict[str, Any]:
+            del timeout
+            return {"success": True, "frozen": True}
+
+        async def shutdown(self, timeout: float = 5.0) -> None:
+            del timeout
+
+    class _FakeTransport:
+        _resources_closed = True
+
+        def close(self) -> None:
+            return None
+
+    class _FakeSharedPool:
+        pool_id = "pool-freeze"
+
+        def clear_cold_start_deadline(self, plugin_id: str) -> None:
+            del plugin_id
+
+        async def unload_tenant(
+            self,
+            host: Any,
+            *,
+            timeout: float = 5.0,
+            preserve_freezing_state: bool = False,
+        ) -> dict[str, Any]:
+            del timeout
+            shared_host_module.SharedWorkerPool._bind_tenant_execution_handle(
+                host.plugin_id,
+                None,
+                pool_id=None,
+                expected_handle=host,
+                target_state=PluginLifecycleState.STOPPING,
+                preserve_freezing_state=preserve_freezing_state,
+            )
+            return {"success": True, "data": {"unloaded": True, "clean": True}}
+
+        def detach_tenant(
+            self,
+            plugin_id: str,
+            *,
+            expected_host: Any = None,
+            preserve_freezing_state: bool = False,
+        ) -> None:
+            shared_host_module.SharedWorkerPool._bind_tenant_execution_handle(
+                plugin_id,
+                None,
+                pool_id=None,
+                expected_handle=expected_host,
+                preserve_freezing_state=preserve_freezing_state,
+            )
+
+    host = object.__new__(shared_host_module.SharedPluginHost)
+    host.plugin_id = pid
+    host.isolation_mode = "shared"
+    host.pool_id = "pool-freeze"
+    host._host_instance_id = "inst-shared-freeze-ok"
+    host._state = shared_host_module._HostState.RUNNING
+    host._state_lock = threading.Lock()
+    host._pool = _FakeSharedPool()  # type: ignore[assignment]
+    host._remote_load_dispatched = True
+    host._loaded_worker_gen = 1
+    host._worker_gen = 1
+    host._local_resources_cleaned = False
+    host._shutdown_task = None
+    host.comm_manager = _FakeCommManager()  # type: ignore[assignment]
+    host.transport = _FakeTransport()  # type: ignore[assignment]
+    host._freezing = False
+    host._activity_lock = threading.Lock()
+    host._in_flight_count = 0
+    host._last_activity_at = time.monotonic() - 120.0
+    host._revoke_model_gateway_access = lambda: None  # type: ignore[method-assign]
+    host._revoke_service_access = lambda: None  # type: ignore[method-assign]
+    host._clear_host_bus_subscriptions = lambda: None  # type: ignore[method-assign]
+    host.is_alive = lambda: host._state is shared_host_module._HostState.RUNNING  # type: ignore[method-assign]
+    host.idle_seconds = lambda now=None: 120.0  # type: ignore[method-assign]
+    host.try_begin_freeze = lambda: True  # type: ignore[method-assign]
+    host.abort_freeze = lambda: None  # type: ignore[method-assign]
+
+    clean_global_registry.begin_start(pid)
+    clean_global_registry.attach_host(pid, host, mode="shared", pool_id="pool-freeze")
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.RUNNING
+
+    async def _noop_clear_tools(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        return {"ok": True}
+
+    monkeypatch.setattr(lifecycle_service_module, "clear_plugin_llm_tools", _noop_clear_tools)
+    monkeypatch.setattr(lifecycle_service_module, "_emit_lifecycle_event", lambda **_kw: None)
+    monkeypatch.setattr(lazy_mod, "_has_active_runs_for_plugin", lambda _pid: False)
+    monkeypatch.setattr(lazy_mod, "is_lazy_standby_eligible", lambda *_args, **_kw: True)
+    monkeypatch.setattr(lazy_mod, "resolve_activation_config", lambda *_args, **_kw: ("on_demand", 30))
+
+    service = LazyActivationService(runtime_registry=clean_global_registry)
+    wake_at_iso = "2026-12-17T00:00:00+00:00"
+    decision = lazy_mod.CanFreezeDecision(
+        allow=True,
+        wake_at_epoch=2_000_000_000.0,
+        wake_at_iso=wake_at_iso,
+        reason="scheduled_alarm",
+    )
+
+    froze = await service._freeze_idle_plugin(
+        pid,
+        expected_host=host,
+        idle_threshold=30,
+        now_monotonic=None,
+        decision=decision,
+    )
+    assert froze is True
+    assert pid not in global_state.plugin_hosts
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.FROZEN
+    assert clean_global_registry.is_plugin_frozen(pid) is False
+    assert clean_global_registry.is_manually_stopped(pid) is False
+    assert clean_global_registry.get_next_wake_at(pid) == wake_at_iso
+    assert service._idle_freeze_counts.get(pid) == 1
+    assert clean_global_registry.check_state_consistency() == []
+
+
+@pytest.mark.asyncio
+async def test_shared_host_idle_freeze_unconfirmed_after_detach_stays_consistent(
+    clean_global_registry: PluginRuntimeRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-1b: When SharedPluginHost.freeze() returns unconfirmed after detaching host, abort_freeze must not revert to dangling RUNNING."""
+    from plugin.core import shared_host as shared_host_module
+    from plugin.server.application.runtime import lazy_activation_service as lazy_mod
+
+    pid = "shared_freeze_fail"
+    clean_global_registry.register_plugin_meta(
+        pid,
+        {"id": pid, "name": "Shared Freeze Fail", "activation": "on_demand", "idle_timeout_seconds": 60},
+    )
+
+    wake_at_iso = "2026-12-17T00:00:00+00:00"
+
+    class _FakeCommManager:
+        def send_plugin_response(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def send_can_freeze_command(self, timeout: float = 5.0) -> dict[str, Any]:
+            del timeout
+            return {"allow": True, "wake_at": wake_at_iso, "reason": "scheduled_alarm"}
+
+        async def send_freeze_command(self, timeout: float = 5.0) -> dict[str, Any]:
+            del timeout
+            return {"success": True, "frozen": True}
+
+        async def shutdown(self, timeout: float = 5.0) -> None:
+            del timeout
+
+    class _FakeTransport:
+        _resources_closed = True
+
+        def close(self) -> None:
+            return None
+
+    class _UnconfirmedPool:
+        pool_id = "pool-unconfirmed"
+
+        def clear_cold_start_deadline(self, plugin_id: str) -> None:
+            del plugin_id
+
+        async def unload_tenant(
+            self,
+            host: Any,
+            *,
+            timeout: float = 5.0,
+            preserve_freezing_state: bool = False,
+        ) -> dict[str, Any]:
+            del timeout
+            shared_host_module.SharedWorkerPool._bind_tenant_execution_handle(
+                host.plugin_id,
+                None,
+                pool_id=None,
+                expected_handle=host,
+                target_state=PluginLifecycleState.STOPPING,
+                preserve_freezing_state=preserve_freezing_state,
+            )
+            return {"success": False, "error": "unload unconfirmed", "data": {"unloaded": False}}
+
+    host = object.__new__(shared_host_module.SharedPluginHost)
+    host.plugin_id = pid
+    host.isolation_mode = "shared"
+    host.pool_id = "pool-unconfirmed"
+    host._host_instance_id = "inst-shared-freeze-fail"
+    host._state = shared_host_module._HostState.RUNNING
+    host._state_lock = threading.Lock()
+    host._pool = _UnconfirmedPool()  # type: ignore[assignment]
+    host._remote_load_dispatched = True
+    host._loaded_worker_gen = 1
+    host._worker_gen = 1
+    host._local_resources_cleaned = False
+    host._shutdown_task = None
+    host.comm_manager = _FakeCommManager()  # type: ignore[assignment]
+    host.transport = _FakeTransport()  # type: ignore[assignment]
+    host._freezing = False
+    host._activity_lock = threading.Lock()
+    host._in_flight_count = 0
+    host._last_activity_at = time.monotonic() - 120.0
+    host._revoke_model_gateway_access = lambda: None  # type: ignore[method-assign]
+    host._revoke_service_access = lambda: None  # type: ignore[method-assign]
+    host._clear_host_bus_subscriptions = lambda: None  # type: ignore[method-assign]
+    host.is_alive = lambda: host._state is shared_host_module._HostState.RUNNING  # type: ignore[method-assign]
+    host.idle_seconds = lambda now=None: 120.0  # type: ignore[method-assign]
+    host.try_begin_freeze = lambda: True  # type: ignore[method-assign]
+    host.abort_freeze = lambda: None  # type: ignore[method-assign]
+
+    clean_global_registry.begin_start(pid)
+    clean_global_registry.attach_host(pid, host, mode="shared", pool_id="pool-unconfirmed")
+    monkeypatch.setattr(lazy_mod, "_has_active_runs_for_plugin", lambda _pid: False)
+    monkeypatch.setattr(lazy_mod, "is_lazy_standby_eligible", lambda *_args, **_kw: True)
+    monkeypatch.setattr(lazy_mod, "resolve_activation_config", lambda *_args, **_kw: ("on_demand", 30))
+
+    service = LazyActivationService(runtime_registry=clean_global_registry)
+    decision = lazy_mod.CanFreezeDecision(allow=True)
+    froze = await service._freeze_idle_plugin(
+        pid,
+        expected_host=host,
+        idle_threshold=30,
+        now_monotonic=None,
+        decision=decision,
+    )
+    assert froze is False
+    assert pid not in global_state.plugin_hosts
+    assert clean_global_registry.get_lifecycle_state(pid) is PluginLifecycleState.FAILED
+    assert clean_global_registry.check_state_consistency() == []
+    # Can still restart cleanly after post-detach freeze failure.
+    rec = clean_global_registry.begin_start(pid)
+    assert rec.state is PluginLifecycleState.STARTING
+
+
+# ── P1-2: Metadata removal paths clear manual-freeze markers ────────────────
+
+
+@pytest.mark.parametrize(
+    "removal_path",
+    ("pop_plugin_meta_locked", "update_plugin_meta_remove", "update_plugins_batch", "unregister_meta_only"),
+)
+def test_metadata_removal_clears_manual_freeze_markers_and_allows_recreate(removal_path: str) -> None:
+    """P1-2: Removing metadata for a hostless manually frozen plugin clears _frozen_plugins/_frozen_states."""
+    reg = PluginRuntimeRegistry()
+    pid = f"frozen_rm_{removal_path}"
+    reg.register_plugin_meta(pid, {"id": pid, "name": pid})
+    reg.mark_plugin_frozen(pid)
+    reg.save_frozen_state_memory(pid, b"snapshot-bytes")
+    assert reg.is_plugin_frozen(pid) is True
+    assert reg.has_frozen_state_memory(pid) is True
+    assert reg.check_state_consistency() == []
+
+    if removal_path == "pop_plugin_meta_locked":
+        with reg.acquire_plugins_write_lock():
+            popped = reg.pop_plugin_meta_locked(pid)
+        assert popped is not None
+    elif removal_path == "update_plugin_meta_remove":
+        changed, _snap = reg.update_plugin_meta(pid, lambda _m: None, remove_if_none=True)
+        assert changed is True
+    elif removal_path == "update_plugins_batch":
+        def _remove(plugins: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+            plugins.pop(pid, None)
+            return [], [pid]
+
+        _upd, removed = reg.update_plugins_batch(_remove)
+        assert removed == [pid]
+    else:
+        res = reg.unregister_plugin(pid, remove_meta=True, remove_host=False, remove_handlers=False)
+        assert res["removed_meta"] is True
+
+    assert reg.get_lifecycle_state(pid) is PluginLifecycleState.UNLOADED
+    assert reg.is_plugin_frozen(pid) is False
+    assert reg.has_frozen_state_memory(pid) is False
+    assert reg.check_state_consistency() == []
+
+    # Re-registering the same plugin ID must allow normal start without restore_state=True.
+    reg.register_plugin_meta(pid, {"id": pid, "name": f"{pid} recreated"})
+    assert reg.get_lifecycle_state(pid) is PluginLifecycleState.REGISTERED
+    started = reg.begin_start(pid, allow_from_frozen=False)
+    assert started.state is PluginLifecycleState.STARTING
+    assert reg.check_state_consistency() == []
+
+
+def test_metadata_refresh_failed_preserves_manual_freeze_invariant() -> None:
+    """Updating metadata with runtime_load_state='failed' keeps manually frozen state consistent."""
+    reg = PluginRuntimeRegistry()
+    reg.register_plugin_meta("mf_fail", {"id": "mf_fail"})
+    reg.mark_plugin_frozen("mf_fail")
+    reg.register_plugin_meta(
+        "mf_fail",
+        {"id": "mf_fail", "runtime_load_state": "failed", "runtime_load_error_message": "bad toml"},
+    )
+    assert reg.get_lifecycle_state("mf_fail") is PluginLifecycleState.FROZEN
+    assert reg.is_plugin_frozen("mf_fail") is True
+    assert reg.check_state_consistency() == []
+
+
+# ── P1-3: stop_plugin finally rollback guard on CancelledError ──────────────
+
+
+@pytest.mark.asyncio
+async def test_stop_plugin_cancelled_reverts_stopping_or_finalizes_detached_host(
+    clean_global_registry: PluginRuntimeRegistry,
+) -> None:
+    """P1-3: stop_plugin cancellation reverts STOPPING -> RUNNING if host remains, or -> STOPPED if detached."""
+    service = lifecycle_service_module.PluginLifecycleService()
+
+    class _CancellableHost:
+        def __init__(self, plugin_id: str, *, detach_before_cancel: bool) -> None:
+            self.plugin_id = plugin_id
+            self.isolation_mode = "isolated"
+            self.pool_id = None
+            self._detach_before_cancel = detach_before_cancel
+
+        async def start(
+            self,
+            startup_timeout: float | None = None,
+            startup_failure: str = "warn",
+        ) -> object:
+            del startup_timeout, startup_failure
+            return None
+
+        async def shutdown(self, timeout: float = 5.0) -> None:
+            del timeout
+            if self._detach_before_cancel:
+                clean_global_registry.detach_host(
+                    self.plugin_id,
+                    expected_host=self,
+                    target_state=PluginLifecycleState.STOPPING,
+                )
+            raise asyncio.CancelledError()
+
+        def is_alive(self) -> bool:
+            return not self._detach_before_cancel
+
+        async def trigger(self, entry_id: str, args: dict[str, Any], timeout: float = 5.0) -> Any:
+            del entry_id, args, timeout
+            return None
+
+    # Case 1: Host still attached when shutdown is cancelled -> must revert to RUNNING & restore manual_stop.
+    pid1 = "cancel_keep_host"
+    host1 = _CancellableHost(pid1, detach_before_cancel=False)
+    clean_global_registry.register_plugin_meta(pid1, {"id": pid1})
+    clean_global_registry.begin_start(pid1)
+    clean_global_registry.attach_host(pid1, host1)
+    assert clean_global_registry.is_manually_stopped(pid1) is False
+
+    with pytest.raises(asyncio.CancelledError):
+        await service.stop_plugin(pid1, mark_manual_stop=True)
+
+    assert pid1 in global_state.plugin_hosts
+    assert clean_global_registry.get_lifecycle_state(pid1) is PluginLifecycleState.RUNNING
+    assert clean_global_registry.is_manually_stopped(pid1) is False
+    assert clean_global_registry.check_state_consistency() == []
+    # Must NOT be stuck in STOPPING: freeze and stop remain permissible.
+    clean_global_registry.begin_freeze(pid1)
+    clean_global_registry.abort_freeze(pid1)
+    assert clean_global_registry.get_lifecycle_state(pid1) is PluginLifecycleState.RUNNING
+
+    # Case 2: Host already detached before cancellation -> must finalize STOPPED (not stuck STOPPING).
+    pid2 = "cancel_detached_host"
+    host2 = _CancellableHost(pid2, detach_before_cancel=True)
+    clean_global_registry.register_plugin_meta(pid2, {"id": pid2})
+    clean_global_registry.begin_start(pid2)
+    clean_global_registry.attach_host(pid2, host2)
+
+    with pytest.raises(asyncio.CancelledError):
+        await service.stop_plugin(pid2, mark_manual_stop=True)
+
+    assert pid2 not in global_state.plugin_hosts
+    assert clean_global_registry.get_lifecycle_state(pid2) is PluginLifecycleState.STOPPED
+    assert clean_global_registry.check_state_consistency() == []
+
+
+# ── P1-4: migrate_plugin_id preserves existing old_id record on collision ───
+
+
+def test_migrate_plugin_id_preserves_existing_plugin_record_on_collision() -> None:
+    """P1-4: Collision rename must keep old_id's record & stop_generation intact and pass consistency check."""
+    reg = PluginRuntimeRegistry()
+    reg.register_plugin_meta("demo", {"id": "demo", "name": "Original Demo"})
+    reg.begin_stop("demo", manual=True)
+    assert reg.get_lifecycle_state("demo") is PluginLifecycleState.STOPPED
+    assert reg.is_manually_stopped("demo") is True
+    assert reg.get_stop_generation("demo") == 1
+
+    # Colliding plugin registers under demo_2 and migrates its fallback host from demo -> demo_2.
+    colliding_host = _WeakHost("demo")
+    reg.register_plugin_meta("demo_2", {"id": "demo_2", "name": "Colliding Demo"})
+    status, moved = reg.migrate_plugin_id("demo", "demo_2", fallback_host=colliding_host)
+    assert status == "fallback"
+    assert moved is colliding_host
+    assert reg.check_state_consistency() == []
+
+    old_rec = reg.get_record("demo")
+    new_rec = reg.get_record("demo_2")
+    assert old_rec is not None
+    assert old_rec.state is PluginLifecycleState.STOPPED
+    assert old_rec.manually_stopped is True
+    assert old_rec.stop_generation == 1
+    assert old_rec.execution_handle is None
+
+    assert new_rec is not None
+    assert new_rec.state is PluginLifecycleState.RUNNING
+    assert new_rec.execution_handle is colliding_host
+    assert new_rec.manually_stopped is False
+    assert new_rec.stop_generation == 0
+
+
+def test_migrate_plugin_id_full_rename_when_old_meta_absent() -> None:
+    """When old_id is absent from plugins, migrate_plugin_id moves record and frozen state cleanly."""
+    reg = PluginRuntimeRegistry()
+    host = _WeakHost("old_only")
+    reg.attach_host("old_only", host)
+    reg.register_plugin_meta("new_only", {"id": "new_only"})
+
+    status, moved = reg.migrate_plugin_id("old_only", "new_only")
+    assert status == "moved"
+    assert moved is host
+    assert reg.get_record("old_only") is None
+    assert reg.get_lifecycle_state("new_only") is PluginLifecycleState.RUNNING
+    assert reg.check_state_consistency() == []
+
+
+# ── P1-5: start_plugin maps InvalidLifecycleTransitionError to HTTP 409 ─────
+
+
+@pytest.mark.asyncio
+async def test_start_plugin_maps_invalid_lifecycle_transition_to_409(
+    clean_global_registry: PluginRuntimeRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-5: begin_start InvalidLifecycleTransitionError must raise 409 (PLUGIN_FROZEN / PLUGIN_LIFECYCLE_CONFLICT), not 500."""
+    plugin_dir = tmp_path / "p_conflict"
+    plugin_dir.mkdir()
+    entry_file = plugin_dir / "main.py"
+    entry_file.write_text("class P: pass\n", encoding="utf-8")
+    toml_path = plugin_dir / "plugin.toml"
+    toml_path.write_text(
+        '[plugin]\nid = "p_conflict_target"\nname = "Conflict"\nentry = "main:P"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    # Register alias ID (not frozen) and resolved target ID (manually frozen).
+    clean_global_registry.register_plugin_meta(
+        "p_alias",
+        {"id": "p_alias", "name": "Alias", "entry": "main:P", "config_path": str(toml_path)},
+    )
+    clean_global_registry.register_plugin_meta(
+        "p_conflict_target",
+        {"id": "p_conflict_target", "name": "Conflict", "entry": "main:P", "config_path": str(toml_path)},
+    )
+    clean_global_registry.mark_plugin_frozen("p_conflict_target")
+
+    async def _fake_refresh_under_lock(
+        plugin_id: str,
+        *,
+        operation_scope: Any = None,
+    ) -> dict[str, Any]:
+        del plugin_id, operation_scope
+        return {"plugin_id": "p_conflict_target"}
+
+    async def _fake_refresh(plugin_id: str) -> dict[str, Any]:
+        del plugin_id
+        return {"plugin_id": "p_conflict_target"}
+
+    monkeypatch.setattr(
+        lifecycle_service_module.plugin_registry_service,
+        "refresh_plugin_under_lock",
+        _fake_refresh_under_lock,
+    )
+    monkeypatch.setattr(
+        lifecycle_service_module.plugin_registry_service,
+        "refresh_plugin",
+        _fake_refresh,
+    )
+    monkeypatch.setattr(
+        lifecycle_service_module,
+        "denied_plugin_ids",
+        lambda *_args, **_kwargs: frozenset(),
+    )
+    monkeypatch.setattr(
+        lifecycle_service_module,
+        "_resolve_plugin_id_conflict",
+        lambda pid, *_args, **_kwargs: pid,
+    )
+
+    service = lifecycle_service_module.PluginLifecycleService()
+
+    # Subcase A: refresh rewrites ID to a manually frozen plugin -> 409 PLUGIN_FROZEN.
+    with pytest.raises(ServerDomainError) as frozen_exc:
+        await service.start_plugin("p_alias", refresh_registry=True, restore_state=False)
+    assert frozen_exc.value.status_code == 409
+    assert frozen_exc.value.code == "PLUGIN_FROZEN"
+
+    # Subcase B: non-frozen invalid transition from begin_start -> 409 PLUGIN_LIFECYCLE_CONFLICT.
+    clean_global_registry.unmark_plugin_frozen("p_conflict_target")
+    monkeypatch.setattr(
+        clean_global_registry,
+        "begin_start",
+        lambda pid, **_kw: (_ for _ in ()).throw(
+            InvalidLifecycleTransitionError(
+                pid,
+                PluginLifecycleState.STOPPING,
+                PluginLifecycleState.STARTING,
+                "transition stopping -> starting is not allowed",
+            )
+        ),
+    )
+    with pytest.raises(ServerDomainError) as conflict_exc:
+        await service.start_plugin("p_alias", refresh_registry=True, restore_state=False)
+    assert conflict_exc.value.status_code == 409
+    assert conflict_exc.value.code == "PLUGIN_LIFECYCLE_CONFLICT"
+
+
+# ── Non-blocking lifecycle getters (1C2-PR3 read_facade interop) & FAILED->STOPPING ──
+
+
+def test_nowait_lifecycle_state_getters_nonblocking_on_contention() -> None:
+    """get_lifecycle_state_nowait & get_lifecycle_states_snapshot_nowait never block on _lifecycle_lock."""
+    reg = PluginRuntimeRegistry()
+    reg.register_plugin_meta("nw_a", {"id": "nw_a"})
+    reg.begin_start("nw_a")
+    reg.attach_host("nw_a", _WeakHost("nw_a"))
+    reg.register_plugin_meta("nw_b", {"id": "nw_b"})
+    reg.mark_plugin_frozen("nw_b")
+
+    assert reg.get_lifecycle_state_nowait("nw_a") is PluginLifecycleState.RUNNING
+    assert reg.get_lifecycle_state_nowait("nw_a") == "running"
+    assert reg.get_lifecycle_state_nowait("nw_b") is PluginLifecycleState.FROZEN
+    assert reg.get_lifecycle_state_nowait("unknown_pid") is None
+    assert reg.get_lifecycle_states_snapshot_nowait() == {
+        "nw_a": PluginLifecycleState.RUNNING,
+        "nw_b": PluginLifecycleState.FROZEN,
+    }
+
+    lock_acquired = threading.Event()
+    release_lock = threading.Event()
+
+    def _hold_lifecycle_lock() -> None:
+        with reg._lifecycle_lock:
+            lock_acquired.set()
+            release_lock.wait(timeout=5.0)
+
+    holder = threading.Thread(target=_hold_lifecycle_lock, daemon=True)
+    holder.start()
+    assert lock_acquired.wait(timeout=2.0)
+    try:
+        t0 = time.monotonic()
+        assert reg.get_lifecycle_state_nowait("nw_a") is None
+        assert reg.get_lifecycle_states_snapshot_nowait() is None
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.2
+    finally:
+        release_lock.set()
+        holder.join(timeout=2.0)
+
+    assert reg.get_lifecycle_state_nowait("nw_a") is PluginLifecycleState.RUNNING
+
+
+def test_failed_plugin_with_attached_host_can_transition_to_stopping_and_stopped() -> None:
+    """Crashed shared host left in FAILED + plugin_hosts must allow stop_plugin teardown."""
+    reg = PluginRuntimeRegistry()
+    host = _WeakHost("crashed_shared")
+    reg.register_plugin_meta("crashed_shared", {"id": "crashed_shared"})
+    reg.begin_start("crashed_shared")
+    reg.attach_host("crashed_shared", host, mode="shared", pool_id="pool-x")
+    reg.bind_execution_handle(
+        "crashed_shared",
+        None,
+        mode="shared",
+        pool_id=None,
+        expected_handle=host,
+        target_state=PluginLifecycleState.FAILED,
+        error="shared worker exited (exitcode=-9)",
+    )
+    assert reg.get_lifecycle_state("crashed_shared") is PluginLifecycleState.FAILED
+    assert "crashed_shared" in reg.plugin_hosts
+    assert reg.check_state_consistency() == []
+
+    stopping = reg.begin_stop("crashed_shared", manual=True, has_active_host=True)
+    assert stopping.state is PluginLifecycleState.STOPPING
+    popped = reg.detach_host("crashed_shared", target_state=PluginLifecycleState.STOPPED)
+    assert popped is host
+    assert reg.get_lifecycle_state("crashed_shared") is PluginLifecycleState.STOPPED
     assert reg.check_state_consistency() == []

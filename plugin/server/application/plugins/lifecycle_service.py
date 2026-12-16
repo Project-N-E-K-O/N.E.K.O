@@ -45,6 +45,7 @@ from plugin.core.entry_points import (
     normalize_plugin_entry_point,
 )
 from plugin.core.runtime_registry import (
+    InvalidLifecycleTransitionError,
     LifecycleGenerationConflictError,
     PluginLifecycleState,
 )
@@ -1771,6 +1772,22 @@ class PluginLifecycleService:
                     plugin_id=current_plugin_id,
                     error_type="PluginManuallyStopped",
                 ) from exc
+            except InvalidLifecycleTransitionError as exc:
+                if state.is_plugin_frozen(current_plugin_id) and not restore_state:
+                    raise _to_domain_error(
+                        code="PLUGIN_FROZEN",
+                        message=f"Plugin '{current_plugin_id}' is frozen. Use unfreeze_plugin to restore it.",
+                        status_code=409,
+                        plugin_id=current_plugin_id,
+                        error_type="PluginFrozen",
+                    ) from exc
+                raise _to_domain_error(
+                    code="PLUGIN_LIFECYCLE_CONFLICT",
+                    message=str(exc),
+                    status_code=409,
+                    plugin_id=current_plugin_id,
+                    error_type="InvalidLifecycleTransitionError",
+                ) from exc
             entered_starting_id = current_plugin_id
 
             _emit_lifecycle_event(event_type="plugin_start_requested", plugin_id=current_plugin_id)
@@ -2472,12 +2489,14 @@ class PluginLifecycleService:
 
         was_manually_stopped = state.runtime_registry.is_manually_stopped(plugin_id)
         host_detached = False
+        stop_entered = False
         try:
             state.runtime_registry.begin_stop(
                 plugin_id,
                 manual=effective_manual_stop,
                 has_active_host=True,
             )
+            stop_entered = True
             _emit_lifecycle_event(event_type="plugin_stop_requested", plugin_id=plugin_id)
             # Calculate remaining budget here rather than in the caller. This body runs only
             # **after** @serialized_plugin_operation acquires the lock, so only the current remaining
@@ -2603,11 +2622,6 @@ class PluginLifecycleService:
                 )
             return response
         except PluginError as exc:
-            if not host_detached:
-                state.runtime_registry.abort_stop(
-                    plugin_id,
-                    restore_manual_stop=was_manually_stopped,
-                )
             logger.error(
                 "stop_plugin failed with PluginError: plugin_id={}, err_type={}, err={}",
                 plugin_id,
@@ -2622,11 +2636,6 @@ class PluginLifecycleService:
                 error_type=type(exc).__name__,
             ) from exc
         except RUNTIME_ERRORS as exc:
-            if not host_detached:
-                state.runtime_registry.abort_stop(
-                    plugin_id,
-                    restore_manual_stop=was_manually_stopped,
-                )
             logger.error(
                 "stop_plugin failed: plugin_id={}, err_type={}, err={}",
                 plugin_id,
@@ -2640,6 +2649,12 @@ class PluginLifecycleService:
                 plugin_id=plugin_id,
                 error_type=type(exc).__name__,
             ) from exc
+        finally:
+            if stop_entered and not host_detached:
+                state.runtime_registry.abort_stop(
+                    plugin_id,
+                    restore_manual_stop=was_manually_stopped,
+                )
 
     @serialized_plugin_operation
     async def set_plugin_auto_start(

@@ -604,11 +604,15 @@ class SharedPluginHost(PluginHostBase):
         if caller_cancelled:
             raise asyncio.CancelledError()
 
-    def _pop_host_table_entry_sync(self) -> None:
+    def _pop_host_table_entry_sync(self, *, for_freeze: bool = False) -> None:
         try:
             reg = getattr(state, "runtime_registry", None)
             if reg is not None:
-                reg.detach_host(self.plugin_id, expected_host=self)
+                reg.detach_host(
+                    self.plugin_id,
+                    expected_host=self,
+                    preserve_freezing_state=for_freeze,
+                )
             else:
                 with state.acquire_plugin_hosts_write_lock():
                     if state.plugin_hosts.get(self.plugin_id) is self:
@@ -624,7 +628,12 @@ class SharedPluginHost(PluginHostBase):
         except Exception:
             pass
 
-    async def _cleanup_local_resources(self, *, timeout: float) -> None:
+    async def _cleanup_local_resources(
+        self,
+        *,
+        timeout: float,
+        for_freeze: bool = False,
+    ) -> None:
         with self._state_lock:
             self._state = _HostState.STOPPED
             self._worker_gen = None
@@ -637,11 +646,16 @@ class SharedPluginHost(PluginHostBase):
             await asyncio.to_thread(self.transport.close)
         except Exception:
             pass
-        await asyncio.to_thread(self._pop_host_table_entry_sync)
+        await asyncio.to_thread(self._pop_host_table_entry_sync, for_freeze=for_freeze)
         with self._state_lock:
             self._local_resources_cleaned = bool(getattr(self.transport, "_resources_closed", True))
 
-    async def _run_shutdown_body(self, *, timeout: float) -> dict[str, Any] | None:
+    async def _run_shutdown_body(
+        self,
+        *,
+        timeout: float,
+        for_freeze: bool = False,
+    ) -> dict[str, Any] | None:
         pool = self._pool
         was_dispatched = self._remote_load_dispatched or self._loaded_worker_gen is not None
         unload_res: dict[str, Any] | None = None
@@ -649,17 +663,27 @@ class SharedPluginHost(PluginHostBase):
             if pool is not None:
                 pool.clear_cold_start_deadline(self.plugin_id)
                 if was_dispatched:
-                    unload_res = await pool.unload_tenant(self, timeout=timeout)
+                    unload_res = await pool.unload_tenant(
+                        self,
+                        timeout=timeout,
+                        preserve_freezing_state=for_freeze,
+                    )
                 else:
-                    pool.detach_tenant(self.plugin_id, expected_host=self)
+                    pool.detach_tenant(
+                        self.plugin_id,
+                        expected_host=self,
+                        preserve_freezing_state=for_freeze,
+                    )
         finally:
-            await self._cleanup_local_resources(timeout=timeout)
+            await self._cleanup_local_resources(timeout=timeout, for_freeze=for_freeze)
             self._pool = None
         return unload_res
 
     async def _shutdown_with_result(
         self,
         timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+        *,
+        for_freeze: bool = False,
     ) -> dict[str, Any] | None:
         """Unload this tenant from its shared worker and release all local resources."""
         with self._state_lock:
@@ -673,7 +697,7 @@ class SharedPluginHost(PluginHostBase):
                 self._revoke_model_gateway_access()
                 self._revoke_service_access()
                 task = asyncio.create_task(
-                    self._run_shutdown_body(timeout=timeout),
+                    self._run_shutdown_body(timeout=timeout, for_freeze=for_freeze),
                     name=f"shared-host-shutdown:{self.plugin_id}",
                     context=contextvars.Context(),
                 )
@@ -798,7 +822,7 @@ class SharedPluginHost(PluginHostBase):
         payload = dict(result)
         if payload.get("success"):
             was_loaded_before = self._state is _HostState.RUNNING and self._pool is not None
-            unload_res = await self._shutdown_with_result(timeout=timeout)
+            unload_res = await self._shutdown_with_result(timeout=timeout, for_freeze=True)
             confirmed = True if not was_loaded_before else _is_unload_confirmed(unload_res)
             if not confirmed:
                 payload["success"] = False
@@ -1068,6 +1092,7 @@ class SharedWorkerPool:
         expected_handle: Any = None,
         target_state: PluginLifecycleState | None = None,
         error: str | None = None,
+        preserve_freezing_state: bool = False,
     ) -> None:
         reg = getattr(state, "runtime_registry", None)
         if reg is None:
@@ -1081,6 +1106,7 @@ class SharedWorkerPool:
                 expected_handle=expected_handle,
                 target_state=target_state,
                 error=error,
+                preserve_freezing_state=preserve_freezing_state,
             )
         except Exception:
             pass
@@ -2144,15 +2170,23 @@ class SharedWorkerPool:
         host: SharedPluginHost,
         *,
         timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+        preserve_freezing_state: bool = False,
     ) -> dict[str, Any] | None:
         """Unload one tenant; recycle the whole worker if unload is unclean or fails."""
-        return await self._run_on_owner_loop(lambda: self._unload_tenant_impl(host, timeout=timeout))
+        return await self._run_on_owner_loop(
+            lambda: self._unload_tenant_impl(
+                host,
+                timeout=timeout,
+                preserve_freezing_state=preserve_freezing_state,
+            )
+        )
 
     async def _unload_tenant_impl(
         self,
         host: SharedPluginHost,
         *,
         timeout: float = PLUGIN_SHUTDOWN_TIMEOUT,
+        preserve_freezing_state: bool = False,
     ) -> dict[str, Any] | None:
         self.clear_cold_start_deadline(host.plugin_id)
         lingering_count = 0
@@ -2179,6 +2213,7 @@ class SharedWorkerPool:
                 pool_id=None,
                 expected_handle=host,
                 target_state=PluginLifecycleState.STOPPING,
+                preserve_freezing_state=preserve_freezing_state,
             )
             target_gen = host._loaded_worker_gen if host._loaded_worker_gen is not None else host._worker_gen
             target_proc = host._remote_unload_proc
@@ -2351,6 +2386,7 @@ class SharedWorkerPool:
         plugin_id: str,
         *,
         expected_host: SharedPluginHost | None = None,
+        preserve_freezing_state: bool = False,
     ) -> None:
         with self._tenants_lock:
             if expected_host is None or self._tenants.get(plugin_id) is expected_host:
@@ -2360,6 +2396,7 @@ class SharedWorkerPool:
             None,
             pool_id=None,
             expected_handle=expected_host,
+            preserve_freezing_state=preserve_freezing_state,
         )
 
     async def refresh_telemetry(self, *, timeout: float = 2.0) -> dict[str, Any]:
