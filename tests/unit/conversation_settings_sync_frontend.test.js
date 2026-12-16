@@ -2232,11 +2232,14 @@ test('app-settings does not reschedule retry when tutorial suppression hits with
   env.setTutorialActive(true);
   await env.mod.syncSettingsToServer({ isRetry: true });
   env.onlineListeners[0]();
+  env.setTutorialActive(false);
+  env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
   await env.flush();
   assert.equal(env.postCalls.length, 1);
   assert.equal(env.retryTimers.length, 1, 'no retry timer may be scheduled once pending edits are cleared');
 
-  // Case 3: Fresh user edit while tutorial is active (with no prior failed sync) does not arm a failed-sync retry timer.
+  // Case 3: Fresh user edit while tutorial is active (with no prior failed sync) does not arm a failed-sync retry timer during tutorial.
+  env.setTutorialActive(true);
   env.S.mergeMessagesEnabled = true;
   env.mod.saveSettings();
   await env.flush();
@@ -2279,7 +2282,8 @@ test('app-settings does not reschedule retry when tutorial suppression hits with
   await inflightSync;
   assert.equal(env.retryTimers.length, 1, 'failing POST with no remaining pending keys must not arm a retry timer');
 
-  // Confirm failed state did not leak into a subsequent tutorial-suppressed user edit.
+  // Confirm failed state did not leak into a subsequent tutorial-suppressed user edit (no retry timer during active tutorial),
+  // AND that once tutorial ends, the genuine tutorial-deferred user edit flushes once and clears pending keys.
   env.setTutorialActive(true);
   env.S.focusModeEnabled = true;
   env.mod.saveSettings();
@@ -2287,12 +2291,24 @@ test('app-settings does not reschedule retry when tutorial suppression hits with
   assert.deepEqual(env.getPendingKeys(), ['focusModeEnabled']);
   assert.equal(env.retryTimers.length, 1, 'cleared failed state must not leak into subsequent tutorial-suppressed edits');
 
-  // Tutorial-ended event when no prior sync failed must NOT trigger a failed-sync retry POST.
+  env.setPostHandler((body) => Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+    success: true,
+    revision: 3,
+    settings: body,
+    decisions: {},
+  })));
   env.setTutorialActive(false);
   env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
   await env.flush();
-  assert.equal(env.postCalls.length, 2, 'tutorial end without prior failed sync must not issue retry POST');
+  assert.equal(env.postCalls.length, 3, 'tutorial end must flush a genuine user edit deferred during tutorial');
+  assert.equal(env.postCalls[2].focusModeEnabled, true);
+  assert.deepEqual(env.getPendingKeys(), []);
   assert.equal(env.retryTimers.length, 1);
+
+  // Repeat tutorial-ended event once nothing is pending sends nothing.
+  env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
+  await env.flush();
+  assert.equal(env.postCalls.length, 3);
 });
 
 test('app-settings keeps tutorial-skipped retries strictly bounded and re-arms via online resume after tutorial ends', async () => {
@@ -2476,4 +2492,108 @@ test('app-settings clears failed sync state on successful POST even when _optimi
   env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
   await env.flush();
   assert.equal(env.postCalls.length, 2);
+});
+
+test('app-settings keeps recovery active when an older retry POST succeeds while a newer local edit is queued and skipped by tutorial', async () => {
+  // Sub-case A: recovery via armed backoff retry timer when tutorial exits without dispatching event.
+  {
+    const env = createTutorialRetryEnv();
+    await env.flush();
+
+    // Edit 1 fails POST -> arms retry #1 (4000ms).
+    env.S.focusModeEnabled = true;
+    env.mod.saveSettings();
+    await env.flush();
+    assert.equal(env.postCalls.length, 1);
+    assert.equal(env.retryTimers.length, 1);
+
+    // Retry #1 starts and stays in flight.
+    let resolveOlderRetry = null;
+    env.setPostHandler((body) => new Promise((resolve) => {
+      resolveOlderRetry = () => resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+        success: true,
+        revision: 2,
+        settings: body,
+        decisions: {},
+      }));
+    }));
+    env.fireRetryTimer(env.retryTimers[0]);
+    await env.flush();
+    assert.equal(env.postCalls.length, 2);
+    assert.equal(typeof resolveOlderRetry, 'function');
+
+    // While older retry POST is in flight, user edits mergeMessagesEnabled=true AND tutorial activates.
+    env.S.mergeMessagesEnabled = true;
+    env.mod.saveSettings();
+    env.setTutorialActive(true);
+
+    // Older retry POST succeeds (acknowledging focusModeEnabled=true, leaving mergeMessagesEnabled pending).
+    // Queued newer save then runs, sees tutorial active, and skips POST — MUST keep failed recovery armed!
+    resolveOlderRetry();
+    await env.flush();
+    assert.equal(env.postCalls.length, 2);
+    assert.deepEqual(env.getPendingKeys(), ['mergeMessagesEnabled']);
+    assert.equal(env.retryTimers.length, 2, 'newer pending edit skipped by tutorial after older retry succeeded must arm recovery retry');
+    assert.equal(env.retryTimers[1].ms, 4000);
+    assert.equal(env.activeRetryTimers().length, 1);
+
+    // Tutorial ends and armed retry fires -> newer edit persists to server!
+    env.setTutorialActive(false);
+    env.setPostHandler((body) => Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+      success: true,
+      revision: 3,
+      settings: body,
+      decisions: {},
+    })));
+    env.fireRetryTimer(env.retryTimers[1]);
+    await env.flush();
+    assert.equal(env.postCalls.length, 3);
+    assert.equal(env.postCalls[2].mergeMessagesEnabled, true);
+    assert.deepEqual(env.getPendingKeys(), []);
+    assert.equal(env.activeRetryTimers().length, 0);
+  }
+
+  // Sub-case B: same in-flight race, then tutorial ends via neko:home-tutorial-features-suppressed active:false -> immediate flush!
+  {
+    const env = createTutorialRetryEnv();
+    await env.flush();
+
+    env.S.focusModeEnabled = true;
+    env.mod.saveSettings();
+    await env.flush();
+
+    let resolveOlderRetry = null;
+    env.setPostHandler((body) => new Promise((resolve) => {
+      resolveOlderRetry = () => resolve(makeResponse(true, 200, '"conversation-settings-2"', {
+        success: true,
+        revision: 2,
+        settings: body,
+        decisions: {},
+      }));
+    }));
+    env.fireRetryTimer(env.retryTimers[0]);
+    await env.flush();
+
+    env.S.mergeMessagesEnabled = true;
+    env.mod.saveSettings();
+    env.setTutorialActive(true);
+    resolveOlderRetry();
+    await env.flush();
+    assert.equal(env.postCalls.length, 2);
+    assert.deepEqual(env.getPendingKeys(), ['mergeMessagesEnabled']);
+
+    env.setTutorialActive(false);
+    env.setPostHandler((body) => Promise.resolve(makeResponse(true, 200, '"conversation-settings-3"', {
+      success: true,
+      revision: 3,
+      settings: body,
+      decisions: {},
+    })));
+    env.fireTutorialSuppressed({ active: false, reason: 'tutorial-ended' });
+    await env.flush();
+    assert.equal(env.postCalls.length, 3, 'tutorial-ended event must flush newer edit skipped after older retry succeeded');
+    assert.equal(env.postCalls[2].mergeMessagesEnabled, true);
+    assert.deepEqual(env.getPendingKeys(), []);
+    assert.equal(env.activeRetryTimers().length, 0);
+  }
 });

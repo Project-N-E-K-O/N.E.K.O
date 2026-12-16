@@ -22,6 +22,7 @@
     let _syncRetryAttempt = 0;
     let _queuedSyncCount = 0;
     let _hasFailedServerSync = false;
+    let _hasTutorialDeferredSync = false;
 
     function _settingsStore() {
         return (window.NekoSettingsStore && typeof window.NekoSettingsStore === 'object')
@@ -1621,12 +1622,16 @@
         }
     }
 
-    function _canRetryFailedServerSync() {
+    function _canFlushPendingServerSync() {
         return S.settingsHydrated === true
-            && _hasFailedServerSync === true
             && _queuedSyncCount === 0
             && _debouncedSaveTimerId === null
             && _hasPendingServerSync();
+    }
+
+    function _canRetryFailedServerSync() {
+        return _hasFailedServerSync === true
+            && _canFlushPendingServerSync();
     }
 
     function _scheduleFailedSyncRetry() {
@@ -1672,6 +1677,7 @@
     async function syncSettingsToServer(options) {
         const userInitiated = !!(options && options.userInitiated);
         const isRetry = !!(options && options.isRetry);
+        const isPendingFlush = !!(options && options.isPendingFlush);
         // 只有用户显式改设置的路径（saveSettings 完整路径、app-audio-capture.js 的独立
         // ASR 开关 handler，均传 userInitiated: true）才标记设置已水合
         // （S.settingsHydrated，见 app-state.js）：用户动作即使发生在 server GET 之前
@@ -1730,6 +1736,9 @@
                 // see _settingsMergedFromServer.
                 await _settingsGetGate;
                 if (isRetry && (!_hasFailedServerSync || !_hasPendingServerSync())) {
+                    return;
+                }
+                if (isPendingFlush && !_hasPendingServerSync()) {
                     return;
                 }
                 if (_isHomeTutorialSuppressionActive()) {
@@ -1936,20 +1945,35 @@
                 }
             } finally {
                 _queuedSyncCount = Math.max(0, _queuedSyncCount - 1);
-                if (!_hasPendingServerSync() || syncSucceeded) {
+                if (!_hasPendingServerSync()) {
                     _hasFailedServerSync = false;
+                    _hasTutorialDeferredSync = false;
                     _cancelFailedSyncRetry(true);
                 } else if (syncFailed) {
                     _hasFailedServerSync = true;
                     if (_queuedSyncCount === 0) {
                         _scheduleFailedSyncRetry();
                     }
-                } else if (skippedByTutorial && _hasFailedServerSync && _queuedSyncCount === 0) {
-                    // Reschedule within the bounded backoff budget when home
-                    // tutorial suppression skips a retry while failed pending
-                    // edits remain; if the tutorial outlasts all backoff slots,
-                    // the suppression-ended event flushes on tutorial exit.
-                    _scheduleFailedSyncRetry();
+                } else if (syncSucceeded) {
+                    // Only clear failed-sync recovery when no locally owned
+                    // pending keys remain: a newer local edit queued while an
+                    // older retry POST was in flight must keep recovery active
+                    // if its subsequent save is skipped by tutorial suppression.
+                    if (_pendingSettingsKeys.size === 0) {
+                        _hasFailedServerSync = false;
+                        _hasTutorialDeferredSync = false;
+                        _cancelFailedSyncRetry(true);
+                    }
+                } else if (skippedByTutorial) {
+                    _hasTutorialDeferredSync = true;
+                    if (_hasFailedServerSync && _queuedSyncCount === 0) {
+                        // Reschedule within the bounded backoff budget when
+                        // home tutorial suppression skips a retry while failed
+                        // pending edits remain; if the tutorial outlasts all
+                        // backoff slots, the suppression-ended event flushes
+                        // on tutorial exit.
+                        _scheduleFailedSyncRetry();
+                    }
                 }
             }
         };
@@ -3415,6 +3439,7 @@
                 }
                 if (supersededPendingKeys.length > 0 && !_hasPendingServerSync()) {
                     _hasFailedServerSync = false;
+                    _hasTutorialDeferredSync = false;
                     _cancelFailedSyncRetry(true);
                 }
             }
@@ -3618,7 +3643,11 @@
             const detail = event && event.detail ? event.detail : null;
             if (!detail || detail.active !== false) return;
             if (_isHomeTutorialSuppressionActive()) return;
-            retryFailedSyncOnResume();
+            if (!(_hasFailedServerSync || _hasTutorialDeferredSync)) return;
+            if (!_canFlushPendingServerSync()) return;
+            _hasTutorialDeferredSync = false;
+            _cancelFailedSyncRetry(true);
+            syncSettingsToServer({ isPendingFlush: true });
         });
         window.addEventListener('pagehide', function () {
             flushDebouncedSave();
