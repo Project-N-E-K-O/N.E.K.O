@@ -1918,15 +1918,15 @@ test('15. Host invalid-kind preserves switchToken, unmount errors propagate clea
     assert.equal(afterDestroyRes.stale, true, 'host.destroy() must invalidate in-flight switch tokens');
     assert.equal(host.getActiveKind(), null);
 
-    // 4) Executable VM test: real index.js VRM/MMD pre-switch branch executes host.activate() ONLY when adapter
-    // is registered (0 legacy container writes) and falls back to legacy container writes ONLY when unregistered.
+    // 4) Executable VM test: real index.js VRM/MMD full outer `if (validPath)` pre-switch block executes
+    // host.activate() ONLY when adapter is registered (0 display/visibility/hidden writes on ANY container,
+    // even outside the inner if/else) and falls back to legacy container writes ONLY when unregistered.
     const indexJsSrc = readRepoFile('static/js/index.js');
-    const branchAnchor = 'if (avatarHost && avatarHost.hasAdapter(renderer)) {';
+    const branchAnchor = 'if (validPath) {';
     const branchStart = indexJsSrc.indexOf(branchAnchor);
-    assert.notEqual(branchStart, -1, 'index.js VRM/MMD host-gated pre-switch branch not found');
+    assert.notEqual(branchStart, -1, 'index.js VRM/MMD outer if (validPath) pre-switch block not found');
     const branchSlice = indexJsSrc.slice(branchStart);
     let depth = 0;
-    let elseStarted = false;
     let branchEnd = -1;
     for (let i = 0; i < branchSlice.length; i += 1) {
         const ch = branchSlice[i];
@@ -1934,33 +1934,75 @@ test('15. Host invalid-kind preserves switchToken, unmount errors propagate clea
         else if (ch === '}') {
             depth -= 1;
             if (depth === 0) {
-                const rest = branchSlice.slice(i + 1).trimStart();
-                if (!elseStarted && rest.startsWith('else')) {
-                    elseStarted = true;
-                    continue;
-                }
                 branchEnd = i + 1;
                 break;
             }
         }
     }
-    assert.ok(branchEnd > 0, 'failed to extract full if/else pre-switch block from static/js/index.js');
+    assert.ok(branchEnd > 0, 'failed to extract full outer if (validPath) pre-switch block from static/js/index.js');
     const preSwitchCode = branchSlice.slice(0, branchEnd);
+    assert.ok(
+        preSwitchCode.includes('if (avatarHost && avatarHost.hasAdapter(renderer)) {'),
+        'extracted outer if (validPath) block must contain the host-gated branch'
+    );
+
+    const makeTrackedDoc = () => {
+        const doc = makeFakeDocument();
+        const writes = [];
+        const trackedIds = ['live2d-container', 'vrm-container', 'mmd-container'];
+        for (const id of trackedIds) {
+            const el = doc.getElementById(id);
+            el.style.display = id === 'live2d-container' ? 'block' : 'none';
+            el.style.visibility = id === 'live2d-container' ? 'visible' : 'hidden';
+            const rawStyle = el.style;
+            el.style = new Proxy(rawStyle, {
+                set(target, prop, value) {
+                    if (prop === 'display' || prop === 'visibility') {
+                        writes.push({ id, prop, value });
+                    }
+                    target[prop] = value;
+                    return true;
+                },
+            });
+            const origAdd = el.classList.add.bind(el.classList);
+            const origRemove = el.classList.remove.bind(el.classList);
+            const origToggle = el.classList.toggle.bind(el.classList);
+            el.classList.add = (...names) => {
+                if (names.includes('hidden')) writes.push({ id, prop: 'classList.add', value: 'hidden' });
+                return origAdd(...names);
+            };
+            el.classList.remove = (...names) => {
+                if (names.includes('hidden')) writes.push({ id, prop: 'classList.remove', value: 'hidden' });
+                return origRemove(...names);
+            };
+            el.classList.toggle = (name, force) => {
+                if (name === 'hidden') writes.push({ id, prop: 'classList.toggle', value: force });
+                return origToggle(name, force);
+            };
+        }
+        return { doc, writes };
+    };
 
     for (const renderer of ['vrm', 'mmd']) {
-        // Case A: adapter registered -> activate() called once, 0 legacy container mutations.
+        // Case A: adapter registered -> activate() called once, 0 container display/visibility/hidden writes anywhere in block.
         const activateCalls = [];
-        const docWith = makeFakeDocument();
-        docWith.getElementById('live2d-container').style.display = 'block';
-        docWith.getElementById('vrm-container').style.display = 'none';
-        docWith.getElementById('mmd-container').style.display = 'none';
+        const { doc: docWith, writes: writesWith } = makeTrackedDoc();
+        const winWith = {};
         const ctxWith = {
+            window: winWith,
+            validPath: true,
+            live3dSubType: renderer,
+            modelPath: `/user_${renderer}/sample`,
+            vrmModel: '',
+            cubism4Model: 'old',
+            explicitPreview: false,
+            data: { lanlan_name: 'neko' },
+            name: 'neko',
+            pinnedPageModelSnapshot: null,
             avatarHost: {
                 hasAdapter: (kind) => kind === renderer,
                 activate: (spec) => { activateCalls.push(spec); return Promise.resolve({ ok: true }); },
             },
-            renderer,
-            modelPath: `/user_${renderer}/sample`,
             document: docWith,
             Promise,
             console: { warn() {} },
@@ -1970,22 +2012,32 @@ test('15. Host invalid-kind preserves switchToken, unmount errors propagate clea
         assert.equal(activateCalls.length, 1, `index.js ${renderer} branch with adapter must call activate() once`);
         assert.equal(activateCalls[0].kind, renderer);
         assert.equal(activateCalls[0].prepareOnly, true);
-        assert.equal(docWith.getElementById('live2d-container').style.display, 'block', 'adapter path must NOT perform legacy live2d-container write');
-        assert.equal(docWith.getElementById(`${renderer}-container`).style.display, 'none', `adapter path must NOT perform legacy ${renderer}-container write`);
+        assert.equal(activateCalls[0].modelPath, `/user_${renderer}/sample`);
+        assert.deepEqual(
+            writesWith,
+            [],
+            `adapter path for ${renderer} must perform 0 display/visibility/hidden writes across the entire outer pre-switch block`
+        );
 
         // Case B: adapter NOT registered -> activate() NOT called, legacy container writes run.
         const activateCallsWithout = [];
-        const docWithout = makeFakeDocument();
-        docWithout.getElementById('live2d-container').style.display = 'block';
-        docWithout.getElementById('vrm-container').style.display = 'none';
-        docWithout.getElementById('mmd-container').style.display = 'none';
+        const { doc: docWithout, writes: writesWithout } = makeTrackedDoc();
+        const winWithout = {};
         const ctxWithout = {
+            window: winWithout,
+            validPath: true,
+            live3dSubType: renderer,
+            modelPath: `/user_${renderer}/sample`,
+            vrmModel: '',
+            cubism4Model: 'old',
+            explicitPreview: false,
+            data: { lanlan_name: 'neko' },
+            name: 'neko',
+            pinnedPageModelSnapshot: null,
             avatarHost: {
                 hasAdapter: () => false,
                 activate: (spec) => { activateCallsWithout.push(spec); return Promise.resolve({ ok: true }); },
             },
-            renderer,
-            modelPath: `/user_${renderer}/sample`,
             document: docWithout,
             Promise,
             console: { warn() {} },
@@ -1993,8 +2045,20 @@ test('15. Host invalid-kind preserves switchToken, unmount errors propagate clea
         vm.createContext(ctxWithout);
         vm.runInContext(preSwitchCode, ctxWithout, { filename: 'static/js/index.js' });
         assert.equal(activateCallsWithout.length, 0, `index.js ${renderer} branch without adapter must NOT call activate()`);
-        assert.equal(docWithout.getElementById('live2d-container').style.display, 'none', 'legacy fallback must hide live2d-container');
-        assert.equal(docWithout.getElementById(`${renderer}-container`).style.display, 'block', `legacy fallback must show ${renderer}-container`);
+        assert.ok(
+            writesWithout.some((w) => w.id === 'live2d-container' && w.prop === 'display' && w.value === 'none'),
+            'legacy fallback must write live2d-container display=none'
+        );
+        assert.ok(
+            writesWithout.some((w) => w.id === `${renderer}-container` && w.prop === 'display' && w.value === 'block'),
+            `legacy fallback must write ${renderer}-container display=block`
+        );
+        if (renderer === 'mmd') {
+            assert.ok(
+                writesWithout.some((w) => w.id === 'mmd-container' && w.prop === 'visibility' && w.value === 'visible'),
+                'legacy fallback for mmd must write mmd-container visibility=visible'
+            );
+        }
     }
 });
 
@@ -2958,27 +3022,32 @@ test('21. Real VRM/MMD prepareOnly respects goodbye/return state, direct live2d.
 });
 
 test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prepareOnly dispose & async metadata tokens, VRM/MMD superseded direct load & dispose document listeners, PNGTuber watchdog & VRM rollback restore', async () => {
-    // 22A-1: unmountOthers() without guard stops immediately if host.destroy() runs mid-await.
+    // 22A-1: unmountOthers() without guard stops immediately if host.destroy() runs mid-await,
+    // starting from an active/mounted live2d state that WOULD otherwise emit 'unmounted'.
     const winA1 = makeEventBusWindow();
     const docA1 = makeFakeDocument();
     const hostA1 = createAvatarRuntimeHost({ window: winA1, document: docA1 });
     const firstUnmountDeferred = createDeferred();
     let secondUnmountCalled = false;
     const eventsA1 = [];
-    hostA1.subscribe((evt) => eventsA1.push(evt));
-    hostA1.registerAdapter(makeValidAdapter('live2d', {
+    const l2dAdapterA1 = makeValidAdapter('live2d', {
+        mount() { l2dAdapterA1.state.mounted = true; return { mounted: true }; },
         unmount() { return firstUnmountDeferred.promise; },
-    }));
+    });
+    hostA1.registerAdapter(l2dAdapterA1);
     hostA1.registerAdapter(makeValidAdapter('vrm', {
         unmount() { secondUnmountCalled = true; },
     }));
+    await hostA1.activate({ kind: 'live2d', forceUnmountOthers: false });
+    assert.equal(hostA1.getActiveKind(), 'live2d', 'precondition: live2d must be active before deferred unmount');
+    hostA1.subscribe((evt) => eventsA1.push(evt));
     const unmountPromise = hostA1.unmountOthers('pngtuber', 'switch');
     hostA1.destroy();
     firstUnmountDeferred.resolve();
     const unmountRes = await unmountPromise;
     assert.deepEqual(unmountRes, { stale: true }, 'unmountOthers must return { stale: true } when destroyed mid-await');
     assert.equal(secondUnmountCalled, false, 'unmountOthers must NOT invoke next adapter after destroy()');
-    assert.equal(eventsA1.filter((e) => e.type === 'unmounted').length, 0, 'destroyed host must NOT emit unmounted');
+    assert.equal(eventsA1.filter((e) => e.type === 'unmounted').length, 0, 'destroyed host must NOT emit unmounted even when unmounted adapter was active');
 
     // 22A-2: Adapter self-reporting { stale: true } while host guard is still valid rolls back latestRequestedKind WITHOUT unmounting direct winner.
     const winA2 = makeEventBusWindow();
@@ -3328,6 +3397,7 @@ test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prep
         await mgr1.dispose();
         assert.equal(cleanupUiCalled, 0, 'superseded dispose must NOT invoke shared-DOM cleanupUI()');
         assert.equal(doc.getElementById('vrm-floating-buttons'), newButtonsEl, 'superseded dispose must preserve mgr2 shared floating buttons');
+        assert.equal(newButtonsEl.removed, false, 'superseded dispose must NOT call remove() on mgr2 shared floating buttons');
         assert.ok(removedDocEvents.some((e) => e.type === 'click' && e.fn === outsideClickFn), 'superseded dispose must detach document click listener');
         assert.ok(removedWinEvents.some((e) => e.type === 'resize' && e.fn === resizeFn), 'superseded dispose must detach window resize listener');
         assert.equal(dragCleanupCalled, 1, 'superseded dispose must run _returnButtonDragHandlers.cleanup()');
@@ -3692,5 +3762,214 @@ test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prep
             0,
             'direct unmountOthers path: replaced live2d adapter finishing async unmount must NOT emit bogus unmounted event'
         );
+    }
+
+    // 22G-1 (CodeRabbit R3 Architecture Finding): prepareOnly pre-switch defaults unmountReason to
+    // 'switch-pending-commit' (preserving existing VRM currentModel without retiring), whereas full
+    // non-prepareOnly activate() still defaults to 'switch' and retires VRM.
+    const prepPreserveHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+            'static/mmd/mmd-init.js',
+        ],
+    });
+    try {
+        const { win, doc } = prepPreserveHarness;
+        const host = win.AvatarRuntimeHost;
+        const existingVrmModel = { url: '/user_vrm/live.vrm', vrm: { scene: {} } };
+        let vrmRetireCalls = 0;
+        let vrmPauseCalls = 0;
+        doc.getElementById('vrm-container').style.display = 'block';
+        doc.getElementById('vrm-container').classList.remove('hidden');
+        win.vrmManager = {
+            _isDisposed: false,
+            _activeLoadToken: 1,
+            currentModel: existingVrmModel,
+            pauseRendering() { vrmPauseCalls += 1; },
+            cleanupUI() {},
+            retireAfterNonVrmCommit() {
+                vrmRetireCalls += 1;
+                this.currentModel = null;
+            },
+        };
+        const l2dStub = makeValidAdapter('live2d', {
+            mount(spec) {
+                if (spec && spec.prepareOnly) return { prepared: true };
+                l2dStub.state.mounted = true;
+                return { mounted: true };
+            },
+        });
+        host.registerAdapter(l2dStub);
+        host.markActive('vrm');
+
+        const prepMmd = await host.activate({
+            kind: 'mmd',
+            modelPath: '/user_mmd/a.pmx',
+            prepareOnly: true,
+            source: 'page-config',
+        });
+        assert.equal(prepMmd.ok, true);
+        assert.equal(vrmRetireCalls, 0, 'prepareOnly pre-switch to MMD must NOT retire existing VRM model');
+        assert.equal(win.vrmManager.currentModel, existingVrmModel, 'VRM currentModel must stay preserved after prepareOnly pre-switch');
+        assert.ok(vrmPauseCalls >= 1, 'prepareOnly pre-switch must still pause VRM rendering');
+        assert.equal(doc.getElementById('vrm-container').style.display, 'none', 'prepareOnly pre-switch must hide #vrm-container');
+
+        const prepL2d = await host.activate({
+            kind: 'live2d',
+            modelPath: '/live2d/a.model3.json',
+            prepareOnly: true,
+            source: 'page-config',
+        });
+        assert.equal(prepL2d.ok, true);
+        assert.equal(vrmRetireCalls, 0, 'prepareOnly pre-switch to Live2D must NOT retire existing VRM model');
+        assert.equal(win.vrmManager.currentModel, existingVrmModel);
+
+        // Control: non-prepareOnly full switch still defaults to 'switch' and retires VRM.
+        const fullL2d = await host.activate({
+            kind: 'live2d',
+            modelPath: '/live2d/a.model3.json',
+            source: 'full-switch',
+        });
+        assert.equal(fullL2d.ok, true);
+        assert.equal(vrmRetireCalls, 1, 'non-prepareOnly full switch must still retire VRM via default unmountReason="switch"');
+        assert.equal(win.vrmManager.currentModel, null);
+    } finally {
+        prepPreserveHarness.cleanup();
+    }
+
+    // 22G-2 (CodeRabbit R3 pc=4953236716): Normal VRM->PNGTuber hot-switch (isSwitchingCatgirl=false)
+    // preserves VRM while pngtuberManager.load() is in flight, restores VRM UI/rendering/activeKind on
+    // throw or load()===false, does NOT clobber concurrent direct VRM load token changes, and retires
+    // VRM once upon PNGTuber commit.
+    const pngHotHarness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+            'static/pngtuber-core.js',
+        ],
+        winExtra: {
+            appState: { isSwitchingCatgirl: false },
+            nekoYuiGuideSuppressFloatingToolbar: false,
+        },
+    });
+    try {
+        const { win, doc } = pngHotHarness;
+        const host = win.AvatarRuntimeHost;
+        const origVrmModel = { url: '/user_vrm/hot.vrm', vrm: { scene: {} } };
+        let retireCalls = 0;
+        let pauseCalls = 0;
+        let resumeCalls = 0;
+        let setupButtonsCalls = 0;
+        let pngShowCalls = 0;
+        let pngHideCalls = 0;
+        const domEl = { style: { display: 'none' } };
+        const vrmContainer = doc.getElementById('vrm-container');
+        const setVrmVisible = () => {
+            vrmContainer.style.display = 'block';
+            vrmContainer.classList.remove('hidden');
+            domEl.style.display = 'none';
+            doc._elements.delete('vrm-floating-buttons');
+        };
+        setVrmVisible();
+        win.vrmManager = {
+            _isDisposed: false,
+            _activeLoadToken: 1,
+            _goodbyeClicked: false,
+            _isInReturnState: false,
+            currentModel: origVrmModel,
+            renderer: { domElement: domEl },
+            pauseRendering() { pauseCalls += 1; },
+            resumeRendering() { resumeCalls += 1; },
+            cleanupUI() { doc._elements.delete('vrm-floating-buttons'); },
+            setupFloatingButtons() {
+                setupButtonsCalls += 1;
+                doc._elements.set('vrm-floating-buttons', makeFakeElement('vrm-floating-buttons'));
+            },
+            retireAfterNonVrmCommit() {
+                retireCalls += 1;
+                this.currentModel = null;
+            },
+        };
+        host.markActive('vrm');
+
+        const pngMgr = new win.PNGTuberManager();
+        win.pngtuberManager = pngMgr;
+        const pngContainer = doc.getElementById('pngtuber-container');
+        pngMgr.show = () => {
+            pngShowCalls += 1;
+            pngMgr._reviewedHidden = false;
+            pngMgr.image = { src: '/ok.png' };
+            pngContainer.style.display = 'block';
+            pngContainer.classList.remove('hidden');
+        };
+        pngMgr.hide = () => {
+            pngHideCalls += 1;
+            pngContainer.style.display = 'none';
+            pngContainer.classList.add('hidden');
+        };
+
+        // Case A: pngtuberManager.load() rejects -> VRM stays unretired during load AND is restored on catch.
+        const failThrowDef = createDeferred();
+        pngMgr.load = () => failThrowDef.promise;
+        const pThrow = win.loadPNGTuberAvatar({ idle_image: '/broken.png' });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(retireCalls, 0, 'VRM must NOT be retired while PNGTuber load is in flight');
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        assert.equal(vrmContainer.style.display, 'none', 'VRM container should be hidden during in-flight PNGTuber load');
+        failThrowDef.reject(new Error('png load boom'));
+        await assert.rejects(pThrow, /png load boom/);
+        assert.equal(retireCalls, 0, 'failed PNGTuber throw must NOT retire preserved VRM');
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        assert.equal(vrmContainer.style.display, 'block', 'failed PNGTuber throw must restore #vrm-container display');
+        assert.equal(vrmContainer.classList.contains('hidden'), false, 'failed PNGTuber throw must remove hidden class');
+        assert.equal(domEl.style.display, 'block', 'failed PNGTuber throw must restore hidden VRM renderer domElement');
+        assert.equal(resumeCalls, 1, 'failed PNGTuber throw must call vrmManager.resumeRendering()');
+        assert.equal(setupButtonsCalls, 1, 'failed PNGTuber throw must restore VRM floating buttons');
+        assert.equal(host.getActiveKind(), 'vrm', 'failed PNGTuber throw must restore host activeKind to vrm');
+
+        // Case B: pngtuberManager.load() returns false -> VRM stays unretired and is restored cleanly.
+        doc._elements.delete('vrm-floating-buttons');
+        domEl.style.display = 'none';
+        pngMgr.load = async () => false;
+        await win.loadPNGTuberAvatar({ idle_image: '/empty.png' });
+        assert.equal(retireCalls, 0, 'PNGTuber load()===false must NOT retire preserved VRM');
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        assert.equal(vrmContainer.style.display, 'block');
+        assert.equal(resumeCalls, 2);
+        assert.equal(setupButtonsCalls, 2);
+        assert.equal(host.getActiveKind(), 'vrm');
+
+        // Case C: concurrent direct VRM load bumps _activeLoadToken while PNGTuber load is in flight ->
+        // PNGTuber failure must NOT restore/clobber concurrent VRM state.
+        const concurrentFailDef = createDeferred();
+        pngMgr.load = () => concurrentFailDef.promise;
+        const pConcurrentFail = win.loadPNGTuberAvatar({ idle_image: '/fail2.png' });
+        await new Promise((r) => setImmediate(r));
+        win.vrmManager._activeLoadToken += 1;
+        concurrentFailDef.resolve(false);
+        await pConcurrentFail;
+        assert.equal(resumeCalls, 2, 'concurrent direct VRM token change must suppress stale PNGTuber rollback restore');
+        assert.equal(vrmContainer.style.display, 'none', 'stale rollback must NOT overwrite container when direct VRM token changed');
+        assert.equal(retireCalls, 0);
+
+        // Case D: pngtuberManager.load() succeeds -> VRM stays preserved while pending, then retires ONCE on commit.
+        setVrmVisible();
+        host.markActive('vrm');
+        const okDef = createDeferred();
+        pngMgr.load = () => okDef.promise;
+        const pOk = win.loadPNGTuberAvatar({ idle_image: '/ok.png' });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(retireCalls, 0, 'VRM must remain unretired until PNGTuber load resolves');
+        assert.equal(win.vrmManager.currentModel, origVrmModel);
+        okDef.resolve(true);
+        await pOk;
+        assert.equal(retireCalls, 1, 'successful PNGTuber commit must retire preserved VRM exactly once');
+        assert.equal(win.vrmManager.currentModel, null, 'preserved VRM currentModel must be cleared after commit');
+        assert.equal(pngShowCalls, 1);
+        assert.equal(pngHideCalls, 0);
+        assert.equal(host.getActiveKind(), 'pngtuber');
+    } finally {
+        pngHotHarness.cleanup();
     }
 });

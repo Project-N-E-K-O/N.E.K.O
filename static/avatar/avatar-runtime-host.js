@@ -453,7 +453,7 @@
             const adapter = adapters.get(targetKind) || null;
             const guard = createGuard(token, targetKind, adapter);
             const previousKind = getActiveKind();
-            const unmountReason = spec.unmountReason || 'switch';
+            const unmountReason = spec.unmountReason || (spec.prepareOnly === true ? 'switch-pending-commit' : 'switch');
             const rollbackRequestedKindIfCurrent = () => {
                 if (isDestroyed || switchToken !== token || latestRequestedKind !== targetKind) {
                     return;
