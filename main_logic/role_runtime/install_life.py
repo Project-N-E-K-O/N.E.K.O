@@ -249,10 +249,22 @@ class Studio:
         # ledger snapshot and apply an edit over that missing settlement.
         if command in ("credit", "stage") and self.work is None:
             return None
-        creating = command in _CHOOSE or command == "visit" or command in desk_intent.PREFERENCE_CONTROLS
+        # Classify the write once. A next-cover colour is a preference, not
+        # a request to open a draft. Queries and clears need no new ledger.
+        preference = desk_intent.PREFERENCE_INTENTS.get(command)
+        if command in ("next_clear", "clear_next_cover"):
+            preference = ("next_palette", None)
+        elif command.startswith("next_"):
+            preference = ("next_palette", command.removeprefix("next_"))
+        feedback = command == "reuse_cover" or command in desk_intent.COVER_FEEDBACK
         if self._ledger is None:
+            creating = command in _CHOOSE or command == "visit" or (
+                preference is not None and preference[1] is not None
+            )
             ledger = HobbyLedger(*self.identity, create=creating)
-            if not creating and not ledger.path.is_file():
+            if not creating and not ledger.path.exists():
+                if command == "hobby_preferences" or preference is not None or feedback:
+                    return None, None, {}, None, "not_applied" if feedback else "ready", None
                 return None
             self._ledger = ledger
         ledger = self._ledger
@@ -271,12 +283,9 @@ class Studio:
                 )
                 if advanced is None:
                     return None
-        elif command in desk_intent.PREFERENCE_INTENTS:
-            ledger.prefer(*desk_intent.PREFERENCE_INTENTS[command])
-        elif command == "clear_next_cover" or command.startswith("next_"):
-            color = command.removeprefix("next_")
-            ledger.prefer("next_palette", None if command in ("next_clear", "clear_next_cover") else color)
-        elif command == "reuse_cover" or command in desk_intent.COVER_FEEDBACK:
+        elif preference is not None:
+            ledger.prefer(*preference)
+        elif feedback:
             target = change.sample
             if target and command in desk_intent.COVER_FEEDBACK:
                 target = target.next_color(*desk_intent.COVER_FEEDBACK[command])

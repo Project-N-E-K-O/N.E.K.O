@@ -95,6 +95,51 @@ async def test_autonomous_resume_and_show_original(desk):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("color,paint", [("blue", "#142342"), ("orange", "#40223b"), ("mint", "#163943")])
+async def test_first_color_request_precedes_any_draft_and_is_used_once(desk, color, paint):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    try:
+        ledger = HobbyLedger(*studio.identity, create=False)
+        assert not ledger.path.exists()
+        receipt = _say(owner, f"/neko cover {color}")
+        await studio.settle()
+        assert json.loads(receipt())["studio"] == "ready"
+        assert ledger.preferences() == {"next_palette": color}
+        assert ledger.read() is None and studio.work is None
+        _say(owner, "/neko work")
+        await studio.settle()
+        assert studio.work.kind == "cover"
+        now[0] += 2700
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert studio.work.complete and paint in studio.work.content
+        assert ledger.preferences() == {}
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_preference_queries_and_disabled_color_do_not_create_a_ledger(desk):
+    open_role, settings, _, _ = desk
+    owner, studio = open_role()
+    try:
+        path = HobbyLedger(*studio.identity, create=False).path
+        for command in ("/neko preferences", "/neko cover clear", "/neko prefer next clear"):
+            read = _say(owner, command)
+            await studio.settle()
+            if command == "/neko preferences":
+                assert json.loads(read())["preferences"] == {}
+            assert not path.exists()
+        settings["companionHobbies"] = False
+        _say(owner, "/neko cover mint")
+        await studio.settle()
+        assert not path.exists() and studio.work is None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_feedback_is_per_original_and_next_cover_only(desk):
     open_role, _, now, day = desk
     owner, studio = open_role()
