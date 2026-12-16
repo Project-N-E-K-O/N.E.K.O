@@ -118,7 +118,7 @@ Live2DManager.prototype.setupHTMLLockIcon = function(model) {
         return;
     }
 
-    if (!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) {
+    if (!document.getElementById('react-chat-window-root')) {
         this.isLocked = false;
         container.style.pointerEvents = 'auto';
         return;
@@ -349,7 +349,7 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
         this._floatingButtonsResizeHandler = null;
     }
 
-    if (!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')) {
+    if (!document.getElementById('react-chat-window-root')) {
         this.isLocked = false;
         container.style.pointerEvents = 'auto';
         return;

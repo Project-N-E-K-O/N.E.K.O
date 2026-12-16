@@ -23,7 +23,6 @@
     const C = window.appConst;
     const NEW_USER_ICEBREAKER_STORAGE_KEY = 'neko.new_user_icebreaker.v1';
     const NEW_USER_ICEBREAKER_BLOCKING_WINDOW_MS = 2 * 60 * 60 * 1000;
-    const MEME_LOAD_FAILED_STICKER_URL = '/static/icons/meme-image-load-failed-sticker.png';
 
     function isMusicOccupiedNow() {
         if (window.nekoMusicRecommendations && typeof window.nekoMusicRecommendations.hasPending === 'function'
@@ -546,7 +545,6 @@
             return false;
         }
         if (!element.matches(
-            '#textInputBox, ' +
             '#react-chat-window-shell textarea.composer-input, ' +
             '#react-chat-window-root textarea.composer-input'
         )) {
@@ -2175,7 +2173,7 @@
      * WS 帧只送达最新连接的窗口，镜像广播经 BroadcastChannel、不跨
      * Electron partition——隔离 partition 内的窗口（如宠物窗）看不到该
      * 气泡，属既有限制。
-     * 返回 false 表示 React host 未就绪，调用方走旧 DOM 兜底。
+     * 返回 false 表示 React host 未就绪。
      */
     function _appendReactImageBubble(url, alt, turnId, idPrefix, logTag, logDetail) {
         var host = window.reactChatWindowHost;
@@ -2218,67 +2216,6 @@
     }
     mod._appendReactImageBubble = _appendReactImageBubble;
 
-    /**
-     * 构建旧 DOM 聊天窗的图片气泡脚手架。
-     *
-     * 气泡结构（message/gemini/attachment 容器、时间戳+🎀 头部、居中图片
-     * 容器、currentTurnGeminiAttachments 登记、追加后滚动到底）与图片来源
-     * 无关，抽在这里防止每个来源各抄一份后各自漂移。返回 { bubble, img }，
-     * 调用方在 img 上挂各自差异化的 click/error 行为（meme 挂的是外链重试
-     * + 失败贴纸）。容器存在但不可见（React 聊天窗为主显示时旧容器
-     * display:none）时大声警告——否则"渲染成功"日志会制造假安全网。容器
-     * 缺失返回 null，由调用方决定如何提示。
-     */
-    function _createLegacyImageBubble(chatContainer, imgSrc, altText, maxHeight) {
-        // 与上方 docstring 及调用方的 `if (!parts)` 守卫对齐：容器缺失时
-        // 返回 null（调用方决定如何提示），而不是无条件建气泡。
-        if (!chatContainer) {
-            return null;
-        }
-        var imgBubble = document.createElement('div');
-        imgBubble.classList.add('message', 'gemini', 'attachment');
-        imgBubble.style.padding = '12px';
-        imgBubble.style.textAlign = 'left';
-
-        // 复刻 createGeminiBubble 的头部（与 meme 兜底同一来源）
-        var now = new Date();
-        var timestamp = now.getHours().toString().padStart(2, '0') + ':' +
-            now.getMinutes().toString().padStart(2, '0') + ':' +
-            now.getSeconds().toString().padStart(2, '0');
-        var headerSpan = document.createElement('span');
-        headerSpan.textContent = "[" + (window.appChat ? window.appChat.getCurrentTimeString() : timestamp) + "] \uD83C\uDF80 ";
-        imgBubble.appendChild(headerSpan);
-
-        var imgOuter = document.createElement('div');
-        imgOuter.style.marginTop = '8px';
-        imgOuter.style.textAlign = 'center';
-
-        var img = document.createElement('img');
-        img.src = imgSrc;
-        img.alt = altText;
-        img.style.cssText = 'max-width: 100%; max-height: ' + maxHeight + 'px; border-radius: 8px; cursor: pointer; display: inline-block;';
-        img.addEventListener('load', function () {
-            chatContainer.scrollTop = chatContainer.scrollHeight;
-        });
-
-        imgOuter.appendChild(img);
-        imgBubble.appendChild(imgOuter);
-        chatContainer.appendChild(imgBubble);
-
-        if (window.currentTurnGeminiAttachments) {
-            window.currentTurnGeminiAttachments.push(imgBubble);
-        }
-
-        chatContainer.scrollTop = chatContainer.scrollHeight;
-
-        if (!chatContainer.offsetParent) {
-            console.warn('[LegacyChat] 旧 DOM 聊天容器当前不可见（React 聊天窗为主显示），图片气泡将不可见:', imgSrc);
-        }
-
-        return { bubble: imgBubble, img: img };
-    }
-    mod._createLegacyImageBubble = _createLegacyImageBubble;
-
     function _showMemeBubbles(memeLinks, targetTurnId) {
         if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
         // [优化] 不再此处手动 addToHistory，因为正向的对话流(response_text) 已经由 finish_proactive_delivery 记录。
@@ -2295,85 +2232,24 @@
             && targetTurnId !== '' && targetTurnId !== 'fallback')
             ? String(targetTurnId) : undefined;
 
-        // 优先通过 React 聊天窗口 API 显示表情包
+        // 通过 React 聊天窗口 API 显示表情包
         // （PR #780 之后 proactive 只在 leader 触发，meme 只会暂存在 leader
         // 的 _proactiveAttachmentBuffer 里；镜像广播由 _appendReactImageBubble
         // 内部的 __nekoMirrorChatAppend 同步到所有窗口。）
         var host = window.reactChatWindowHost;
-        if (host && typeof host.appendMessage === 'function') {
-            for (var i = 0; i < memeLinks.length; i++) {
-                var meme = memeLinks[i];
-                if (!meme || !meme.safeUrl) continue;
-                var proxyUrl = '/api/meme/proxy-image?url=' + encodeURIComponent(meme.safeUrl);
-                _appendReactImageBubble(
-                    proxyUrl, meme.title || 'Meme', memeTurnId, 'meme-',
-                    '[Meme] 已展示图片气泡 (React):', meme.title
-                );
-            }
-            return;
-        }
-
-        // 回退：旧 DOM 方式（chatContainer 可见时）
-        var chatContainer = S.dom.chatContainer || document.getElementById('chatContainer');
-        if (!chatContainer) {
-            console.warn('[Meme] chatContainer not found, cannot show meme bubbles');
+        if (!host || typeof host.appendMessage !== 'function') {
+            console.warn('[Meme] reactChatWindowHost not available, cannot show meme bubbles');
             return;
         }
 
         for (var i = 0; i < memeLinks.length; i++) {
-            (function (meme) {
-                if (!meme || !meme.safeUrl) return;
-
-                var proxyUrl = '/api/meme/proxy-image?url=' + encodeURIComponent(meme.safeUrl);
-                var parts = _createLegacyImageBubble(chatContainer, proxyUrl, meme.title || 'Meme', 350);
-                if (!parts) return;
-                var img = parts.img;
-
-                // 【修复】添加重试机制，最多重试 2 次
-                var retryCount = 0;
-                var maxRetries = 2;
-
-                img.addEventListener('click', function (e) {
-                    if (img.dataset.failed === 'true') return;
-                    e.preventDefault();
-                    if (window.electronShell && window.electronShell.openExternal) {
-                        window.electronShell.openExternal(meme.safeUrl);
-                    } else {
-                        window.open(meme.safeUrl, '_blank', 'noopener,noreferrer');
-                    }
-                });
-                img.addEventListener('error', function () {
-                    if (img.dataset.failed) return;
-                    retryCount++;
-                    if (retryCount <= maxRetries) {
-                        console.log('[Meme] 加载失败，重试第', retryCount, '次:', meme.title);
-                        // 添加随机参数避免缓存（proxyUrl 已包含 ?url=，所以用 &）
-                        img.src = proxyUrl + '&retry=' + retryCount + '&t=' + Date.now();
-                    } else {
-                        img.dataset.failed = "true";
-                        img.src = MEME_LOAD_FAILED_STICKER_URL;
-                        Object.assign(img.style, {
-                            objectFit: "contain",
-                            backgroundColor: "#fff",
-                            border: "none",
-                            minWidth: "160px",
-                            minHeight: "160px",
-                            cursor: "default"
-                        });
-                    }
-                });
-
-                // 【修复】拦截图片失效后的点击事件
-                img.addEventListener('click', function (e) {
-                    if (img.dataset.failed === "true") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        return false;
-                    }
-                });
-
-                console.log('[Meme] 已展示图片气泡:', meme.title);
-            })(memeLinks[i]);
+            var meme = memeLinks[i];
+            if (!meme || !meme.safeUrl) continue;
+            var proxyUrl = '/api/meme/proxy-image?url=' + encodeURIComponent(meme.safeUrl);
+            _appendReactImageBubble(
+                proxyUrl, meme.title || 'Meme', memeTurnId, 'meme-',
+                '[Meme] 已展示图片气泡 (React):', meme.title
+            );
         }
     }
     mod._showMemeBubbles = _showMemeBubbles;

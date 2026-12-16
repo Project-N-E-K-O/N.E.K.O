@@ -274,18 +274,20 @@ test('chat.html skips idle MutationObserver on hidden #chat-container wrapper', 
   assert.ok(env.windowListeners.has('react-chat-window:galgame-mode-change'));
 });
 
-test('Live2D and PNGTuber main-page probes accept #react-chat-window-root without #chat-container', () => {
+test('Live2D and PNGTuber main-page probes rely solely on #react-chat-window-root without #chat-container', () => {
   const live2dSrc = fs.readFileSync(path.join(ROOT, 'static/live2d/live2d-ui-buttons.js'), 'utf8');
   const pngtuberSrc = fs.readFileSync(path.join(ROOT, 'static/pngtuber-core.js'), 'utf8');
 
   assert.equal(
-    live2dSrc.includes("!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')"),
+    live2dSrc.includes("if (!document.getElementById('react-chat-window-root'))"),
     true,
   );
+  assert.equal(live2dSrc.includes('chat-container'), false);
   assert.equal(
-    pngtuberSrc.includes("!document.getElementById('react-chat-window-root') && !document.getElementById('chat-container')"),
+    pngtuberSrc.includes("if (!document.getElementById('react-chat-window-root') || window.isViewerMode)"),
     true,
   );
+  assert.equal(pngtuberSrc.includes('chat-container'), false);
 });
 
 test('full appButtons.init() binds React host, compresses screenshots to 720p, and sends attachments without #chat-container', async () => {
@@ -1194,16 +1196,17 @@ test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, expose
     vm.runInContext(commonUiSrc, ctx, { filename: 'static/common_ui.js', timeout: 5000 });
   });
 
-  // 2) Lifecycle events and helper calls must stay safe without #chat-container.
+  // 2) Legacy #chat-container helpers and observers are removed; lifecycle events remain safe.
   for (const fn of docListeners.get('DOMContentLoaded') || []) {
     await fn();
   }
   assert.doesNotThrow(() => {
     win.dispatchEvent({ type: 'resize' });
     win.dispatchEvent({ type: 'electron-display-changed' });
-    assert.equal(ctx.isCollapsed(), false);
-    ctx.scrollToBottom();
-    assert.equal(ctx.addNewMessage('ignored without legacy wrapper'), undefined);
+    assert.equal(ctx.isCollapsed, undefined);
+    assert.equal(ctx.scrollToBottom, undefined);
+    assert.equal(ctx.addNewMessage, undefined);
+    assert.equal(win.ChatDialogSnap, undefined);
   });
 
   // 3) All 3 Electron global hotkey bridges must be mounted.

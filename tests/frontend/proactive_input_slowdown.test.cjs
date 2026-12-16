@@ -48,11 +48,13 @@ function createWindow(pathname, {electronFull=false, relayToPet, runtime=false, 
     };
     const input = {
         nodeType: 1,
-        id: 'textInputBox',
+        className: 'composer-input',
         disabled: false,
         readOnly: false,
         matches(selector) {
-            return String(selector).split(',').some((part) => part.trim() === '#textInputBox');
+            return String(selector)
+                .split(',')
+                .some((part) => part.trim() === '#react-chat-window-root textarea.composer-input');
         },
     };
     const document = {

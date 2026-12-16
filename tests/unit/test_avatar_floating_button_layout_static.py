@@ -152,7 +152,7 @@ const document = {{
   createElement: makeElement,
   getElementById(id) {{
     if (id === 'live2d-canvas') return canvas;
-    if (id === 'chat-container') return {{}};
+    if (id === 'react-chat-window-root') return {{}};
     return elements.get(id) || null;
   }},
   querySelectorAll() {{ return []; }},

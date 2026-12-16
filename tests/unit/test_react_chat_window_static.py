@@ -2990,7 +2990,8 @@ def test_compact_history_hit_contract_keeps_transparent_wrappers_out_of_hit_regi
     assert "function getCompactMusicMountTarget()" in music_ui_source
     assert "document.querySelector('[data-music-player-mount=\"compact-surface\"]')" in music_ui_source
     assert "document.querySelectorAll('#music-player-mount')" in music_ui_source
-    assert "document.getElementById(MUSIC_CONFIG.dom.containerId)" in music_ui_source
+    assert "chat-container" not in music_ui_source
+    assert "text-input-area" not in music_ui_source
     assert "mutation.type === 'attributes' && isMusicMountMutationTarget(mutation.target)" in music_ui_source
     assert "function isCompactMusicGeometryMutationTarget(node)" in music_ui_source
     assert "node.closest('[data-music-player-mount=\"compact-surface\"]')" in music_ui_source
