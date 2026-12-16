@@ -22,11 +22,15 @@ class Turn:
     source: Literal["text", "voice"]
     revision: int
     _session: object = field(init=False, repr=False, compare=False)
+    _reload_generation: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         # A role outlives a chat session. Pending work must not keep a retired
         # client alive or deliver its facts to the next client.
-        session = getattr(self.owner.manager, "session", None)
+        manager = self.owner.manager
+        # A reload can finish between callbacks without replacing the session.
+        object.__setattr__(self, "_reload_generation", getattr(manager, "_reload_generation", 0))
+        session = getattr(manager, "session", None)
         if session is not None:
             try:
                 session = ref(session)
@@ -38,7 +42,10 @@ class Turn:
     def current(self) -> bool:
         if not self.owner.current() or self.owner.input_revision != self.revision:
             return False
-        active = getattr(self.owner.manager, "session", None)
+        manager = self.owner.manager
+        if self._reload_generation != getattr(manager, "_reload_generation", 0):
+            return False
+        active = getattr(manager, "session", None)
         if isinstance(self._session, ref):
             return active is not None and self._session() is active
         return self._session is active

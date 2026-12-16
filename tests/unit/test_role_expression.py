@@ -332,3 +332,58 @@ def test_invalid_background_is_absent_and_cannot_add_empty_messages(monkeypatch)
     kwargs = {}
     expression.attach(kwargs, expression.begin(owner, "ask", "text"))
     assert kwargs["turn_context"].request_ephemeral() is None
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_same_session_reload_drops_old_facts_but_keeps_recall(monkeypatch, provider):
+    from main_logic.omni_offline_client import _genai_support
+    from tests.unit.test_turn_context_request_view import (
+        _client, _context, _handler, _saved, _text_step, _view,
+    )
+
+    monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    manager = SimpleNamespace(lanlan_name="A", session=object(), _reload_generation=1)
+    owner = _owner(monkeypatch, manager)
+    expression.register(owner, "plan", lambda turn: lambda: "local-plan")
+    base = _context()
+    first = {"turn_context": base}
+    expression.attach(first, expression.begin(owner, "ask", "text"))
+
+    # No reader runs during the reload. The manager, session and input revision survive it.
+    manager._reload_pending = True
+    manager._reload_generation += 1
+    manager._reload_pending = False
+    client = _client(provider, handler=_handler())
+    client.script = [_text_step(provider, "one"), _text_step(provider, "two")]
+    await client.stream_text("ask", **first)
+    fresh = {"turn_context": base}
+    expression.attach(fresh, expression.begin(owner, "again", "text"))
+    await client.stream_text("again", **fresh)
+
+    before, after = [[text for _, text, _ in _view(req, provider)] for req in client.requests]
+    assert base.ephemeral.content in before
+    assert not any("local-plan" in text for text in before)
+    assert sum("local-plan" in text for text in after) == 1
+    assert "local-plan" not in _saved(client)
+
+
+async def test_queued_voice_observation_expires_only_for_the_reloaded_role(monkeypatch):
+    a, b = _owner(monkeypatch), _owner(monkeypatch)
+    first, second = Mock(return_value=None), Mock(return_value=None)
+    expression.register(a, "observation", first)
+    expression.register(b, "observation", second)
+    expression.observe_voice(a.manager, "before")
+    expression.observe_voice(b.manager, "unchanged")
+    a.manager._reload_pending = True
+    a.manager._reload_generation = 1
+    a.manager._reload_pending = False
+    await asyncio.sleep(0)
+    first.assert_not_called()
+    second.assert_called_once()
+
+    expression.observe_voice(a.manager, "after")
+    first.assert_not_called()
+    await asyncio.sleep(0)
+    first.assert_called_once()
+    assert first.call_args.args[0].text == "after"
