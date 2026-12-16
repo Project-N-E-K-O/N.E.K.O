@@ -782,7 +782,16 @@ async function autoInitMMDOnMainPage() {
             }
             recordLoadedRefresh?.();
             window.appCharacter?.confirmRestoredRenderer?.(catgirlName, 'mmd', manager.currentModel?.mesh);
-            window.AvatarRuntimeHost?.markActive?.('mmd', { modelPath: resolvedPath, source: 'mmd-init' });
+            const hostForMmd = window.AvatarRuntimeHost;
+            const hostSwitchedAwayFromMmd = Boolean(
+                hostForMmd
+                && typeof hostForMmd.getLatestRequestedKind === 'function'
+                && hostForMmd.getLatestRequestedKind()
+                && hostForMmd.getLatestRequestedKind() !== 'mmd'
+            );
+            if (!hostSwitchedAwayFromMmd && manager && !manager._isDisposed && manager.currentModel?.mesh) {
+                hostForMmd?.markActive?.('mmd', { modelPath: resolvedPath, source: 'mmd-init' });
+            }
             console.log('[MMD Init] MMD 模型自动加载完成');
         }
     } catch (e) {
@@ -1029,6 +1038,10 @@ function createMMDAvatarAdapter() {
             container.style.display = 'block';
             container.style.visibility = 'visible';
         }
+        const canvas = document.getElementById('mmd-canvas');
+        if (canvas) {
+            canvas.style.visibility = 'visible';
+        }
     };
     const removeResidualMmdUi = () => {
         if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
@@ -1084,7 +1097,14 @@ function createMMDAvatarAdapter() {
         },
         isMounted() {
             const mgr = getManager();
-            return Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh);
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.mesh || mgr._shouldRender === false) {
+                return false;
+            }
+            const container = document.getElementById('mmd-container');
+            if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+                return false;
+            }
+            return true;
         },
         mount(spec = {}, guard = null) {
             if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
@@ -1092,7 +1112,12 @@ function createMMDAvatarAdapter() {
             }
             showContainer();
             if (spec && spec.prepareOnly === true) {
-                return { prepared: true, manager: getManager() };
+                const existingMgr = getManager();
+                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.mesh
+                    && typeof existingMgr.resumeRendering === 'function') {
+                    existingMgr.resumeRendering();
+                }
+                return { prepared: true, manager: existingMgr };
             }
             return (async () => {
                 let mgr = getManager();
@@ -1117,8 +1142,11 @@ function createMMDAvatarAdapter() {
                         canvas.style.visibility = 'visible';
                     }
                 }
+                if (mgr && !mgr._isDisposed && mgr.currentModel?.mesh && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
                 return {
-                    mounted: Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh),
+                    mounted: Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.mesh && mgr._shouldRender !== false),
                     manager: mgr,
                     model: mgr ? mgr.currentModel : null
                 };

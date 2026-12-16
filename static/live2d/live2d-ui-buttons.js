@@ -950,12 +950,20 @@ Live2DManager.prototype.cleanupUI = function() {
     if (typeof this.closeAllPopups === 'function') {
         try { this.closeAllPopups(); } catch (_) {}
     }
-    if (this._lockIconTicker && this.pixi_app && this.pixi_app.ticker) {
-        try { this.pixi_app.ticker.remove(this._lockIconTicker); } catch (_) {}
+    if (this._popupTimers) {
+        Object.values(this._popupTimers).forEach((timer) => clearTimeout(timer));
+    }
+    this._popupTimers = {};
+    if (this._lockIconTicker) {
+        if (this.pixi_app && this.pixi_app.ticker) {
+            try { this.pixi_app.ticker.remove(this._lockIconTicker); } catch (_) {}
+        }
         this._lockIconTicker = null;
     }
-    if (this._floatingButtonsTicker && this.pixi_app && this.pixi_app.ticker) {
-        try { this.pixi_app.ticker.remove(this._floatingButtonsTicker); } catch (_) {}
+    if (this._floatingButtonsTicker) {
+        if (this.pixi_app && this.pixi_app.ticker) {
+            try { this.pixi_app.ticker.remove(this._floatingButtonsTicker); } catch (_) {}
+        }
         this._floatingButtonsTicker = null;
     }
     this._floatingButtonsLastTransform = undefined;
@@ -984,6 +992,8 @@ Live2DManager.prototype.cleanupUI = function() {
         this._floatingButtonsContainer = null;
         this._returnButtonContainer = null;
     }
+    this._lockIconElement = null;
+    this._lockIconImages = null;
 };
 
 /**

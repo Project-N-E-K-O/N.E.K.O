@@ -570,17 +570,31 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 if (avatarHost && avatarHost.hasAdapter('pngtuber')) {
                     if (shouldSkipPngtuberBoot) {
                         console.log('[主页] 新手教程启动预测命中，跳过用户 PNGTuber 模型加载');
+                        if (typeof avatarHost.unmountOthers === 'function') {
+                            Promise.resolve(avatarHost.unmountOthers('pngtuber', 'tutorial-skip')).catch((err) => {
+                                console.warn('[主页] AvatarRuntimeHost 教程跳过清理失败:', err);
+                            });
+                        }
+                        if (typeof avatarHost.deactivate === 'function' && avatarHost.getActiveKind?.() === 'pngtuber') {
+                            Promise.resolve(avatarHost.deactivate('pngtuber', 'tutorial-skip')).catch((err) => {
+                                console.warn('[主页] AvatarRuntimeHost 教程跳过停用 PNGTuber 失败:', err);
+                            });
+                        }
+                        const pngtuberC = document.getElementById('pngtuber-container');
+                        if (pngtuberC) {
+                            pngtuberC.style.display = 'none';
+                            pngtuberC.classList.add('hidden');
+                        }
+                    } else {
+                        Promise.resolve(avatarHost.activate({
+                            kind: 'pngtuber',
+                            modelPath,
+                            config: lanlan_config.pngtuber || { idle_image: modelPath },
+                            source: 'page-config'
+                        })).catch((err) => {
+                            console.warn('[主页] AvatarRuntimeHost 激活 PNGTuber 失败:', err);
+                        });
                     }
-                    Promise.resolve(avatarHost.activate({
-                        kind: 'pngtuber',
-                        modelPath,
-                        config: lanlan_config.pngtuber || { idle_image: modelPath },
-                        prepareOnly: shouldSkipPngtuberBoot,
-                        skipLoad: shouldSkipPngtuberBoot,
-                        source: 'page-config'
-                    })).catch((err) => {
-                        console.warn('[主页] AvatarRuntimeHost 激活 PNGTuber 失败:', err);
-                    });
                 } else {
                     const live2dC = document.getElementById('live2d-container');
                     const vrmC = document.getElementById('vrm-container');

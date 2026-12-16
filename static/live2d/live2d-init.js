@@ -633,6 +633,7 @@ async function _initLive2DModelInner(replacement) {
     const targetModelPath = configuredInitialLive2DPath();
     const startupName = window.lanlan_config?.lanlan_name || '';
     const startupManager = window.live2dManager;
+    const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
     const committedOwner = () => window.appCharacter?.committedPageModelAttempt?.() ?? null;
     const startupOwner = committedOwner();
     const stillOwnsMountedReplacement = () => replacement?.manager === window.live2dManager
@@ -974,11 +975,43 @@ async function _initLive2DModelInner(replacement) {
         _nekoLive2DModelLoadedOnce = true;
 
         // 设置全局引用（兼容性）
-        window.LanLan1.live2dModel = window.live2dManager.getCurrentModel();
-        window.LanLan1.currentModel = window.live2dManager.getCurrentModel();
+        const live2dCurrentModel = window.live2dManager.getCurrentModel();
+        window.LanLan1.live2dModel = live2dCurrentModel;
+        window.LanLan1.currentModel = live2dCurrentModel;
         window.LanLan1.emotionMapping = window.live2dManager.getEmotionMapping();
         window.appCharacter?.confirmRestoredRenderer?.(startupName, 'live2d', window.LanLan1.currentModel);
-        window.AvatarRuntimeHost?.markActive?.('live2d', { modelPath: targetModelPath, source: 'live2d-init' });
+        const hostForLive2D = window.AvatarRuntimeHost;
+        const hostSwitchedAwayFromLive2D = Boolean(
+            hostForLive2D
+            && initialHostToken !== null
+            && typeof hostForLive2D.getSwitchToken === 'function'
+            && hostForLive2D.getSwitchToken() !== initialHostToken
+            && (
+                (typeof hostForLive2D.getActiveKind === 'function' && hostForLive2D.getActiveKind() && hostForLive2D.getActiveKind() !== 'live2d')
+                || (typeof hostForLive2D.getLatestRequestedKind === 'function' && hostForLive2D.getLatestRequestedKind() && hostForLive2D.getLatestRequestedKind() !== 'live2d')
+            )
+        );
+        const live2dStartupStillCurrent = Boolean(
+            live2dCurrentModel
+            && !live2dCurrentModel.destroyed
+            && (!loadedModel || live2dCurrentModel === loadedModel)
+            && window.live2dManager === startupManager
+            && (loadToken == null || startupManager._activeLoadToken === loadToken)
+            && !hostSwitchedAwayFromLive2D
+            && (
+                isModelManagerPage
+                || (
+                    !window.appState?.isSwitchingCatgirl
+                    && committedOwner() === startupOwner
+                    && (window.lanlan_config?.lanlan_name || '') === startupName
+                    && (window.lanlan_config?.model_type || 'live2d').toLowerCase() === 'live2d'
+                    && configuredInitialLive2DPath() === targetModelPath
+                )
+            )
+        );
+        if (live2dStartupStillCurrent) {
+            window.AvatarRuntimeHost?.markActive?.('live2d', { modelPath: targetModelPath, source: 'live2d-init' });
+        }
 
         // 设置页面卸载时的自动清理（确保资源正确释放）
         revealInitialLive2DModelWhenUiReady('initial-live2d-load');
@@ -1052,6 +1085,7 @@ if (!window.pageConfigReady && document.readyState === 'loading') {
 ensureLive2DVisibleSoon('startup');
 
 function createLive2DAvatarAdapter() {
+    let live2dLifecycleToken = 0;
     const getManager = () => window.live2dManager || null;
     const hideContainer = () => {
         const container = document.getElementById('live2d-container');
@@ -1073,6 +1107,25 @@ function createLive2DAvatarAdapter() {
         const canvas = document.getElementById('live2d-canvas');
         if (canvas) {
             canvas.style.visibility = 'visible';
+            const mgr = getManager();
+            const isLockedNow = Boolean(
+                mgr && (
+                    (typeof mgr.isLive2DEffectiveLocked === 'function' && mgr.isLive2DEffectiveLocked())
+                    || mgr.isLocked
+                )
+            );
+            if (isLockedNow) {
+                if (mgr && typeof mgr.syncLive2DEffectiveInputLock === 'function') {
+                    mgr.syncLive2DEffectiveInputLock();
+                } else {
+                    canvas.style.pointerEvents = 'none';
+                }
+            } else if (canvas.style.pointerEvents === 'none') {
+                canvas.style.pointerEvents = '';
+                if (mgr && typeof mgr.syncLive2DEffectiveInputLock === 'function') {
+                    mgr.syncLive2DEffectiveInputLock();
+                }
+            }
         }
     };
 
@@ -1118,7 +1171,11 @@ function createLive2DAvatarAdapter() {
             if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
                 return { stale: true };
             }
+            live2dLifecycleToken += 1;
             const mgr = getManager();
+            if (mgr) {
+                mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+            }
             showContainer();
             if (spec && spec.prepareOnly === true) {
                 if (mgr && mgr.pixi_app?.ticker && !mgr.pixi_app.ticker.started && hasMountedLive2D()
@@ -1168,10 +1225,13 @@ function createLive2DAvatarAdapter() {
                 };
             })();
         },
-        unmount(reason = 'switch') {
+        unmount(reason = 'switch', ctx = null) {
+            const unmountToken = ++live2dLifecycleToken;
             const mgr = getManager();
+            let mgrUnmountToken = 0;
             if (mgr) {
-                mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                mgrUnmountToken = (mgr._activeLoadToken || 0) + 1;
+                mgr._activeLoadToken = mgrUnmountToken;
                 mgr._isLoadingModel = false;
                 if (typeof mgr.cleanupUI === 'function') {
                     mgr.cleanupUI();
@@ -1181,7 +1241,22 @@ function createLive2DAvatarAdapter() {
             }
             hideContainer();
             if (!mgr) return;
-            const finalizeTicker = () => {
+            const isSuperseded = (fromAsync) => {
+                if (unmountToken !== live2dLifecycleToken) return true;
+                if (mgrUnmountToken && mgr._activeLoadToken !== mgrUnmountToken) return true;
+                if (ctx && typeof ctx.isStale === 'function' && ctx.isStale()) return true;
+                if (fromAsync) {
+                    if (hasMountedLive2D()) return true;
+                    const host = window.AvatarRuntimeHost;
+                    if (host) {
+                        if (typeof host.getActiveKind === 'function' && host.getActiveKind() === 'live2d') return true;
+                        if (typeof host.getLatestRequestedKind === 'function' && host.getLatestRequestedKind() === 'live2d') return true;
+                    }
+                }
+                return false;
+            };
+            const finalizeTicker = (fromAsync) => {
+                if (isSuperseded(fromAsync)) return;
                 if (reason === 'dispose') {
                     if (typeof mgr._stopIdleFpsGovernor === 'function') {
                         mgr._stopIdleFpsGovernor();
@@ -1199,10 +1274,10 @@ function createLive2DAvatarAdapter() {
                         .catch((err) => {
                             console.warn('[Live2D Adapter] removeModel failed:', err);
                         })
-                        .then(finalizeTicker);
+                        .then(() => finalizeTicker(true));
                 }
             }
-            finalizeTicker();
+            finalizeTicker(false);
         },
         pauseRendering() {
             const mgr = getManager();

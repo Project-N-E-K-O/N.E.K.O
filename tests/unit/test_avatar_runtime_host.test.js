@@ -653,53 +653,55 @@ test('3. Counterexample #8: hung VRM GLTFLoader superseded by switch back to Liv
         cleanupUI() { vrmCleanupUiCount += 1; }
     };
 
-    host.markActive('live2d', { modelPath: 'mao-initial' });
-    assert.equal(host.getActiveKind(), 'live2d');
+    try {
+        host.markActive('live2d', { modelPath: 'mao-initial' });
+        assert.equal(host.getActiveKind(), 'live2d');
 
-    // Step 1: Switch to slow/hung VRM (do NOT await it; it hangs in GLTFLoader).
-    const vrmSwitchPromise = host.activate({ kind: 'vrm', modelPath: '/user_vrm/hung.vrm' });
-    // Flush microtasks so Live2D unmounts and VRM enters hung loadModel.
-    await new Promise((r) => setImmediate(r));
+        // Step 1: Switch to slow/hung VRM (do NOT await it; it hangs in GLTFLoader).
+        const vrmSwitchPromise = host.activate({ kind: 'vrm', modelPath: '/user_vrm/hung.vrm' });
+        // Flush microtasks so Live2D unmounts and VRM enters hung loadModel.
+        await new Promise((r) => setImmediate(r));
 
-    assert.equal(sharedTicker.started, false, 'switching out of Live2D must hold PIXI.Ticker.shared');
-    assert.equal(systemTicker.started, false, 'switching out of Live2D must hold PIXI.Ticker.system');
-    assert.equal(doc.getElementById('live2d-container').style.display, 'none');
+        assert.equal(sharedTicker.started, false, 'switching out of Live2D must hold PIXI.Ticker.shared');
+        assert.equal(systemTicker.started, false, 'switching out of Live2D must hold PIXI.Ticker.system');
+        assert.equal(doc.getElementById('live2d-container').style.display, 'none');
 
-    // Step 2: While VRM is STILL hung, switch back to Live2D immediately (zero serial queue!).
-    const live2dSwitchResult = await host.activate({ kind: 'live2d', modelPath: '/static/live2d/mao/mao.model3.json' });
-    assert.equal(live2dSwitchResult.ok, true);
-    assert.equal(live2dSwitchResult.stale, false);
-    assert.equal(host.getActiveKind(), 'live2d');
-    assert.ok(host.getSwitchToken() >= 2);
-    assert.ok(vrmRetireCount >= 1, 'VRM must be retired synchronously when Live2D supersedes it');
-    assert.ok(vrmCleanupUiCount >= 1, 'VRM UI must be cleaned up');
-    assert.equal(sharedTicker.started, true, 'switching back to Live2D must release PIXI.Ticker.shared');
-    assert.equal(systemTicker.started, true, 'switching back to Live2D must release PIXI.Ticker.system');
-    assert.equal(doc.getElementById('live2d-container').style.display, 'block');
-    assert.equal(doc.getElementById('vrm-container').style.display, 'none');
-    assert.equal(host.getCaptureDrawable().kind, 'live2d');
+        // Step 2: While VRM is STILL hung, switch back to Live2D immediately (zero serial queue!).
+        const live2dSwitchResult = await host.activate({ kind: 'live2d', modelPath: '/static/live2d/mao/mao.model3.json' });
+        assert.equal(live2dSwitchResult.ok, true);
+        assert.equal(live2dSwitchResult.stale, false);
+        assert.equal(host.getActiveKind(), 'live2d');
+        assert.ok(host.getSwitchToken() >= 2);
+        assert.ok(vrmRetireCount >= 1, 'VRM must be retired synchronously when Live2D supersedes it');
+        assert.ok(vrmCleanupUiCount >= 1, 'VRM UI must be cleaned up');
+        assert.equal(sharedTicker.started, true, 'switching back to Live2D must release PIXI.Ticker.shared');
+        assert.equal(systemTicker.started, true, 'switching back to Live2D must release PIXI.Ticker.system');
+        assert.equal(doc.getElementById('live2d-container').style.display, 'block');
+        assert.equal(doc.getElementById('vrm-container').style.display, 'none');
+        assert.equal(host.getCaptureDrawable().kind, 'live2d');
 
-    // Step 3: Now the hung VRM GLTFLoader finally resolves late — must bail as stale without clobbering Live2D.
-    hungVrmDeferred.resolve();
-    const staleVrmResult = await vrmSwitchPromise;
-    assert.equal(staleVrmResult.ok, false);
-    assert.equal(staleVrmResult.stale, true);
-    assert.equal(staleVrmResult.kind, 'vrm');
-    assert.equal(host.getActiveKind(), 'live2d');
-    assert.equal(doc.getElementById('live2d-container').style.display, 'block');
-    assert.equal(doc.getElementById('vrm-container').style.display, 'none');
+        // Step 3: Now the hung VRM GLTFLoader finally resolves late — must bail as stale without clobbering Live2D.
+        hungVrmDeferred.resolve();
+        const staleVrmResult = await vrmSwitchPromise;
+        assert.equal(staleVrmResult.ok, false);
+        assert.equal(staleVrmResult.stale, true);
+        assert.equal(staleVrmResult.kind, 'vrm');
+        assert.equal(host.getActiveKind(), 'live2d');
+        assert.equal(doc.getElementById('live2d-container').style.display, 'block');
+        assert.equal(doc.getElementById('vrm-container').style.display, 'none');
 
-    // Step 4: Deactivating Live2D with 'dispose' must release global PIXI tickers (never leave frozen).
-    appTicker.stop(); // Simulate stopped ticker before dispose.
-    assert.equal(sharedTicker.started, false);
-    await host.deactivate('live2d', 'dispose');
-    assert.equal(stopGovernorCalls, 1, 'dispose unmount must call _stopIdleFpsGovernor()');
-    assert.equal(sharedTicker.started, true, 'dispose must release PIXI.Ticker.shared');
-    assert.equal(systemTicker.started, true, 'dispose must release PIXI.Ticker.system');
-
-    host.destroy();
-    for (const id of sandboxTimers) clearTimeout(id);
-    for (const id of sandboxIntervals) clearInterval(id);
+        // Step 4: Deactivating Live2D with 'dispose' must release global PIXI tickers (never leave frozen).
+        appTicker.stop(); // Simulate stopped ticker before dispose.
+        assert.equal(sharedTicker.started, false);
+        await host.deactivate('live2d', 'dispose');
+        assert.equal(stopGovernorCalls, 1, 'dispose unmount must call _stopIdleFpsGovernor()');
+        assert.equal(sharedTicker.started, true, 'dispose must release PIXI.Ticker.shared');
+        assert.equal(systemTicker.started, true, 'dispose must release PIXI.Ticker.system');
+    } finally {
+        host.destroy();
+        for (const id of sandboxTimers) clearTimeout(id);
+        for (const id of sandboxIntervals) clearInterval(id);
+    }
 });
 
 test('4. Monotonic switchToken isolates concurrent same-kind and async-unmount races without clobbering newer winners', async () => {
@@ -894,4 +896,729 @@ test('6. Boundary hygiene: C5 cleanup, zero PNGTuber #live2d-canvas mutation, ze
     const indexJs = readRepoFile('static/js/index.js');
     assert.ok(indexJs.includes('window.AvatarRuntimeHost'), 'static/js/index.js must integrate AvatarRuntimeHost');
     assert.ok(indexJs.includes('avatarHost.activate('), 'static/js/index.js must route switching through AvatarRuntimeHost.activate()');
+});
+
+function createProductionVmHarness({
+    scripts,
+    winExtra = {},
+    sandboxExtra = {},
+    clockRef = null,
+} = {}) {
+    const win = makeEventBusWindow({
+        lanlan_config: { model_type: 'live2d', live3d_sub_type: '' },
+        _cardExportPage: true,
+        vrmModuleLoaded: true,
+        mmdModuleLoaded: true,
+        ...winExtra,
+    });
+    const doc = makeFakeDocument();
+    const pendingTimeouts = new Map();
+    const pendingIntervals = new Map();
+    const clearedTimeouts = [];
+    const clearedIntervals = [];
+    let nextTimerId = 1000;
+    const nowFn = () => (clockRef ? clockRef.now : 1000);
+
+    const sandbox = {
+        window: win,
+        document: doc,
+        console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+        performance: { now: nowFn },
+        CustomEvent: win.CustomEvent,
+        Event: class Event { constructor(t) { this.type = t; } },
+        AbortController,
+        URL,
+        Map,
+        Set,
+        Promise,
+        Math,
+        Number,
+        Boolean,
+        String,
+        Object,
+        Array,
+        Date,
+        RegExp,
+        Error,
+        TypeError,
+        JSON,
+        encodeURIComponent,
+        decodeURIComponent,
+        getComputedStyle: win.getComputedStyle,
+        requestAnimationFrame: (cb) => {
+            const id = ++nextTimerId;
+            pendingTimeouts.set(id, { cb, ms: 16, raf: true });
+            return id;
+        },
+        cancelAnimationFrame: (id) => {
+            pendingTimeouts.delete(id);
+            clearedTimeouts.push(id);
+        },
+        setTimeout: (fn, ms) => {
+            const id = ++nextTimerId;
+            pendingTimeouts.set(id, { fn, ms });
+            return id;
+        },
+        clearTimeout: (id) => {
+            pendingTimeouts.delete(id);
+            clearedTimeouts.push(id);
+        },
+        setInterval: (fn, ms) => {
+            const id = ++nextTimerId;
+            pendingIntervals.set(id, { fn, ms });
+            return id;
+        },
+        clearInterval: (id) => {
+            pendingIntervals.delete(id);
+            clearedIntervals.push(id);
+        },
+        navigator: { userAgent: 'node-test' },
+        localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+        AvatarButtonMixin: { apply() {} },
+        AvatarPopupMixin: { apply() {} },
+        PIXI: {
+            live2d: { Live2DModel: { registerTicker() {} } },
+            Ticker: {
+                shared: { started: true, stop() { this.started = false; }, start() { this.started = true; } },
+                system: { started: true, stop() { this.started = false; }, start() { this.started = true; } },
+            },
+        },
+        fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }),
+        ...sandboxExtra,
+    };
+    win.setTimeout = sandbox.setTimeout;
+    win.clearTimeout = sandbox.clearTimeout;
+    win.setInterval = sandbox.setInterval;
+    win.clearInterval = sandbox.clearInterval;
+    win.requestAnimationFrame = sandbox.requestAnimationFrame;
+    win.cancelAnimationFrame = sandbox.cancelAnimationFrame;
+    win.performance = sandbox.performance;
+    sandbox.globalThis = sandbox;
+    sandbox.self = win;
+    vm.createContext(sandbox);
+
+    for (const rel of scripts) {
+        vm.runInContext(readRepoFile(rel), sandbox, { filename: rel });
+    }
+
+    return {
+        win,
+        doc,
+        sandbox,
+        pendingTimeouts,
+        pendingIntervals,
+        clearedTimeouts,
+        clearedIntervals,
+        cleanup() {
+            win.AvatarRuntimeHost?.destroy?.();
+            pendingTimeouts.clear();
+            pendingIntervals.clear();
+        },
+    };
+}
+
+test('7. Same-tick Live2D->VRM->Live2D bounce-back guards async finalizeTicker AND VRM dispose cleans window.vrmManager & residual UI', async () => {
+    const sharedTicker = { started: true, stop() { this.started = false; }, start() { this.started = true; } };
+    const systemTicker = { started: true, stop() { this.started = false; }, start() { this.started = true; } };
+    let globalsHeld = false;
+
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-ui-buttons.js',
+            'static/live2d/live2d-init.js',
+            'static/vrm/vrm-init.js',
+        ],
+        winExtra: { __LANLAN_IS_ELECTRON_PET__: true },
+        sandboxExtra: {
+            PIXI: {
+                live2d: { Live2DModel: { registerTicker() {} } },
+                Ticker: { shared: sharedTicker, system: systemTicker },
+            },
+        },
+    });
+    const { win, doc } = harness;
+    try {
+        const host = win.AvatarRuntimeHost;
+        const l2d = win.live2dManager;
+        const appTicker = {
+            started: true,
+            stop() {
+                this.started = false;
+                globalsHeld = true;
+                sharedTicker.stop();
+                systemTicker.stop();
+            },
+            start() {
+                this.started = true;
+                if (globalsHeld) {
+                    globalsHeld = false;
+                    sharedTicker.start();
+                    systemTicker.start();
+                }
+            },
+            remove() {},
+        };
+        l2d.pixi_app = { ticker: appTicker, view: doc.getElementById('live2d-canvas') };
+        l2d.currentModel = { name: 'mao-1', destroyed: false };
+        l2d.getCurrentModel = () => l2d.currentModel;
+        l2d.ensurePIXIReady = async () => {};
+        const removeDeferred = createDeferred();
+        l2d.removeModel = () => removeDeferred.promise.then(() => {
+            appTicker.start();
+            l2d.currentModel = null;
+        });
+        l2d.loadModel = async (p) => {
+            l2d.currentModel = { name: p, destroyed: false };
+            appTicker.start();
+            return l2d.currentModel;
+        };
+
+        host.markActive('live2d', { modelPath: 'mao-1' });
+
+        // Kick off Live2D -> VRM (live2d.unmount enters pending removeModel Promise),
+        // then bounce back to Live2D in the SAME tick and finish mounting BEFORE the stale removeModel settles.
+        const vrmAttempt = host.activate({ kind: 'vrm', prepareOnly: true });
+        const bounceBack = host.activate({ kind: 'live2d', modelPath: 'mao-2.model3.json' });
+        const live2dRes = await bounceBack;
+        assert.equal(live2dRes.ok, true);
+        assert.equal(appTicker.started, true);
+
+        // Now resolve the stale async removeModel from the superseded VRM switch AFTER bounce-back already mounted.
+        removeDeferred.resolve();
+        const vrmRes = await vrmAttempt;
+        // Flush any chained .then(() => finalizeTicker(true)) microtasks.
+        await new Promise((r) => setImmediate(r));
+
+        assert.equal(vrmRes.stale, true);
+        assert.equal(host.getActiveKind(), 'live2d');
+        assert.equal(appTicker.started, true, 'stale async Live2D unmount must NOT pause newer Live2D ticker');
+        assert.equal(sharedTicker.started, true, 'stale async Live2D unmount must NOT re-hold PIXI.Ticker.shared');
+        assert.equal(systemTicker.started, true, 'stale async Live2D unmount must NOT re-hold PIXI.Ticker.system');
+
+        // Verify VRM dispose (sync) clears window.vrmManager and removes residual #vrm-floating-buttons.
+        const residualSyncBtn = makeFakeElement('vrm-floating-buttons');
+        doc._elements.set('vrm-floating-buttons', residualSyncBtn);
+        let syncDisposed = 0;
+        win.vrmManager = {
+            _isDisposed: false,
+            currentModel: { vrm: { scene: {} } },
+            dispose() { syncDisposed += 1; this._isDisposed = true; },
+        };
+        await host.deactivate('vrm', 'dispose');
+        assert.equal(syncDisposed, 1);
+        assert.equal(win.vrmManager, null, 'sync VRM dispose must clear window.vrmManager');
+        assert.equal(residualSyncBtn.removed, true, 'sync VRM dispose must remove residual VRM UI');
+
+        // Verify VRM dispose (async) superseded by a newer window.vrmManager does NOT clobber the newer manager or UI.
+        const asyncDisposeDeferred = createDeferred();
+        const oldVrmMgr = {
+            _isDisposed: false,
+            currentModel: { vrm: { scene: {} } },
+            dispose() {
+                this._isDisposed = true;
+                return asyncDisposeDeferred.promise;
+            },
+        };
+        const newVrmMgr = {
+            _isDisposed: false,
+            currentModel: { vrm: { scene: {} } },
+            resumeRendering() {},
+        };
+        win.vrmManager = oldVrmMgr;
+        const asyncDeactivate = host.deactivate('vrm', 'dispose');
+        const newerBtn = makeFakeElement('vrm-floating-buttons');
+        doc._elements.set('vrm-floating-buttons', newerBtn);
+        win.vrmManager = newVrmMgr;
+        host.markActive('vrm', { source: 'newer-vrm' });
+        asyncDisposeDeferred.resolve();
+        await asyncDeactivate;
+        assert.equal(win.vrmManager, newVrmMgr, 'stale async VRM dispose must not null newer window.vrmManager');
+        assert.equal(newerBtn.removed, false, 'stale async VRM dispose must not remove newer VRM UI');
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('8. Host commitMountResult rejects stale/failed mounts, markActive bumps switchToken, and PNGTuber mount avoids double events', async () => {
+    // Part A: Pure host contract tests
+    const win = makeEventBusWindow();
+    const doc = makeFakeDocument();
+    const host = createAvatarRuntimeHost({ window: win, document: doc });
+    const events = [];
+    host.subscribe((e) => events.push(e));
+
+    const vrmDeferred = createDeferred();
+    const live2d = makeValidAdapter('live2d');
+    const vrm = makeValidAdapter('vrm', {
+        mount() {
+            return vrmDeferred.promise;
+        },
+    });
+    const mmd = makeValidAdapter('mmd', {
+        mount() {
+            return Promise.resolve({ mounted: false, reason: 'load-failed' });
+        },
+    });
+    const png = makeValidAdapter('pngtuber', {
+        mount() {
+            return Promise.resolve({ stale: true });
+        },
+    });
+    host.registerAdapter(live2d);
+    host.registerAdapter(vrm);
+    host.registerAdapter(mmd);
+    host.registerAdapter(png);
+
+    // 1) Adapter returning { stale: true } must NOT commit activeKind.
+    const staleResult = await host.activate({ kind: 'pngtuber' });
+    assert.equal(staleResult.ok, false);
+    assert.equal(staleResult.stale, true);
+    assert.equal(host.getActiveKind(), null);
+
+    // 2) Non-prepareOnly real mount returning { mounted: false } must fail and emit switch-failed without committing activeKind.
+    const failedResult = await host.activate({ kind: 'mmd', modelPath: '/user_mmd/bad.pmx' });
+    assert.equal(failedResult.ok, false);
+    assert.equal(failedResult.failed, true);
+    assert.equal(host.getActiveKind(), null);
+    assert.ok(events.some((e) => e.type === 'switch-failed' && e.kind === 'mmd'));
+
+    // 3) markActive() during hung activate({ kind: 'vrm' }) must bump switchToken so late VRM resolve bails as stale.
+    const hungVrm = host.activate({ kind: 'vrm', modelPath: '/user_vrm/slow.vrm' });
+    const tokenBeforeMark = host.getSwitchToken();
+    assert.equal(host.markActive('live2d', { source: 'legacy-takeover' }), true);
+    assert.ok(host.getSwitchToken() > tokenBeforeMark, 'markActive must increment switchToken');
+    vrmDeferred.resolve({ mounted: true });
+    const lateVrm = await hungVrm;
+    assert.equal(lateVrm.ok, false);
+    assert.equal(lateVrm.stale, true);
+    assert.equal(host.getActiveKind(), 'live2d');
+    host.destroy();
+
+    // Part B: Real pngtuber-core.js adapter mount failure vs success event hygiene.
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/pngtuber-core.js',
+        ],
+    });
+    try {
+        const pHost = harness.win.AvatarRuntimeHost;
+        const pEvents = [];
+        pHost.subscribe((e) => pEvents.push(e));
+
+        const pngMgr = new harness.win.PNGTuberManager();
+        harness.win.pngtuberManager = pngMgr;
+        pngMgr.load = async () => false;
+
+        const failRes = await pHost.activate({ kind: 'pngtuber', config: { idle_image: '/bad.png' } });
+        assert.equal(failRes.ok, false);
+        assert.equal(failRes.failed, true);
+        assert.equal(pHost.getActiveKind(), null, 'failed PNGTuber load must NOT commit activeKind');
+        assert.ok(pEvents.some((e) => e.type === 'switch-failed' && e.kind === 'pngtuber'));
+
+        pEvents.length = 0;
+        pngMgr.load = async (cfg) => {
+            pngMgr.config = cfg;
+            pngMgr._reviewedHidden = false;
+            const img = makeFakeElement('pngtuber-image', 'IMG');
+            img.setAttribute('src', cfg.idle_image || '/ok.png');
+            img.src = cfg.idle_image || '/ok.png';
+            pngMgr.image = img;
+            pngMgr.imageElement = img;
+            return true;
+        };
+        pngMgr.show = () => {
+            const c = harness.doc.getElementById('pngtuber-container');
+            c.style.display = 'block';
+            c.classList.remove('hidden');
+            pngMgr._reviewedHidden = false;
+        };
+
+        const okRes = await pHost.activate({ kind: 'pngtuber', config: { idle_image: '/ok.png' } });
+        assert.equal(okRes.ok, true);
+        assert.equal(pHost.getActiveKind(), 'pngtuber');
+        assert.equal(
+            pEvents.filter((e) => e.type === 'activated' && e.kind === 'pngtuber').length,
+            1,
+            'PNGTuber activate must emit activated exactly once'
+        );
+        assert.equal(
+            pEvents.filter((e) => e.type === 'active-synced' && e.kind === 'pngtuber').length,
+            0,
+            'PNGTuber activate must NOT emit duplicate active-synced via markActive'
+        );
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('9. PNGTuber boostInteractiveFPS holds full-rate across frames (including reviewed-actions) and clears on hide/pauseRendering', () => {
+    const clock = { now: 1000 };
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/pngtuber-core.js',
+        ],
+        clockRef: clock,
+    });
+    try {
+        const mgr = new harness.win.PNGTuberManager();
+        mgr._renderingPaused = false;
+        mgr._reviewedHidden = false;
+        mgr.state = 'idle';
+        mgr.isLayeredActive = () => true;
+        mgr.hasMotionLayersForCurrentState = () => true;
+        mgr.hasReviewedActions = () => false;
+        mgr.layeredPointerNeedsFrame = () => false;
+        mgr.layeredPhysicsNeedsFrame = () => false;
+        mgr._layeredStateHasFastSheetAnimation = () => false;
+        mgr._layeredAnimationTick = () => {};
+        mgr._layeredAnimationDriveMode = 'timer';
+        mgr._layeredAnimationTickFps = 30;
+        mgr.layeredAnimationFrame = 999;
+        mgr._idleTickMode = true;
+        mgr._idleTickFps = 30;
+
+        assert.equal(mgr._layeredAnimationNeedsFullRate(clock.now), false);
+        assert.equal(mgr._hasRenderActivity(), false);
+
+        // Boost for 3000ms -> must hold full-rate beyond frame 1 (no 1-frame snapback).
+        mgr.boostInteractiveFPS(3000);
+        assert.equal(mgr._interactiveBoostUntil, 4000);
+        assert.equal(mgr._idleTickMode, false, 'boost must exit idle timer mode');
+        assert.ok(mgr._interactiveBoostRestoreTimer !== null);
+
+        clock.now = 1016;
+        assert.equal(mgr._layeredAnimationNeedsFullRate(clock.now), true, 'must stay full-rate on subsequent frames during boost');
+        assert.equal(mgr._hasRenderActivity(), true);
+        assert.equal(mgr._hasActiveInteractionForPacing(), true);
+
+        // Also verify reviewed-actions branch respects _interactiveBoostUntil.
+        mgr.hasReviewedActions = () => true;
+        assert.equal(mgr._layeredAnimationNeedsFullRate(clock.now), true, 'reviewed-actions branch must honor interactive boost');
+        mgr.hasReviewedActions = () => false;
+
+        // After boost window expires, full-rate predicate drops back to false.
+        clock.now = 4050;
+        assert.equal(mgr._layeredAnimationNeedsFullRate(clock.now), false);
+
+        // hide() must clear both _interactiveBoostUntil and _interactiveBoostRestoreTimer.
+        clock.now = 5000;
+        mgr.boostInteractiveFPS(3000);
+        const timerBeforeHide = mgr._interactiveBoostRestoreTimer;
+        assert.ok(timerBeforeHide !== null);
+        mgr.hide();
+        assert.equal(mgr._interactiveBoostUntil, 0, 'hide() must clear _interactiveBoostUntil');
+        assert.equal(mgr._interactiveBoostRestoreTimer, null, 'hide() must clear _interactiveBoostRestoreTimer');
+        assert.ok(harness.clearedTimeouts.includes(timerBeforeHide));
+
+        // pauseRendering() must also clear both _interactiveBoostUntil and _interactiveBoostRestoreTimer.
+        mgr._reviewedHidden = false;
+        mgr._renderingPaused = false;
+        clock.now = 6000;
+        mgr.boostInteractiveFPS(3000);
+        const timerBeforePause = mgr._interactiveBoostRestoreTimer;
+        assert.ok(timerBeforePause !== null);
+        mgr.pauseRendering();
+        assert.equal(mgr._interactiveBoostUntil, 0, 'pauseRendering() must clear _interactiveBoostUntil');
+        assert.equal(mgr._interactiveBoostRestoreTimer, null, 'pauseRendering() must clear _interactiveBoostRestoreTimer');
+        assert.ok(harness.clearedTimeouts.includes(timerBeforePause));
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('10. Real vrm-ui-buttons.js and mmd-ui-buttons.js attribute floating-buttons-ready to vrm/mmd even while activeKind is still live2d', () => {
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-manager.js',
+            'static/vrm/vrm-ui-buttons.js',
+            'static/mmd/mmd-manager.js',
+            'static/mmd/mmd-ui-buttons.js',
+        ],
+        winExtra: {
+            isMobileWidth: () => false,
+        },
+        sandboxExtra: {
+            AvatarButtonMixin: {
+                apply(proto, prefix, options) {
+                    proto._avatarPrefix = prefix;
+                    proto._avatarButtonOptions = options;
+                    proto.setupFloatingButtonsBase = function () {
+                        const el = makeFakeElement(options.containerElementId);
+                        this._floatingButtonsContainer = el;
+                        this._uiWindowHandlers = [];
+                        return el;
+                    };
+                    proto.syncResponsiveButtonVisibility = function () {};
+                    proto.getDefaultButtonConfigs = function () { return []; };
+                    proto.createReturnButton = function () { return makeFakeElement(options.returnContainerId); };
+                    proto._addReturnButtonBreathingAnimation = function () {};
+                    proto._syncButtonStatesWithGlobalState = function () {};
+                    proto.closeAllPopups = function () {};
+                },
+            },
+        },
+    });
+    const { win, doc } = harness;
+    try {
+        const host = win.AvatarRuntimeHost;
+        host.registerAdapter(makeValidAdapter('live2d'));
+        host.registerAdapter(makeValidAdapter('vrm'));
+        host.registerAdapter(makeValidAdapter('mmd'));
+
+        const unified = [];
+        const legacy = [];
+        win.addEventListener('neko:avatar-floating-buttons-ready', (e) => unified.push(e.detail));
+        win.addEventListener('live2d-floating-buttons-ready', (e) => legacy.push(e.detail));
+
+        // Simulate real load sequence: activeKind is STILL 'live2d' when VRM/MMD setupFloatingButtons runs!
+        host.markActive('live2d');
+
+        win.lanlan_config = { model_type: 'live3d', live3d_sub_type: 'vrm' };
+        const vrmMgr = new win.VRMManager();
+        vrmMgr.container = doc.getElementById('vrm-container');
+        vrmMgr.currentModel = { vrm: { scene: {} } };
+        vrmMgr._startUIUpdateLoop = () => {};
+        vrmMgr.setupFloatingButtons();
+
+        assert.equal(unified.length, 1, 'VRM setupFloatingButtons must fire unified event exactly once');
+        assert.equal(legacy.length, 1, 'VRM setupFloatingButtons must fire legacy alias exactly once');
+        assert.equal(unified[0].kind, 'vrm', 'VRM floating buttons must NOT be misattributed to live2d');
+        assert.equal(unified[0].manager, vrmMgr);
+
+        win.lanlan_config = { model_type: 'live3d', live3d_sub_type: 'mmd' };
+        const mmdMgr = new win.MMDManager();
+        mmdMgr.container = doc.getElementById('mmd-container');
+        mmdMgr.currentModel = { mesh: {} };
+        mmdMgr._startUIUpdateLoop = () => {};
+        mmdMgr.setupFloatingButtons();
+
+        assert.equal(unified.length, 2, 'MMD setupFloatingButtons must fire unified event exactly once');
+        assert.equal(legacy.length, 2, 'MMD setupFloatingButtons must fire legacy alias exactly once');
+        assert.equal(unified[1].kind, 'mmd', 'MMD floating buttons must NOT be misattributed to live2d');
+        assert.equal(unified[1].manager, mmdMgr);
+
+        // Also check resolveFloatingButtonsDetail uses latestRequestedKind when activeKind is null.
+        win.lanlan_config = { model_type: 'live2d', live3d_sub_type: '' };
+        const slowVrm = makeValidAdapter('vrm', { mount: () => createDeferred().promise });
+        host.registerAdapter(slowVrm);
+        host.deactivate('live2d', 'switch');
+        host.activate({ kind: 'vrm', modelPath: '/user_vrm/pending.vrm' }); // activeKind=null, latestRequestedKind='vrm'
+        win.dispatchEvent(new win.CustomEvent('live2d-floating-buttons-ready'));
+        assert.equal(unified.length, 3);
+        assert.equal(unified[2].kind, 'vrm', 'legacy bridge must use latestRequestedKind before lanlan_config fallback');
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('11. Tutorial skip avoids activating PNGTuber, Live2D showContainer restores pointerEvents with lock symmetry, and cleanupUI clears extra refs', async () => {
+    // 1) index.js tutorial-skip contract: must NOT call avatarHost.activate({ kind: 'pngtuber' }) when shouldSkipPngtuberBoot is true.
+    const indexJs = readRepoFile('static/js/index.js');
+    const skipIdx = indexJs.indexOf('if (shouldSkipPngtuberBoot)');
+    assert.ok(skipIdx > 0, 'index.js must branch explicitly on shouldSkipPngtuberBoot');
+    const skipBranchSlice = indexJs.slice(skipIdx, indexJs.indexOf('} else {', skipIdx));
+    assert.equal(skipBranchSlice.includes('avatarHost.activate('), false, 'tutorial skip branch must NOT activate pngtuber');
+    assert.ok(skipBranchSlice.includes("avatarHost.unmountOthers('pngtuber', 'tutorial-skip')"));
+    assert.ok(skipBranchSlice.includes("avatarHost.deactivate('pngtuber', 'tutorial-skip')"));
+
+    // 2) Live2D showContainer pointerEvents restore (unlocked vs locked) + cleanupUI extra teardown.
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-ui-buttons.js',
+            'static/live2d/live2d-init.js',
+        ],
+    });
+    const { win, doc } = harness;
+    try {
+        const host = win.AvatarRuntimeHost;
+        const l2d = win.live2dManager;
+        const canvas = doc.getElementById('live2d-canvas');
+
+        // Unlocked case: stale inline pointerEvents='none' left by another flow must be restored to ''.
+        let syncLockCalls = 0;
+        l2d.isLocked = false;
+        l2d.isLive2DEffectiveLocked = () => l2d.isLocked;
+        l2d.syncLive2DEffectiveInputLock = () => {
+            syncLockCalls += 1;
+            if (l2d.isLocked) canvas.style.pointerEvents = 'none';
+        };
+        canvas.style.pointerEvents = 'none';
+        await host.activate({ kind: 'live2d', prepareOnly: true });
+        assert.equal(canvas.style.pointerEvents, '', 'unlocked Live2D showContainer must restore pointerEvents');
+        assert.equal(syncLockCalls, 1);
+
+        // Locked case: pointerEvents='none' must be preserved / re-applied via lock sync.
+        l2d.isLocked = true;
+        canvas.style.pointerEvents = '';
+        await host.activate({ kind: 'live2d', prepareOnly: true });
+        assert.equal(canvas.style.pointerEvents, 'none', 'locked Live2D showContainer must keep pointerEvents=none');
+
+        // cleanupUI extra fields: _popupTimers cleared, _lockIconElement/_lockIconImages nulled, tickers nulled even when pixi_app is null.
+        l2d.pixi_app = null;
+        l2d._popupTimers = { mic: 701, screen: 702 };
+        l2d._lockIconTicker = () => {};
+        l2d._floatingButtonsTicker = () => {};
+        l2d._lockIconElement = makeFakeElement('live2d-lock-icon');
+        l2d._lockIconImages = { locked: 'a.png' };
+        l2d.cleanupFloatingButtons = () => {};
+        l2d.closeAllPopups = () => {};
+
+        l2d.cleanupUI();
+        assert.ok(harness.clearedTimeouts.includes(701), 'cleanupUI must clear all _popupTimers');
+        assert.ok(harness.clearedTimeouts.includes(702), 'cleanupUI must clear all _popupTimers');
+        assert.equal(Object.keys(l2d._popupTimers).length, 0);
+        assert.equal(l2d._lockIconTicker, null, 'cleanupUI must null _lockIconTicker even when pixi_app is null');
+        assert.equal(l2d._floatingButtonsTicker, null, 'cleanupUI must null _floatingButtonsTicker even when pixi_app is null');
+        assert.equal(l2d._lockIconElement, null);
+        assert.equal(l2d._lockIconImages, null);
+    } finally {
+        harness.cleanup();
+    }
+});
+
+test('12. Hidden MMD/VRM report isMounted=false & getCaptureDrawable=null, prepareOnly calls resumeRendering, and stale legacy callbacks cannot hijack markActive', async () => {
+    const fetchDeferred = createDeferred();
+    const harness = createProductionVmHarness({
+        scripts: [
+            'static/avatar/avatar-runtime-host.js',
+            'static/live2d/live2d-core.js',
+            'static/live2d/live2d-ui-buttons.js',
+            'static/live2d/live2d-init.js',
+            'static/vrm/vrm-manager.js',
+            'static/vrm/vrm-init.js',
+            'static/mmd/mmd-manager.js',
+            'static/mmd/mmd-init.js',
+        ],
+        winExtra: {
+            lanlan_config: { lanlan_name: 'neko', model_type: 'live3d', live3d_sub_type: 'vrm', vrm_model: '/user_vrm/a.vrm' },
+            convertVRMModelPath: (p) => p,
+        },
+        sandboxExtra: {
+            fetch: () => fetchDeferred.promise,
+        },
+    });
+    const { win, doc } = harness;
+    try {
+        const host = win.AvatarRuntimeHost;
+        const mmdMgr = new win.MMDManager();
+        mmdMgr.currentModel = { mesh: {} };
+        mmdMgr._isDisposed = false;
+        mmdMgr._shouldRender = true;
+        mmdMgr.renderer = { domElement: doc.getElementById('mmd-canvas') };
+        let mmdResumeCalls = 0;
+        mmdMgr.pauseRendering = function () { this._shouldRender = false; };
+        mmdMgr.resumeRendering = function () { mmdResumeCalls += 1; this._shouldRender = true; };
+        win.mmdManager = mmdMgr;
+
+        const vrmMgr = new win.VRMManager();
+        vrmMgr.currentModel = { vrm: { scene: {} } };
+        vrmMgr._isDisposed = false;
+        vrmMgr.renderer = { domElement: doc.getElementById('vrm-canvas') };
+        let vrmResumeCalls = 0;
+        vrmMgr.pauseRendering = function () { this._renderingPaused = true; };
+        vrmMgr.resumeRendering = function () { vrmResumeCalls += 1; this._renderingPaused = false; };
+        vrmMgr.retireAfterNonVrmCommit = function () { this._activeLoadToken = (this._activeLoadToken || 0) + 1; };
+        win.vrmManager = vrmMgr;
+
+        // MMD active -> switch to Live2D -> MMD hidden/paused must NOT look mounted or resurrect on deactivate('live2d').
+        host.markActive('mmd');
+        assert.equal(host.getAdapter('mmd').isMounted(), true);
+        assert.equal(mmdMgr.getCaptureDrawable(), doc.getElementById('mmd-canvas'));
+
+        await host.activate({ kind: 'live2d', prepareOnly: true });
+        assert.equal(host.getActiveKind(), 'live2d');
+        assert.equal(host.getAdapter('mmd').isMounted(), false, 'hidden/paused MMD must report isMounted() === false');
+        assert.equal(mmdMgr.getCaptureDrawable(), null, 'hidden/paused MMD must return null from getCaptureDrawable()');
+        assert.equal(host.getAdapter('vrm').isMounted(), false, 'hidden VRM must report isMounted() === false');
+        assert.equal(vrmMgr.getCaptureDrawable(), null, 'hidden VRM must return null from getCaptureDrawable()');
+
+        await host.deactivate('live2d', 'switch');
+        assert.equal(host.getActiveKind(), null, 'hidden MMD/VRM must NOT resurrect as activeKind after live2d deactivate');
+
+        // prepareOnly must resume rendering for MMD and VRM when existing model is already loaded.
+        doc.getElementById('mmd-canvas').style.visibility = 'hidden';
+        await host.activate({ kind: 'mmd', prepareOnly: true });
+        assert.equal(mmdResumeCalls, 1, 'MMD prepareOnly mount must call resumeRendering()');
+        assert.equal(mmdMgr._shouldRender, true);
+        assert.equal(doc.getElementById('mmd-canvas').style.visibility, 'visible');
+        assert.equal(host.getAdapter('mmd').isMounted(), true);
+
+        await host.activate({ kind: 'vrm', prepareOnly: true });
+        assert.equal(vrmResumeCalls, 1, 'VRM prepareOnly mount must call resumeRendering()');
+        assert.equal(host.getAdapter('vrm').isMounted(), true);
+
+        // Stale checkAndLoadVRM awaiting fetch('/api/characters') while host switches to Live2D must NOT hide Live2D or hijack activeKind.
+        win._cardExportPage = false;
+        win.VRM_PATHS.isLoaded = true;
+        let vrmLoadModelCalls = 0;
+        let fetchCalledCount = 0;
+        harness.sandbox.fetch = () => {
+            fetchCalledCount += 1;
+            return fetchDeferred.promise;
+        };
+        vrmMgr.loadModel = async () => { vrmLoadModelCalls += 1; };
+        doc.getElementById('live2d-container').style.display = 'block';
+        const staleVrmCheck = win.checkAndLoadVRM();
+        assert.equal(fetchCalledCount, 1, 'checkAndLoadVRM must actually enter fetch(/api/characters)');
+
+        // Host switches to Live2D while checkAndLoadVRM is awaiting fetch.
+        await host.activate({ kind: 'live2d', prepareOnly: true });
+        assert.equal(host.getActiveKind(), 'live2d');
+        doc.getElementById('live2d-container').style.display = 'block';
+
+        // Resolve fetch with VRM character config -> stale checkAndLoadVRM must bail cleanly.
+        fetchDeferred.resolve({
+            ok: true,
+            json: async () => ({
+                '猫娘': { neko: { model_type: 'vrm', vrm: '/user_vrm/a.vrm' } },
+                '当前猫娘': 'neko',
+            }),
+        });
+        await staleVrmCheck;
+
+        assert.equal(vrmLoadModelCalls, 0, 'stale checkAndLoadVRM must not call loadModel after host switched away');
+        assert.equal(doc.getElementById('live2d-container').style.display, 'block', 'stale checkAndLoadVRM must not hide #live2d-container');
+        assert.equal(host.getActiveKind(), 'live2d', 'stale checkAndLoadVRM must not hijack activeKind via markActive');
+
+        // Also test stale checkAndLoadVRM awaiting loadModel() while host switches away to Live2D.
+        const loadDeferred = createDeferred();
+        vrmMgr._isInitialized = true;
+        vrmMgr.scene = {};
+        vrmMgr.camera = {};
+        vrmMgr.currentModel = null;
+        vrmMgr.loadModel = async () => {
+            vrmLoadModelCalls += 1;
+            vrmMgr._activeLoadToken = (vrmMgr._activeLoadToken || 0) + 1;
+            await loadDeferred.promise;
+            vrmMgr.currentModel = { vrm: { scene: {} }, url: '/user_vrm/b.vrm' };
+        };
+        harness.sandbox.fetch = async () => ({
+            ok: true,
+            json: async () => ({
+                '猫娘': { neko: { model_type: 'vrm', vrm: '/user_vrm/b.vrm' } },
+                '当前猫娘': 'neko',
+            }),
+        });
+        const staleVrmCheckDuringLoad = win.checkAndLoadVRM();
+        await new Promise((r) => setImmediate(r));
+        assert.equal(vrmLoadModelCalls, 1, 'checkAndLoadVRM must enter loadModel before host switches away');
+        await host.activate({ kind: 'live2d', prepareOnly: true });
+        loadDeferred.resolve();
+        await staleVrmCheckDuringLoad;
+        assert.equal(host.getActiveKind(), 'live2d', 'stale checkAndLoadVRM finishing loadModel must NOT hijack activeKind');
+
+        // Verify live2d-init, vrm-init, and mmd-init all guard markActive against host switching away.
+        assert.ok(readRepoFile('static/live2d/live2d-init.js').includes('hostSwitchedAwayFromLive2D'));
+        assert.ok(readRepoFile('static/vrm/vrm-init.js').includes('hostSwitchedAwayFromVrm'));
+        assert.ok(readRepoFile('static/mmd/mmd-init.js').includes('hostSwitchedAwayFromMmd'));
+    } finally {
+        harness.cleanup();
+    }
 });

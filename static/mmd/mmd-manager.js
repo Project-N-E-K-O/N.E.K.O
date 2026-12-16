@@ -715,7 +715,13 @@ class MMDManager {
     }
 
     getCaptureDrawable() {
-        if (!this.currentModel || !this.currentModel.mesh || this._isDisposed) return null;
+        if (!this.currentModel || !this.currentModel.mesh || this._isDisposed || this._shouldRender === false) return null;
+        const container = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+            ? document.getElementById('mmd-container')
+            : null;
+        if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+            return null;
+        }
         return (this.renderer && this.renderer.domElement) || this.canvas || document.getElementById('mmd-canvas') || null;
     }
 

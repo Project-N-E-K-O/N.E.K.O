@@ -283,7 +283,8 @@
                     try {
                         res = adapter.unmount(reason, {
                             nextKind: normalizedTarget,
-                            token: unmountOptions.guard ? unmountOptions.guard.token : switchToken
+                            token: unmountOptions.guard ? unmountOptions.guard.token : switchToken,
+                            isStale: () => checkStale(unmountOptions)
                         });
                     } catch (err) {
                         console.warn(`[AvatarRuntimeHost] unmount("${adapter.kind}", "${reason}") failed:`, err);
@@ -354,7 +355,8 @@
                 const res = adapter.unmount('stale-switch', {
                     token,
                     supersededBy: switchToken,
-                    nextKind: latestRequestedKind
+                    nextKind: latestRequestedKind,
+                    isStale: () => latestRequestedKind === targetKind
                 });
                 if (isThenable(res)) {
                     res.catch((err) => {
@@ -426,7 +428,7 @@
             };
 
             const commitMountResult = (result) => {
-                if (guard.isStale()) {
+                if (guard.isStale() || (result && result.stale === true)) {
                     return finishStale(result);
                 }
                 removeInFlight(targetKind, token);
@@ -439,6 +441,29 @@
                         kind: targetKind,
                         adapter,
                         manager: safeCall(() => adapter.getManager(), `${targetKind}.getManager`) || null,
+                        result
+                    };
+                }
+                if (spec.prepareOnly !== true && spec.skipLoad !== true && result && result.mounted === false) {
+                    const manager = safeCall(() => adapter.getManager(), `${targetKind}.getManager`) || null;
+                    emit({
+                        type: 'switch-failed',
+                        token,
+                        kind: targetKind,
+                        previousKind,
+                        adapter,
+                        manager,
+                        result,
+                        spec
+                    });
+                    return {
+                        ok: false,
+                        stale: false,
+                        failed: true,
+                        token,
+                        kind: targetKind,
+                        adapter,
+                        manager,
                         result
                     };
                 }
@@ -558,7 +583,11 @@
                 activeMeta = null;
             }
             try {
-                const res = adapter.unmount(reason, { token, nextKind: null });
+                const res = adapter.unmount(reason, {
+                    token,
+                    nextKind: null,
+                    isStale: () => switchToken !== token
+                });
                 if (isThenable(res)) await res;
             } catch (err) {
                 console.warn(`[AvatarRuntimeHost] deactivate("${targetKind}", "${reason}") failed:`, err);
@@ -583,9 +612,10 @@
             const normalized = normalizeAvatarKind(kind);
             if (!normalized || !adapters.has(normalized)) return false;
             const previousKind = activeKind;
+            const token = ++switchToken;
             activeKind = normalized;
             activeMeta = Object.assign({
-                token: switchToken,
+                token,
                 source: 'markActive'
             }, meta);
             latestRequestedKind = normalized;
@@ -593,7 +623,7 @@
                 const adapter = adapters.get(normalized);
                 emit({
                     type: 'active-synced',
-                    token: switchToken,
+                    token,
                     kind: normalized,
                     previousKind,
                     adapter,
@@ -669,6 +699,7 @@
         function resolveFloatingButtonsDetail(kind, manager) {
             const normalized = normalizeAvatarKind(kind)
                 || getActiveKind()
+                || latestRequestedKind
                 || normalizeAvatarKind(
                     win && win.lanlan_config && win.lanlan_config.model_type,
                     win && win.lanlan_config && win.lanlan_config.live3d_sub_type
@@ -765,6 +796,7 @@
             unmountOthers,
             markActive,
             getActiveKind,
+            getLatestRequestedKind: () => latestRequestedKind,
             getActiveAdapter,
             getActiveManager,
             getActiveMeta: () => (activeMeta ? Object.assign({}, activeMeta) : null),

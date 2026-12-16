@@ -490,6 +490,7 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this._interactiveBoostUntil = 0;
             if (this._interactiveBoostRestoreTimer) {
                 clearTimeout(this._interactiveBoostRestoreTimer);
                 this._interactiveBoostRestoreTimer = null;
@@ -2655,6 +2656,10 @@
         // 满帧余温。否则以 PNGTUBER_ANIMATION_IDLE_FPS 定时器低频驱动（避免
         // rAF 请求把 Blink 主帧调度顶到显示器刷新率——live2d round-2 同款策略）。
         _layeredAnimationNeedsFullRate(timestamp) {
+            const boostNow = Number.isFinite(timestamp)
+                ? timestamp
+                : ((typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now());
+            if (this._interactiveBoostUntil && boostNow < this._interactiveBoostUntil) return true;
             if (this.hasReviewedActions()) {
                 if (this.isSpeaking || this._trackedPlayback?.openness > 0.001 || this.isDragging
                     || this._dragState || this._touchZoomState
@@ -2732,6 +2737,10 @@
         }
 
         _hasActiveInteractionForPacing() {
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            if (this._interactiveBoostUntil && now < this._interactiveBoostUntil) {
+                return true;
+            }
             return !!(
                 this.isSpeaking
                 || this.lipSyncFrame
@@ -6985,6 +6994,11 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this._interactiveBoostUntil = 0;
+            if (this._interactiveBoostRestoreTimer) {
+                clearTimeout(this._interactiveBoostRestoreTimer);
+                this._interactiveBoostRestoreTimer = null;
+            }
             this.stopSpeakingMouthAnimation();
             this.clearLayeredTransientSlot('click');
             this.clearLayeredTimers();
@@ -7002,17 +7016,25 @@
 
         _hasRenderActivity() {
             if (this._renderingPaused || this._reviewedHidden) return false;
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            if (this._interactiveBoostUntil && now < this._interactiveBoostUntil) {
+                return true;
+            }
             if (typeof this._hasActiveInteractionForPacing === 'function' && this._hasActiveInteractionForPacing()) {
                 return true;
             }
             if (typeof this._layeredAnimationNeedsFullRate === 'function') {
-                return Boolean(this._layeredAnimationNeedsFullRate(performance.now()));
+                return Boolean(this._layeredAnimationNeedsFullRate(now));
             }
             return false;
         }
 
         boostInteractiveFPS(durationMs) {
             if (this._renderingPaused || this._reviewedHidden) return;
+            const holdMs = Math.max(100, Number(durationMs) || 3000);
+            const now = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
+            const targetUntil = Math.max(this._interactiveBoostUntil || 0, now + holdMs);
+            this._interactiveBoostUntil = targetUntil;
             if (this.isLayeredActive() && typeof this.hasMotionLayersForCurrentState === 'function' && this.hasMotionLayersForCurrentState()) {
                 if (this.layeredAnimationFrame && this._layeredAnimationTick) {
                     const activeTimerFps = this._resolveActiveTimerTickFps();
@@ -7024,8 +7046,9 @@
                 } else {
                     this.startLayeredAnimationLoop({ preserveTimeline: true });
                 }
+            } else {
+                this._syncIdleTickStateFromLoops();
             }
-            const holdMs = Math.max(100, Number(durationMs) || 3000);
             if (this._interactiveBoostRestoreTimer) {
                 clearTimeout(this._interactiveBoostRestoreTimer);
                 this._interactiveBoostRestoreTimer = null;
@@ -7033,9 +7056,16 @@
             if (window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ === true) return;
             this._interactiveBoostRestoreTimer = setTimeout(() => {
                 this._interactiveBoostRestoreTimer = null;
+                if (this._interactiveBoostUntil && this._interactiveBoostUntil <= targetUntil) {
+                    this._interactiveBoostUntil = 0;
+                }
                 if (this._renderingPaused || this._reviewedHidden) return;
-                if (!this._hasRenderActivity() && this.isLayeredActive() && this.layeredAnimationFrame) {
-                    this._enterIdleTickMode(this._resolveIdleFps());
+                if (!this._hasRenderActivity()) {
+                    if (this.isLayeredActive() && this.layeredAnimationFrame) {
+                        this._enterIdleTickMode(this._resolveIdleFps());
+                    } else {
+                        this._syncIdleTickStateFromLoops();
+                    }
                 }
             }, holdMs);
         }
@@ -7127,6 +7157,7 @@
                 clearTimeout(this.clickTimer);
                 this.clickTimer = null;
             }
+            this._interactiveBoostUntil = 0;
             if (this._interactiveBoostRestoreTimer) {
                 clearTimeout(this._interactiveBoostRestoreTimer);
                 this._interactiveBoostRestoreTimer = null;
@@ -7769,38 +7800,95 @@
 
     async function loadPNGTuberAvatar(config, options = {}) {
         const loadToken = ++pngtuberLoadSequence;
+        const resultTarget = options && typeof options.resultTarget === 'object' ? options.resultTarget : null;
         const isCurrentLoad = () => loadToken === pngtuberLoadSequence
             && (typeof options.isCurrent !== 'function' || options.isCurrent());
-        if (!isCurrentLoad()) return window.pngtuberManager || null;
+        const unmountConcurrentOthers = async () => {
+            if (options.skipHostUnmount !== true) {
+                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
+                return;
+            }
+            const host = window.AvatarRuntimeHost;
+            if (host && typeof host.unmountOthers === 'function') {
+                await host.unmountOthers('pngtuber', 'switch', {
+                    guard: options.hostGuard || null,
+                    isStale: () => !isCurrentLoad(),
+                    forceAllOthers: false
+                });
+            }
+        };
+        if (!isCurrentLoad()) {
+            if (resultTarget) {
+                resultTarget.stale = true;
+                resultTarget.mounted = false;
+            }
+            return window.pngtuberManager || null;
+        }
         window.dispatchEvent(new CustomEvent('pngtuber-model-loading', {
             detail: { loadToken }
         }));
         try {
             if (options.skipHostUnmount !== true) {
                 await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-                if (!isCurrentLoad()) return window.pngtuberManager || null;
+                if (!isCurrentLoad()) {
+                    if (resultTarget) {
+                        resultTarget.stale = true;
+                        resultTarget.mounted = false;
+                    }
+                    return window.pngtuberManager || null;
+                }
             }
             if (!window.pngtuberManager) {
                 window.pngtuberManager = new PNGTuberManager();
             }
             const loaded = await window.pngtuberManager.load(config || {}, { loadToken, isCurrent: isCurrentLoad });
-            if (!loaded || !isCurrentLoad()) return window.pngtuberManager;
+            if (!loaded || !isCurrentLoad()) {
+                if (resultTarget) {
+                    const current = isCurrentLoad();
+                    resultTarget.stale = !current;
+                    resultTarget.mounted = false;
+                    if (!loaded && current) {
+                        resultTarget.reason = 'load-failed';
+                    }
+                }
+                return window.pngtuberManager;
+            }
             if (document.body?.classList.contains('model-manager-page')
                 && window._modelManagerCurrentAvatarType
                 && window._modelManagerCurrentAvatarType !== 'pngtuber') {
                 window.pngtuberManager.hide();
+                if (resultTarget) {
+                    resultTarget.aborted = true;
+                    resultTarget.mounted = false;
+                    resultTarget.reason = 'model-manager-type-mismatch';
+                }
                 return window.pngtuberManager;
             }
-            if (options.skipHostUnmount !== true) {
-                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-                if (!isCurrentLoad()) return window.pngtuberManager;
+            await unmountConcurrentOthers();
+            if (!isCurrentLoad()) {
+                if (resultTarget) {
+                    resultTarget.stale = true;
+                    resultTarget.mounted = false;
+                }
+                return window.pngtuberManager;
             }
             window.pngtuberManager.show();
-            if (options.skipHostUnmount !== true) {
-                await hideOtherAvatarRuntimesForPNGTuber({ loadToken, isCurrent: isCurrentLoad });
-                if (!isCurrentLoad()) return window.pngtuberManager;
+            await unmountConcurrentOthers();
+            if (!isCurrentLoad()) {
+                if (resultTarget) {
+                    resultTarget.stale = true;
+                    resultTarget.mounted = false;
+                }
+                return window.pngtuberManager;
             }
-            window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
+            if (options.skipMarkActive !== true) {
+                window.AvatarRuntimeHost?.markActive?.('pngtuber', { source: 'pngtuber-load' });
+            }
+            if (resultTarget) {
+                resultTarget.mounted = true;
+                resultTarget.stale = false;
+                resultTarget.manager = window.pngtuberManager;
+            }
             window.dispatchEvent(new CustomEvent('pngtuber-model-loaded', {
                 detail: { loadToken }
             }));
@@ -7860,6 +7948,19 @@
             }
         };
 
+        const isPNGTuberMounted = () => {
+            const mgr = getManager();
+            if (!mgr || mgr._reviewedHidden) return false;
+            const container = mgr.container || document.getElementById('pngtuber-container');
+            if (!container || container.style?.display === 'none' || container.classList?.contains('hidden')) {
+                return false;
+            }
+            const hasLayered = Boolean(typeof mgr.isLayeredActive === 'function' && mgr.isLayeredActive());
+            const img = mgr.image || mgr.imageElement;
+            const hasImage = Boolean(img && ((typeof img.getAttribute === 'function' && img.getAttribute('src')) || img.src));
+            return hasLayered || hasImage;
+        };
+
         return {
             kind: 'pngtuber',
             containerId: 'pngtuber-container',
@@ -7896,17 +7997,7 @@
                 }
             },
             isMounted() {
-                const mgr = getManager();
-                if (!mgr || mgr._reviewedHidden) return false;
-                const container = mgr.container || document.getElementById('pngtuber-container');
-                if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
-                    return false;
-                }
-                return Boolean(
-                    mgr.config
-                    || (typeof mgr.isLayeredActive === 'function' && mgr.isLayeredActive())
-                    || (mgr.image && typeof mgr.image.getAttribute === 'function' && mgr.image.getAttribute('src'))
-                );
+                return isPNGTuberMounted();
             },
             mount(spec = {}, guard = null) {
                 if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
@@ -7918,15 +8009,28 @@
                 const config = spec.config
                     || (window.lanlan_config && window.lanlan_config.pngtuber)
                     || (spec.modelPath ? { idle_image: spec.modelPath } : {});
+                const resultTarget = { mounted: false, stale: false, aborted: false };
                 return loadPNGTuberAvatar(config, {
                     skipHostUnmount: true,
+                    skipMarkActive: true,
+                    hostGuard: guard,
+                    resultTarget,
                     isCurrent: () => !(guard && typeof guard.isStale === 'function' && guard.isStale())
                 }).then((manager) => {
-                    if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    if ((guard && typeof guard.isStale === 'function' && guard.isStale()) || resultTarget.stale) {
                         return { stale: true };
                     }
+                    if (resultTarget.aborted) {
+                        return {
+                            aborted: true,
+                            reason: resultTarget.reason || 'aborted',
+                            manager: manager || getManager()
+                        };
+                    }
+                    const mounted = Boolean(resultTarget.mounted && isPNGTuberMounted());
                     return {
-                        mounted: Boolean(manager),
+                        mounted,
+                        reason: resultTarget.reason || (mounted ? undefined : 'load-failed'),
                         manager: manager || getManager()
                     };
                 });

@@ -763,7 +763,16 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         if (retryIfPathChanged()) return;
         if (failed) throw loadError;
         window.appCharacter?.confirmRestoredRenderer?.(startupName, 'vrm', startupManager.currentModel?.vrm);
-        window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-init' });
+        const hostForVrm = window.AvatarRuntimeHost;
+        const hostSwitchedAwayFromVrm = Boolean(
+            hostForVrm
+            && typeof hostForVrm.getLatestRequestedKind === 'function'
+            && hostForVrm.getLatestRequestedKind()
+            && hostForVrm.getLatestRequestedKind() !== 'vrm'
+        );
+        if (!hostSwitchedAwayFromVrm && startupManager && !startupManager._isDisposed && startupManager.currentModel?.vrm) {
+            hostForVrm?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-init' });
+        }
 
         // 启动主页面待机动作轮换（loadModel 已播放第一个，这里只调度后续切换）
         _startVrmIdleRotation(window.lanlan_config?.vrmIdleAnimations);
@@ -937,6 +946,28 @@ window.checkAndLoadVRM = async function () {
             console.debug('[VRM Check] 未找到当前角色名称，跳过检查');
             return;
         }
+        const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
+        const isStillCurrentVrmCheck = () => {
+            if (window._cardExportPage || window.__nekoPageModelConfigPending) return false;
+            if (window.appState?.isSwitchingCatgirl) return false;
+            if (currentLanlanName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentLanlanName) {
+                return false;
+            }
+            const currentType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
+            const currentSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
+            const currentRenderer = currentType === 'live3d' ? (currentSub || 'vrm') : currentType;
+            if (currentRenderer && currentRenderer !== 'vrm') return false;
+            const host = window.AvatarRuntimeHost;
+            if (host && initialHostToken !== null && typeof host.getSwitchToken === 'function'
+                && host.getSwitchToken() !== initialHostToken) {
+                const active = typeof host.getActiveKind === 'function' ? host.getActiveKind() : null;
+                const requested = typeof host.getLatestRequestedKind === 'function' ? host.getLatestRequestedKind() : null;
+                if ((active && active !== 'vrm') || (requested && requested !== 'vrm')) {
+                    return false;
+                }
+            }
+            return true;
+        };
 
         // 2. 获取角色配置
         const charResponse = await fetch('/api/characters');
@@ -965,6 +996,9 @@ window.checkAndLoadVRM = async function () {
             console.debug('[VRM Check] VRM 路径为空，跳过检查');
             return;
         }
+        if (!isStillCurrentVrmCheck()) {
+            return;
+        }
 
         // 4. 显示VRM容器，智能视觉切换
         const vrmContainer = document.getElementById('vrm-container');
@@ -991,10 +1025,14 @@ window.checkAndLoadVRM = async function () {
         const modelUrl = /^\/(?:user_vrm|static\/vrm|workshop)\//.test(convertedPath)
             ? convertedPath.split('/').map(encodeURIComponent).join('/') : convertedPath;
 
+        const checkVrmManager = window.vrmManager;
         // 7. 初始化Three.js场景，传入光照配置（如果存在）
-        if (!window.vrmManager._isInitialized || !window.vrmManager.scene || !window.vrmManager.camera || !window.vrmManager.renderer) {
+        if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
             const lightingConfig = catgirlConfig.lighting || null;
-            await window.vrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+            await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+            if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
+                return;
+            }
         }
 
         // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）
@@ -1044,9 +1082,16 @@ window.checkAndLoadVRM = async function () {
         }
 
         if (needReload) {
-            await window.vrmManager.loadModel(modelUrl);
+            const loadingPromise = checkVrmManager.loadModel(modelUrl);
+            const loadToken = checkVrmManager._activeLoadToken;
+            await loadingPromise;
+            if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed
+                || (loadToken != null && checkVrmManager._activeLoadToken !== loadToken)) {
+                return;
+            }
         }
-        if (window.vrmManager && !window.vrmManager._isDisposed && window.vrmManager.currentModel?.vrm) {
+        if (isStillCurrentVrmCheck() && window.vrmManager === checkVrmManager
+            && !checkVrmManager._isDisposed && checkVrmManager.currentModel?.vrm) {
             window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
         }
 
@@ -1188,7 +1233,14 @@ function createVRMAvatarAdapter() {
         },
         isMounted() {
             const mgr = getManager();
-            return Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.vrm);
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) {
+                return false;
+            }
+            const container = document.getElementById('vrm-container');
+            if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+                return false;
+            }
+            return true;
         },
         mount(spec = {}, guard = null) {
             if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
@@ -1196,7 +1248,12 @@ function createVRMAvatarAdapter() {
             }
             showContainer();
             if (spec && spec.prepareOnly === true) {
-                return { prepared: true, manager: getManager() };
+                const existingMgr = getManager();
+                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.vrm
+                    && typeof existingMgr.resumeRendering === 'function') {
+                    existingMgr.resumeRendering();
+                }
+                return { prepared: true, manager: existingMgr };
             }
             return (async () => {
                 const ready = await waitForVRMModules(spec.moduleTimeoutMs || 10000);
@@ -1227,6 +1284,9 @@ function createVRMAvatarAdapter() {
                         return { stale: true };
                     }
                 }
+                if (mgr && !mgr._isDisposed && mgr.currentModel?.vrm && typeof mgr.resumeRendering === 'function') {
+                    mgr.resumeRendering();
+                }
                 return {
                     mounted: Boolean(mgr && !mgr._isDisposed && mgr.currentModel && mgr.currentModel.vrm),
                     manager: mgr,
@@ -1234,15 +1294,49 @@ function createVRMAvatarAdapter() {
                 };
             })();
         },
-        unmount(reason = 'switch') {
+        unmount(reason = 'switch', ctx = null) {
             _stopVrmIdleRotation();
             hideContainer();
             const mgr = getManager();
             if (mgr) {
                 if (reason === 'dispose') {
+                    const finalizeDispose = (fromAsync) => {
+                        if (window.vrmManager === mgr) {
+                            window.vrmManager = null;
+                        }
+                        const superseded = Boolean(
+                            fromAsync && (
+                                (window.vrmManager && window.vrmManager !== mgr)
+                                || (ctx && typeof ctx.isStale === 'function' && ctx.isStale())
+                            )
+                        );
+                        if (!superseded) {
+                            removeResidualVrmUi();
+                        }
+                    };
                     if (typeof mgr.dispose === 'function') {
-                        return mgr.dispose();
+                        let disposeRes;
+                        try {
+                            disposeRes = mgr.dispose();
+                        } catch (err) {
+                            finalizeDispose(false);
+                            throw err;
+                        }
+                        if (disposeRes && typeof disposeRes.then === 'function') {
+                            return disposeRes.then(
+                                (val) => {
+                                    finalizeDispose(true);
+                                    return val;
+                                },
+                                (err) => {
+                                    finalizeDispose(true);
+                                    throw err;
+                                }
+                            );
+                        }
                     }
+                    finalizeDispose(false);
+                    return;
                 } else {
                     if (typeof mgr.retireAfterNonVrmCommit === 'function') {
                         mgr.retireAfterNonVrmCommit();
