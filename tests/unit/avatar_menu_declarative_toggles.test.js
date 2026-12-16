@@ -998,3 +998,318 @@ test('regression verifier probes: non-page provider stays fail-closed on event a
     assert.equal(visitCb.checked, true, 'REPRO_LEGACY_VISIT_UNAVAIL: legacy toggle must stay checked on fallback');
     assert.equal(legacyEnv.window.visitEnabled, true, 'REPRO_LEGACY_VISIT_UNAVAIL: legacy fallback must update window.visitEnabled');
 });
+
+test('regression Greptile P1: storage event during pending screenshotLocalSave write reconciles after HTTP 500 failure (with and without popup)', async () => {
+    for (const loadPopup of [true, false]) {
+        let availableGets = 0;
+        let serverEnabled = false;
+        let resolveFailedPost = null;
+
+        const env = createHarness({
+            loadPopup,
+            fetch: async (url, init = {}) => {
+                if (url === '/api/screenshot/available') {
+                    availableGets += 1;
+                    return { ok: true, status: 200, json: async () => ({ available: true, enabled: serverEnabled }) };
+                }
+                if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                    return new Promise((resolve) => {
+                        resolveFailedPost = () => resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+                    });
+                }
+                return { ok: false, status: 404, json: async () => ({}) };
+            },
+        });
+
+        env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+        await new Promise((r) => setTimeout(r, 20));
+        const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
+        const input = env.document.getElementById('live2d-screenshot-local-save');
+        assert.equal(entry.style.display, '');
+        assert.equal(input.checked, false);
+        const getsBeforeClick = availableGets;
+
+        // Start in-flight local POST from declarative checkbox.
+        entry.click();
+        assert.equal(env.window.NekoSettingsStore.isPending('screenshotLocalSave'), true);
+        assert.equal(input.disabled, true);
+
+        // Another window enables saving and broadcasts via localStorage storage event while our POST is still pending.
+        serverEnabled = true;
+        const storageEvent = new env.sandbox.Event('storage');
+        storageEvent.key = 'nekoScreenshotLocalSaveSync';
+        env.window.dispatchEvent(storageEvent);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(availableGets - getsBeforeClick, 0, `loadPopup=${loadPopup}: no premature GET while write is in flight`);
+
+        // Local POST fails with HTTP 500 -> rolls back briefly, shows toast, then runs EXACTLY ONE reconciliation GET.
+        assert.equal(typeof resolveFailedPost, 'function');
+        resolveFailedPost();
+        await new Promise((r) => setTimeout(r, 30));
+
+        assert.equal(availableGets - getsBeforeClick, 1, `loadPopup=${loadPopup}: exactly 1 reconciliation GET must run after pending write settles`);
+        assert.equal(env.toasts.length, 1, `loadPopup=${loadPopup}: failed POST must still notify user via toast`);
+        assert.equal(input.checked, true, `loadPopup=${loadPopup}: UI must reconcile to server enabled=true after 500 rollback`);
+        assert.equal(entry.getAttribute('aria-checked'), 'true');
+        assert.equal(input.disabled, false);
+    }
+});
+
+test('regression #535/#541: close settings, switch tab, reopen privacy, or external store.set during pending write reconciles cleanly with zero ghost GETs', async () => {
+    function dispatchSyncStorage(env) {
+        const storageEvent = new env.sandbox.Event('storage');
+        storageEvent.key = 'nekoScreenshotLocalSaveSync';
+        env.window.dispatchEvent(storageEvent);
+    }
+
+    // 1. close_during_pending & close_before_storage (both loadPopup=true and loadPopup=false) + no spurious GET on next normal HTTP 200 click.
+    for (const loadPopup of [true, false]) {
+        for (const closeBeforeStorage of [false, true]) {
+            let availableGets = 0;
+            let serverEnabled = false;
+            let postMode = '500';
+            let resolvePost = null;
+
+            const env = createHarness({
+                loadPopup,
+                fetch: async (url, init = {}) => {
+                    if (url === '/api/screenshot/available') {
+                        availableGets += 1;
+                        return { ok: true, status: 200, json: async () => ({ available: true, enabled: serverEnabled }) };
+                    }
+                    if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                        if (postMode === '200') {
+                            const body = JSON.parse(init.body || '{}');
+                            serverEnabled = body.enabled === true;
+                            return { ok: true, status: 200, json: async () => ({ success: true, enabled: serverEnabled }) };
+                        }
+                        return new Promise((resolve) => {
+                            resolvePost = () => resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+                        });
+                    }
+                    return { ok: false, status: 404, json: async () => ({}) };
+                },
+            });
+
+            env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+            await new Promise((r) => setTimeout(r, 20));
+            const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
+            const getsBeforeClick = availableGets;
+
+            entry.click();
+            assert.equal(env.window.NekoSettingsStore.isPending('screenshotLocalSave'), true);
+
+            serverEnabled = true;
+            if (closeBeforeStorage) {
+                env.window.dispatchEvent(new env.sandbox.Event('live2d-goodbye-click'));
+                assert.equal(env.document.querySelectorAll('[data-neko-screenshot-local-save-entry]').length, 0);
+                dispatchSyncStorage(env);
+            } else {
+                dispatchSyncStorage(env);
+                env.window.dispatchEvent(new env.sandbox.Event('live2d-goodbye-click'));
+                assert.equal(env.document.querySelectorAll('[data-neko-screenshot-local-save-entry]').length, 0);
+            }
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(availableGets - getsBeforeClick, 0, `loadPopup=${loadPopup} closeBeforeStorage=${closeBeforeStorage}: no premature GET`);
+
+            resolvePost();
+            await new Promise((r) => setTimeout(r, 30));
+            assert.equal(availableGets - getsBeforeClick, 1, `loadPopup=${loadPopup} closeBeforeStorage=${closeBeforeStorage}: must reconcile store even while settings closed`);
+            assert.equal(env.window.NekoSettingsStore.get('screenshotLocalSave'), true);
+
+            // Reopen settings and do a normal HTTP 200 toggle with NO storage event -> must NOT fire any ghost GET.
+            env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+            await new Promise((r) => setTimeout(r, 20));
+            const entry2 = env.document.getElementById('live2d-toggle-screenshot-local-save');
+            const input2 = env.document.getElementById('live2d-screenshot-local-save');
+            assert.equal(input2.checked, true);
+            postMode = '200';
+            const getsBefore2ndClick = availableGets;
+            entry2.click();
+            await new Promise((r) => setTimeout(r, 30));
+            assert.equal(availableGets - getsBefore2ndClick, 0, `loadPopup=${loadPopup} closeBeforeStorage=${closeBeforeStorage}: zero ghost GET on subsequent click`);
+            assert.equal(input2.checked, false);
+        }
+    }
+
+    // 2. PROBE_X2 (loadPopup=true): switch tab to appearance unmounting localSave during pending write.
+    {
+        let availableGets = 0;
+        let serverEnabled = false;
+        let postMode = '500';
+        let resolvePost = null;
+        const env = createHarness({
+            loadPopup: true,
+            fetch: async (url, init = {}) => {
+                if (url === '/api/screenshot/available') {
+                    availableGets += 1;
+                    return { ok: true, status: 200, json: async () => ({ available: true, enabled: serverEnabled }) };
+                }
+                if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                    if (postMode === '200') {
+                        const body = JSON.parse(init.body || '{}');
+                        serverEnabled = body.enabled === true;
+                        return { ok: true, status: 200, json: async () => ({ success: true, enabled: serverEnabled }) };
+                    }
+                    return new Promise((resolve) => {
+                        resolvePost = () => resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+                    });
+                }
+                return { ok: false, status: 404, json: async () => ({}) };
+            },
+        });
+        env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+        await new Promise((r) => setTimeout(r, 20));
+        const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
+        const getsBeforeClick = availableGets;
+        entry.click();
+        serverEnabled = true;
+        dispatchSyncStorage(env);
+        env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'appearance');
+        assert.equal(env.document.querySelectorAll('[data-neko-screenshot-local-save-entry]').length, 0);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(availableGets - getsBeforeClick, 0, 'PROBE_X2: no premature GET while pending');
+
+        assert.equal(typeof resolvePost, 'function');
+        resolvePost();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(availableGets - getsBeforeClick, 1, 'PROBE_X2: rebuilding on appearance tab during pending write must still reconcile store');
+        assert.equal(env.window.NekoSettingsStore.get('screenshotLocalSave'), true);
+        assert.equal(env.window.nekoScreenshotLocalSaveSettings.getState().enabled, true);
+
+        const privacyNav = env.document.querySelector('[data-nk-nav="privacy"]');
+        assert.ok(privacyNav);
+        privacyNav.click();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(env.document.getElementById('live2d-screenshot-local-save').checked, true);
+        postMode = '200';
+        const getsBeforeNext = availableGets;
+        env.document.getElementById('live2d-toggle-screenshot-local-save').click();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(availableGets - getsBeforeNext, 0, 'PROBE_X2: zero ghost GET after switching back');
+    }
+
+    // 3. PROBE_Z (both loadPopup=false and loadPopup=true): close & reopen Privacy tab while POST #1 is still in flight, then storage arrives and POST fails 500.
+    for (const loadPopup of [false, true]) {
+        let availableGets = 0;
+        let serverEnabled = false;
+        let resolvePost = null;
+        const env = createHarness({
+            loadPopup,
+            fetch: async (url, init = {}) => {
+                if (url === '/api/screenshot/available') {
+                    availableGets += 1;
+                    return { ok: true, status: 200, json: async () => ({ available: true, enabled: serverEnabled }) };
+                }
+                if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                    return new Promise((resolve) => {
+                        resolvePost = () => resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+                    });
+                }
+                return { ok: false, status: 404, json: async () => ({}) };
+            },
+        });
+        env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+        await new Promise((r) => setTimeout(r, 20));
+        const entry1 = env.document.getElementById('live2d-toggle-screenshot-local-save');
+        const getsBeforeClick = availableGets;
+
+        entry1.click();
+        assert.equal(env.window.NekoSettingsStore.isPending('screenshotLocalSave'), true);
+
+        // Close and reopen Privacy tab while POST #1 is still pending -> mounts fresh entry2.
+        env.window.dispatchEvent(new env.sandbox.Event('live2d-goodbye-click'));
+        env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+        const entry2 = env.document.getElementById('live2d-toggle-screenshot-local-save');
+        const input2 = env.document.getElementById('live2d-screenshot-local-save');
+        assert.notEqual(entry2, entry1);
+        assert.equal(input2.disabled, true, `PROBE_Z loadPopup=${loadPopup}: reopened checkbox must reflect in-flight disabled state`);
+
+        serverEnabled = true;
+        dispatchSyncStorage(env);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(availableGets - getsBeforeClick, 0, `PROBE_Z loadPopup=${loadPopup}: zero premature GET on reopen or storage while pending`);
+
+        resolvePost();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(availableGets - getsBeforeClick, 1, `PROBE_Z loadPopup=${loadPopup}: exactly 1 reconciliation GET after POST 500`);
+        assert.equal(env.window.NekoSettingsStore.get('screenshotLocalSave'), true);
+        assert.equal(input2.checked, true, `PROBE_Z loadPopup=${loadPopup}: reopened checkbox must reconcile to true`);
+        assert.equal(entry2.getAttribute('aria-checked'), 'true');
+        assert.equal(input2.disabled, false);
+    }
+
+    // 4. external_store_set_no_popup (#535 #2): external NekoSettingsStore.set while loadPopup=false + storage during pending + HTTP 500.
+    {
+        let availableGets = 0;
+        let serverEnabled = false;
+        let resolvePost = null;
+        const env = createHarness({
+            loadPopup: false,
+            fetch: async (url, init = {}) => {
+                if (url === '/api/screenshot/available') {
+                    availableGets += 1;
+                    return { ok: true, status: 200, json: async () => ({ available: true, enabled: serverEnabled }) };
+                }
+                if (url === '/api/screenshot/settings' && init.method === 'POST') {
+                    return new Promise((resolve) => {
+                        resolvePost = () => resolve({ ok: false, status: 500, json: async () => ({ success: false }) });
+                    });
+                }
+                return { ok: false, status: 404, json: async () => ({}) };
+            },
+        });
+        env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'privacy');
+        await new Promise((r) => setTimeout(r, 20));
+        const entry = env.document.getElementById('live2d-toggle-screenshot-local-save');
+        const input = env.document.getElementById('live2d-screenshot-local-save');
+        const getsBeforeExternal = availableGets;
+
+        const externalPromise = env.window.NekoSettingsStore.set('screenshotLocalSave', true);
+        assert.equal(env.window.NekoSettingsStore.isPending('screenshotLocalSave'), true);
+
+        serverEnabled = true;
+        dispatchSyncStorage(env);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(availableGets - getsBeforeExternal, 0, 'external_store_set_no_popup: zero premature GET');
+
+        resolvePost();
+        await externalPromise;
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(availableGets - getsBeforeExternal, 1, 'external_store_set_no_popup: exactly 1 reconciliation GET');
+        assert.equal(env.window.NekoSettingsStore.get('screenshotLocalSave'), true);
+        assert.equal(input.checked, true);
+        assert.equal(entry.getAttribute('aria-checked'), 'true');
+    }
+
+    // 5. Non-page provider (desktop) storage event stays fail-closed (0 GETs, available remains false).
+    {
+        let availableGets = 0;
+        const env = createHarness({
+            loadPopup: true,
+            fetch: async (url) => {
+                if (url === '/api/screenshot/available') {
+                    availableGets += 1;
+                    return { ok: true, status: 200, json: async () => ({ available: true, enabled: true }) };
+                }
+                return { ok: false, status: 404, json: async () => ({}) };
+            },
+        });
+        env.window.NekoSettingsStore.use({
+            name: 'desktop',
+            keys: () => [],
+            has: () => false,
+            isAvailable: () => false,
+            get: () => undefined,
+            set: () => Promise.resolve(false),
+            read: () => Promise.resolve({}),
+        });
+        const entry = env.document.createElement('div');
+        entry.setAttribute('data-neko-screenshot-local-save-entry', '');
+        env.body.appendChild(entry);
+        dispatchSyncStorage(env);
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(availableGets, 0, 'non-page provider must not trigger fallback /api/screenshot/available GET on storage event');
+        assert.equal(env.window.nekoScreenshotLocalSaveSettings.getState().available, false);
+    }
+});

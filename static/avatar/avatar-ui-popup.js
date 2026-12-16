@@ -178,6 +178,15 @@ function ensurePopupScreenshotStoreSubscription(settingsStore) {
         if (getPageSettingsStoreForPopup() !== settingsStore) return;
         syncScreenshotLocalSaveStateFromStore(settingsStore);
         syncScreenshotLocalSaveEntries();
+        const isStillPending = screenshotLocalSaveState.saving
+            || (typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave') === true);
+        if (
+            screenshotLocalSaveState.pendingRefreshAfterSave === true
+            && !isStillPending
+        ) {
+            screenshotLocalSaveState.pendingRefreshAfterSave = false;
+            void refreshScreenshotLocalSaveToggles({ force: true });
+        }
     });
 }
 
@@ -224,7 +233,9 @@ function refreshScreenshotLocalSaveToggles(options) {
     const settingsStore = getPageSettingsStoreForPopup();
     if (settingsStore && typeof settingsStore.refreshScreenshotLocalSave === 'function') {
         ensurePopupScreenshotStoreSubscription(settingsStore);
-        if (screenshotLocalSaveState.saving) {
+        const isPendingSave = screenshotLocalSaveState.saving
+            || (typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave') === true);
+        if (isPendingSave) {
             screenshotLocalSaveState.pendingRefreshAfterSave = true;
             return Promise.resolve(screenshotLocalSaveState);
         }
@@ -336,7 +347,7 @@ function updateScreenshotLocalSaveSetting(nextEnabled) {
                 syncScreenshotLocalSaveStateFromStore(settingsStore);
                 screenshotLocalSaveState.saving = false;
                 syncScreenshotLocalSaveEntries();
-                if (shouldRefresh && getScreenshotLocalSaveEntries().length > 0) {
+                if (shouldRefresh) {
                     void refreshScreenshotLocalSaveToggles({ force: true });
                 }
             });
@@ -400,7 +411,7 @@ function updateScreenshotLocalSaveSetting(nextEnabled) {
             screenshotLocalSaveState.pendingRefreshAfterSave = false;
             screenshotLocalSaveState.saving = false;
             syncScreenshotLocalSaveEntries();
-            if (shouldRefresh && getScreenshotLocalSaveEntries().length > 0) {
+            if (shouldRefresh) {
                 void refreshScreenshotLocalSaveToggles({ force: true });
             }
         });
@@ -433,14 +444,29 @@ if (typeof window !== 'undefined') {
             }
         });
         window.addEventListener('storage', (event) => {
-            if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY || getScreenshotLocalSaveEntries().length === 0) {
+            if (!event || event.key !== SCREENSHOT_LOCAL_SAVE_STORAGE_SYNC_KEY) {
                 return;
             }
             const settingsStore = getPageSettingsStoreForPopup();
             if (settingsStore) {
-                // app-settings-store.js 已监听同名 storage 事件并负责发起唯一一次 /api/screenshot/available 探测；
-                // 此处只确保旧条目订阅 store 重画，不重复发起第二次 GET。
-                ensurePopupScreenshotStoreSubscription(settingsStore);
+                // 若本窗口存在在途写入（无论来自声明式勾选格、旧开关或外部 store.set，也无论设置窗此刻是否仍打开），
+                // app-settings-store.js 会跳过本次 storage 探测；此处登记待对账标记，待在途写入落定
+                // （特别是 HTTP 500 回滚）后补发唯一一次 /api/screenshot/available 刷新。
+                const isPendingSave = screenshotLocalSaveState.saving
+                    || (typeof settingsStore.isPending === 'function' && settingsStore.isPending('screenshotLocalSave') === true);
+                if (isPendingSave) {
+                    ensurePopupScreenshotStoreSubscription(settingsStore);
+                    screenshotLocalSaveState.pendingRefreshAfterSave = true;
+                } else if (getScreenshotLocalSaveEntries().length > 0) {
+                    ensurePopupScreenshotStoreSubscription(settingsStore);
+                }
+                return;
+            }
+            // 非 page provider（如独立设置窗 / desktop provider）严格 fail-closed，不绕过 store 发 GET。
+            if (typeof window !== 'undefined' && window.NekoSettingsStore) {
+                return;
+            }
+            if (getScreenshotLocalSaveEntries().length === 0) {
                 return;
             }
             void refreshScreenshotLocalSaveToggles({ force: true });

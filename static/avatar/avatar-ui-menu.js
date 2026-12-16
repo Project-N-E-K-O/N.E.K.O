@@ -1689,6 +1689,91 @@
         buildEdgePeekCard(pane);
     }
 
+    // 无 avatar-ui-popup.js 场景下的跨窗 screenshotLocalSave 模块级单例对账器（与 avatar-ui-popup.js 结构对偶）：
+    // 每页最多 1 个 storage 监听 + 按 page store 去重的 1 个订阅，覆盖自点击、在途关窗/切页签/重开隐私页、
+    // 以及外部直接调用 NekoSettingsStore.set('screenshotLocalSave', ...) 等全部路径，写落定后仅补发 1 次 GET 并同步挂载控件。
+    let standaloneScreenshotStorageBound = false;
+    let standaloneScreenshotPendingRefresh = false;
+    let subscribedStandaloneScreenshotStore = null;
+    let unsubscribeStandaloneScreenshotStore = null;
+
+    function getStandalonePageScreenshotStore() {
+        if (typeof window === 'undefined' || window.nekoScreenshotLocalSaveSettings) return null;
+        const current = store();
+        if (!current || current.provider !== 'page' || typeof current.refreshScreenshotLocalSave !== 'function') {
+            return null;
+        }
+        return current;
+    }
+
+    function syncMountedScreenshotLocalSaveEntries() {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        const grids = new Set();
+        document.querySelectorAll('[data-neko-screenshot-local-save-entry]').forEach((entry) => {
+            if (!entry || !entry.isConnected) return;
+            if (typeof entry._nkSync === 'function') entry._nkSync();
+            if (entry.parentElement && entry.parentElement.classList && entry.parentElement.classList.contains('nk-checks')) {
+                grids.add(entry.parentElement);
+            }
+        });
+        if (window.NekoUI && typeof window.NekoUI.fitChecks === 'function') {
+            grids.forEach((grid) => window.NekoUI.fitChecks(grid));
+        }
+    }
+
+    function refreshScreenshotLocalSaveEntryStore(targetStore) {
+        const activeStore = targetStore || store();
+        if (!activeStore || activeStore.provider !== 'page' || typeof activeStore.refreshScreenshotLocalSave !== 'function') {
+            return;
+        }
+        void Promise.resolve(activeStore.refreshScreenshotLocalSave()).then(() => {
+            if (store() !== activeStore) return;
+            syncMountedScreenshotLocalSaveEntries();
+        }, () => {});
+    }
+
+    function ensureStandaloneScreenshotReconciler() {
+        const current = getStandalonePageScreenshotStore();
+        if (!current) return;
+        if (subscribedStandaloneScreenshotStore !== current) {
+            if (typeof unsubscribeStandaloneScreenshotStore === 'function') {
+                try { unsubscribeStandaloneScreenshotStore(); } catch (_) {}
+            }
+            subscribedStandaloneScreenshotStore = current;
+            standaloneScreenshotPendingRefresh = false;
+            unsubscribeStandaloneScreenshotStore = typeof current.subscribe === 'function'
+                ? current.subscribe((detail) => {
+                    if (detail && detail.key && detail.key !== 'screenshotLocalSave') return;
+                    if (getStandalonePageScreenshotStore() !== current) {
+                        standaloneScreenshotPendingRefresh = false;
+                        return;
+                    }
+                    const isStillPending = typeof current.isPending === 'function'
+                        && current.isPending('screenshotLocalSave') === true;
+                    if (standaloneScreenshotPendingRefresh && !isStillPending) {
+                        standaloneScreenshotPendingRefresh = false;
+                        refreshScreenshotLocalSaveEntryStore(current);
+                    }
+                })
+                : null;
+        }
+        if (!standaloneScreenshotStorageBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            standaloneScreenshotStorageBound = true;
+            window.addEventListener('storage', (event) => {
+                if (!event || event.key !== 'nekoScreenshotLocalSaveSync') return;
+                const active = getStandalonePageScreenshotStore();
+                if (!active) {
+                    standaloneScreenshotPendingRefresh = false;
+                    return;
+                }
+                if (typeof active.isPending === 'function' && active.isPending('screenshotLocalSave') === true) {
+                    ensureStandaloneScreenshotReconciler();
+                    standaloneScreenshotPendingRefresh = true;
+                }
+            });
+        }
+    }
+
     function buildPrivacySection(manager, prefix, pane) {
         const screen = groupCard('avatarMenu.settings.privacy.screenGroup', '屏幕');
         pane.appendChild(screen);
@@ -1711,6 +1796,7 @@
         }));
         // 「保存截图到本地」：仅在后端确认本机直连（/api/screenshot/available）时显示，
         // 远端 / 代理部署与独立设置窗不可用时保持隐藏；读写与串行写队列全部由 NekoSettingsStore 托管。
+        const currentStore = store();
         const localSave = checkCell({
             prefix, legacyId: 'screenshot-local-save',
             key: 'screenshotLocalSave',
@@ -1728,19 +1814,19 @@
                         3000
                     );
                 }
+                // 最小化 mock store（无 subscribe）的兜底消费；正常 store 已由模块级订阅率先清零，不重复发 GET。
+                if (standaloneScreenshotPendingRefresh && !spending('screenshotLocalSave')) {
+                    const active = getStandalonePageScreenshotStore();
+                    standaloneScreenshotPendingRefresh = false;
+                    if (active) refreshScreenshotLocalSaveEntryStore(active);
+                }
             }
         });
         localSave.setAttribute('data-neko-screenshot-local-save-entry', '');
         screenChecks.appendChild(localSave);
-        const currentStore = store();
-        if (currentStore && currentStore.provider === 'page' && typeof currentStore.refreshScreenshotLocalSave === 'function') {
-            void currentStore.refreshScreenshotLocalSave().then(() => {
-                if (!localSave.isConnected) return;
-                localSave._nkSync();
-                if (window.NekoUI && typeof window.NekoUI.fitChecks === 'function') {
-                    window.NekoUI.fitChecks(screenChecks);
-                }
-            }, () => {});
+        ensureStandaloneScreenshotReconciler();
+        if (!spending('screenshotLocalSave')) {
+            refreshScreenshotLocalSaveEntryStore(currentStore);
         }
         const parts = window.NekoAvatarPopupParts;
 
