@@ -811,6 +811,10 @@ class SessionOwnershipMixin:
                 set_manager_session_active(self, False)
                 if self.message_handler_task is record.listener:
                     self.message_handler_task = None
+        if record.session is not None:
+            from main_logic.role_runtime.runtime import session_ended
+
+            session_ended(self, record.session)
         if connection is not None:
             close_tasks.append(self._close_connection_record(
                 connection, initiating_task=record.initiating_task,

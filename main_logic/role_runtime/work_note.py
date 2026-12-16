@@ -340,8 +340,8 @@ def _active(desk):
 def reminder(desk, interval):
     item = _active(desk)
     if item is not None and interval is not None and item.reminder == interval.revision:
-        item.reminder = None
-        return item
+        # Keep this reservation cancellable until both translations are ready.
+        return item, interval.revision
     return None
 
 

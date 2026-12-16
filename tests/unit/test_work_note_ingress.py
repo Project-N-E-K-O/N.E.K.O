@@ -64,6 +64,41 @@ async def send(owner, text):
     return block["text"]
 
 
+@pytest.mark.parametrize("text,keep_note", [
+    ("取消这次书签提醒", False), ("先别提示了", False),
+    ("我换任务了", False), ("取消卡点提醒", True),
+])
+async def test_bookmark_cancel_during_translation_keeps_focus_alert(desk, monkeypatch, text, keep_note):
+    import asyncio
+
+    owner, now = desk
+    work = owner.component("work")
+    await send(owner, "/neko bookmark save Next step: Compare results")
+    await send(owner, "/neko focus")
+    if work._pending is not None:
+        await work._pending
+    assert "专注" in await send(owner, "/neko bookmark remind")
+    to_thread = asyncio.to_thread
+
+    async def translate(fn, *args, **kwargs):
+        if fn is install_work.work_note._reply and args[1] == "return":
+            await send(owner, text)
+        return await to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", translate)
+    try:
+        now[0] += 1500
+        work._elapsed()
+        await work._notify
+        expected = "这轮专注结束啦，伸个懒腰吧。"
+        if keep_note:
+            expected += "\n回来时可以从思路书签接着做。"
+        owner.manager.send_status.assert_awaited_once_with(expected)
+        assert "Compare results" in await send(owner, "/neko bookmark read")
+    finally:
+        await owner.aclose()
+
+
 async def test_local_bookmark_resume_once_without_model_or_recall(desk):
     owner, now = desk
     manager = owner.manager
@@ -109,3 +144,55 @@ async def test_quotes_and_unrelated_requests_stay_in_chat(desk):
         assert await send(owner, text) is None
     assert owner.manager.session.stream_text.await_count == 4
     await owner.aclose()
+
+
+@pytest.mark.parametrize("reloading", [False, True])
+async def test_text_disconnect_discards_its_bookmark_without_retiring_the_desk(desk, reloading):
+    owner, _ = desk
+    manager = owner.manager
+    work = owner.component("work")
+    session = manager.session
+    session.close = AsyncMock()
+    manager.message_handler_task = None
+    manager._audio_stream_epoch = 0
+    manager._activity_tracker.on_voice_mode = Mock()
+    manager._init_renew_status = AsyncMock()
+    manager._close_independent_asr = AsyncMock()
+    manager._clear_audio_stream_queue = Mock()
+    manager._cancel_audio_stream_worker = Mock()
+    manager._reset_tts_retry_state = Mock()
+    try:
+        await send(owner, "/neko bookmark save Next step: Compare drafts")
+        note = work.timer.bookmark
+        assert note.session is session and note.body
+        manager._reload_pending = reloading
+        await manager.end_session(by_server=True, expected_session=session)
+        manager._reload_pending = False
+        assert manager.session is None and owner.component("work") is work
+        assert work.mode == "work" and work.timer.bookmark is None
+        assert not note.body and note.session is None and note._expiry.cancelled()
+    finally:
+        await owner.aclose()
+
+
+async def test_delayed_text_retirement_preserves_the_replacement_bookmark(desk):
+    from main_logic.role_runtime.work_note import Bookmark
+
+    owner, _ = desk
+    manager = owner.manager
+    work = owner.component("work")
+    previous = manager.session
+    previous.close = AsyncMock()
+    try:
+        await send(owner, "/neko bookmark save Next step: First draft")
+        retiring = manager.request_end_session(by_server=True, expected_session=previous)
+        # Install the successor before the queued retirement gets its first turn.
+        manager.session = _make_offline_session_for_callback_media()
+        replacement = Bookmark(work, "Next step: New draft")
+        work.timer.replace_bookmark(replacement)
+        await retiring
+        previous.close.assert_awaited_once()
+        assert work.timer.bookmark is replacement and replacement.session is manager.session
+        assert "New draft" in await send(owner, "/neko bookmark read")
+    finally:
+        await owner.aclose()
