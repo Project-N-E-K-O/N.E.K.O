@@ -7,13 +7,16 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+from types import SimpleNamespace
 
+from dotenv import load_dotenv
 import pytest
 
 from launcher_core import frontend_bundles as fb
@@ -999,3 +1002,247 @@ def test_config_validates_on_build_failure_and_example_toml_round_trips(tmp_path
     bad_path.write_text('[repo]\npath = "x"\n[frontend]\non_build_failure = "ignore"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match="on_build_failure"):
         load_config(bad_path)
+
+
+def test_parse_dev_bundles_env_strips_deduplicates_and_handles_empty() -> None:
+    assert fb.parse_dev_bundles_env(None) == ()
+    assert fb.parse_dev_bundles_env("") == ()
+    assert fb.parse_dev_bundles_env(" , ") == ()
+    assert fb.parse_dev_bundles_env(" plugin-manager , react-neko-chat, plugin-manager ") == (
+        "plugin-manager",
+        "react-neko-chat",
+    )
+
+
+def _run_preflight_in_child_env(
+    repo: Path,
+    child_env: dict[str, str],
+    monkeypatch,
+) -> tuple[bool, list[str]]:
+    """Simulate ``launcher.py`` startup: replace env with ``child_env``, run ``load_dotenv(override=False)``, then preflight."""
+    saved = dict(os.environ)
+    failures: list[str] = []
+    monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
+    monkeypatch.setattr(launcher_runtime, "report_startup_failure", lambda msg, **kw: failures.append(msg))
+    try:
+        os.environ.clear()
+        os.environ.update(child_env)
+        dotenv_file = repo / ".env"
+        if dotenv_file.is_file():
+            load_dotenv(dotenv_file, override=False)
+        ok = launcher_runtime._preflight_frontend_bundles(repo)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    return ok, failures
+
+
+def test_dev_mode_spawn_env_syncs_vite_bundles_with_launcher_preflight_under_strict_dotenv(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    (tmp_path / ".env").write_text(f"{fb.STRICT_CHECK_ENV}=1\n", encoding="utf-8")
+    os.utime(tmp_path / "frontend/plugin-manager/src/App.vue", ns=(_NEW_NS, _NEW_NS))
+
+    captured_envs: list[dict[str, str]] = []
+    real_popen = subprocess.Popen
+
+    def fake_popen(command, *args, **kwargs):
+        if command != ["noop"]:
+            return real_popen(command, *args, **kwargs)
+        captured_envs.append(dict(kwargs["env"]))
+        return SimpleNamespace(stdout=io.StringIO(), poll=lambda: None)
+
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+    monkeypatch.delenv(fb.STRICT_CHECK_ENV, raising=False)
+    monkeypatch.delenv(fb.DEV_BUNDLES_ENV, raising=False)
+    monkeypatch.setattr(backend_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="dev-inst"),
+    )
+    monkeypatch.setattr(dev_frontend, "start_dev_servers", lambda *a, **k: [])
+
+    dev_cfg = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+    )
+    pipeline = Pipeline(dev_cfg, LogBus(), state=LaunchState())
+    result = pipeline.run(dry_run=False)
+    if pipeline.backend is not None:
+        pipeline.backend.drain_events(timeout=2)
+
+    assert result.ok is True
+    assert len(captured_envs) == 1
+    child_env = captured_envs[0]
+    assert child_env[fb.DEV_BUNDLES_ENV] == "plugin-manager"
+
+    # Under the spawned child env + strict .env, Vite-served plugin-manager staleness passes silently.
+    capsys.readouterr()
+    ok, failures = _run_preflight_in_child_env(tmp_path, child_env, monkeypatch)
+    assert ok is True
+    assert failures == []
+    assert capsys.readouterr().out == ""
+
+    # Static bundles outside dev_servers (app-shell) remain strictly enforced under the same child env.
+    os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(_NEW_NS, _NEW_NS))
+    ok_static, failures_static = _run_preflight_in_child_env(tmp_path, child_env, monkeypatch)
+    assert ok_static is False
+    assert len(failures_static) == 1
+    assert "app-shell:stale_bundle" in failures_static[0]
+
+
+def test_allow_degraded_frontend_spawn_env_suppresses_downstream_strict_dotenv_and_duplicate_banner(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    (tmp_path / ".env").write_text(
+        f"{fb.STRICT_CHECK_ENV}=1\n{fb.SKIP_CHECK_ENV}=0\n",
+        encoding="utf-8",
+    )
+    os.utime(tmp_path / "frontend/react-neko-chat/src/App.tsx", ns=(_NEW_NS, _NEW_NS))
+
+    captured_envs: list[dict[str, str]] = []
+    real_popen = subprocess.Popen
+
+    def fake_popen(command, *args, **kwargs):
+        if command != ["noop"]:
+            return real_popen(command, *args, **kwargs)
+        captured_envs.append(dict(kwargs["env"]))
+        return SimpleNamespace(stdout=io.StringIO(), poll=lambda: None)
+
+    monkeypatch.setenv(fb.STRICT_CHECK_ENV, "1")
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: False)
+    monkeypatch.setattr(backend_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="degraded-inst"),
+    )
+
+    base_config = _dev_launcher_config(
+        tmp_path,
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+    )
+    args = cli.build_parser().parse_args(["--allow-degraded-frontend"])
+    warn_config = cli.apply_overrides(base_config, args)
+
+    pipeline = Pipeline(warn_config, LogBus(), state=LaunchState())
+    result = pipeline.run(dry_run=False)
+    if pipeline.backend is not None:
+        pipeline.backend.drain_events(timeout=2)
+
+    assert result.ok is True
+    assert result.report.frontend_degraded is True
+    assert len(captured_envs) == 1
+    child_env = captured_envs[0]
+    assert child_env[fb.STRICT_CHECK_ENV] == "0"
+    assert child_env[fb.SKIP_CHECK_ENV] == "1"
+
+    capsys.readouterr()
+    ok, failures = _run_preflight_in_child_env(tmp_path, child_env, monkeypatch)
+    assert ok is True
+    assert failures == []
+    assert capsys.readouterr().out == ""
+
+
+def test_build_mode_spawn_env_clears_inherited_dev_bundles_override(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    (tmp_path / ".env").write_text(
+        f"{fb.DEV_BUNDLES_ENV}=plugin-manager\n{fb.STRICT_CHECK_ENV}=1\n",
+        encoding="utf-8",
+    )
+    os.utime(tmp_path / "frontend/plugin-manager/src/App.vue", ns=(_NEW_NS, _NEW_NS))
+
+    monkeypatch.setenv(fb.DEV_BUNDLES_ENV, "plugin-manager")
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+    monkeypatch.delenv(fb.STRICT_CHECK_ENV, raising=False)
+
+    build_cfg = _dev_launcher_config(tmp_path, frontend=FrontendConfig(mode="build"))
+    child_env = backend_mod.Backend(build_cfg, LogBus())._spawn_env()
+    assert child_env[fb.DEV_BUNDLES_ENV] == ""
+
+    ok, failures = _run_preflight_in_child_env(tmp_path, child_env, monkeypatch)
+    assert ok is False
+    assert len(failures) == 1
+    assert "plugin-manager:stale_bundle" in failures[0]
+
+
+def test_manifest_init_script_path_traversal_reports_manifest_invalid(tmp_path: Path) -> None:
+    _make_healthy_repo(tmp_path, with_interpage=True)
+    manifest = tmp_path / "frontend/app-shell/domain-sources.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {
+                    "interpage": {
+                        "initScript": "../escape.js",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    os.utime(manifest, ns=(_OLD_NS, _OLD_NS))
+
+    report = fb.validate_frontend_bundles(tmp_path)
+    assert report.ok is False
+    assert any(
+        issue.code == "manifest_invalid" and issue.path == "../escape.js"
+        for issue in report.issues
+    )
+    assert not any(
+        issue.code == "manifest_bundle_missing" and issue.path == "../escape.js"
+        for issue in report.issues
+    )
+
+
+def test_manifest_stat_oserror_reports_missing_without_crashing(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path, with_interpage=True)
+    init_target = os.path.normcase(os.path.abspath(str((tmp_path / "static/dist/app-shell/init.js").resolve())))
+    bundle_target = os.path.normcase(
+        os.path.abspath(str((tmp_path / "static/dist/app-shell/neko-pet-shell.iife.js").resolve()))
+    )
+    real_stat = Path.stat
+
+    def flaky_stat(self: Path, *args, **kwargs):
+        candidate = os.path.normcase(os.path.abspath(os.fspath(self)))
+        if candidate in {init_target, bundle_target}:
+            raise PermissionError("stat denied")
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", flaky_stat)
+    report = fb.validate_frontend_bundles(tmp_path, check_missing=False, check_freshness=False)
+
+    assert report.ok is False
+    init_issues = [
+        i for i in report.issues
+        if i.code == "manifest_bundle_missing" and i.path == "static/dist/app-shell/init.js"
+    ]
+    bundle_issues = [
+        i for i in report.issues
+        if i.code == "manifest_bundle_missing" and i.path == "static/dist/app-shell/neko-pet-shell.iife.js"
+    ]
+    assert len(init_issues) == 1
+    assert "stat denied" in init_issues[0].detail
+    assert len(bundle_issues) == 1
+    assert "stat denied" in bundle_issues[0].detail

@@ -35,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from collections.abc import Iterable, Sequence
 
@@ -137,6 +138,7 @@ _IGNORED_SOURCE_SUFFIXES: tuple[str, ...] = (
 #: Environment variables for runtime launcher preflight control.
 SKIP_CHECK_ENV = "NEKO_SKIP_FRONTEND_BUNDLE_CHECK"
 STRICT_CHECK_ENV = "NEKO_STRICT_FRONTEND_BUNDLES"
+DEV_BUNDLES_ENV = "NEKO_FRONTEND_DEV_BUNDLES"
 
 _REGISTER_DOMAIN_CALL_RE = re.compile(
     r"(?:\??\.registerDomain|\??\.\[\s*['\"]registerDomain['\"]\s*\]|\[\s*['\"]registerDomain['\"]\s*\])"
@@ -312,6 +314,38 @@ def bundle_names_for_projects(project_paths: Sequence[str]) -> tuple[str, ...]:
     return tuple(names)
 
 
+def parse_dev_bundles_env(raw: str | None) -> tuple[str, ...]:
+    """Parse a comma-separated list of Vite-served bundle names from the environment."""
+    if not raw:
+        return ()
+    parsed: list[str] = []
+    seen: set[str] = set()
+    for item in raw.split(","):
+        name = item.strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        parsed.append(name)
+    return tuple(parsed)
+
+
+def _file_size_or_error(path: Path) -> tuple[int | None, OSError | None]:
+    """Return ``(st_size, None)`` for a regular readable file, or ``(None, exc)`` on error."""
+    try:
+        st = path.stat()
+    except OSError as exc:
+        return None, exc
+    if not stat.S_ISREG(st.st_mode):
+        return None, None
+    return st.st_size, None
+
+
+def _safe_is_file(path: Path) -> bool:
+    """Return True when ``path`` is a readable regular file, swallowing ``OSError``."""
+    size, _ = _file_size_or_error(path)
+    return size is not None
+
+
 def has_source_frontend_layout(root: Path) -> bool:
     """True when ``root`` looks like a source checkout with frontend sources or templates."""
     if (root / "templates").is_dir():
@@ -401,7 +435,7 @@ def _iter_bundle_source_files(
 
     for rel_file in (*spec.extra_source_files, *extra_manifest_sources):
         resolved_file = _safe_resolve_under(root, rel_file)
-        if resolved_file is None or not resolved_file.is_file():
+        if resolved_file is None or not _safe_is_file(resolved_file):
             continue
         if resolved_file not in seen:
             seen.add(resolved_file)
@@ -409,7 +443,7 @@ def _iter_bundle_source_files(
 
     for pattern in spec.extra_source_globs:
         for matched in root.glob(pattern):
-            if not matched.is_file():
+            if not _safe_is_file(matched):
                 continue
             try:
                 resolved = matched.resolve()
@@ -459,21 +493,22 @@ def _check_html_entrypoint_assets(
         seen_rel.add(rel_asset)
         target = _safe_resolve_under(output_dir, rel_asset)
         asset_rel_display = f"{spec.output_dir}/{rel_asset}"
-        if target is None or not target.is_file():
+        size, stat_err = _file_size_or_error(target) if target is not None else (None, None)
+        if size is None:
             issues.append(
                 BundleIssue(
                     bundle=spec.name,
                     code="missing_output",
                     path=asset_rel_display,
                     summary=f"{spec.name} entrypoint references missing dist asset: {asset_rel_display}",
-                    detail=f"Referenced by {spec.output_dir}/{spec.html_entrypoint}",
+                    detail=(
+                        f"Referenced by {spec.output_dir}/{spec.html_entrypoint} ({stat_err})"
+                        if stat_err is not None
+                        else f"Referenced by {spec.output_dir}/{spec.html_entrypoint}"
+                    ),
                 )
             )
             continue
-        try:
-            size = target.stat().st_size
-        except OSError:
-            size = 0
         if size == 0:
             issues.append(
                 BundleIssue(
@@ -494,26 +529,23 @@ def _check_spec_required_outputs(root: Path, spec: FrontendBundleSpec) -> list[B
     for filename in spec.required_files:
         rel_path = f"{spec.output_dir}/{filename}"
         target = output_dir / filename
-        if not target.is_file():
+        size, stat_err = _file_size_or_error(target)
+        if size is None:
             issues.append(
                 BundleIssue(
                     bundle=spec.name,
                     code="missing_output",
                     path=rel_path,
-                    summary=f"{spec.name} missing required dist output: {rel_path}",
-                )
-            )
-            continue
-        try:
-            size = target.stat().st_size
-        except OSError as exc:
-            issues.append(
-                BundleIssue(
-                    bundle=spec.name,
-                    code="missing_output",
-                    path=rel_path,
-                    summary=f"{spec.name} dist output unreadable: {rel_path}",
-                    detail=str(exc),
+                    summary=(
+                        f"{spec.name} dist output unreadable: {rel_path}"
+                        if stat_err is not None and not isinstance(stat_err, FileNotFoundError)
+                        else f"{spec.name} missing required dist output: {rel_path}"
+                    ),
+                    detail=(
+                        str(stat_err)
+                        if stat_err is not None and not isinstance(stat_err, FileNotFoundError)
+                        else ""
+                    ),
                 )
             )
             continue
@@ -529,7 +561,7 @@ def _check_spec_required_outputs(root: Path, spec: FrontendBundleSpec) -> list[B
 
     if spec.html_entrypoint and not issues:
         entrypoint = output_dir / spec.html_entrypoint
-        if entrypoint.is_file():
+        if _safe_is_file(entrypoint):
             issues.extend(_check_html_entrypoint_assets(root, spec, entrypoint))
 
     return issues
@@ -556,15 +588,13 @@ def _oldest_required_output_mtime_ns(root: Path, spec: FrontendBundleSpec) -> tu
     oldest: tuple[int, str] | None = None
     for filename in spec.required_files:
         target = output_dir / filename
-        if not target.is_file():
-            continue
         try:
-            stat = target.stat()
+            st = target.stat()
         except OSError:
             continue
-        if stat.st_size == 0:
+        if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
             continue
-        candidate = (stat.st_mtime_ns, f"{spec.output_dir}/{filename}")
+        candidate = (st.st_mtime_ns, f"{spec.output_dir}/{filename}")
         if oldest is None or candidate[0] < oldest[0]:
             oldest = candidate
     return oldest
@@ -675,7 +705,7 @@ def _load_and_validate_app_shell_manifest(
     if not spec.domain_manifest:
         return None, [], []
     manifest_path = root / spec.domain_manifest
-    if not manifest_path.is_file():
+    if not _safe_is_file(manifest_path):
         return None, [], []
 
     try:
@@ -751,15 +781,27 @@ def _load_and_validate_app_shell_manifest(
                 )
             else:
                 init_target = _safe_resolve_under(root, init_script)
-                if init_target is None or not init_target.is_file() or init_target.stat().st_size == 0:
+                if init_target is None:
                     issues.append(
                         BundleIssue(
                             bundle=spec.name,
-                            code="manifest_bundle_missing",
+                            code="manifest_invalid",
                             path=init_script,
-                            summary=f"{spec.name} manifest initScript missing or empty for domain '{domain_name}': {init_script}",
+                            summary=f"{spec.name} manifest initScript path escapes repo for domain '{domain_name}': {init_script}",
                         )
                     )
+                else:
+                    init_size, init_err = _file_size_or_error(init_target)
+                    if init_size is None or init_size == 0:
+                        issues.append(
+                            BundleIssue(
+                                bundle=spec.name,
+                                code="manifest_bundle_missing",
+                                path=init_script,
+                                summary=f"{spec.name} manifest initScript missing or empty for domain '{domain_name}': {init_script}",
+                                detail=str(init_err) if init_err is not None else "",
+                            )
+                        )
 
         for bundle_rel in bundle_paths:
             bundle_target = _safe_resolve_under(root, bundle_rel)
@@ -773,13 +815,15 @@ def _load_and_validate_app_shell_manifest(
                     )
                 )
                 continue
-            if not bundle_target.is_file() or bundle_target.stat().st_size == 0:
+            bundle_size, bundle_err = _file_size_or_error(bundle_target)
+            if bundle_size is None or bundle_size == 0:
                 issues.append(
                     BundleIssue(
                         bundle=spec.name,
                         code="manifest_bundle_missing",
                         path=bundle_rel,
                         summary=f"{spec.name} manifest bundle missing or empty for domain '{domain_name}': {bundle_rel}",
+                        detail=str(bundle_err) if bundle_err is not None else "",
                     )
                 )
                 continue
@@ -882,7 +926,7 @@ def _validate_templates(
     reported_missing_manifest = False
 
     for html_path in sorted(templates_dir.rglob("*.html")):
-        if not html_path.is_file():
+        if not _safe_is_file(html_path):
             continue
         template_rel = _rel_posix(root, html_path)
         try:
@@ -911,12 +955,8 @@ def _validate_templates(
                 asset_display = f"{matched_spec.output_dir}/{matched_rel_asset}"
                 output_root = root / matched_spec.output_dir
                 target = _safe_resolve_under(output_root, matched_rel_asset)
-                exists_nonempty = False
-                if target is not None and target.is_file():
-                    try:
-                        exists_nonempty = target.stat().st_size > 0
-                    except OSError:
-                        exists_nonempty = False
+                target_size, _ = _file_size_or_error(target) if target is not None else (None, None)
+                exists_nonempty = bool(target_size and target_size > 0)
                 if not exists_nonempty:
                     key = (template_rel, asset_display)
                     if key not in reported_missing_assets:
@@ -1068,7 +1108,7 @@ def validate_frontend_bundles(
     manifest_domains: dict[str, object] | None = None
     manifest_extra_sources: list[str] = []
     app_shell_manifest_rel = BUNDLE_SPECS_BY_NAME["app-shell"].domain_manifest
-    manifest_present = bool(app_shell_manifest_rel and (root / app_shell_manifest_rel).is_file())
+    manifest_present = bool(app_shell_manifest_rel and _safe_is_file(root / app_shell_manifest_rel))
 
     if check_templates and "app-shell" not in excluded:
         manifest_domains, manifest_extra_sources, manifest_issues = _load_and_validate_app_shell_manifest(

@@ -194,11 +194,7 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
     if exit_code != 0:
         bus.write(f"前端构建失败（exit {exit_code}），将校验现有前端产物状态")
         return False
-    excluded_freshness = (
-        bundle_names_for_projects(dev_server_projects(repo, config.frontend.dev_servers))
-        if config.frontend.mode == "dev"
-        else ()
-    )
+    excluded_freshness = excluded_dev_bundles(config)
     validation = validate_frontend_bundles(
         repo,
         check_missing=True,
@@ -282,6 +278,14 @@ def dev_server_projects(repo: Path, names: Sequence[str]) -> tuple[str, ...]:
             continue
         projects.append(directory.relative_to(repo).as_posix())
     return tuple(projects)
+
+
+def excluded_dev_bundles(config: LauncherConfig) -> tuple[str, ...]:
+    """Bundle names currently served live by Vite dev servers in ``dev`` mode."""
+    if config.frontend.mode != "dev":
+        return ()
+    served = dev_server_projects(config.repo.path, config.frontend.dev_servers)
+    return bundle_names_for_projects(served)
 
 
 def static_frontend_changed(paths: Sequence[str], dev_projects: Sequence[str]) -> bool:

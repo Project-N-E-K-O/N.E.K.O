@@ -94,11 +94,13 @@ from services.character_operation_journal import (
     recover_pending_character_operations,
 )
 from .frontend_bundles import (
+    DEV_BUNDLES_ENV as FRONTEND_BUNDLE_DEV_BUNDLES_ENV,
     SKIP_CHECK_ENV as FRONTEND_BUNDLE_SKIP_ENV,
     STRICT_CHECK_ENV as FRONTEND_BUNDLE_STRICT_ENV,
     format_bundle_issues,
     format_launcher_warning_banner,
     has_source_frontend_layout,
+    parse_dev_bundles_env,
     validate_frontend_bundles,
 )
 
@@ -1267,7 +1269,12 @@ def _preflight_frontend_bundles(project_root: Path | None = None) -> bool:
     root = Path(bundle_dir) if project_root is None else Path(project_root)
     if not has_source_frontend_layout(root):
         return True
-    report = validate_frontend_bundles(root, is_frozen=IS_FROZEN)
+    dev_bundles = parse_dev_bundles_env(os.environ.get(FRONTEND_BUNDLE_DEV_BUNDLES_ENV))
+    report = validate_frontend_bundles(
+        root,
+        is_frozen=IS_FROZEN,
+        exclude_freshness_bundles=dev_bundles,
+    )
     if report.ok:
         return True
     strict = os.environ.get(FRONTEND_BUNDLE_STRICT_ENV, "").strip().lower() in {

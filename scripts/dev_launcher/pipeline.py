@@ -254,11 +254,7 @@ class Pipeline:
 
     def _excluded_dev_bundles(self) -> tuple[str, ...]:
         """Bundle names currently served live by Vite dev servers in dev mode."""
-        config = self.config
-        if config.frontend.mode != "dev":
-            return ()
-        served = frontend_mod.dev_server_projects(config.repo.path, config.frontend.dev_servers)
-        return frontend_mod.bundle_names_for_projects(served)
+        return frontend_mod.excluded_dev_bundles(self.config)
 
     def _validate_served_bundles(self) -> frontend_mod.BundleValidationReport:
         """Validate dist presence, freshness, and template contracts for served bundles."""
