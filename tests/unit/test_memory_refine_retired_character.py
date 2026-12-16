@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.memory_server import gates, refine_loops, review, runtime
+from app.memory_server.task_registry import CharacterTaskKind
 from memory import FactStore, PersonaManager, ReflectionEngine
 
 
@@ -147,14 +148,16 @@ async def test_f0082_release_cancels_and_drains_in_flight_refine_task(tmp_path, 
     monkeypatch.setattr(refine_loops, "run_with_character_prompt_locale", _passthru_locale)
 
     run_task = asyncio.create_task(
-        refine_loops._run_tracked_refine_character(name, _slow_refine, registry=review.persona_refine_tasks)
+        refine_loops._run_tracked_refine_character(
+            name, _slow_refine, kind=CharacterTaskKind.PERSONA_REFINE,
+        )
     )
     await started.wait()
 
     # A reflection pass must still run while the persona pass is waiting on the model.
     reflection_pass = AsyncMock(return_value=7)
     assert await refine_loops._run_tracked_refine_character(
-        name, reflection_pass, registry=review.reflection_refine_tasks,
+        name, reflection_pass, kind=CharacterTaskKind.REFLECTION_REFINE,
     ) == (True, 7)
     reflection_pass.assert_awaited_once_with(name)
 

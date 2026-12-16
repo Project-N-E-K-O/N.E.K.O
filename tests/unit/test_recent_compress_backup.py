@@ -579,10 +579,6 @@ def test_every_memory_server_background_spawn_is_drainable():
         # Process-lifetime loops + embedding bootstrap belong to no character;
         # release must not and cannot cancel them.
         ("runtime.py", "ensure_memory_server_runtime_initialized"),
-        # Ad-hoc custom-dict fallback in _run_tracked_refine_character when a
-        # caller passes a test-only registry dict; all production refine kinds
-        # go through review.task_registry.spawn_for_character.
-        ("refine_loops.py", "_run_tracked_refine_character"),
     }
     expected_registry_spawns = {
         # Background recent-history review: registered in correction_tasks and

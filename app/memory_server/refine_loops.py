@@ -71,16 +71,10 @@ async def _run_tracked_refine_character(
     name: str,
     fn,
     *,
-    kind: CharacterTaskKind | None = None,
-    registry: dict[str, asyncio.Task] | None = None,
+    kind: CharacterTaskKind,
     verify_roster: bool = True,
 ):
     """Run one character refine pass registered by kind under spawn lock."""
-    resolved_kind = kind
-    if resolved_kind is None and registry is not None:
-        resolved_kind = review.task_registry.resolve_single_slot_kind(registry)
-    if resolved_kind is None and registry is None:
-        raise ValueError("either kind or registry must be provided")
     async with review._get_review_spawn_lock(name):
         if not review.is_character_periodic_write_admitted(name):
             return False, None
@@ -94,26 +88,14 @@ async def _run_tracked_refine_character(
                 return False, None
             if not review.is_character_periodic_write_admitted(name):
                 return False, None
-        if resolved_kind is not None:
-            if review.task_registry.has_active(name, kinds=(resolved_kind,)):
-                return False, None
-            run = run_with_character_prompt_locale(name, fn, name)
-            task = review.task_registry.spawn_for_character(
-                resolved_kind, name, run,
-            )
-        else:
-            assert registry is not None
-            existing = registry.get(name)
-            if existing is not None and not existing.done():
-                return False, None
-            run = run_with_character_prompt_locale(name, fn, name)
-            task = runtime._spawn_background_task(run)
-            registry[name] = task
+        if review.task_registry.has_active(name, kinds=(kind,)):
+            return False, None
+        run = run_with_character_prompt_locale(name, fn, name)
+        task = review.task_registry.spawn_for_character(
+            kind, name, run,
+        )
     await asyncio.wait({task})
-    if resolved_kind is not None:
-        review.task_registry.clear_if_same(resolved_kind, name, task)
-    elif registry is not None and registry.get(name) is task:
-        registry.pop(name, None)
+    review.task_registry.clear_if_same(kind, name, task)
     if task.cancelled():
         return False, None
     if task.exception() is not None:

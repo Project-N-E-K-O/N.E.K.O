@@ -51,6 +51,7 @@ from utils.llm_client import message_metadata
 
 from . import runtime
 from ._shared import logger, validate_lanlan_name
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
 
 # Kinds Main/Host may write through the route; theater and visit cards are written
@@ -103,6 +104,7 @@ def _iso_or_none(value: object) -> str | None:
 
 
 @app.post("/internal/memory/{lanlan_name}/experiences/upsert")
+@character_write_policy(CharacterWriteMode.PATH)
 async def upsert_experience(request: Request, lanlan_name: str, req: ExperienceUpsertRequest):
     """Write the card of one game, watch-together, or channel-digest event; the same key updates the same card."""
     _refuse_browsers(request)

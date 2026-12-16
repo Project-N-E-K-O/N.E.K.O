@@ -17,6 +17,7 @@
 import re
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 from .runtime import app
 
 from . import routes as _routes
@@ -117,6 +118,10 @@ async def get_trust_profile(account_id: str):
 
 
 @app.post("/internal/trust/import_legacy_profiles")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def import_legacy_trust_profiles(req: TrustLegacyImportRequest):
     """Import one chunk of a platform's legacy trust ledger.
 
@@ -150,6 +155,10 @@ async def import_legacy_trust_profiles(req: TrustLegacyImportRequest):
 
 
 @app.post("/internal/trust/waive_legacy_barrier")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def waive_legacy_trust_barrier(req: TrustWaiveBarrierRequest):
     """Escape hatch: give up on a platform's legacy import and open its gate."""
     from memory import trust_store
@@ -160,6 +169,10 @@ async def waive_legacy_trust_barrier(req: TrustWaiveBarrierRequest):
 
 
 @app.post("/internal/trust/reconcile_from_facts")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; reads facts and writes only the global trust pool",
+)
 async def reconcile_trust_from_facts(req: TrustReconcileRequest):
     """Disaster recovery only — manual trigger, never automatic.
 
@@ -186,6 +199,10 @@ async def reconcile_trust_from_facts(req: TrustReconcileRequest):
 
 
 @app.post("/internal/identity/scope")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def declare_identity_scope(req: IdentityScopeDeclareRequest):
     """Record what a platform's identifiers mean on the wire.
 
@@ -217,6 +234,10 @@ async def declare_identity_scope(req: IdentityScopeDeclareRequest):
 
 
 @app.post("/internal/identity/accounts/ensure")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def ensure_identity_account(req: IdentityAccountRequest):
     """Register one account so it has an entity to be bound to.
 
@@ -251,6 +272,10 @@ async def ensure_identity_account(req: IdentityAccountRequest):
 
 
 @app.post("/internal/identity/accounts/bind")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def bind_identity_account(req: IdentityBindRequest):
     """Link one account to an entity. HUMAN-TRIGGERED ONLY.
 
@@ -280,6 +305,10 @@ async def bind_identity_account(req: IdentityBindRequest):
 
 
 @app.post("/internal/identity/accounts/unbind")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def unbind_identity_account(req: IdentityAccountRequest):
     """Detach one account into a fresh entity. The only rollback for a mis-bind.
 
@@ -313,6 +342,10 @@ async def unbind_identity_account(req: IdentityAccountRequest):
 
 
 @app.post("/internal/identity/entities/merge")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def merge_identity_entities(req: IdentityMergeRequest):
     """Merge two entities. HUMAN-TRIGGERED ONLY. Idempotent/commutative/associative."""
     from memory import trust_store
@@ -327,6 +360,10 @@ async def merge_identity_entities(req: IdentityMergeRequest):
 
 
 @app.post("/internal/identity/entities/forget")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def forget_identity_entity(req: IdentityEntityRequest):
     """Drop one entity's identity records. Minimal by design.
 
@@ -353,6 +390,10 @@ async def get_owner_identity():
 
 
 @app.post("/internal/identity/owner/bind")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def bind_owner_identity(req: OwnerBindRequest):
     """Bind an external account to the single persisted owner entity. HUMAN-TRIGGERED ONLY."""
     from memory import trust_store
@@ -367,6 +408,10 @@ async def bind_owner_identity(req: OwnerBindRequest):
 
 
 @app.post("/internal/identity/owner/unbind")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global trust/identity store; isolated from character memory",
+)
 async def unbind_owner_identity(req: OwnerUnbindRequest):
     """Detach an external account from the persisted owner entity. HUMAN-TRIGGERED ONLY."""
     from memory import trust_store
