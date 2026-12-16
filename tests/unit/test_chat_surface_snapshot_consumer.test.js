@@ -1608,3 +1608,49 @@ test('GameRouteSync reconciles when `/` pageConfigReady populates lanlan_name af
   assert.equal(dispatched[0].active, true);
   assert.equal(dispatched[0].roundKey, 'r-late-pc');
 });
+
+test('index.html avatar-visibility listener replays cached active route when GameRouteSync bootstrap resolves before the inline script runs', async (t) => {
+  const indexDom = new JSDOM(INDEX_HTML);
+  const avatarScript = [...indexDom.window.document.querySelectorAll('script:not([src])')]
+    .map((el) => el.textContent || '')
+    .find((src) => src.includes('function applyGameWindowState'));
+  indexDom.window.close();
+  assert.ok(avatarScript, 'templates/index.html must contain the avatar game-window visibility inline script');
+
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
+  w.fetch = async () => ({
+    ok: true,
+    json: async () => ({ active: true, game_type: 'soccer', sdk_route_instance_id: 'r-early-avatar', session_id: 's-early-avatar' }),
+  });
+
+  let pausedCount = 0;
+  let resumedCount = 0;
+  w.live2dManager = {
+    pauseRendering: () => { pausedCount += 1; },
+    resumeRendering: () => { resumedCount += 1; },
+  };
+
+  // 1. GameRouteSync loads at index.html:521 and its bootstrap fetch resolves BEFORE index.html:660 runs.
+  w.eval(read('static/app/game-route-sync.js'));
+  await flush();
+  assert.equal(w.document.body.classList.contains('neko-game-active'), false);
+  assert.equal(pausedCount, 0);
+
+  // 2. Later inline script at index.html:660 registers its listener and immediately replays cached route.
+  w.eval(avatarScript);
+  assert.equal(w.document.body.classList.contains('neko-game-active'), true, 'late avatar listener must hide avatar via cached GameRouteSync active route');
+  assert.equal(pausedCount, 1, 'late avatar listener must pause avatar rendering immediately on replay');
+
+  // 3. Subsequent game close resumes rendering and clears .neko-game-active.
+  w.dispatchEvent(new w.CustomEvent('neko-game-window-state-change', { detail: { action: 'closed' } }));
+  assert.equal(w.document.body.classList.contains('neko-game-active'), false);
+  assert.equal(resumedCount, 1);
+});

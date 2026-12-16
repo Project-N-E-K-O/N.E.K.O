@@ -711,6 +711,15 @@
             var detail = ev && ev.detail ? ev.detail : {};
             applyGameWindowState(detail.action || '');
         });
+        try {
+            var initialGameRoute = window.nekoGameRouteSync
+                && typeof window.nekoGameRouteSync.getActiveRouteDetail === 'function'
+                ? window.nekoGameRouteSync.getActiveRouteDetail()
+                : null;
+            if (initialGameRoute && initialGameRoute.action === 'opened') {
+                applyGameWindowState('opened');
+            }
+        } catch (_) {}
     })();
     </script>
     <!-- 注意：初始化由 app.js 统一处理，避免重复初始化 -->
