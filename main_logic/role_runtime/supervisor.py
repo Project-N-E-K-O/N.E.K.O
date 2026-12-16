@@ -203,15 +203,31 @@ class Reviews:
             return None
         return self.kernel.read(self.owner.root, item.reasoning, revision=item.answer)
 
+    def observe_stage(self, *, source: str) -> Review | None:
+        """A work transition and a settled draft can report the same constraint."""
+        from . import stage_time
+
+        prior = self._reviews.get("stage_time")
+        if prior and not self.valid(prior):
+            self._drop(prior)
+        desk = self.owner.component("work")
+        if source not in ("specialist", "brainstem") or desk is None or desk.quiet:
+            return None
+        candidate = stage_time.issue(self.owner)
+        return self.offer(candidate, source=source) if candidate else None
+
     def prepare(self, turn: expression.Turn):
         """Resolve the new input synchronously. Never await a ticket here."""
-        from .review_input import follow_up, question, render
+        from .review_input import _phrase, follow_up, question, render
+        from .stage_time import stage_followup
 
         if not turn.current() or not settings.deliberation_enabled():
             return None
         previous = self.last
         issue = None
-        if follow_up(turn.text) and previous is not None and self.valid(previous):
+        short = (stage_followup(_phrase(turn.text)) if previous and turn.source == "text"
+                 and previous.issue.purpose == "stage_time" else None)
+        if (short or follow_up(turn.text)) and previous is not None and self.valid(previous):
             issue = previous.issue
         else:
             issue = question(turn, self._reviews.get("game_time"))
@@ -235,7 +251,10 @@ class Reviews:
         def read():
             if not turn.current() or not self.valid(item):
                 return None
-            return render(item.issue, self.read(item))
+            numbers_only = item.issue.purpose == "stage_time" and not (
+                short == "strategy" or follow_up(turn.text)
+            )
+            return render(item.issue, None if numbers_only else self.read(item))
 
         return read
 

@@ -12,7 +12,13 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from .reasoning_schema import INSTRUCTION, Advice as Advice, bounded_text, parse_advice
+from .reasoning_schema import INSTRUCTION, STAGE_TIME_INSTRUCTION, Advice as Advice, bounded_text, parse_advice
+
+
+_STAGE_FACTS = frozenset({
+    "project", "needed_s_since_settlement", "phase",
+    "max_credit_s_since_settlement", "budget_s_since_settlement",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,7 +56,25 @@ class DeliberationRequest:
         """Freeze both messages before admission. Only original facts are citable."""
         facts = self._facts()
         payload = json.dumps({"question": self.question, "facts": facts}, ensure_ascii=False)
-        return INSTRUCTION, payload
+        if self.purpose != "stage_time":
+            return INSTRUCTION, payload
+        from .stage_time import stage_settlement
+
+        settled = stage_settlement(facts)
+        if settled is None or not facts.get("project") or not facts.keys() <= _STAGE_FACTS:
+            raise ValueError("incomplete stage settlement")
+        # Only locally computed integers and fixed rules may enter the instruction.
+        # Keep the original question, titles and raw values in the user message.
+        limits = []
+        if (gap := settled.get("stage_shortfall_s")) is not None:
+            rounding = " (possible rounding)" if settled.get("possible_rounding") else ""
+            limits.append(f"Stage budget gap {gap:d}s{rounding}. Waiting adds no budget.")
+        if (gap := settled.get("interval_shortfall_s")) is not None:
+            limits.append(f"Interval gap {gap:d}s.")
+        elif facts.get("phase") == "rest":
+            limits.append("No work counts this interval. The stage balance stays unchanged.")
+        prefix, _, watermark = STAGE_TIME_INSTRUCTION.rpartition("\n")
+        return "\n".join((prefix, " ".join(limits), watermark)), payload
 
     def _facts(self) -> dict[str, str]:
         return {f.ref: f.value for f in self.facts}
@@ -60,6 +84,12 @@ class DeliberationRequest:
 class DeliberationResult:
     status: str
     advice: Advice | None = None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class MessageReasoner:
+    """Adapter for an explicitly selected stateless chat model."""
+    invoke: Callable[[str, str], Awaitable[str]]
 
 
 Reasoner = Callable[[str, dict[str, str]], Awaitable[str]]
@@ -111,6 +141,7 @@ class _Job:
     timer: asyncio.TimerHandle | None = None
     task: asyncio.Task | None = None
     result: DeliberationResult | None = None
+    messages: tuple[str, str] | None = field(default=None, repr=False)
     reuse_until: float = 0
     withdraw: Callable[[], None] | None = None
     dispatched: bool = False
@@ -137,7 +168,7 @@ class DeliberationService:
 
     def __init__(
         self,
-        reasoner: Reasoner | None = None,
+        reasoner: Reasoner | MessageReasoner | None = None,
         *,
         is_current: Validator,
         budget=None,
@@ -219,9 +250,13 @@ class DeliberationService:
             return self._reject("budget")
         if len(self._live) >= 256:
             return self._reject("busy")
-        if sum(len(part.encode("utf8")) for part in req.serialize_messages()) > 4096:
+        try:
+            messages = req.serialize_messages()
+        except ValueError:
+            return self._reject("invalid")
+        if sum(len(part.encode("utf8")) for part in messages) > 4096:
             return self._reject("budget")
-        job = _Job(req, now + req.ttl, now + self._timeout)
+        job = _Job(req, now + req.ttl, now + self._timeout, messages=messages)
         self._live[job.request_id] = job
         if req.explicit:
             self.prioritize_pending(job.request_id)
@@ -287,6 +322,7 @@ class DeliberationService:
         if job.timer:
             job.timer.cancel()
             job.timer = None
+        job.messages = None
         job.result = DeliberationResult(status)
         job.done.set()
         if job.task and not job.task.done() and job.task is not asyncio.current_task():
@@ -354,9 +390,15 @@ class DeliberationService:
                     return
                 job.dispatched = True
                 self._calls.append((now, None if priority or req.explicit else req.intent_revision))
-                raw = await self._reasoner(req.question, req._facts())
+                if isinstance(self._reasoner, MessageReasoner):
+                    raw = await self._reasoner.invoke(*job.messages)
+                else:
+                    raw = await self._reasoner(req.question, req._facts())
             try:
-                result = DeliberationResult("ready", parse_advice(raw, set(req._facts())))
+                advice = parse_advice(raw, set(req._facts()))
+                if req.purpose == "stage_time" and len(advice.depends_on) != len(req.facts):
+                    raise ValueError("incomplete stage evidence")
+                result = DeliberationResult("ready", advice)
             except (ValueError, RecursionError):
                 result = DeliberationResult("invalid_advice")
         except asyncio.CancelledError:
@@ -372,6 +414,7 @@ class DeliberationService:
         self._check(job)
         if job.done.is_set():
             return
+        job.messages = None
         job.result = result
         job.done.set()
         assert job.timer is not None

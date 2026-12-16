@@ -8,7 +8,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from . import game_issue, settings, time_question
-from .reasoning_schema import INSTRUCTION
+from .deliberation import MessageReasoner
 
 _TIME = frozenset({
     "/neko time", "这一局来得及吗", "时间够吗", "这局来得及吗", "這一局來得及嗎", "時間夠嗎",
@@ -22,6 +22,8 @@ _FOLLOW_UP = frozenset({
     "what did you decide about that", "さっきの件は考えた", "아까 그거 생각해 봤어",
     "что ты решила насчёт этого", "¿qué decidiste sobre eso", "o que decidiu sobre isso",
 })
+
+
 def _phrase(text) -> str:
     return text.strip().casefold().rstrip("？?。.!！") if type(text) is str and len(text) <= 512 else ""
 
@@ -31,6 +33,10 @@ def follow_up(text: str) -> bool:
 
 
 def question(turn, active_game):
+    from . import stage_time
+
+    if _phrase(turn.text).removeprefix("¿") in stage_time._QUESTIONS:
+        return stage_time.issue(turn.owner)
     if _phrase(turn.text) in _TIME:
         return active_game.issue if active_game else None
     value = time_question.estimate(turn.text)
@@ -57,10 +63,22 @@ def render(issue, advice):
             return None
         facts["appointment_in_s"] = str(math.ceil(left))
         facts = game_issue.estimate_view(issue, facts, left)
+    if issue.purpose == "stage_time":
+        from .stage_time import stage_settlement
+        from .stage_prompts import stage_time_result
+
+        settled = stage_settlement(facts)
+        if not settled:
+            return None
+        facts = {"answer": stage_time_result(issue.key[5], settled)}
     payload = {"role_observation": facts, "authority": "advice only; no actions, no promises"}
     if advice:
         payload["advice"] = {k: advice[k] for k in ("suggestion", "conditions", "uncertainty", "ask_user")}
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    if len(text) > 480 or len(text.encode()) > 1536:
+        payload.pop("advice", None)
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return text if len(text) <= 480 else None
 
 
 def configured_reasoner(owner):
@@ -74,7 +92,7 @@ def configured_reasoner(owner):
     if not model or os.environ.get("NEKO_DELIBERATION_MODEL") or os.environ.get("NEKO_OFFLINE_REVIEW") == "1":
         return None
 
-    async def review(prompt, facts):
+    async def review(instruction, data):
         # No chat history, tools or shared response stream. The caller owns
         # this invocation's lifetime. A model change never reroutes a request.
         session = getattr(owner.manager, "session", None)
@@ -82,10 +100,9 @@ def configured_reasoner(owner):
                 or os.environ.get("NEKO_DELIBERATION_SESSION_MODEL", "").strip() != model
                 or os.environ.get("NEKO_DELIBERATION_MODEL") or getattr(session, "model", None) != model):
             raise RuntimeError("No selected judgment instance")
-        data = json.dumps({"question": prompt, "facts": facts}, ensure_ascii=False)
-        response = await session.llm.ainvoke([("system", INSTRUCTION), ("human", data)])
+        response = await session.llm.ainvoke([("system", instruction), ("human", data)])
         if session is not getattr(owner.manager, "session", None) or getattr(response, "tool_calls", None):
             raise RuntimeError("Unavailable judgment")
         return response.content
 
-    return review
+    return MessageReasoner(review)

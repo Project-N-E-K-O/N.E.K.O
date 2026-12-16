@@ -145,3 +145,79 @@ async def test_proposal_needs_its_own_switch(create, monkeypatch):
     monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "0")
     assert host.read(item) is None
     reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("language", ["zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+async def test_work_timer_uses_one_settlement_through_read_and_correction(create, language):
+    from collections import namedtuple
+    from main_logic.role_runtime.stage_time import stage_settlement
+
+    owner, host, reason = create()
+    owner.manager.user_language = language
+    goal = namedtuple("Goal", "work_id selection version stage target pending")("draft", 3, 2, 1, 2, True)
+    budget = SimpleNamespace(goal=goal, revision="r1", needed_s=900, remaining_s=600)
+    work = SimpleNamespace(id="draft", kind="journal", selection=3, stage=1, goal=goal,
+                           next_stage_seconds=900, budget=budget)
+    interval = SimpleNamespace(phase="rest", revision=1, deadline=2800, remaining_s=300)
+    owner.attach("life", SimpleNamespace(work=work, writing=False, pending_seconds=lambda: 0))
+    desk = owner.attach("work", SimpleNamespace(
+        mode="work", quiet=True, timer=SimpleNamespace(interval=lambda: interval),
+    ))
+    assert host.observe_stage(source="specialist") is None
+    desk.quiet = False
+    automatic = host.observe_stage(source="brainstem")
+    assert automatic is not None and host.observe_stage(source="specialist") is automatic
+    first = say(owner, "这件作品的阶段目标来得及吗？")
+    assert host.last is automatic
+    numeric = json.loads(first())["role_observation"]
+    await collect(host)
+    reason.assert_awaited_once()
+    facts = reason.await_args.args[1]
+    assert len(facts) == 5
+    assert stage_settlement(facts)["stage_shortfall_s"] == 300
+    assert facts["phase"] == "rest" and facts["max_credit_s_since_settlement"] == "0"
+    assert "15" in numeric["answer"] and "10" in numeric["answer"]
+    assert "advice" not in json.loads(first())
+    assert json.loads(say(owner, "这段时间还够吗？")())["role_observation"] == numeric
+    show = say(owner, "那具体怎么安排？")
+    assert show and json.loads(show())["advice"]["conditions"] == "Same deadline"
+    budget.revision = "r2"
+    budget.remaining_s = 1200
+    assert show() is None and say(owner, "刚才的建议呢？") is None
+    assert reason.await_count == 1
+
+
+async def test_explicit_appointment_user_has_no_side_effect_from_unrelated_text(create):
+    owner, _, reason = create()
+    for text in ["我还有5分钟就得走", "还有5分钟要走，一局要12分钟，还来得及吗？别分析",
+                 "这段时间还够吗？", "刚才的建议呢？"]:
+        assert say(owner, text) is None
+    reason.assert_not_called()
+
+
+async def test_model_reuse_opt_in_is_stateless_and_does_not_replace_dedicated_settings(create, monkeypatch):
+    from main_logic.role_runtime import review_input
+
+    owner, _, _ = create()
+    invoke = AsyncMock(return_value=SimpleNamespace(content="{}"))
+    owner.manager.session = SimpleNamespace(
+        model="synthetic", llm=SimpleNamespace(ainvoke=invoke), history=["not part of this question"],
+    )
+    env = {}
+    monkeypatch.setattr(review_input, "os", SimpleNamespace(environ=env))
+    monkeypatch.setattr(settings, "configured_reasoner", lambda: None)
+    assert review_input.configured_reasoner(owner) is None
+    env["NEKO_DELIBERATION_SESSION_MODEL"] = "synthetic"
+    env["NEKO_DELIBERATION_MODEL"] = "synthetic"
+    assert review_input.configured_reasoner(owner) is None
+    del env["NEKO_DELIBERATION_MODEL"]
+    env["NEKO_OFFLINE_REVIEW"] = "1"
+    assert review_input.configured_reasoner(owner) is None
+    del env["NEKO_OFFLINE_REVIEW"]
+    bridge = review_input.configured_reasoner(owner)
+    assert await bridge.invoke("instruction", "question") == "{}"
+    invoke.assert_awaited_once_with([("system", "instruction"), ("human", "question")])
+    owner.manager.session.model = "different"
+    with pytest.raises(RuntimeError):
+        await bridge.invoke("instruction", "question")
+    assert invoke.await_count == 1
