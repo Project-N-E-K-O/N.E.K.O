@@ -2122,8 +2122,14 @@
         }
         
         if (attachments.links && attachments.links.length > 0) {
+            const origin = _roleElection && window.appChatAvatarState?.getIdentity?.();
+            const name = window.lanlan_config?.lanlan_name;
+            const attempt = S._switchAttemptCounter;
             setTimeout(function () {
-                _showProactiveSourceCards(attachments.links, turnId);
+                if (_roleElection && (S.isSwitchingCatgirl || attempt !== S._switchAttemptCounter
+                    || name !== window.lanlan_config?.lanlan_name
+                    || (origin && !window.appChatAvatarState?.isCurrent?.(origin)))) return;
+                _showProactiveSourceCards(attachments.links, turnId, _roleElection && !origin);
             }, 3000);
         }
         
@@ -2137,7 +2143,7 @@
     /**
      * 在聊天区域临时显示来源链接卡片
      */
-    function _showProactiveSourceCards(otherLinks, targetTurnId) {
+    function _showProactiveSourceCards(otherLinks, targetTurnId, localOnly) {
         try {
             if (window.realisticGeminiCurrentTurnId !== targetTurnId) return;
             var host = window.reactChatWindowHost;
@@ -2151,7 +2157,7 @@
                     return { type: 'link', url: link.safeUrl, title: link.title || link.url, siteName: link.source || '' };
                 })
             };
-            if (typeof window.__nekoMirrorChatAppend === 'function') window.__nekoMirrorChatAppend(host, message);
+            if (!localOnly && typeof window.__nekoMirrorChatAppend === 'function') window.__nekoMirrorChatAppend(host, message);
             else host.appendMessage(message);
         } catch (e) {
             console.warn('Proactive source card could not be displayed:', e);

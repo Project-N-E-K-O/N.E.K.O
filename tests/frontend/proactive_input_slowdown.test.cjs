@@ -199,6 +199,39 @@ test('role election: unresolved roles and disabled proactive chat do not start c
     assert.equal(pet.fetches.length, 0);
 });
 
+test('role mirror: source cards cannot acquire a new author during the display delay', () => {
+    channels.length = queue.length = 0;
+    const pet = createWindow('/', { runtime: true, role: 'A' });
+    const cards = [];
+    let identity = { uid: 'a', name: 'A', identityEpoch: 1 };
+    pet.window.appChatAvatarState = {
+        getIdentity: () => identity,
+        isCurrent: origin => origin.uid === identity.uid && origin.identityEpoch === identity.identityEpoch,
+    };
+    pet.window.realisticGeminiCurrentTurnId = 'fallback';
+    pet.window.reactChatWindowHost = { appendMessage: message => cards.push(message) };
+    const schedule = () => {
+        pet.window._proactiveAttachmentBuffer = { fallback: { links: [{ title: 'source' }] } };
+        pet.window.appProactive._flushProactiveAttachments('fallback');
+        return [...pet.timers.values()].at(-1).fn;
+    };
+    const late = schedule();
+    identity = { uid: 'b', name: 'B', identityEpoch: 2 };
+    pet.window.lanlan_config.lanlan_name = 'B';
+    late();
+    assert.equal(cards.length, 0);
+    schedule()();
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].author, 'B');
+    identity = null;
+    const localOnly = schedule();
+    identity = { uid: 'b', name: 'B', identityEpoch: 3 };
+    pet.window.__nekoMirrorChatAppend = () => assert.fail('a local-only card must not be mirrored');
+    localOnly();
+    assert.equal(cards.length, 2);
+    assert.equal(cards[1].author, 'B');
+});
+
 test('role election: runtime off keeps a single legacy election', async () => {
     channels.length = queue.length = 0;
     clock.now = 1_000_000;
