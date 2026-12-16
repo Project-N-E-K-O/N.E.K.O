@@ -947,6 +947,7 @@ async def handle_proactive_chat(
                 # a revocation or switch-off during the awaits above (e.g.
                 # the mini-game invite push) must already end its vision.
                 vision_consent_epoch=vision_consent_epoch,
+                **({"still_allowed": opening.allowed} if opening is not None else {}),
             )
             if delivered:
                 # Chat counter for1h+10 chats cooldown: voice nudge counts as proactive delivery,
@@ -1663,6 +1664,7 @@ async def handle_proactive_chat(
             master_name=master_name_current,
             user_toggle_enabled=_force_non_theater_debug,
             theater_toggle_enabled=_theater_invite_toggle,
+            **({"dispatch": dispatch} if dispatch is not None else {}),
             round_id=lifecycle.screenshot_request_id,
             # A theater invite is spoken in the character's own voice.
             character_prompt=lanlan_prompt_map.get(lanlan_name, "").replace(

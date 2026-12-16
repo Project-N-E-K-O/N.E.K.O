@@ -21,7 +21,7 @@ Method-only mixin: every instance attribute is assigned in
 
 import asyncio
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from main_logic.omni_realtime_client import (
     MultimodalTurnDelivery,
     OmniRealtimeClient,
@@ -1283,6 +1283,7 @@ class ProactiveMixin:
         language: str | None = None,
         allow_vision: bool = True,
         vision_consent_epoch: int | None = None,
+        still_allowed: Callable[[], bool] | None = None,
     ) -> bool:
         """Inject a text prompt to nudge the voice model into speaking.
 
@@ -1315,6 +1316,9 @@ class ProactiveMixin:
         # Share the callback-inject lock so a scheduled nudge cannot register a
         # second no-id fallback while an agent callback inject is unresolved.
         async with self._voice_proactive_inject_lock:
+            # A user turn can start and finish while this opening waits.
+            if still_allowed is not None and not still_allowed():
+                return False
             session = self.session
             if not self.is_active or not isinstance(session, OmniRealtimeClient):
                 return False

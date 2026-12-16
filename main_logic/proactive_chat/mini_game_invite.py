@@ -43,9 +43,11 @@ from config.prompts.prompts_proactive import (
 from config.prompts.prompts_sys import _loc
 from utils.logger_config import get_module_logger
 
+from .attention import DispatchSkipped, ProactiveDispatch
 from .contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
+    PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DELIVERY_BUSY,
     ProactiveChatResult,
     _proactive_chat_body,
@@ -370,6 +372,7 @@ async def _select_theater_story():
 
 async def _compose_theater_invite_line(
     selected: dict[str, Any], invite_lang: str, *, character_prompt: str, master_name: str,
+    dispatch: ProactiveDispatch | None = None,
 ) -> str:
     """Let the character invite the user in its own voice; empty means use the fallback line.
 
@@ -399,20 +402,29 @@ async def _compose_theater_invite_line(
     data = {"background": truncate_to_tokens(selected.get("background") or "", 2048)}
     if selected.get("invitation"):
         data["author_invitation"] = truncate_to_tokens(selected["invitation"], 256)
+
+    async def build():
+        api = await get_config_manager().aget_model_api_config("conversation")
+        if dispatch is not None and not dispatch.current():
+            raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+        return await create_chat_llm_async(
+            api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"), api_protocol=api.get("api_protocol"),
+            # Room for models that always think (the cap covers reasoning + answer;
+            # MiniMax-M3.1-Flash used up to 145 of 200 here, 2026-12-04). The line's
+            # length is checked against ``limit`` below.
+            timeout=8, max_retries=0, max_completion_tokens=400,
+        )
+
+    make_client = dispatch.wrap(build) if dispatch is not None else build
     try:
         async with asyncio.timeout(8):
-            api = await get_config_manager().aget_model_api_config("conversation")
-            async with await create_chat_llm_async(
-                api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"), api_protocol=api.get("api_protocol"),
-                # Room for models that always think (the cap covers reasoning + answer;
-                # MiniMax-M3.1-Flash used up to 145 of 200 here, 2026-12-04). The line's
-                # length is checked against ``limit`` below.
-                timeout=8, max_retries=0, max_completion_tokens=400,
-            ) as client:
+            async with await make_client() as client:
                 response = await client.ainvoke([
                     SystemMessage(content=system),
                     HumanMessage(content=json.dumps(data, ensure_ascii=False)),
                 ])
+    except DispatchSkipped:
+        raise
     except Exception:
         # Do not retry; the author's line or the localized line is spoken instead.
         logger.info("Theater invite line unavailable; using the fallback line")
@@ -473,6 +485,7 @@ async def _attempt_mini_game_invite_delivery(
     memory_dir: str | Path | None = None,
     round_id: str | None = None,
     character_prompt: str = "",
+    dispatch: ProactiveDispatch | None = None,
 ) -> dict | None:
     """Deliver an eligible invite for either the legacy or staged caller.
 
@@ -596,12 +609,30 @@ async def _attempt_mini_game_invite_delivery(
             import random as _random
             if _random.random() >= MINI_GAME_INVITE_TRIGGER_PROBABILITY:
                 return None
+
+    def preempted() -> bool:
+        return dispatch is not None and not dispatch.current()
+
     selected_theater = await _select_theater_story() if game_type == "theater" else None
+    if preempted():
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if game_type == "theater" and selected_theater is None:
         return None
-    invite_text = (await _compose_theater_invite_line(
-        selected_theater, invite_lang, character_prompt=character_prompt, master_name=master_name,
-    ) if selected_theater else "") or _render_mini_game_invite_line(
+    invite_text = ""
+    if selected_theater:
+        try:
+            invite_text = await _compose_theater_invite_line(
+                selected_theater, invite_lang, character_prompt=character_prompt,
+                master_name=master_name, dispatch=dispatch,
+            )
+        except DispatchSkipped as skipped:
+            # A full inference pool can use the existing local line. A stale
+            # opportunity must not try a template or the ordinary chat path.
+            if skipped.reason != PROACTIVE_REASON_PASS_BUSY:
+                return _proactive_pass_body(skipped.reason)
+        if preempted():
+            return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    invite_text = invite_text or _render_mini_game_invite_line(
         game_type, invite_lang, master_name, selected_story=selected_theater,
     )
     if not invite_text:
@@ -617,6 +648,9 @@ async def _attempt_mini_game_invite_delivery(
             message="mini-game invite skipped: prepare_proactive_delivery refused",
         )
     proactive_sid = mgr.current_speech_id
+    if preempted():
+        await _release_proactive_turn(mgr, proactive_sid)
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if not await _enter_proactive_phase2(
         mgr,
         proactive_sid,
@@ -627,6 +661,9 @@ async def _attempt_mini_game_invite_delivery(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user engaged before Phase 2",
         )
+    if preempted():
+        await _release_proactive_turn(mgr, proactive_sid)
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     expected_user_engagement_time = getattr(
         mgr,
         "last_user_engagement_time",
@@ -646,10 +683,9 @@ async def _attempt_mini_game_invite_delivery(
         logger.warning(
             "[%s] mini-game invite feed_tts_chunk failed: %s", lanlan_name, exc,
         )
-    if tts_accepted is False and _proactive_feed_rejected_for_takeover(
-        mgr,
-        proactive_sid,
-        expected_user_engagement_time,
+    if preempted() or (
+        tts_accepted is False
+        and _proactive_feed_rejected_for_takeover(mgr, proactive_sid, expected_user_engagement_time)
     ):
         await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(
@@ -772,6 +808,7 @@ async def _run_mini_game_invite_short_circuit(
     memory_dir: str | Path | None = None,
     round_id: str | None = None,
     character_prompt: str = "",
+    dispatch: ProactiveDispatch | None = None,
 ) -> MiniGameInviteShortCircuit | None:
     """Run the invite attempt and expose framework-neutral short-circuit data."""
     state_storage_kwargs = (
@@ -787,6 +824,7 @@ async def _run_mini_game_invite_short_circuit(
         theater_toggle_enabled=theater_toggle_enabled,
         push_options_compat=False,
         round_id=round_id,
+        dispatch=dispatch,
         character_prompt=character_prompt,
         **state_storage_kwargs,
     )
