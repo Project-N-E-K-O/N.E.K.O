@@ -1847,7 +1847,7 @@ test('CodeRabbit R2 invariants: store read-method check, dirty patchSlices reset
   assert.equal(hDraft.I.state.deferredAudioMessageTarget, '', 'deferredAudioMessageTarget must remain pending');
   assert.equal(hDraft.mountCalls[hDraft.mountCalls.length - 1].props.audioMessageTarget, 'neko');
 
-  // 4) Replacement store-only API (NO legacy mount) failing on same root must preserve healthy old store & allow retry.
+  // 4) Replacement store-only API (NO legacy mount) failing on same root must preserve & keep syncing healthy old store, return true, and allow retry.
   const hKeep = createHostHarness({ storeMode: 'store' });
   assert.equal(hKeep.I.mountWindow(), true);
   const originalHealthyStore = hKeep.createdStores[0];
@@ -1872,15 +1872,21 @@ test('CodeRabbit R2 invariants: store read-method check, dirty patchSlices reset
       hKeep.mountWithStoreCalls.push({ root, store });
     },
   };
-  assert.equal(hKeep.I.mountWindow(), false, 'failed candidate without legacy mount must return false');
+  hKeep.host.appendMessage({ id: 'keep-mid-1', role: 'user', blocks: [{ type: 'text', text: 'during failed candidate' }] });
   assert.equal(originalHealthyStore.isDisposed(), false, 'old healthy store on same root must NOT be disposed without a fallback');
   assert.equal(hKeep.I.chatStore, originalHealthyStore);
   assert.equal(hKeep.I.state.audioMessageActive, true, 'audio lease on preserved store must stay active');
-  // Next render retries the candidate API and succeeds cleanly.
+  assert.deepEqual(
+    originalHealthyStore.getSnapshot().messages.map((m) => m.id),
+    ['keep-mid-1'],
+    'preserved same-root store must continue syncing live messages instead of freezing'
+  );
+  // Next render retries the candidate API and succeeds cleanly with the new message intact.
   assert.equal(hKeep.I.mountWindow(), true);
   assert.equal(candidateCreateAttempts, 2);
   assert.equal(originalHealthyStore.isDisposed(), true, 'old store is disposed once replacement succeeds');
   assert.equal(hKeep.I.chatStore, retryableStore);
+  assert.deepEqual(retryableStore.getSnapshot().messages.map((m) => m.id), ['keep-mid-1']);
 
   // 5) Fixed API with actual DOM root replacement (domById.set('react-chat-window-root', newRoot)) triggers remount on newRoot, disposes old store, and flushes deferred audio target.
   const hRoot = createHostHarness({ storeMode: 'store' });
@@ -1903,4 +1909,89 @@ test('CodeRabbit R2 invariants: store read-method check, dirty patchSlices reset
   assert.equal(storeOnOldRoot.isDisposed(), true);
   assert.equal(hRoot.I.state.audioMessageTarget, '');
   assert.equal(storeOnNewRoot.getSnapshot().composer.audioMessageTarget, undefined);
+});
+
+test('Preserved-store live sync across API/root interruptions and store-to-legacy fallback lease handoff', () => {
+  // 1) Preserved same-root store during createStore throw, invalid store, and temporary undefined API
+  //    stays synced (mountWindow() === true) and loses zero messages after original API returns.
+  const h = createHostHarness({ storeMode: 'store' });
+  const originalApi = h.window.NekoChatWindow;
+  assert.equal(h.I.mountWindow(), true);
+  const store = h.createdStores[0];
+  h.host.appendMessage({ id: 'm1', role: 'user', blocks: [{ type: 'text', text: 'first' }] });
+
+  // 1a) Replacement store-only API whose createStore throws
+  h.window.NekoChatWindow = {
+    createStore() { throw new Error('createStore boom'); },
+    mountWithStore() {},
+  };
+  h.host.appendMessage({ id: 'm2', role: 'assistant', blocks: [{ type: 'text', text: 'during createStore throw' }] });
+  assert.equal(h.I.mountWindow({ type: 'noop' }), true, 'preserved mounted store must report mounted=true');
+  assert.equal(store.isDisposed(), false);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m1', 'm2']);
+
+  // 1b) Replacement store-only API returning invalid store
+  h.window.NekoChatWindow = {
+    createStore() { return {}; },
+    mountWithStore() {},
+  };
+  h.host.appendMessage({ id: 'm2b', role: 'user', blocks: [{ type: 'text', text: 'during invalid store' }] });
+  assert.equal(h.I.mountWindow({ type: 'noop' }), true);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m1', 'm2', 'm2b']);
+
+  // 1c) Temporarily absent window.NekoChatWindow
+  h.window.NekoChatWindow = undefined;
+  h.host.appendMessage({ id: 'm3', role: 'user', blocks: [{ type: 'text', text: 'during undefined api' }] });
+  assert.equal(h.I.mountWindow({ type: 'noop' }), true);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m1', 'm2', 'm2b', 'm3']);
+
+  // 1d) Restore original API -> incremental path stays in sync with zero lost messages.
+  h.window.NekoChatWindow = originalApi;
+  h.host.appendMessage({ id: 'm4', role: 'assistant', blocks: [{ type: 'text', text: 'after restore' }] });
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m1', 'm2', 'm2b', 'm3', 'm4']);
+
+  // 2) Transient null DOM root while I.chatStore is mounted marks dirty so returning to same root reconciles missed messages.
+  const savedRoot = h.domById.get('react-chat-window-root');
+  h.domById.delete('react-chat-window-root');
+  h.host.appendMessage({ id: 'm5', role: 'user', blocks: [{ type: 'text', text: 'during detached root' }] });
+  assert.equal(h.I.mountWindow({ type: 'noop' }), false);
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m1', 'm2', 'm2b', 'm3', 'm4']);
+  h.domById.set('react-chat-window-root', savedRoot);
+  h.host.appendMessage({ id: 'm6', role: 'assistant', blocks: [{ type: 'text', text: 'after root reattached' }] });
+  assert.deepEqual(store.getSnapshot().messages.map((m) => m.id), ['m1', 'm2', 'm2b', 'm3', 'm4', 'm5', 'm6']);
+
+  // 3) Existing I.chatStore on same root + candidate mountWithStore() throws + legacy mount() fallback:
+  //    Unlike legacy->failed-store->legacy (where mount.tsx ownsStore=true updates in-place),
+  //    mountWithStore mounts with ownsStore=false so falling back to mount() creates a new internal store
+  //    with a new ChatErrorBoundary key and unmounts the old AudioMessageComposer.
+  //    Therefore the host must dispose both stores, release the audio lease, and flush deferredAudioMessageTarget
+  //    before calling mount() so the fresh composer does not receive a stale audioMessageTarget.
+  const hStoreToLegacy = createHostHarness({ storeMode: 'store' });
+  assert.equal(hStoreToLegacy.I.mountWindow(), true);
+  const oldStore = hStoreToLegacy.createdStores[0];
+  hStoreToLegacy.I.state.onComposerAudioMessage = () => Promise.resolve();
+  hStoreToLegacy.I.state.audioMessageTarget = 'neko';
+  hStoreToLegacy.I.handleAudioMessageActiveChange(true, 'recording');
+  hStoreToLegacy.I.state.deferredAudioMessageTarget = '';
+
+  const failingCandidateStore = createInstrumentedChatStore();
+  hStoreToLegacy.window.NekoChatWindow = {
+    createStore: () => failingCandidateStore,
+    mountWithStore() {
+      throw new Error('candidate mountWithStore boom with legacy fallback');
+    },
+    mount(root, props) {
+      hStoreToLegacy.mountCalls.push({ root, props });
+    },
+  };
+  assert.equal(hStoreToLegacy.I.mountWindow(), true);
+  assert.equal(failingCandidateStore.isDisposed(), true, 'failed candidate store must be disposed');
+  assert.equal(oldStore.isDisposed(), true, 'old store must be disposed when handing off to legacy mount()');
+  assert.equal(hStoreToLegacy.I.chatStore, null);
+  assert.equal(hStoreToLegacy.I.mounted, true);
+  assert.equal(hStoreToLegacy.I.state.audioMessageActive, false, 'audio lease must be released on store->legacy remount');
+  assert.equal(hStoreToLegacy.I.state.audioMessageTarget, '', 'deferred target must flush before legacy mount()');
+  assert.equal(hStoreToLegacy.I.state.deferredAudioMessageTarget, null);
+  assert.equal(hStoreToLegacy.mountCalls.length, 1);
+  assert.equal(hStoreToLegacy.mountCalls[0].props.audioMessageTarget, undefined, 'legacy mount() must not receive stale audioMessageTarget');
 });

@@ -887,7 +887,10 @@
 
     I.mountWindow = function mountWindow(renderHint) {
         var root = I.getRoot();
-        if (!root) return false;
+        if (!root) {
+            if (I.chatStore) markChatStoreDirtyFromHint(renderHint);
+            return false;
+        }
 
         var api = window.NekoChatWindow;
         if (hasReactChatStoreApi(api) && I.rejectedChatStoreApi !== api) {
@@ -898,8 +901,15 @@
 
         var mount = api && (api.mount || api.mountChatWindow);
         if (typeof mount !== 'function') {
-            if (I.chatStore && I.chatStoreRoot !== root) {
-                teardownOwnedChatStore(true);
+            if (I.chatStore) {
+                if (I.chatStoreRoot !== root) {
+                    teardownOwnedChatStore(true);
+                } else if (I.mounted) {
+                    syncChatStore(I.chatStore, renderHint);
+                    return true;
+                } else {
+                    markChatStoreDirtyFromHint(renderHint);
+                }
             }
             return false;
         }
