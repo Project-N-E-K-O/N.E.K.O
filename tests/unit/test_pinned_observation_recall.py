@@ -85,6 +85,58 @@ async def test_original_observations_survive_a_correction_and_reopen(tmp_path, m
     assert await reloaded.aload_facts(name) == before
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("renew", [False, True])
+async def test_confirming_new_name_keeps_old_name_out_after_reopen(tmp_path, monkeypatch, renew):
+    name = "Neko"
+    facts, _ = _fact_store(tmp_path)
+    pins = _store(tmp_path)
+    facts.attach_pinned_fact_store(pins)
+    model = _install_model(monkeypatch, _Model())
+    when = datetime.now().replace(microsecond=0) - timedelta(hours=2)
+
+    async def ask_after_reopen():
+        reloaded, _ = _fact_store(tmp_path)
+        reloaded.attach_pinned_fact_store(_store(tmp_path))
+        _, reflections, persona = _stores(tmp_path)
+        result = await mtc.amemory_turn_context(
+            lanlan_name=name, text="What is my project now called?", fact_store=reloaded,
+            reflection_engine=reflections, persona_manager=persona, config_manager=MagicMock(),
+            budget_ms=1000, language="en",
+        )
+        return result["context"]
+
+    for index, label in enumerate(("IndigoMoth", "JadeCrane", "JadeCrane"), 1):
+        timestamp = when + timedelta(minutes=index)
+        text = f"The project is now called {label}."
+        msg = HumanMessage(text, additional_kwargs={
+            "memory_source_id": f"sync:{index:032x}",
+            "memory_source_created_at": int(timestamp.timestamp() * 1000),
+        })
+        if index > 1:
+            action = "replace" if index == 2 else "renew"
+            model.answer = [{"candidate": 1, "action": action, "target": pins.get_active(name)[0]["id"]}]
+        candidate = _pin(text, source_indices=[1])
+        candidate["pin"] = index != 3 or renew
+        facts._allm_extract_facts = AsyncMock(return_value=[candidate])
+        await facts.aextract_facts_and_detect_signals(name, [msg], judge=False, conversation_at=timestamp)
+        if index == 2:
+            before = deepcopy(await facts.aload_facts(name))
+            assert "IndigoMoth" not in await ask_after_reopen()
+
+    result = await ask_after_reopen()
+    assert "IndigoMoth" not in result and result.count("JadeCrane") == 1
+    rows = await facts.aload_facts(name)
+    assert rows[0] == before[0]
+    assert [(r["id"], r["created_at"], r["text"]) for r in rows] == [
+        (r["id"], r["created_at"], r["text"]) for r in before
+    ]
+    assert set(rows[1]["source_message_ids"]) == {f"sync:{i:032x}" for i in (2, 3)}
+    assert pins.get_active(name)[0]["renew_count"] == int(renew)
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    assert "IndigoMoth" in await ask_after_reopen()
+
+
 def _project_fact(index, name):
     at = f"2026-01-0{index}T12:00:00"
     return dict(
@@ -197,9 +249,33 @@ def test_same_wording_requires_fresh_evidence_for_reinstatement(tmp_path):
     assert "fact_ref" not in candidate(merged, merged, repeated)
     assert "fact_ref" not in candidate(a, dict(merged, text="Unrelated"), repeated)
     assert "fact_ref" not in candidate(a, dict(merged, source_message_ids=a["source_message_ids"]), repeated)
+    assert "fact_ref" not in candidate(a, dict(merged, source_message_ids=repeated["source_message_ids"]), repeated)
     assert "fact_ref" not in candidate(merged, dict(merged, source_created_at=a["source_created_at"]), a)
     store.apply_decisions("Neko", [candidate(a, merged, repeated)], [("replace", target)])
     assert _store(tmp_path).current_observations("Neko", [merged, b]) == [merged]
+
+
+@pytest.mark.asyncio
+async def test_repeated_observation_cannot_relink_an_ambiguous_pin(tmp_path):
+    import json
+    from pathlib import Path
+
+    from memory.pinned_observations import link_reassertion
+
+    a, b, repeated = [_project_fact(i, text) for i, text in enumerate(("A", "B", "B"), 1)]
+    store = _store(tmp_path)
+    _pin_project(store, b, _pin_project(store, a))
+    path = Path(store._file_path("Neko"))
+    original = json.loads(path.read_bytes())
+    original["facts"].append(dict(original["facts"][0], id="other"))
+    path.write_text(json.dumps(original), encoding="utf-8")
+    before = path.read_bytes()
+    merged = dict(b, source_message_ids=b["source_message_ids"] + repeated["source_message_ids"],
+                  source_created_at=repeated["source_created_at"])
+    linked = link_reassertion("Neko", dict(text=b["text"], pin=False), merged, b, repeated)
+    await store.aadmit_extracted("Neko", [linked])
+    assert path.read_bytes() == before
+    assert store.current_observations("Neko", [a, merged]) == [a, merged]
 
 
 def test_legacy_rewrite_needs_every_proven_version(tmp_path, monkeypatch):

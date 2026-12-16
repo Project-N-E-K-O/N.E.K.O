@@ -18,11 +18,19 @@ def valid_ref(value: object) -> bool:
 class _LinkedCandidate(dict):
     """Keep the local reference out of the extracted mapping and model input."""
 
-    __slots__ = ("ref",)
+    __slots__ = ("ref", "previous_ref")
 
-    def __init__(self, candidate: dict, ref: str):
+    def __init__(self, candidate: dict, ref: str, previous_ref: str | None = None):
         super().__init__(candidate)
         self.ref = ref
+        self.previous_ref = previous_ref
+
+
+def merged_observations(extracted):
+    """Only locally verified exact merges, including ordinary non-pin facts."""
+    for item in extracted:
+        if isinstance(item, _LinkedCandidate) and item.previous_ref:
+            yield item["text"], item.previous_ref, item.ref
 
 
 def candidate_ref(raw: dict) -> str | None:
@@ -104,9 +112,15 @@ def link_reassertion(name: str, candidate: dict, row: dict, previous: dict, proo
         cited = set(proof["source_message_ids"])
         last = datetime.fromisoformat(previous["source_created_at"])
         if (not cited.difference(previous["source_message_ids"])
+                or not set(previous["source_message_ids"]).issubset(row["source_message_ids"])
                 or not cited.issubset(row["source_message_ids"])
                 or datetime.fromisoformat(proof["source_created_at"]) <= last):
             return candidate
     except (KeyError, ValueError, TypeError):
         return candidate
-    return link_observation(name, candidate, row)
+    ref = fact_ref(name, row)
+    if not ref:
+        return candidate
+    before = dict(row, source_message_ids=previous["source_message_ids"],
+                  source_created_at=previous["source_created_at"])
+    return _LinkedCandidate(candidate, ref, fact_ref(name, before))

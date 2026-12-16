@@ -597,7 +597,7 @@ class WritePipelineMixin:
                     existing.update(desired)
                     provenance_updated_count += 1
                     if (dedup_stage == 'exact' and external_import is None
-                            and fact_index in pin_candidates and fact.get('pin')
+                            and fact_index in pin_candidates
                             and source == existing.get('source') == 'user_observation'):
                         from memory.pinned_observations import link_reassertion
                         pin_candidates[fact_index] = link_reassertion(

@@ -140,7 +140,7 @@ from config.prompts.prompts_memory import (
 )
 from config.session_settings import role_runtime_enabled
 from memory.pinned_observations import (
-    candidate_ref, fact_ref, observation_candidates, valid_ref as _valid_pin_ref,
+    candidate_ref, fact_ref, merged_observations, observation_candidates, valid_ref as _valid_pin_ref,
 )
 from memory.temporal import compute_event_timestamps, normalize_event_when
 from memory.text_matching import (
@@ -1544,8 +1544,10 @@ class PinnedFactStore:
                         target["text_at"] = noted
                     target["ttl_days"] = max(target["ttl_days"], candidate["ttl_days"])
                     target["updated_at"] = ts
-                    # A renewal combines accounts, so the previous link no longer suffices.
-                    target.pop("fact_ref", None)
+                    # Keep a link only if both sides identify the same persisted version.
+                    if (target["text"] != candidate["text"]
+                            or target.get("fact_ref") != candidate.get("fact_ref")):
+                        target.pop("fact_ref", None)
                     target["renew_count"] += 1
                     target["rev"] += 1
                     touched.add(target["id"])
@@ -1737,6 +1739,32 @@ class PinnedFactStore:
 
     # ── admission ─────────────────────────────────────────────
 
+    def _advance_observation_refs(self, name, merges):
+        """Move an exact current citation, not a historical assertion, after fact persistence."""
+        with self._mutating(name):
+            originals = []
+            entries, history, reviewed_at = self._read_unlocked(name, raw_facts=originals)
+            if len(entries) != len(originals):
+                return  # Duplicate or malformed entries cannot be safely relinked.
+            now = _now()
+            changed = False
+            for text, old, new in merges:
+                matches = [i for i, entry in enumerate(entries) if entry.get("fact_ref") == old]
+                if len(matches) != 1 or not _is_live(entries[matches[0]], now):
+                    continue
+                pin = originals[matches[0]]
+                if pin.get("text") != text:
+                    continue
+                last = next((h for h in reversed(history) if h.get("id") == pin["id"]), None)
+                if last is not None:
+                    if last.get("action") != ACTION_REPLACE or last.get("replaced_by_ref") != old:
+                        continue
+                    last["replaced_by_ref"] = new
+                pin["fact_ref"] = new
+                changed = True
+            if changed:
+                self._write_unlocked(name, originals, history, reviewed_at)
+
     async def aadmit_extracted(
         self,
         name: str,
@@ -1768,6 +1796,9 @@ class PinnedFactStore:
         """
         if not name or not extracted:
             return {}
+        # Exact dedup can change a row's evidence even when no pin was requested.
+        if isinstance(extracted, list) and (merges := list(merged_observations(extracted))):
+            await asyncio.to_thread(self._advance_observation_refs, name, merges)
         # Off the loop: candidate texts are token-truncated.
         candidates = await asyncio.to_thread(
             pin_candidates_from_extracted, extracted, default_source=default_source,
