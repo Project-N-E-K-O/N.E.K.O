@@ -17,9 +17,9 @@ TTS_FRAME_WRITE_TIMEOUT_SECONDS = 5.0
 TTS_SOCKET_CLOSE_TIMEOUT_SECONDS = 1.0
 TTS_HANDLER_CANCEL_GRACE_SECONDS = 2.0
 
-# Bounded fallback wait for legacy or mock workers that do not emit
-# ``("__interrupt_ack__", gen)`` after processing an interrupt.
-TTS_INTERRUPT_ACK_TIMEOUT_SECONDS = 0.05
+# Bounded fallback wait matching the legacy 20ms sleep for workers that do not
+# yet emit ``("__interrupt_ack__", gen)`` after processing an interrupt.
+TTS_INTERRUPT_ACK_TIMEOUT_SECONDS = 0.02
 
 # Following the "disable TTS" switch in a live session (TtsLifecycleMixin.
 # schedule_tts_switch_follow). The switch has to stay put for the cooldown

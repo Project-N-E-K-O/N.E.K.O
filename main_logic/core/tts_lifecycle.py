@@ -242,13 +242,7 @@ class TtsLifecycleMixin:
                 raise TtsCapacityError(
                     "TTS runtime capacity exhausted before startup deadline"
                 )
-            has_unretired_live = any(
-                not record.retired
-                and record.thread is not None
-                and record.thread.is_alive()
-                for record in self._tts_runtimes
-            )
-            step_deadline = min(deadline, loop.time() + 0.25) if has_unretired_live else deadline
+            step_deadline = min(deadline, loop.time() + 0.25)
             wait_tasks = [asyncio.create_task(capacity_signal.wait_change(cap_gen))]
             if life_signal is not None:
                 wait_tasks.append(asyncio.create_task(life_signal.wait_change(life_gen)))
@@ -257,7 +251,7 @@ class TtsLifecycleMixin:
                     async with asyncio.timeout_at(step_deadline):
                         await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
                 except TimeoutError as exc:
-                    if not has_unretired_live or loop.time() >= deadline:
+                    if loop.time() >= deadline:
                         raise TtsCapacityError(
                             "TTS runtime capacity exhausted before startup deadline"
                         ) from exc

@@ -147,7 +147,11 @@ class _FullCoreHarness(SessionOwnershipMixin, LifecycleMixin, TtsLifecycleMixin,
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_interrupt_ack_wakes_waiter_immediately_and_cleans_waiter_table():
+async def test_interrupt_ack_wakes_waiter_immediately_and_cleans_waiter_table(monkeypatch):
+    assert TTS_INTERRUPT_ACK_TIMEOUT_SECONDS == 0.02
+    # Widen the fallback window so the fast-path assertion stays deterministic
+    # even on coarse Windows event-loop timers.
+    monkeypatch.setattr(tts_runtime_module, "TTS_INTERRUPT_ACK_TIMEOUT_SECONDS", 0.5)
     mgr = _FullCoreHarness()
     mgr.tts_thread = _AliveThread()
     runtime = mgr._snapshot_tts_runtime()
@@ -173,7 +177,7 @@ async def test_interrupt_ack_wakes_waiter_immediately_and_cleans_waiter_table():
 
     assert runtime.acked_interrupt_generation == 1
     assert runtime._interrupt_ack_waiters == {}
-    assert elapsed < TTS_INTERRUPT_ACK_TIMEOUT_SECONDS
+    assert elapsed < 0.2
 
 
 @pytest.mark.unit
@@ -199,15 +203,16 @@ async def test_interrupt_ack_monotonic_watermark_wakes_earlier_generations():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_drain_tts_responses_resolves_ack_during_concurrent_double_interrupt():
+async def test_drain_tts_responses_resolves_ack_during_concurrent_double_interrupt(monkeypatch):
     """Concurrent double interrupt must never swallow an enqueued interrupt ack.
 
     This test directly exercises the race where a second interrupt drains
     ``response_queue`` while the first interrupt's ``_let_tts_interrupt_land``
     is awaiting its ack. Without calling ``runtime.resolve_interrupt_ack``
     inside ``_drain_tts_responses``, the ack is discarded and the first
-    interrupt degrades to the full 50ms fallback timeout.
+    interrupt degrades to the full fallback timeout.
     """
+    monkeypatch.setattr(tts_runtime_module, "TTS_INTERRUPT_ACK_TIMEOUT_SECONDS", 0.5)
     mgr = _FullCoreHarness()
     mgr.tts_thread = _AliveThread()
     runtime = mgr._snapshot_tts_runtime()
@@ -297,7 +302,8 @@ async def test_legacy_worker_without_ack_falls_back_and_cleans_waiters():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_retire_tts_runtime_wakes_interrupt_waiter_without_faking_ack():
+async def test_retire_tts_runtime_wakes_interrupt_waiter_without_faking_ack(monkeypatch):
+    monkeypatch.setattr(tts_runtime_module, "TTS_INTERRUPT_ACK_TIMEOUT_SECONDS", 0.5)
     mgr = _FullCoreHarness()
     mgr.tts_thread = _AliveThread()
     runtime = mgr._snapshot_tts_runtime()
@@ -309,7 +315,7 @@ async def test_retire_tts_runtime_wakes_interrupt_waiter_without_faking_ack():
     assert not land_task.done()
 
     mgr._retire_tts_runtime(runtime)
-    await asyncio.wait_for(land_task, timeout=0.02)
+    await asyncio.wait_for(land_task, timeout=0.2)
     assert runtime.acked_interrupt_generation == 0
     assert runtime._interrupt_ack_waiters == {}
     if runtime.cleanup_task is not None:
@@ -1173,4 +1179,35 @@ async def test_preload_game_speech_audio_cleans_up_when_thread_start_fails(monke
         assert mgr._game_speech_preload_active_workers == {}
     finally:
         GAME_SPEECH_AUDIO_CACHE.clear()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_wait_tts_capacity_rechecks_retired_threads_if_cleanup_orphaned():
+    """Bounded 0.25s recheck rescues capacity wait if retired cleanup never notifies."""
+    mgr = _FullCoreHarness()
+    threads = [_AliveThread() for _ in range(MAX_LIVE_TTS_RUNTIMES)]
+    for t in threads:
+        rt = TtsRuntimeRecord(t, Queue(), Queue())
+        rt.retired = True
+        # Pre-populate cleanup_task as an already-orphaned non-None sentinel so
+        # _schedule_tts_cleanup reuses it and never emits _notify_tts_capacity_changed.
+        rt.cleanup_task = object()
+        mgr._tts_runtimes.append(rt)
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 10.0
+
+    async def stop_one_thread_without_signal():
+        await asyncio.sleep(0.03)
+        threads[0]._alive = False
+
+    stopper = asyncio.create_task(stop_one_thread_without_signal())
+    started = loop.time()
+    try:
+        await asyncio.wait_for(mgr._wait_tts_capacity(deadline=deadline), timeout=1.0)
+    finally:
+        await stopper
+    elapsed = loop.time() - started
+    assert elapsed < 0.8
 
