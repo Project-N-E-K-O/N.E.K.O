@@ -619,11 +619,11 @@ def test_pc_overlay_sequence_collision_retries_without_rotating_tutorial_run():
     assert "sequence = nextSequence();" in overlay_source
     assert "yuiGuidePcOverlaySequence = Math.max(yuiGuidePcOverlaySequence + 1, Date.now() * 1000);" not in interpage_source
     assert "sequence = Math.max(sequence + 1, Date.now() * 1000);" not in overlay_source
-    assert "result!.reason === 'stale-sequence'" in interpage_source
+    assert "result.reason === 'stale-sequence'" in interpage_source
     assert "result.reason === 'stale-sequence'" in overlay_source
-    assert "result!.activeTutorialRunId === attemptedRunId" in interpage_source
+    assert "result.activeTutorialRunId === attemptedRunId" in interpage_source
     assert "result.activeTutorialRunId === attemptedRunId" in overlay_source
-    assert "nextYuiGuidePcOverlaySequence(result!.activeSequence)" in interpage_source
+    assert "nextYuiGuidePcOverlaySequence(result.activeSequence)" in interpage_source
     assert "nextSequence(result.activeSequence)" in overlay_source
     assert "retryCount < YUI_GUIDE_PC_OVERLAY_MAX_SAME_RUN_STALE_RETRIES" in interpage_source
     assert "retryCount < PC_OVERLAY_MAX_SAME_RUN_STALE_RETRIES" in overlay_source

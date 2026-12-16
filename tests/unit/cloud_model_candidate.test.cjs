@@ -104,8 +104,11 @@ for (const phase of ['preload', 'idle', 'preferences', 'preferences-error', 'que
 }
 
 const reloadStart = source.indexOf('async function handleModelReload(');
-const pixiInitMarker = source.indexOf('initPIXI("live2d-canvas", "live2d-container")', reloadStart);
-assert.ok(pixiInitMarker > reloadStart, 'Live2D PIXI init marker must exist');
+const pixiInitMatch = reloadStart >= 0
+    ? /initPIXI\(\s*['"]live2d-canvas['"]\s*,\s*['"]live2d-container['"]\s*\)/.exec(source.slice(reloadStart))
+    : null;
+const pixiInitMarker = pixiInitMatch ? reloadStart + pixiInitMatch.index : -1;
+assert.ok(reloadStart >= 0 && pixiInitMarker > reloadStart, 'Live2D PIXI init marker must exist');
 const commitStart = source.indexOf('await _waitForLive2DManagerIdle(', pixiInitMarker);
 const commitEnd = source.indexOf('preparedLive2DModel = null;', commitStart) + 'preparedLive2DModel = null;'.length;
 const actualCommit = source.slice(commitStart, commitEnd);

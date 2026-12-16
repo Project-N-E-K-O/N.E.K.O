@@ -287,21 +287,32 @@ test('Day1 return control cursor moves to the capsule primary target before the 
     'static/app/app-interpage/guide-targets.js',
     { repoRoot, transpile: true },
   );
-  const shouldAlignStart = guideTargetsJs.indexOf(
+  const normalizedGuideTargetsJs = guideTargetsJs.replace(
+    /function\s+([A-Za-z0-9_$]+)\s*\(([^)]*)\)/g,
+    (_, fnName, params) => {
+      const normalizedParams = params
+        .split(',')
+        .map((param) => param.trim())
+        .filter(Boolean)
+        .join(', ');
+      return `function ${fnName}(${normalizedParams})`;
+    },
+  );
+  const shouldAlignStart = normalizedGuideTargetsJs.indexOf(
     'function shouldAlignYuiGuideChatSpotlightToCapsuleText(kind, variant, metrics)'
   );
-  const sourceRectStart = guideTargetsJs.indexOf(
+  const sourceRectStart = normalizedGuideTargetsJs.indexOf(
     'function getYuiGuideChatSpotlightSourceRect(kind, variant, rect, metrics)'
   );
-  const spotlightUpdateStart = guideTargetsJs.indexOf(
+  const spotlightUpdateStart = normalizedGuideTargetsJs.indexOf(
     'function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)'
   );
   assert.notStrictEqual(shouldAlignStart, -1);
   assert.notStrictEqual(sourceRectStart, -1);
   assert.notStrictEqual(spotlightUpdateStart, -1);
-  const shouldAlignBlock = getBalancedBlockFrom(guideTargetsJs, shouldAlignStart);
-  const sourceRectBlock = getBalancedBlockFrom(guideTargetsJs, sourceRectStart);
-  const spotlightUpdateBlock = getBalancedBlockFrom(guideTargetsJs, spotlightUpdateStart);
+  const shouldAlignBlock = getBalancedBlockFrom(normalizedGuideTargetsJs, shouldAlignStart);
+  const sourceRectBlock = getBalancedBlockFrom(normalizedGuideTargetsJs, sourceRectStart);
+  const spotlightUpdateBlock = getBalancedBlockFrom(normalizedGuideTargetsJs, spotlightUpdateStart);
   // 修改原因：Niri 的 registry capsuleBody 已处于正确布局坐标，不能再用文字锚点
   // 二次平移；标准 Wayland 保留 #2533 的原行为，避免平台修复向外扩散。
   assert.match(shouldAlignBlock, /metrics\.waylandWorkAreaCarrier === true/);

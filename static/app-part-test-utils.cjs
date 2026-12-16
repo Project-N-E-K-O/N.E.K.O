@@ -291,6 +291,7 @@ const COMPACT_WORD_CHAR_RE = /[\p{ID_Continue}$_0-9]/u;
 function canStartRegexLiteral(prevTok) {
     if (!prevTok) return true;
     if (prevTok.type === 'ident') {
+        if (prevTok.isPropertyAccess) return false;
         return REGEX_PREFIX_KEYWORDS.has(prevTok.value);
     }
     if (prevTok.type === 'punct') {
@@ -567,9 +568,14 @@ function tokenizeJsForEsm(source) {
         const identMatch = IDENT_RE.exec(source);
         if (identMatch) {
             const val = identMatch[0];
+            const prevSig = tokens.length > 0 ? tokens[tokens.length - 1] : null;
+            const isPropertyAccess = Boolean(
+                prevSig && prevSig.type === 'punct' && (prevSig.value === '.' || prevSig.value === '?.')
+            );
             tokens.push({
                 type: 'ident',
                 value: val,
+                isPropertyAccess,
                 start: i,
                 end: i + val.length,
                 startLine: line,
@@ -587,7 +593,10 @@ function tokenizeJsForEsm(source) {
             punct = '>>>=';
         } else if (MULTI_CHAR_PUNCTS_3.has(source.slice(i, i + 3))) {
             punct = source.slice(i, i + 3);
-        } else if (MULTI_CHAR_PUNCTS_2.has(source.slice(i, i + 2))) {
+        } else if (
+            MULTI_CHAR_PUNCTS_2.has(source.slice(i, i + 2))
+            && !(ch === '?' && source[i + 1] === '.' && source[i + 2] >= '0' && source[i + 2] <= '9')
+        ) {
             punct = source.slice(i, i + 2);
         }
         let afterStatementParen = false;
@@ -598,7 +607,10 @@ function tokenizeJsForEsm(source) {
         } else if (punct === '(') {
             const prevTok = tokens.length > 0 ? tokens[tokens.length - 1] : null;
             parenStatementStack.push(Boolean(
-                prevTok && prevTok.type === 'ident' && REGEX_PAREN_STATEMENT_KEYWORDS.has(prevTok.value)
+                prevTok
+                && prevTok.type === 'ident'
+                && !prevTok.isPropertyAccess
+                && REGEX_PAREN_STATEMENT_KEYWORDS.has(prevTok.value)
             ));
         } else if (punct === ')') {
             afterStatementParen = parenStatementStack.length > 0 ? parenStatementStack.pop() : false;
@@ -856,11 +868,33 @@ function extractExportedVarDeclNames(tokens, firstBindingIdx) {
 }
 
 
+function allocateUniqueIdent(source, baseName) {
+    if (!source.includes(baseName)) {
+        return baseName;
+    }
+    let suffix = 1;
+    while (source.includes(`${baseName}_${suffix}`)) {
+        suffix += 1;
+    }
+    return `${baseName}_${suffix}`;
+}
+
+
+/**
+ * Convert stripped ESM JavaScript to CommonJS for the Tier 4 zero-esbuild
+ * test fallback.
+ *
+ * Known boundary of this lightweight fallback: named imports are bound as
+ * `const x = __nekoImpN["x"]` snapshots rather than rewriting every identifier
+ * reference across scopes, so live `export let` mutations and cyclic deferred
+ * `export const` reads differ from esbuild's live-binding getters. This is
+ * intentional and sufficient for the acyclic `app-shell` / `shared-contracts`
+ * module graph verified in CI environments without esbuild.
+ */
 function transformStrippedEsmToCjs(source, filename) {
     const tokens = tokenizeJsForEsm(source);
     const edits = [];
-    const hoistedImports = [];
-    const hoistedReExports = [];
+    const hoistedModuleOps = [];
     const localExportBindings = [];
     let hasEsmSyntax = false;
     let helperSeq = 0;
@@ -872,10 +906,7 @@ function transformStrippedEsmToCjs(source, filename) {
     for (let idx = 0; idx < tokens.length; idx += 1) {
         const tok = tokens[idx];
         const atTopLevel = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
-        const prevTok = idx > 0 ? tokens[idx - 1] : null;
-        const isPropertyAccess = Boolean(
-            prevTok && prevTok.type === 'punct' && (prevTok.value === '.' || prevTok.value === '?.')
-        );
+        const isPropertyAccess = Boolean(tok.isPropertyAccess);
 
         if (
             !isPropertyAccess
@@ -907,7 +938,7 @@ function transformStrippedEsmToCjs(source, filename) {
                 if (nextTok.type === 'string') {
                     const endIdx = skipOptionalImportAttributesAndSemi(tokens, idx + 2);
                     const stmtEnd = tokens[endIdx - 1].end;
-                    hoistedImports.push(`require(${nextTok.raw});`);
+                    hoistedModuleOps.push(`require(${nextTok.raw});`);
                     edits.push({
                         start: tok.start,
                         end: stmtEnd,
@@ -949,8 +980,11 @@ function transformStrippedEsmToCjs(source, filename) {
                 const endIdx = skipOptionalImportAttributesAndSemi(tokens, p + 2);
                 const stmtEnd = tokens[endIdx - 1].end;
 
-                if (!defaultIdent && nsIdent && namedSpecs.length === 0) {
-                    hoistedImports.push(`const ${nsIdent} = require(${specRaw});`);
+                if (!defaultIdent && !nsIdent && namedSpecs.length === 0) {
+                    // Elide empty named imports (such as `import { type Foo } from './types'`
+                    // after stripTypeScriptTypes erases type-only specifiers), matching esbuild.
+                } else if (!defaultIdent && nsIdent && namedSpecs.length === 0) {
+                    hoistedModuleOps.push(`const ${nsIdent} = require(${specRaw});`);
                 } else {
                     helperSeq += 1;
                     const tmp = `__nekoImp${helperSeq}`;
@@ -968,7 +1002,7 @@ function transformStrippedEsmToCjs(source, filename) {
                             lines.push(`const ${second} = ${tmp}[${JSON.stringify(first)}];`);
                         }
                     }
-                    hoistedImports.push(lines.join(' '));
+                    hoistedModuleOps.push(lines.join(' '));
                 }
 
                 edits.push({
@@ -1008,12 +1042,12 @@ function transformStrippedEsmToCjs(source, filename) {
                 helperSeq += 1;
                 const tmp = `__nekoRe${helperSeq}`;
                 if (nsAlias !== null) {
-                    hoistedReExports.push(
+                    hoistedModuleOps.push(
                         `const ${tmp} = require(${specRaw}); `
                         + `Object.defineProperty(exports, ${JSON.stringify(nsAlias)}, { enumerable: true, configurable: true, get: function() { return ${tmp}; } });`
                     );
                 } else {
-                    hoistedReExports.push(
+                    hoistedModuleOps.push(
                         `const ${tmp} = require(${specRaw}); `
                         + `Object.keys(${tmp}).forEach(function(__k) { `
                         + `if (__k !== 'default' && __k !== '__esModule' && !Object.prototype.hasOwnProperty.call(exports, __k)) { `
@@ -1038,21 +1072,23 @@ function transformStrippedEsmToCjs(source, filename) {
                     const specRaw = tokens[p + 1].raw;
                     const endIdx = skipOptionalImportAttributesAndSemi(tokens, p + 2);
                     const stmtEnd = tokens[endIdx - 1].end;
-                    helperSeq += 1;
-                    const tmp = `__nekoRe${helperSeq}`;
-                    const lines = [`const ${tmp} = require(${specRaw});`];
-                    for (const { first, second } of parsed.specs) {
-                        if (first === 'default') {
-                            lines.push(
-                                `Object.defineProperty(exports, ${JSON.stringify(second)}, { enumerable: true, configurable: true, get: function() { return ${tmp} && ${tmp}.__esModule ? ${tmp}.default : ${tmp}; } });`
-                            );
-                        } else {
-                            lines.push(
-                                `Object.defineProperty(exports, ${JSON.stringify(second)}, { enumerable: true, configurable: true, get: function() { return ${tmp}[${JSON.stringify(first)}]; } });`
-                            );
+                    if (parsed.specs.length > 0) {
+                        helperSeq += 1;
+                        const tmp = `__nekoRe${helperSeq}`;
+                        const lines = [`const ${tmp} = require(${specRaw});`];
+                        for (const { first, second } of parsed.specs) {
+                            if (first === 'default') {
+                                lines.push(
+                                    `Object.defineProperty(exports, ${JSON.stringify(second)}, { enumerable: true, configurable: true, get: function() { return ${tmp} && ${tmp}.__esModule ? ${tmp}.default : ${tmp}; } });`
+                                );
+                            } else {
+                                lines.push(
+                                    `Object.defineProperty(exports, ${JSON.stringify(second)}, { enumerable: true, configurable: true, get: function() { return ${tmp}[${JSON.stringify(first)}]; } });`
+                                );
+                            }
                         }
+                        hoistedModuleOps.push(lines.join(' '));
                     }
-                    hoistedReExports.push(lines.join(' '));
                     edits.push({
                         start: tok.start,
                         end: stmtEnd,
@@ -1081,6 +1117,7 @@ function transformStrippedEsmToCjs(source, filename) {
             if (nextTok.type === 'ident' && nextTok.value === 'default') {
                 const afterDefault = tokens[idx + 2];
                 let namedDecl = null;
+                let anonDeclInsertAfterIdx = -1;
                 if (
                     afterDefault
                     && afterDefault.type === 'ident'
@@ -1090,28 +1127,31 @@ function transformStrippedEsmToCjs(source, filename) {
                     && tokens[idx + 3].value === 'function'
                     && tokens[idx + 3].startLine === afterDefault.endLine
                 ) {
-                    const nameIdx = tokens[idx + 4] && tokens[idx + 4].type === 'punct' && tokens[idx + 4].value === '*'
-                        ? idx + 5
-                        : idx + 4;
+                    const hasStar = Boolean(tokens[idx + 4] && tokens[idx + 4].type === 'punct' && tokens[idx + 4].value === '*');
+                    const nameIdx = hasStar ? idx + 5 : idx + 4;
                     if (tokens[nameIdx] && tokens[nameIdx].type === 'ident') {
                         namedDecl = tokens[nameIdx].value;
+                    } else {
+                        anonDeclInsertAfterIdx = hasStar ? idx + 4 : idx + 3;
                     }
                 } else if (afterDefault && afterDefault.type === 'ident' && afterDefault.value === 'function') {
-                    const nameIdx = tokens[idx + 3] && tokens[idx + 3].type === 'punct' && tokens[idx + 3].value === '*'
-                        ? idx + 4
-                        : idx + 3;
+                    const hasStar = Boolean(tokens[idx + 3] && tokens[idx + 3].type === 'punct' && tokens[idx + 3].value === '*');
+                    const nameIdx = hasStar ? idx + 4 : idx + 3;
                     if (tokens[nameIdx] && tokens[nameIdx].type === 'ident') {
                         namedDecl = tokens[nameIdx].value;
+                    } else {
+                        anonDeclInsertAfterIdx = hasStar ? idx + 3 : idx + 2;
                     }
-                } else if (
-                    afterDefault
-                    && afterDefault.type === 'ident'
-                    && afterDefault.value === 'class'
-                    && tokens[idx + 3]
-                    && tokens[idx + 3].type === 'ident'
-                    && tokens[idx + 3].value !== 'extends'
-                ) {
-                    namedDecl = tokens[idx + 3].value;
+                } else if (afterDefault && afterDefault.type === 'ident' && afterDefault.value === 'class') {
+                    if (
+                        tokens[idx + 3]
+                        && tokens[idx + 3].type === 'ident'
+                        && tokens[idx + 3].value !== 'extends'
+                    ) {
+                        namedDecl = tokens[idx + 3].value;
+                    } else {
+                        anonDeclInsertAfterIdx = idx + 2;
+                    }
                 }
 
                 if (namedDecl) {
@@ -1121,12 +1161,29 @@ function transformStrippedEsmToCjs(source, filename) {
                         replacement: preserveNewlines(source, tok.start, afterDefault.start),
                     });
                     localExportBindings.push({ exported: 'default', local: namedDecl });
+                    idx += 1;
+                } else if (anonDeclInsertAfterIdx !== -1) {
+                    const anonName = allocateUniqueIdent(source, '__nekoDefaultExport');
+                    const insertAfterTok = tokens[anonDeclInsertAfterIdx];
+                    edits.push({
+                        start: tok.start,
+                        end: afterDefault.start,
+                        replacement: preserveNewlines(source, tok.start, afterDefault.start),
+                    });
+                    edits.push({
+                        start: insertAfterTok.end,
+                        end: insertAfterTok.end,
+                        replacement: ` ${anonName}`,
+                    });
+                    localExportBindings.push({ exported: 'default', local: anonName });
+                    idx = anonDeclInsertAfterIdx;
                 } else {
                     edits.push({
                         start: tok.start,
                         end: nextTok.end,
                         replacement: 'exports.default =',
                     });
+                    idx += 1;
                 }
                 continue;
             }
@@ -1221,10 +1278,7 @@ function transformStrippedEsmToCjs(source, filename) {
             `Object.defineProperty(exports, ${JSON.stringify(exported)}, { enumerable: true, configurable: true, get: function() { return ${local}; } });`
         );
     }
-    for (const line of hoistedImports) {
-        preamble.push(line);
-    }
-    for (const line of hoistedReExports) {
+    for (const line of hoistedModuleOps) {
         preamble.push(line);
     }
     return `${preamble.join('\n')}\n${body}`;

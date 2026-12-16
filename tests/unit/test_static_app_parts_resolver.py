@@ -1031,6 +1031,70 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
         "declare const window: Record<string, unknown>;\nconst shared = 'B';\n(window.__iso as string[]).push(shared);\n",
         encoding="utf-8",
     )
+    (sample_dir / "prop-div.ts").write_text(
+        "\n".join(
+            [
+                "const o: { default: number; delete: number; if: (n: number) => number } = {",
+                "  default: 10,",
+                "  delete: 10,",
+                "  if: (n: number) => n,",
+                "};",
+                "let hits = 0;",
+                "if (o.default / 2 > 1) { hits += 1; } const z1 = 6 / 2;",
+                "if (o?.delete / 2 > 1) { hits += 1; } const z2 = 6 / 2;",
+                "if (o.if(10) / 2 > 1) { hits += 1; } const z3 = 6 / 2;",
+                "export const out = (z1 + z2 + z3) / 3;",
+                "export const hitCount = hits;",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "anon-default-fn.ts").write_text(
+        "export default function() { return 42; }\n(globalThis as Record<string, unknown>).__ranFn = true;\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "anon-default-async-fn.ts").write_text(
+        "export default async function() { return 7; }\n(globalThis as Record<string, unknown>).__ranAsyncFn = true;\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "anon-default-class.ts").write_text(
+        "export default class { tag = 'plain'; }\n[1, 2].forEach((n) => { ((globalThis as Record<string, unknown>).__arr1 as number[]).push(n); });\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "anon-default-class-extends.ts").write_text(
+        "class Base { base = 1; }\nexport default class extends Base { sub = 2; }\n[3, 4].map((n) => { ((globalThis as Record<string, unknown>).__arr2 as number[]).push(n); return n; });\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "order-first.ts").write_text(
+        "((globalThis as Record<string, unknown>).__evalOrder as string[]).push('first');\nexport const a = 1;\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "order-second.ts").write_text(
+        "((globalThis as Record<string, unknown>).__evalOrder as string[]).push('second');\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "order-third.ts").write_text(
+        "((globalThis as Record<string, unknown>).__evalOrder as string[]).push('third');\nexport const c = 3;\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "order-entry.ts").write_text(
+        "export { a } from './order-first';\nimport './order-second';\nexport * from './order-third';\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "type-only-elide.ts").write_text(
+        "\n".join(
+            [
+                "import { type MissingType } from './nonexistent-types-only';",
+                "export { type MissingType } from './nonexistent-types-only';",
+                "import cjsDep, { type MissingType as MT } from './cjs-dep.cjs';",
+                "export type Reused = MissingType | MT;",
+                "export const kept: number = cjsDep.answer;",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
     manifest_path.write_text(
@@ -1051,6 +1115,13 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 },
                 "files": {
                     "static/app/tier4-domain/main.js": "frontend/app-shell/src/tier4/main.ts",
+                    "static/app/tier4-domain/prop-div.js": "frontend/app-shell/src/tier4/prop-div.ts",
+                    "static/app/tier4-domain/anon-default-fn.js": "frontend/app-shell/src/tier4/anon-default-fn.ts",
+                    "static/app/tier4-domain/anon-default-async-fn.js": "frontend/app-shell/src/tier4/anon-default-async-fn.ts",
+                    "static/app/tier4-domain/anon-default-class.js": "frontend/app-shell/src/tier4/anon-default-class.ts",
+                    "static/app/tier4-domain/anon-default-class-extends.js": "frontend/app-shell/src/tier4/anon-default-class-extends.ts",
+                    "static/app/tier4-domain/order-entry.js": "frontend/app-shell/src/tier4/order-entry.ts",
+                    "static/app/tier4-domain/type-only-elide.js": "frontend/app-shell/src/tier4/type-only-elide.ts",
                 },
             }
         ),
@@ -1111,7 +1182,49 @@ assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__tier4Result)), {
 assert.deepEqual(Array.from(ctx.window.__iso), ['A', 'B']);
 assert.equal(ctx.shared, undefined);
 
-// 5. Real migrated static/app/app-interpage executes cleanly without esbuild.
+// 5. Property-access division after keyword property names (.default / ?.delete / .if()) must not corrupt regex lexing.
+const propDivExports = utils.runMigratedPartInContext('static/app/tier4-domain/prop-div.js', {}, noEsbuildOpts);
+assert.equal(propDivExports.out, 3);
+assert.equal(propDivExports.hitCount, 3);
+
+// 6. Anonymous `export default function/class` followed by `(...)` / `[...]` must preserve ASI declaration semantics.
+const fnCtx = {};
+const anonFnExports = utils.runMigratedPartInContext('static/app/tier4-domain/anon-default-fn.js', fnCtx, noEsbuildOpts);
+assert.equal(typeof anonFnExports.default, 'function');
+assert.equal(anonFnExports.default(), 42);
+assert.equal(fnCtx.__ranFn, true);
+
+const asyncFnCtx = {};
+const anonAsyncFnExports = utils.runMigratedPartInContext('static/app/tier4-domain/anon-default-async-fn.js', asyncFnCtx, noEsbuildOpts);
+assert.equal(typeof anonAsyncFnExports.default, 'function');
+assert.equal(asyncFnCtx.__ranAsyncFn, true);
+
+const clsCtx = { __arr1: [] };
+const anonClsExports = utils.runMigratedPartInContext('static/app/tier4-domain/anon-default-class.js', clsCtx, noEsbuildOpts);
+assert.equal(typeof anonClsExports.default, 'function');
+assert.equal(new anonClsExports.default().tag, 'plain');
+assert.deepEqual(Array.from(clsCtx.__arr1), [1, 2]);
+
+const extCtx = { __arr2: [] };
+const anonExtExports = utils.runMigratedPartInContext('static/app/tier4-domain/anon-default-class-extends.js', extCtx, noEsbuildOpts);
+assert.equal(typeof anonExtExports.default, 'function');
+const extInst = new anonExtExports.default();
+assert.equal(extInst.base, 1);
+assert.equal(extInst.sub, 2);
+assert.deepEqual(Array.from(extCtx.__arr2), [3, 4]);
+
+// 7. Interleaved `export ... from` and `import` preserve exact declaration evaluation order.
+const orderCtx = { __evalOrder: [] };
+const orderExports = utils.runMigratedPartInContext('static/app/tier4-domain/order-entry.js', orderCtx, noEsbuildOpts);
+assert.deepEqual(Array.from(orderCtx.__evalOrder), ['first', 'second', 'third']);
+assert.equal(orderExports.a, 1);
+assert.equal(orderExports.c, 3);
+
+// 8. Pure type-only named imports/re-exports elide require() (matching esbuild), while mixed default+type still requires.
+const typeElideExports = utils.runMigratedPartInContext('static/app/tier4-domain/type-only-elide.js', {}, noEsbuildOpts);
+assert.equal(typeElideExports.kept, 40);
+
+// 9. Real migrated static/app/app-interpage executes cleanly without esbuild.
 const interpageCtx = { window: {} };
 const interpageExports = utils.runMigratedPartInContext(
   'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
