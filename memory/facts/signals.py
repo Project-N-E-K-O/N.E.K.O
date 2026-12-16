@@ -22,6 +22,7 @@ from config import (
     EVIDENCE_DETECT_SIGNALS_MAX_NEW_FACTS,
     EVIDENCE_DETECT_SIGNALS_MODEL_TIER,
 )
+from main_logic.role_runtime import settings as runtime_settings
 from memory.evidence import evidence_score
 from memory.scopes import MemorySubject, coerce_subject
 from utils.language_utils import detect_prompt_language_with_ascii_fallback
@@ -524,6 +525,7 @@ class SignalsMixin:
         conversation_at = _prompt_clock(messages, conversation_at)
         extracted = await self._allm_extract_facts(
             lanlan_name, messages, treat_malformed_as_failure=True,
+            **({'private_dialogue': True} if runtime_settings.enabled() else {}),
         )
         if extracted is None:
             # Stage-1 terminal failure — caller MUST NOT advance cursor

@@ -170,6 +170,7 @@ class ExtractionMixin:
         label_own_words: bool = False,
         per_message_max_tokens: int | None = None,
         conversation_max_tokens: int | None = None,
+        private_dialogue: bool = False,
     ) -> list[dict] | None:
         """Stage-1: pure extraction. Prompt carries no existing observations
         to avoid self-cycling (the LLM quoting an existing reflection back as a
@@ -242,6 +243,7 @@ class ExtractionMixin:
             per_message_max_tokens=per_message_max_tokens,
             total_max_tokens=conversation_max_tokens,
             now=now,
+            private_dialogue=private_dialogue and not speaker_label and not label_own_words,
         )
 
         template = _facts_facade.get_fact_extraction_prompt(prompt_lang)

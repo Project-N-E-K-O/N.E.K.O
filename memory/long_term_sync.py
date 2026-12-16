@@ -2004,6 +2004,7 @@ def retirement_source_prompt(
     per_message_max_tokens: int | None = None,
     total_max_tokens: int | None = None,
     now: datetime | None = None,
+    private_dialogue: bool = False,
 ):
     """The numbered conversation for a fact prompt and its source instruction.
 
@@ -2058,6 +2059,7 @@ def retirement_source_prompt(
         per_message_max_tokens=per_message_max_tokens,
         total_max_tokens=total_max_tokens,
         speaker_mark=mark,
+        private_dialogue=private_dialogue,
     )
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '

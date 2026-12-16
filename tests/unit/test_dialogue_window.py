@@ -1,4 +1,5 @@
 """Private memory prompt windows do not change the persistent message."""
+from copy import deepcopy
 import json
 from types import SimpleNamespace
 
@@ -120,3 +121,57 @@ async def test_review_projects_quoted_sentence_but_persists_original(tmp_path, m
     assert status == "patched"
     assert len(prompts) == 1 and quote in prompts[0] and raw not in prompts[0]
     assert _read_recent(path)[1].content == raw
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", [None, "0", "1"])
+@pytest.mark.parametrize("parts_kind", ["plain", "split", "mixed"])
+async def test_archived_turn_to_fact_prompt_keeps_correction_in_one_part_only(tmp_path, monkeypatch, setting, parts_kind):
+    from app.memory_server.rows import _extract_role_tagged_messages_from_rows
+    from tests.unit.test_fact_extraction_spoken_time import _store
+    from utils.llm_client import convert_to_messages
+
+    if setting is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", setting)
+    quote = "不是“蓝色”。换成“棕色”。"
+    raw = _long(quote)
+    cut = raw.index("色”。")
+    parts = [raw[:cut], raw[cut:]] if parts_kind == "split" else [raw]
+    blocks = [{"type": "text", "text": part} for part in parts]
+    if parts_kind == "mixed":
+        blocks.append({"type": "image_url"})
+    message = HumanMessage(blocks)
+    original = messages_to_dict([message])[0]
+    untouched = deepcopy(original)
+    rows = [(1710000000, "dialog", original)]
+    messages = convert_to_messages(_extract_role_tagged_messages_from_rows(rows))
+    store = _store(tmp_path)
+    prompts = []
+
+    async def capture(prompt, *_args, **_kwargs):
+        prompts.append(prompt)
+        return []
+
+    monkeypatch.setattr(store, "_allm_call_with_retries", capture)
+    monkeypatch.setattr("memory.facts.get_global_language_full", lambda: "zh-CN")
+    assert await store.aextract_facts_and_detect_signals("小天", messages, judge=False) == ([], [], [])
+    assert len(prompts) == 1 and "[SOURCE 1]" in prompts[0]
+    assert (quote in prompts[0]) == (setting == "1" and parts_kind == "plain")
+    assert messages[0].content == raw
+    assert original == untouched
+    assert ("memory_multipart" in messages[0].additional_kwargs) == (setting == "1" and parts_kind != "plain")
+
+
+def test_fair_share_reselects_from_the_original():
+    from memory.long_term_sync import retirement_source_prompt
+
+    raw = _long("不是“蓝色”。换成“棕色”。")
+    messages = [HumanMessage(raw), AIMessage(raw)]
+    result, _ = retirement_source_prompt(
+        None, messages, "", {}, private_dialogue=True,
+        per_message_max_tokens=500, total_max_tokens=720,
+    )
+    assert result.count("不是“蓝色”。换成“棕色”。") == 2
+    assert result.count(OMISSION) == 4 and "[SOURCE 2]" in result
+    assert count_tokens(result) <= 720
