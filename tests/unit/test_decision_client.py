@@ -73,8 +73,10 @@ _PROVIDER_OF = {
         ("decision-model-preview", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "systemone", "decision-model-preview", "systemone"),
         ("qwen3.6-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1", "systemone", "decision-model-preview", "chat_fallback"),
         ("gpt-6-luna", "https://api.openai.com/v1", "openai_decisions", "gpt-6-luna", "openai_decisions"),
-        ("gemini-decision-1", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini_decisions", "gemini-decision-1", "gemini_decisions"),
-        ("google/gemini-decision-1", "https://openrouter.ai/api/v1", "openrouter_decisions", "google/gemini-decision-1", "openrouter_decisions"),
+        ("gemini-decision-2", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini_decisions", "gemini-decision-2", "gemini_decisions"),
+        ("gemini-decision-1", "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini_decisions", "gemini-decision-2", "gemini_decisions"),
+        ("google/gemini-decision-2", "https://openrouter.ai/api/v1", "openrouter_decisions", "google/gemini-decision-2", "openrouter_decisions"),
+        ("google/gemini-decision-1", "https://openrouter.ai/api/v1", "openrouter_decisions", "google/gemini-decision-2", "openrouter_decisions"),
         ("custom-decider", "https://my-gateway.example/compatible-mode/v1/systemone", None, None, "systemone"),
         ("custom-decider", "https://my-gateway.example/v1/decisions", None, None, "openai_decisions"),
         ("deepseek-v4-flash", "https://api.deepseek.com/v1", "chat_fallback", "deepseek-v4-flash", "chat_fallback"),
@@ -191,7 +193,7 @@ def test_all_assist_providers_have_decision_fields():
         "qwen": ("decision-model", "systemone"),
         "qwen_intl": ("decision-model", "systemone"),
         "openai": ("gpt-6-luna", "openai_decisions"),
-        "gemini": ("gemini-decision-1", "gemini_decisions"),
+        "gemini": ("gemini-decision-2", "gemini_decisions"),
         "openrouter": ("liquid/d1.2-ultra", "openrouter_decisions"),
         "silicon": ("Kev-4B", "systemone"),
         "orcarouter": ("typesafe/jev-1.14", "systemone"),
@@ -672,8 +674,8 @@ def test_openai_decisions_adapter_roundtrip():
 def test_gemini_decisions_adapter_roundtrip():
     adapter = GeminiDecisionsAdapter()
     qs = _sample_questions()
-    payload = adapter.build_payload(state="App crashes on export", questions=qs, model="gemini-decision-1")
-    assert payload["model"] == "gemini-decision-1"
+    payload = adapter.build_payload(state="App crashes on export", questions=qs, model="gemini-decision-2")
+    assert payload["model"] == "gemini-decision-2"
     assert payload["input"] == "App crashes on export"
     assert "state" not in payload
     # noul criteria rejects every key, so the descriptions go into the instructions.
@@ -719,10 +721,10 @@ def test_gemini_decisions_adapter_roundtrip():
             },
         },
         qs,
-        "gemini-decision-1",
+        "gemini-decision-2",
     )
     assert resp.protocol == "gemini_decisions"
-    assert resp.model == "gemini-decision-1"
+    assert resp.model == "gemini-decision-2"
     assert resp.prompt_tokens == 105
     assert resp.completion_tokens == 0
     assert resp.answers["is_urgent"].value is True
@@ -742,11 +744,34 @@ def test_gemini_decisions_adapter_roundtrip():
             },
         },
         {"is_urgent": qs["is_urgent"]},
-        "gemini-decision-1",
+        "gemini-decision-2",
     )
     assert camel_resp.prompt_tokens == 55
     assert camel_resp.completion_tokens == 0
     assert camel_resp.cached_tokens == 12
+
+    # Gemini Decision 2 returns full [0, 1] noul probabilities (0.0 and 1.0 are valid, not missing).
+    boundary_qs = {
+        "always_no": BoolQuestion(instructions="No?"),
+        "always_yes": BoolQuestion(instructions="Yes?"),
+    }
+    boundary_resp = adapter.parse_response(
+        {
+            "answers": {
+                "always_no": {"confidence": 1.0, "noul": 0.0, "type": "noul"},
+                "always_yes": {"confidence": 1.0, "noul": 1.0, "type": "noul"},
+            },
+            "usage": {"total_input_tokens": 20, "total_output_tokens": 0},
+        },
+        boundary_qs,
+        "gemini-decision-2",
+    )
+    assert boundary_resp.answers["always_no"].value is False
+    assert boundary_resp.answers["always_no"].probability == pytest.approx(0.0)
+    assert boundary_resp.answers["always_no"].confidence == pytest.approx(1.0)
+    assert boundary_resp.answers["always_yes"].value is True
+    assert boundary_resp.answers["always_yes"].probability == pytest.approx(1.0)
+    assert boundary_resp.answers["always_yes"].confidence == pytest.approx(1.0)
 
 
 class _RecordingAsyncClient:
@@ -774,7 +799,7 @@ async def test_gemini_adapter_sends_key_header_and_batches_64_questions():
     questions = {f"q{i}": BoolQuestion(instructions=f"q {i}?") for i in range(65)}
     with patch("utils.decision_client.adapters.httpx.AsyncClient", _RecordingAsyncClient):
         resp = await GeminiDecisionsAdapter().execute(
-            state="s", questions=questions, model="gemini-decision-1",
+            state="s", questions=questions, model="gemini-decision-2",
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key="AIza-test",
         )
     sent = _RecordingAsyncClient.sent
@@ -928,7 +953,7 @@ def test_score_question_missing_score_is_omitted_while_explicit_zero_is_preserve
             }
         },
         qs,
-        "gemini-decision-1",
+        "gemini-decision-2",
     )
     assert "missing" not in gem_resp.answers
     assert gem_resp.answers["zero"].value == pytest.approx(0.0)
@@ -1452,7 +1477,7 @@ def test_config_manager_decision_slot_defaults_and_cross_provider(clean_user_dat
     # Default gemini assist -> native gemini_decisions + /v1beta/decisions
     _set_cfg({"coreApi": "qwen", "assistApi": "gemini", "assistApiKeyGemini": "sk-gem"})
     gem_dec = cm.get_model_api_config("decision")
-    assert gem_dec["model"] == "gemini-decision-1"
+    assert gem_dec["model"] == "gemini-decision-2"
     assert gem_dec["decision_protocol"] == "gemini_decisions"
     assert gem_dec["decision_url"] == "https://generativelanguage.googleapis.com/v1beta/decisions"
 
@@ -1491,7 +1516,7 @@ def test_config_manager_decision_slot_defaults_and_cross_provider(clean_user_dat
     assert ds_dec["model"] == "deepseek-flash"
     assert ds_dec["decision_protocol"] == "chat_fallback"
 
-    # Cross-provider mix: deepseek assist + custom decision slot pinned to gemini-decision-1
+    # Cross-provider mix: deepseek assist + custom decision slot pinned to gemini-decision-2
     _set_cfg({
         "coreApi": "qwen",
         "assistApi": "deepseek",
@@ -1499,11 +1524,11 @@ def test_config_manager_decision_slot_defaults_and_cross_provider(clean_user_dat
         "enableCustomApi": True,
         "decisionModelProvider": "gemini",
         "decisionModelUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",
-        "decisionModelId": "gemini-decision-1",
+        "decisionModelId": "gemini-decision-2",
         "decisionModelApiKey": "sk-gem-custom",
     })
     mixed_dec = cm.get_model_api_config("decision")
-    assert mixed_dec["model"] == "gemini-decision-1"
+    assert mixed_dec["model"] == "gemini-decision-2"
     assert mixed_dec["decision_protocol"] == "gemini_decisions"
     assert mixed_dec["decision_url"] == "https://generativelanguage.googleapis.com/v1beta/decisions"
     assert mixed_dec["api_key"] == "sk-gem-custom"
@@ -1531,7 +1556,7 @@ def test_config_manager_decision_slot_defaults_and_cross_provider(clean_user_dat
         "enableCustomApi": True,
         "decisionModelProvider": "gemini",
         "decisionModelUrl": "https://my-gateway.internal/v1",
-        "decisionModelId": "gemini-decision-1",
+        "decisionModelId": "gemini-decision-2",
         "decisionModelApiKey": "sk-gateway",
     })
     gw_dec = cm.get_model_api_config("decision")
@@ -1562,7 +1587,7 @@ def test_config_manager_decision_slot_defaults_and_cross_provider(clean_user_dat
         "enableCustomApi": True,
         "decisionModelProvider": "openrouter",
         "decisionModelUrl": "https://my-gateway.internal/api/v1",
-        "decisionModelId": "google/gemini-decision-1",
+        "decisionModelId": "google/gemini-decision-2",
         "decisionModelApiKey": "sk-gateway",
     })
     or_gw_dec = cm.get_model_api_config("decision")
@@ -2454,6 +2479,7 @@ def test_auth_errors_are_permanent_only_for_bailian_systemone():
         ("openai/gpt-6-luna-pro", "chat_fallback"),
         ("openai/gpt-6-luna-decisions", "openrouter_decisions"),
         ("google/gemini-decision-1", "openrouter_decisions"),
+        ("google/gemini-decision-2", "openrouter_decisions"),
         ("perplexity/pplx-decider-v1.3:free", "openrouter_decisions"),
         ("~perplexity/pplx-decider-latest", "openrouter_decisions"),
         ("baseten/joey-1", "openrouter_decisions"),

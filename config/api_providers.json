@@ -179,7 +179,7 @@
       "conversation_model": "gemini-3.5-flash-lite",
       "memory_model": "gemini-3.5-flash-lite",
       "recognition_model": "gemini-3.5-flash-lite",
-      "decision_model": "gemini-decision-1",
+      "decision_model": "gemini-decision-2",
       "decision_protocol": "gemini_decisions",
       "decision_url": "https://generativelanguage.googleapis.com/v1beta/decisions",
       "vision_model": "gemini-3.5-flash-lite",
