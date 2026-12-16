@@ -81,6 +81,50 @@ def is_turn_context_message(message) -> bool:
     return isinstance(metadata, dict) and bool(metadata.get(TURN_CONTEXT_MARK))
 
 
+_ADVICE_BYTES = 1536
+_CONTEXT_BYTES = 6144
+
+
+@dataclass(frozen=True)
+class AdviceProjection:
+    """Read the best complete local facts that fit the current request."""
+
+    project: Callable[[int], str | None]
+
+    def __call__(self) -> str | None:
+        return self.project(_ADVICE_BYTES)
+
+
+def _advice_envelope(base: str, locale: str | None) -> tuple[str, str]:
+    """Return the text around advice, keeping the original recall intact."""
+    from config.prompts.prompts_sys import _loc, normalize_sys_prompt_locale
+    from config.prompts.prompts_turn_context import (
+        TURN_CONTEXT_ROLE_HEADER,
+        TURN_CONTEXT_TURN_BEGIN,
+        TURN_CONTEXT_TURN_CLOSING,
+        TURN_CONTEXT_TURN_END,
+        TURN_CONTEXT_TURN_NOTE,
+    )
+
+    for lang, begin in TURN_CONTEXT_TURN_BEGIN.items():
+        if not base.startswith(begin + "\n"):
+            continue
+        opening = f"{begin}\n{_loc(TURN_CONTEXT_TURN_NOTE, lang)}\n"
+        closing = f"\n{_loc(TURN_CONTEXT_TURN_END, lang)}\n{_loc(TURN_CONTEXT_TURN_CLOSING, lang)}"
+        if base.startswith(opening) and base.endswith(closing):
+            return opening + _loc(TURN_CONTEXT_ROLE_HEADER, lang) + "\n", "\n" + base[len(opening):]
+
+    lang = normalize_sys_prompt_locale(locale)
+    before = "\n".join((
+        _loc(TURN_CONTEXT_TURN_BEGIN, lang),
+        _loc(TURN_CONTEXT_TURN_NOTE, lang),
+        _loc(TURN_CONTEXT_ROLE_HEADER, lang),
+        "",
+    ))
+    after = f"\n{_loc(TURN_CONTEXT_TURN_END, lang)}\n{_loc(TURN_CONTEXT_TURN_CLOSING, lang)}"
+    return before, after + ("\n" + base if base else "")
+
+
 @dataclass(frozen=True)
 class TurnContext:
     """What one reply carries besides its history.
@@ -102,27 +146,48 @@ class TurnContext:
 
     # Local projection, revalidated for each request and never committed to history.
     read_advice: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
+    advice_locale: str | None = field(default=None, kw_only=True)
 
     @property
     def empty(self) -> bool:
         return self.resident is None and self.ephemeral is None and self.read_advice is None
 
-    def request_ephemeral(self):
-        """Preserve the original recall block and its receipts if advice no longer fits."""
-        if self.read_advice is None:
-            return self.ephemeral
+    def _advice_layout(self) -> tuple[str, str, int]:
         base = getattr(self.ephemeral, "content", "")
         resident = getattr(self.resident, "content", "")
         if not isinstance(base, str) or not isinstance(resident, str):
+            return "", "", 0
+        try:
+            base_size = len(base.encode("utf-8"))
+            used = base_size + len(resident.encode("utf-8"))
+            if used >= _CONTEXT_BYTES:
+                return "", "", 0
+            before, after = _advice_envelope(base, self.advice_locale)
+            overhead = len((before + after).encode("utf-8")) - base_size
+        except UnicodeEncodeError:
+            return "", "", 0
+        room = min(_ADVICE_BYTES, _CONTEXT_BYTES - used) - overhead
+        return before, after, max(0, room)
+
+    def advice_room(self) -> int:
+        """Remaining UTF-8 bytes for advice after its reference markers."""
+        return self._advice_layout()[2]
+
+    def request_ephemeral(self):
+        """Keep recall and its receipts unchanged when advice expires or cannot fit."""
+        read = self.read_advice
+        if read is None:
             return self.ephemeral
         try:
-            advice = self.read_advice()
-            if not advice:
+            before, after, room = self._advice_layout()
+            if not room:
                 return self.ephemeral
-            text = f"{advice}\n{base}" if base else advice
-            if len(text.encode("utf-8")) + len(resident.encode("utf-8")) > 6144:
+            advice = read.project(room) if isinstance(read, AdviceProjection) else read()
+            if not isinstance(advice, str) or not advice.strip() or len(advice.encode("utf-8")) > room:
                 return self.ephemeral
-            return HumanMessage(content=text, metadata={TURN_CONTEXT_MARK: "ephemeral"})
+            metadata = dict(getattr(self.ephemeral, "metadata", None) or {})
+            metadata[TURN_CONTEXT_MARK] = "ephemeral"
+            return HumanMessage(content=before + advice + after, metadata=metadata)
         except Exception:
             return self.ephemeral
 

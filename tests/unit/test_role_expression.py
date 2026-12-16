@@ -6,6 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from config.prompts import prompts_turn_context as markers
+from config.prompts.prompts_sys import normalize_sys_prompt_locale
 from main_logic.proactive_chat.attention import Opportunity
 from main_logic.role_runtime import expression, runtime
 from utils.config_manager.reserved_schema import assign_new_character_uid
@@ -69,13 +71,83 @@ def test_prepare_once_and_read_only_fresh_complete_facts(monkeypatch):
     assert not seen[0].current() and read() is None
 
 
+def _reference(fact, language=None):
+    lang = normalize_sys_prompt_locale(language)
+    return "\n".join((
+        markers.TURN_CONTEXT_TURN_BEGIN[lang], markers.TURN_CONTEXT_TURN_NOTE[lang],
+        markers.TURN_CONTEXT_ROLE_HEADER[lang], fact,
+        markers.TURN_CONTEXT_TURN_END[lang], markers.TURN_CONTEXT_TURN_CLOSING[lang],
+    ))
+
+
+def _insert_fact(recall, fact):
+    begin, note, rest = recall.split("\n", 2)
+    lang = next(key for key, line in markers.TURN_CONTEXT_TURN_BEGIN.items() if line == begin)
+    assert note == markers.TURN_CONTEXT_TURN_NOTE[lang]
+    return "\n".join((begin, note, markers.TURN_CONTEXT_ROLE_HEADER[lang], fact, rest))
+
+
+@pytest.mark.parametrize("language, recall", [("zh-CN", None), (None, "original recall")])
+def test_request_marks_role_facts_without_changing_recall_or_domain_reader(monkeypatch, language, recall):
+    from main_logic.omni_offline_client import TurnContext
+    from utils.llm_client import HumanMessage
+
+    owner = _owner(monkeypatch)
+    if language:
+        owner.manager.user_language = language
+    fact = "There are five minutes left."
+    expression.register(owner, "fallback", lambda turn: lambda: "other fact")
+    expression.register(owner, "plan", lambda turn: lambda: fact, priority=10)
+    read = expression.begin(owner, "ask", "text")
+    assert read() == fact
+    base = HumanMessage(content=recall) if recall else None
+    original = TurnContext(ephemeral=base, memory_ids=("m",) if recall else ())
+    context = expression.with_advice(original, read)
+    projected = context.request_ephemeral().content
+    assert projected.count(fact) == 1 and "other fact" not in projected
+    assert context.ephemeral is base and context.memory_ids == original.memory_ids
+    assert projected == _reference(fact, language) + ("\n" + recall if recall else "")
+    if base:
+        assert base.content == recall
+    runtime.interrupt(owner.manager)
+    assert context.request_ephemeral() is base
+
+
+@pytest.mark.parametrize("framed", [False, True])
+def test_live_limit_includes_only_the_bytes_added_to_recall(monkeypatch, framed):
+    from main_logic.omni_offline_client import TurnContext
+    from utils.llm_client import HumanMessage
+
+    owner = _owner(monkeypatch)
+    # An existing Chinese frame wins over a different manager language.
+    owner.manager.user_language = "en" if framed else "zh-CN"
+    base = None
+    if framed:
+        base = HumanMessage(content="\n".join((
+            markers.TURN_CONTEXT_TURN_BEGIN["zh"], markers.TURN_CONTEXT_TURN_NOTE["zh"],
+            markers.TURN_CONTEXT_MEMORY_BEGIN["zh"], "原召回", markers.TURN_CONTEXT_MEMORY_END["zh"],
+            markers.TURN_CONTEXT_TURN_END["zh"], markers.TURN_CONTEXT_TURN_CLOSING["zh"],
+        )))
+    overhead = markers.TURN_CONTEXT_ROLE_HEADER["zh"] + "\n\n" if framed else _reference("", "zh")
+    fact = "x" * (1536 - len(overhead.encode("utf-8")))
+    read = Mock(return_value=fact)
+    expression.register(owner, "plan", lambda turn: read)
+    context = expression.with_advice(TurnContext(ephemeral=base), expression.begin(owner, "ask", "text"))
+    expected = _insert_fact(base.content, fact) if framed else _reference(fact, "zh")
+    assert context.request_ephemeral().content == expected
+    read.return_value = fact + "x"
+    assert context.request_ephemeral() is base
+
+
 def test_combined_budget_preserves_recall_and_never_truncates(monkeypatch):
     from main_logic.omni_offline_client import TurnContext
     from utils.llm_client import HumanMessage
 
     owner = _owner(monkeypatch)
     expression.register(owner, "choice", lambda turn: lambda: "合")
-    for size in (6140, 6141):
+    added = _reference("合") + "\n"
+    available = 6144 - len(added.encode("utf-8"))
+    for size in (available, available + 1):
         base = HumanMessage(content="base")
         context = TurnContext(
             ephemeral=base, resident=HumanMessage(content="k" * (size - 4)),
@@ -84,7 +156,10 @@ def test_combined_budget_preserves_recall_and_never_truncates(monkeypatch):
         kwargs = {"turn_context": context}
         expression.attach(kwargs, expression.begin(owner, "ask", "text"))
         combined = kwargs["turn_context"]
-        assert combined.request_ephemeral().content == ("合\nbase" if size == 6140 else "base")
+        if size == available:
+            assert combined.request_ephemeral().content == added + base.content
+        else:
+            assert combined.request_ephemeral() is base
         assert combined.memory_ids == ("m",) and combined.resident_ids == ("r",)
         assert context.ephemeral is base and base.content == "base"
 
@@ -120,13 +195,13 @@ async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(m
     assert turns[0].revision == openings[0].turn + 1 and not openings[0].current()
     context = seen["turn_context"]
     assert context.resident_ids == ("pack/芙宁娜",)
-    assert context.request_ephemeral().content.startswith("only-this-turn\n")
+    assert context.request_ephemeral().content == _insert_fact(context.ephemeral.content, "only-this-turn")
     assert "海底捞" in context.request_ephemeral().content
     # The first request did not wait for feedback. A later round of this
     # same reply can see it, until the originating session is replaced.
     assert not pending.done()
     pending.set_result("ready-feedback")
-    assert context.request_ephemeral().content.startswith("ready-feedback\n")
+    assert context.request_ephemeral().content == _insert_fact(context.ephemeral.content, "ready-feedback")
     turns[0].owner.manager.session = object()
     assert context.request_ephemeral() is context.ephemeral
     assert context.resident_ids == ("pack/芙宁娜",)
@@ -191,7 +266,8 @@ async def test_independent_transcript_reads_only_ready_advice_for_this_turn(monk
     turn = prepare.call_args.args[0]
     assert turn.can_read_advice and turn.text == "first"
     read.assert_not_called()
-    assert context.request_ephemeral().content == "ready-plan\n" + base.ephemeral.content
+    reference = _reference("ready-plan", getattr(manager, "user_language", None))
+    assert context.request_ephemeral().content == reference + "\n" + base.ephemeral.content
     assert context.resident is base.resident and context.resident_ids == base.resident_ids
     assert base.read_advice is None
 
@@ -369,8 +445,8 @@ async def test_default_off_typed_turn_is_unchanged(monkeypatch):
     assert context.request_ephemeral() is context.ephemeral
 
 
-@pytest.mark.parametrize("base_size", [0, 6144 - 10 - 1])
-def test_topic_precedes_background_and_optional_style_yields_to_budget(monkeypatch, base_size):
+@pytest.mark.parametrize("tight", [False, True])
+def test_topic_precedes_background_and_optional_style_yields_to_budget(monkeypatch, tight):
     from main_logic.omni_offline_client import TurnContext
     from utils.llm_client import HumanMessage
 
@@ -381,16 +457,17 @@ def test_topic_precedes_background_and_optional_style_yields_to_budget(monkeypat
     expression.register(owner, "desk", lambda turn: calls, priority=70, background=True)
     expression.register(owner, "request", lambda turn: lambda: "first fact", priority=5)
     expression.register(owner, "extra", lambda turn: lambda: "other", priority=1)
-    base = HumanMessage(content="a" * base_size) if base_size else None
+    first = "first fact"
+    room = 6144 - 1 - len(_reference(first).encode("utf-8"))
+    base = HumanMessage(content="a" * room) if tight else None
     kwargs = {"turn_context": TurnContext(ephemeral=base)}
     expression.attach(kwargs, expression.begin(owner, "ask", "text"))
     message = kwargs["turn_context"].request_ephemeral()
-    first, extra = message.content.splitlines()
-    assert first == "first fact"
     if base is None:
-        assert extra == '{"reply_length":"brief","prefer":"one sentence unless asked for more"}'
+        extra = '{"reply_length":"brief","prefer":"one sentence unless asked for more"}'
+        assert message.content == _reference(first + "\n" + extra)
     else:
-        assert extra == base.content
+        assert message.content == _reference(first) + "\n" + base.content
     assert calls.call_count <= 1
     runtime.interrupt(owner.manager)
     assert kwargs["turn_context"].request_ephemeral() is base
@@ -417,12 +494,13 @@ def test_background_stops_at_first_usable_contribution(monkeypatch, first, avail
     fallback = Mock(return_value='{"mode":"ok"}')
     expression.register(owner, "first", lambda turn: lambda: first, priority=2, background=True)
     expression.register(owner, "fallback", lambda turn: fallback, priority=1, background=True)
-    base = HumanMessage(content="a" * (6144 - 1 - available))
+    overhead = len(_reference("").encode("utf-8")) + 1
+    base = HumanMessage(content="a" * (6144 - overhead - available))
     context = expression.with_advice(TurnContext(ephemeral=base), expression.begin(owner, "ask", "text"))
     message = context.request_ephemeral()
     assert fallback.call_count == int(contribution is None)
     expected = contribution or '{"role_observation":{"mode":"ok"}}'
-    assert message.content == expected + "\n" + base.content
+    assert message.content == _reference(expected) + "\n" + base.content
     assert context.ephemeral is base
 
 

@@ -6,7 +6,6 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from functools import partial
 from inspect import iscoroutine, iscoroutinefunction
 from typing import Literal
 
@@ -218,25 +217,21 @@ def observe_voice(
 
 
 def with_advice(turn_context, reader: Reader | None):
-    """Project a live reader into the space left by the original recall."""
+    """Keep the reader live so each request can budget against its current recall."""
     if reader is None:
         return turn_context
     from main_logic.omni_offline_client import TurnContext
+    from main_logic.omni_offline_client._turn_context import AdviceProjection
 
     context = turn_context if turn_context is not None else TurnContext()
-    if isinstance(reader, _Prepared):
-        base = getattr(context.ephemeral, "content", "")
-        resident = getattr(context.resident, "content", "")
-        if not isinstance(base, str) or not isinstance(resident, str):
-            return turn_context
-        try:
-            room = 6144 - len(base.encode("utf-8")) - len(resident.encode("utf-8")) - bool(base)
-        except UnicodeEncodeError:
-            return turn_context
-        if room <= 0:
-            return turn_context
-        reader = partial(reader.project, min(_LIVE_BYTES, room))
-    return replace(context, read_advice=reader)
+    if not isinstance(reader, _Prepared):
+        return replace(context, read_advice=reader)
+    updated = replace(
+        context,
+        advice_locale=getattr(reader.turn.owner.manager, "user_language", None),
+        read_advice=AdviceProjection(reader.project),
+    )
+    return updated if updated.advice_room() > 0 else turn_context
 
 
 def attach(kwargs: dict, read: Reader) -> None:
