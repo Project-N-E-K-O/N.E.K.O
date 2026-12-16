@@ -4809,5 +4809,165 @@ test('22. Round 3 regressions: host destroy/stale/deactivate guards, live2d prep
                 h3.cleanup();
             }
         }
+
+        // 22I-4 (verifier #877 P1-1): Async adapter.unmount() must fire onAfterAdapterUnmount
+        // ONLY after async settlement (after removeModel/dispose completion and BEFORE 'unmounted' event),
+        // and on async rejection after rejection without masking the real rejection when hook throws.
+        const h4 = createProductionVmHarness({
+            scripts: [
+                'static/avatar/avatar-runtime-host.js',
+                'static/pngtuber-core.js',
+                'static/live2d/live2d-core.js',
+                'static/live2d/live2d-init.js',
+                'static/vrm/vrm-init.js',
+                'static/mmd/mmd-init.js',
+            ],
+            winExtra: {
+                appState: { isSwitchingCatgirl: false },
+                nekoYuiGuideSuppressFloatingToolbar: false,
+            },
+        });
+        try {
+            const { win, doc } = h4;
+            const host = win.AvatarRuntimeHost;
+
+            // (a) Real async live2d-init.js unmount(switch): after fires AFTER removeModel + pauseRendering and BEFORE unmounted event.
+            const l2dEvents = [];
+            const removeDef = createDeferred();
+            let removeResolved = false;
+            let tickerPaused = false;
+            win.live2dManager.currentModel = { name: 'async-l2d', destroyed: false };
+            win.live2dManager.removeModel = () => {
+                l2dEvents.push('live2d:removeModel:start');
+                return removeDef.promise.then(() => {
+                    removeResolved = true;
+                    win.live2dManager.currentModel = null;
+                    l2dEvents.push('live2d:removeModel:resolved');
+                });
+            };
+            win.live2dManager.pauseRendering = () => {
+                tickerPaused = true;
+                l2dEvents.push('live2d:pauseRendering');
+            };
+            const l2dContainer = doc.getElementById('live2d-container');
+            l2dContainer.style.display = 'block';
+            l2dContainer.classList.remove('hidden');
+            host.markActive('live2d');
+            const unsubL2d = host.subscribe((ev) => {
+                if (ev.type === 'unmounted' && ev.kind === 'live2d') l2dEvents.push('event:unmounted:live2d');
+            });
+            let afterSeenResolved = null;
+            let afterSeenPaused = null;
+            let afterSeenModel = 'unset';
+            const pL2dUnmount = host.unmountOthers('pngtuber', 'switch', {
+                onBeforeAdapterUnmount(kind, reason) {
+                    if (kind === 'live2d') l2dEvents.push(`before:${kind}:${reason}`);
+                },
+                onAfterAdapterUnmount(kind, reason) {
+                    if (kind === 'live2d') {
+                        afterSeenResolved = removeResolved;
+                        afterSeenPaused = tickerPaused;
+                        afterSeenModel = win.live2dManager.currentModel;
+                        l2dEvents.push(`after:${kind}:${reason}`);
+                    }
+                },
+            });
+            assert.equal(l2dEvents.includes('after:live2d:switch'), false, '22I-4a: onAfterAdapterUnmount must NOT fire before async live2d.unmount settles');
+            removeDef.resolve();
+            await pL2dUnmount;
+            unsubL2d();
+            assert.equal(afterSeenResolved, true, '22I-4a: removeModel must be resolved when onAfterAdapterUnmount fires');
+            assert.equal(afterSeenPaused, true, '22I-4a: pauseRendering must have run when onAfterAdapterUnmount fires');
+            assert.equal(afterSeenModel, null, '22I-4a: live2d currentModel must be cleared when onAfterAdapterUnmount fires');
+            assert.deepEqual(l2dEvents, [
+                'before:live2d:switch',
+                'live2d:removeModel:start',
+                'live2d:removeModel:resolved',
+                'live2d:pauseRendering',
+                'after:live2d:switch',
+                'event:unmounted:live2d',
+            ]);
+
+            // (b) Real async vrm-init.js unmount('dispose'): after fires AFTER dispose + finalizeDispose clears window.vrmManager, BEFORE unmounted event.
+            const vrmEvents = [];
+            const disposeDef = createDeferred();
+            let disposeResolved = false;
+            const vrmMgr = {
+                _isDisposed: false,
+                currentModel: { url: '/user_vrm/async.vrm', vrm: { scene: {} } },
+                dispose() {
+                    vrmEvents.push('vrm:dispose:start');
+                    return disposeDef.promise.then(() => {
+                        disposeResolved = true;
+                        this._isDisposed = true;
+                        this.currentModel = null;
+                        vrmEvents.push('vrm:dispose:resolved');
+                    });
+                },
+            };
+            win.vrmManager = vrmMgr;
+            const vrmContainer = doc.getElementById('vrm-container');
+            vrmContainer.style.display = 'block';
+            vrmContainer.classList.remove('hidden');
+            host.markActive('vrm');
+            const unsubVrm = host.subscribe((ev) => {
+                if (ev.type === 'unmounted' && ev.kind === 'vrm') vrmEvents.push('event:unmounted:vrm');
+            });
+            let afterSeenDisposeResolved = null;
+            let afterSeenVrmCleared = null;
+            const pVrmDispose = host.unmountOthers('pngtuber', 'dispose', {
+                onBeforeAdapterUnmount(kind, reason) {
+                    if (kind === 'vrm') vrmEvents.push(`before:${kind}:${reason}`);
+                },
+                onAfterAdapterUnmount(kind, reason) {
+                    if (kind === 'vrm') {
+                        afterSeenDisposeResolved = disposeResolved;
+                        afterSeenVrmCleared = win.vrmManager === null;
+                        vrmEvents.push(`after:${kind}:${reason}`);
+                    }
+                },
+            });
+            assert.equal(vrmEvents.includes('after:vrm:dispose'), false, '22I-4b: onAfterAdapterUnmount must NOT fire before async vrm.unmount(dispose) settles');
+            disposeDef.resolve();
+            await pVrmDispose;
+            unsubVrm();
+            assert.equal(afterSeenDisposeResolved, true);
+            assert.equal(afterSeenVrmCleared, true, '22I-4b: finalizeDispose must have cleared window.vrmManager before onAfterAdapterUnmount');
+            assert.deepEqual(vrmEvents, [
+                'before:vrm:dispose',
+                'vrm:dispose:start',
+                'vrm:dispose:resolved',
+                'after:vrm:dispose',
+                'event:unmounted:vrm',
+            ]);
+
+            // (c) Async rejection: onAfterAdapterUnmount fires ONLY AFTER rejection, and a throwing hook must never mask the real rejection.
+            const rejEvents = [];
+            const rejDef = createDeferred();
+            const origMmd = host.getAdapter('mmd');
+            host.registerAdapter(Object.assign({}, origMmd, {
+                unmount() {
+                    rejEvents.push('mmd:async:start');
+                    return rejDef.promise;
+                },
+            }));
+            const pRej = host.unmountOthers('pngtuber', 'switch', {
+                onBeforeAdapterUnmount(kind) {
+                    if (kind === 'mmd') rejEvents.push('before:mmd');
+                },
+                onAfterAdapterUnmount(kind) {
+                    if (kind === 'mmd') {
+                        rejEvents.push('after:mmd');
+                        throw new Error('async-after-hook-noise');
+                    }
+                },
+            });
+            assert.deepEqual(rejEvents, ['before:mmd', 'mmd:async:start'], '22I-4c: onAfterAdapterUnmount must NOT fire before async unmount rejects');
+            rejDef.reject(new Error('mmd-async-reject-boom'));
+            await assert.rejects(pRej, /mmd-async-reject-boom/);
+            assert.deepEqual(rejEvents, ['before:mmd', 'mmd:async:start', 'after:mmd'], '22I-4c: onAfterAdapterUnmount must fire after rejection without masking error');
+        } finally {
+            h4.cleanup();
+        }
     }
 });

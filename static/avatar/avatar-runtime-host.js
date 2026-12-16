@@ -342,9 +342,8 @@
                         });
                     } catch (err) {
                         console.warn(`[AvatarRuntimeHost] unmount("${adapter.kind}", "${reason}") failed:`, err);
-                        throw err;
-                    } finally {
                         invokeUnmountHook('onAfterAdapterUnmount');
+                        throw err;
                     }
                     const finalizeItem = () => {
                         const staleNow = checkStale(unmountOptions);
@@ -368,6 +367,7 @@
                     if (isThenable(res)) {
                         return res.then(
                             () => {
+                                invokeUnmountHook('onAfterAdapterUnmount');
                                 finalizeItem();
                                 if (checkStale(unmountOptions)) {
                                     return { stale: true };
@@ -376,10 +376,12 @@
                             },
                             (err) => {
                                 console.warn(`[AvatarRuntimeHost] async unmount("${adapter.kind}", "${reason}") failed:`, err);
+                                invokeUnmountHook('onAfterAdapterUnmount');
                                 throw err;
                             }
                         );
                     }
+                    invokeUnmountHook('onAfterAdapterUnmount');
                     finalizeItem();
                 }
                 return checkStale(unmountOptions) ? { stale: true } : { stale: false };
