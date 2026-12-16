@@ -46,3 +46,8 @@ async def backfill_startup_character_uids(config_manager, iter_managers):
 
 def install(owner: RoleRuntime) -> None:
     """Called once after publishing the manager's owner, before its first use."""
+    from . import (
+        expression,
+    )
+
+    expression.install(owner)

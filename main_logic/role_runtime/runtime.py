@@ -6,6 +6,7 @@ import asyncio
 import logging
 from contextlib import suppress
 from typing import TypeVar
+from weakref import ref
 
 from . import composition, settings
 from .sessions import SessionError, SessionKernel
@@ -46,6 +47,47 @@ def _identity(manager) -> str | None:
     ):
         return None
     return uid
+
+
+class SessionScope:
+    """Check a role's input, reload and underlying session before using local work."""
+
+    __slots__ = ("_session",)
+    _EXPIRED = object()
+
+    def __init__(self, owner: RoleRuntime):
+        self._session = self._hold(getattr(owner.manager, "session", None))
+
+    @staticmethod
+    def _hold(session):
+        if session is None:
+            return None
+        try:
+            return ref(session)
+        except TypeError:
+            # Lightweight stand-ins can lack weakref support. Keep identity, never an id.
+            return session
+
+    def current(
+        self, owner: RoleRuntime, revision: int, reload_generation: int, *, allow_start: bool = False,
+    ) -> bool:
+        if (self._session is self._EXPIRED or not owner.current()
+                or owner.input_revision != revision or owner.reload_generation != reload_generation):
+            return False
+
+        active = getattr(owner.manager, "session", None)
+        if self._session is None and allow_start and active is not None:
+            # An opening may precede the first session. Bind once, when it appears.
+            self._session = self._hold(active)
+        original = self._session
+        if isinstance(original, ref):
+            if active is not None and original() is active:
+                return True
+        elif original is active:
+            return True
+        # Restoring the same object cannot revive work already observed as stale.
+        self._session = self._EXPIRED
+        return False
 
 
 class RoleRuntime:
