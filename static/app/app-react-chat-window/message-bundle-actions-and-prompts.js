@@ -825,11 +825,19 @@
             nextSyncState.hadCatMessages = hasCatMessages;
             nextSyncState.lastHostMessagesRef = hostMessages;
             nextSyncState.messagesDirty = false;
+            var releasedAudioLease = false;
             if (I.chatStore) {
                 teardownOwnedChatStore(true);
+                releasedAudioLease = true;
             } else if (I.mounted) {
                 releaseAudioMessageLeaseForStoreSwitch();
                 I.mounted = false;
+                releasedAudioLease = true;
+            }
+            if (releasedAudioLease) {
+                var refreshedComposer = I.buildComposerSlice();
+                store.patchComposer(refreshedComposer);
+                recordComposerScalars(nextSyncState, refreshedComposer);
             }
             reachedMountWithStore = true;
             api.mountWithStore(root, store);

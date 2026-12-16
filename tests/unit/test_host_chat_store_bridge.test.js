@@ -1595,8 +1595,11 @@ test('invalid createStore fallback caches rejected api without repeatedly creati
   assert.equal(h.mountCalls.length, 1);
   assert.equal(h.mountWithStoreCalls.length, 0);
 
-  // Start an active voice recording lease, then stream multiple updates on the legacy fallback.
+  // Start an active voice recording lease with a deferred empty target, then stream multiple updates on the legacy fallback.
+  h.I.state.onComposerAudioMessage = () => Promise.resolve();
+  h.I.state.audioMessageTarget = 'neko';
   h.I.handleAudioMessageActiveChange(true, 'recording');
+  h.I.state.deferredAudioMessageTarget = '';
   const activeSyncsBeforeStream = h.audioLeaseSyncs.length;
   h.host.appendMessage({
     id: 'stream-fallback-1',
@@ -1615,16 +1618,20 @@ test('invalid createStore fallback caches rejected api without repeatedly creati
   assert.equal(invalidCreateCalls, 1, 'rejected store api must not recreate invalid store on subsequent renders');
   assert.equal(h.audioLeaseSyncs.length, activeSyncsBeforeStream, 'legacy fallback streaming must NEVER release active audio recording lease');
   assert.equal(h.I.state.audioMessageActive, true);
+  assert.equal(h.I.state.audioMessageTarget, 'neko', 'deferred target must remain pending while recording stays active');
 
-  // Swapping to a brand-new healthy store API clears the rejection, releases the legacy lease once, and mounts via mountWithStore.
+  // Swapping to a brand-new healthy store API clears the rejection, releases the legacy lease once,
+  // flushes deferredAudioMessageTarget='', and refreshes the new store composer BEFORE mountWithStore.
   const healthyStore = createInstrumentedChatStore();
   let healthyCreateCalls = 0;
+  let audioTargetAtMount = 'UNSET';
   h.window.NekoChatWindow = {
     createStore() {
       healthyCreateCalls += 1;
       return healthyStore;
     },
     mountWithStore(root, store) {
+      audioTargetAtMount = store.getSnapshot().composer.audioMessageTarget;
       h.mountWithStoreCalls.push({ root, store });
     },
     mount: origApi.mount,
@@ -1634,8 +1641,32 @@ test('invalid createStore fallback caches rejected api without repeatedly creati
   assert.equal(h.mountWithStoreCalls.length, 1);
   assert.equal(h.I.chatStore, healthyStore);
   assert.equal(h.I.state.audioMessageActive, false, 'real transition to new store must release legacy audio lease');
+  assert.equal(h.I.state.audioMessageTarget, '');
+  assert.equal(audioTargetAtMount, undefined, 'new store composer must clear audioMessageTarget before mountWithStore');
+  assert.equal(healthyStore.getSnapshot().composer.audioMessageTarget, undefined);
   assert.equal(h.audioLeaseSyncs.length, activeSyncsBeforeStream + 1);
   assert.equal(h.audioLeaseSyncs[h.audioLeaseSyncs.length - 1].active, false);
+
+  // Store-to-store root switch during an active audio draft with deferred empty target must also clear audioMessageTarget in the replacement store.
+  h.I.state.audioMessageTarget = 'neko';
+  h.I.handleAudioMessageActiveChange(true, 'preview');
+  h.I.state.deferredAudioMessageTarget = '';
+  const replacementStore = createInstrumentedChatStore();
+  let replacementTargetAtMount = 'UNSET';
+  h.window.NekoChatWindow = {
+    createStore() {
+      return replacementStore;
+    },
+    mountWithStore(root, store) {
+      replacementTargetAtMount = store.getSnapshot().composer.audioMessageTarget;
+      h.mountWithStoreCalls.push({ root, store });
+    },
+    mount: origApi.mount,
+  };
+  assert.equal(h.I.mountWindow(), true);
+  assert.equal(healthyStore.isDisposed(), true);
+  assert.equal(replacementTargetAtMount, undefined, 'replacement store composer must flush deferred empty audioMessageTarget before mount');
+  assert.equal(replacementStore.getSnapshot().composer.audioMessageTarget, undefined);
 });
 
 test('initial createStore/init/mountWithStore failures fall back to legacy mount without breaking already-mounted sync throws', () => {
