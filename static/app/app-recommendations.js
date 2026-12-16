@@ -17,6 +17,7 @@
     const placeholders = new Map();
     const retiredIds = new Set();
     let snapshotRequestId = '';
+    let waitingSnapshotCharacter = '';
     let flushing = null;
     let queue = [];
     let retryTimer = null;
@@ -185,12 +186,34 @@
         void refreshCapture();
     }
     window.nekoFeedbackCapture = { capture: captureContext, refresh: refreshCapture };
+    const roleScoped = window.document?.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
     const requestSnapshot = () => {
         if (!disposed && hasCharacter() && typeof window.__nekoBroadcastChatMirror === 'function') {
+            const character = currentCharacter();
+            // Page configuration can resolve before the mirror has a UID. Remember
+            // only the pending read, never a previous action or a card payload.
+            if (roleScoped && !window.appChatAvatarState?.getIdentity?.()?.uid) {
+                snapshotRequestId = '';
+                waitingSnapshotCharacter = window.appState?.isSwitchingCatgirl ? '' : character;
+                return;
+            }
+            waitingSnapshotCharacter = '';
             snapshotRequestId = uid();
-            window.__nekoBroadcastChatMirror({ type: 'recommendation_request', requestId: snapshotRequestId, character: currentCharacter() });
+            window.__nekoBroadcastChatMirror({ type: 'recommendation_request', requestId: snapshotRequestId, character });
         }
     };
+    if (roleScoped) window.addEventListener('chat-avatar-display-updated', event => {
+        if (!waitingSnapshotCharacter) return;
+        if (event.detail?.reason === 'switch-start' || waitingSnapshotCharacter !== currentCharacter()) {
+            waitingSnapshotCharacter = '';
+            return;
+        }
+        const identity = window.appChatAvatarState?.getIdentity?.();
+        if (!identity?.uid) return;
+        const requested = waitingSnapshotCharacter;
+        waitingSnapshotCharacter = '';
+        if (identity.name === requested) requestSnapshot();
+    });
     function observePageConfig() {
         // The templates load index.js after this controller, so its readiness
         // promise may only exist by DOMContentLoaded. Subscribe once per promise.
@@ -233,6 +256,7 @@
     window.addEventListener('react-chat-window:messages-cleared', () => {
         lifecycleEpoch++;
         snapshotRequestId = '';
+        waitingSnapshotCharacter = '';
         const ids = Array.from(messages.keys());
         retire(ids);
         closePlaceholders();
@@ -730,6 +754,7 @@
         for (const id of musicCountdowns.keys()) cancelMusicCountdown(id);
         inFlight.clear();
         snapshotRequestId = '';
+        waitingSnapshotCharacter = '';
         closePlaceholders();
     });
     window.addEventListener('pageshow', () => {

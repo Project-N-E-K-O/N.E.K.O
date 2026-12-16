@@ -21,7 +21,7 @@ function fixture(t) {
         for (const channel of channels) channel.close();
         assert.deepEqual(errors, [], 'production initialization must not emit script errors');
     });
-    async function surface(label, { name = 'Second', owner = false, injected = false, interactive = false } = {}) {
+    async function surface(label, { name = 'Second', owner = false, injected = false, interactive = false, role } = {}) {
         const virtualConsole = new VirtualConsole();
         virtualConsole.on('jsdomError', error => errors.push(error.message));
         const dom = new JSDOM('<!doctype html><body></body>', { url: 'http://127.0.0.1:48911/chat', runScripts: 'outside-only', virtualConsole });
@@ -39,6 +39,10 @@ function fixture(t) {
             close() { channels.delete(this); }
         };
         w.appState = { dom: {} };
+        if (role) {
+            w.document.documentElement.setAttribute('data-neko-role-runtime', '1');
+            w.appChatAvatarState = { getIdentity: () => role.uid ? { name, uid: role.uid, identityEpoch: 1 } : null };
+        }
         w.VRM_PATHS = { user_vrm: '/user_vrm', static_vrm: '/static/vrm', isLoaded: true };
         w.AbortSignal.timeout = () => undefined;
         w.reactChatWindowHost = {
@@ -159,6 +163,52 @@ test('a default Neko character also waits for authoritative configuration then r
     assert.equal(reopened.messages.size, 1);
     assert.equal(reopened.requests()[0].data.character, 'Neko');
 });
+
+test('role snapshot: page config first, then avatar identity restores one existing recommendation', async t => {
+    const f = fixture(t);
+    const owner = await f.surface('owner', { owner: true, role: { uid: 'same' } });
+    owner.w.nekoMusicRecommendations.offer(rec(), 'existing-turn');
+    const other = await f.surface('other', { owner: true, role: { uid: 'different' } });
+    other.w.nekoMusicRecommendations.offer(rec('023bf0f3-77ac-433a-8138-5ba7dc6da15f'), 'other-turn');
+    const role = {};
+    const reopened = await f.surface('reopened', { role });
+    await reopened.resolveConfig();
+    assert.equal(reopened.requests().length, 0);
+    assert.equal(reopened.messages.size, 0);
+    role.uid = 'same';
+    for (const reason of ['identity', 'identity', 'focus']) {
+        reopened.w.dispatchEvent(new reopened.w.CustomEvent('chat-avatar-display-updated', {
+            detail: { character_uid: role.uid, identityEpoch: 1, reason }
+        }));
+    }
+    await settle();
+    assert.equal(reopened.requests().length, 1);
+    assert.equal(reopened.messages.size, 1);
+    assert.deepEqual([...reopened.messages.keys()], [...owner.messages.keys()]);
+    assert.deepEqual(f.wire.filter(item => item.label === 'reopened').map(item => item.data.type),
+        ['recommendation_request'], 'never replay appends or user actions');
+});
+
+for (const reason of ['clear', 'switch', 'hide']) {
+    test('role snapshot: a pending page request expires on ' + reason, async t => {
+        const f = fixture(t), role = {};
+        const page = await f.surface('page', { role });
+        await page.resolveConfig();
+        if (reason === 'clear') page.w.dispatchEvent(new page.w.Event('react-chat-window:messages-cleared'));
+        if (reason === 'switch') {
+            page.w.dispatchEvent(new page.w.CustomEvent('chat-avatar-display-updated', {
+                detail: { reason: 'switch-start', character_uid: null }
+            }));
+        }
+        if (reason === 'hide') page.w.dispatchEvent(new page.w.PageTransitionEvent('pagehide', { persisted: true }));
+        role.uid = 'same';
+        page.w.dispatchEvent(new page.w.CustomEvent('chat-avatar-display-updated', {
+            detail: { reason: 'identity', character_uid: role.uid }
+        }));
+        await settle();
+        assert.equal(page.requests().length, 0);
+    });
+}
 
 test('fresh readiness requests retain nonce and foreign-character guards', async t => {
     const f = fixture(t), reopened = await f.surface('reopened');
