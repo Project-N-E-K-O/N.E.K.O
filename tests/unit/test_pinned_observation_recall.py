@@ -87,7 +87,8 @@ async def test_original_observations_survive_a_correction_and_reopen(tmp_path, m
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("renew", [False, True])
-async def test_confirming_new_name_keeps_old_name_out_after_reopen(tmp_path, monkeypatch, renew):
+@pytest.mark.parametrize("repetitions", [1, 2])
+async def test_confirming_new_name_keeps_old_name_out_after_reopen(tmp_path, monkeypatch, renew, repetitions):
     name = "Neko"
     facts, _ = _fact_store(tmp_path)
     pins = _store(tmp_path)
@@ -107,19 +108,20 @@ async def test_confirming_new_name_keeps_old_name_out_after_reopen(tmp_path, mon
         return result["context"]
 
     for index, label in enumerate(("IndigoMoth", "JadeCrane", "JadeCrane"), 1):
-        timestamp = when + timedelta(minutes=index)
         text = f"The project is now called {label}."
-        msg = HumanMessage(text, additional_kwargs={
-            "memory_source_id": f"sync:{index:032x}",
-            "memory_source_created_at": int(timestamp.timestamp() * 1000),
-        })
+        messages, candidates = [], []
+        for offset in range(repetitions if index == 3 else 1):
+            timestamp = when + timedelta(minutes=index + offset)
+            messages.append(HumanMessage(text, additional_kwargs={
+                "memory_source_id": f"sync:{index + offset:032x}",
+                "memory_source_created_at": int(timestamp.timestamp() * 1000),
+            }))
+            candidates.append(dict(_pin(text, source_indices=[offset + 1]), pin=index != 3 or renew))
         if index > 1:
             action = "replace" if index == 2 else "renew"
             model.answer = [{"candidate": 1, "action": action, "target": pins.get_active(name)[0]["id"]}]
-        candidate = _pin(text, source_indices=[1])
-        candidate["pin"] = index != 3 or renew
-        facts._allm_extract_facts = AsyncMock(return_value=[candidate])
-        await facts.aextract_facts_and_detect_signals(name, [msg], judge=False, conversation_at=timestamp)
+        facts._allm_extract_facts = AsyncMock(return_value=candidates)
+        await facts.aextract_facts_and_detect_signals(name, messages, judge=False, conversation_at=timestamp)
         if index == 2:
             before = deepcopy(await facts.aload_facts(name))
             assert "IndigoMoth" not in await ask_after_reopen()
@@ -131,7 +133,7 @@ async def test_confirming_new_name_keeps_old_name_out_after_reopen(tmp_path, mon
     assert [(r["id"], r["created_at"], r["text"]) for r in rows] == [
         (r["id"], r["created_at"], r["text"]) for r in before
     ]
-    assert set(rows[1]["source_message_ids"]) == {f"sync:{i:032x}" for i in (2, 3)}
+    assert set(rows[1]["source_message_ids"]) == {f"sync:{i:032x}" for i in range(2, 3 + repetitions)}
     assert pins.get_active(name)[0]["renew_count"] == int(renew)
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     assert "IndigoMoth" in await ask_after_reopen()

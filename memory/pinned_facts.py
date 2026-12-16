@@ -1748,7 +1748,7 @@ class PinnedFactStore:
                 return  # Duplicate or malformed entries cannot be safely relinked.
             now = _now()
             changed = False
-            for text, old, new in merges:
+            for (text, old), new in merges.items():
                 matches = [i for i, entry in enumerate(entries) if entry.get("fact_ref") == old]
                 if len(matches) != 1 or not _is_live(entries[matches[0]], now):
                     continue
@@ -1797,7 +1797,8 @@ class PinnedFactStore:
         if not name or not extracted:
             return {}
         # Exact dedup can change a row's evidence even when no pin was requested.
-        if isinstance(extracted, list) and (merges := list(merged_observations(extracted))):
+        merges = merged_observations(extracted)
+        if merges:
             await asyncio.to_thread(self._advance_observation_refs, name, merges)
         # Off the loop: candidate texts are token-truncated.
         candidates = await asyncio.to_thread(
@@ -1805,6 +1806,9 @@ class PinnedFactStore:
         )
         if not candidates:
             return {}
+        for candidate in candidates:
+            if ref := merges.get((candidate["text"], candidate.get("fact_ref"))):
+                candidate["fact_ref"] = ref
         ts = float(now if now is not None else _now())
         noted = min(_as_float(noted_at) or ts, ts)
         candidates = [self._date_candidate(c, noted, ts) for c in candidates]

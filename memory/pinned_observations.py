@@ -26,11 +26,18 @@ class _LinkedCandidate(dict):
         self.previous_ref = previous_ref
 
 
-def merged_observations(extracted):
-    """Only locally verified exact merges, including ordinary non-pin facts."""
-    for item in extracted:
+def merged_observations(extracted) -> dict[tuple[str, str], str]:
+    """Resolve each verified version to the one actually persisted by this batch."""
+    final = {}
+    if not isinstance(extracted, list):
+        return final
+    # Exact merges arrive in write order. Walking backwards resolves A → B → C
+    # for both the old pin (A) and the first candidate retained by dedup (B).
+    for item in reversed(extracted):
         if isinstance(item, _LinkedCandidate) and item.previous_ref:
-            yield item["text"], item.previous_ref, item.ref
+            text = item["text"]
+            final[text, item.previous_ref] = final.get((text, item.ref), item.ref)
+    return final
 
 
 def candidate_ref(raw: dict) -> str | None:
