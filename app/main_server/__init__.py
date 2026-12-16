@@ -1120,10 +1120,11 @@ async def _ensure_main_server_runtime_initialized(*, reason: str) -> bool:
             # initialize_character_data creates fresh-install characters.json.
             # Failures log without blocking startup.
             try:
+                from main_logic.core.manager import backfill_startup_character_uids
                 from utils.character_memory import character_config_mutation_lock
 
                 async with character_config_mutation_lock:
-                    await _config_manager.abackfill_character_uids()
+                    await backfill_startup_character_uids(_config_manager, _iter_session_managers)
             except Exception as e:
                 logger.warning("角色稳定 id 补发失败，下次启动重试: %s", e)
             await _sync_memory_server_after_startup_import(import_result)
