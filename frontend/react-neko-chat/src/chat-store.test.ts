@@ -211,7 +211,7 @@ describe('ChatStore ingress validation and WeakMap cache', () => {
     ((nestedMutable.blocks as Array<Record<string, unknown>>)[3].buttons as Array<Record<string, unknown>>)[0].disabled = true;
     store.ingestLegacyProps({ messages: [nestedMutable] });
     expect(safeParseSpy).toHaveBeenCalledTimes(1);
-    expect((store.getSnapshot().messages[0]?.blocks[3] as { buttons: Array<{ disabled?: boolean }> }).buttons[0]?.disabled).toBe(true);
+    expect((store.getSnapshot().messages[0]?.blocks[3] as { readonly buttons: readonly { readonly disabled?: boolean }[] }).buttons[0]?.disabled).toBe(true);
 
     // Mutate action disabled flag in place
     safeParseSpy.mockClear();
@@ -304,6 +304,162 @@ describe('ChatStore ingress validation and WeakMap cache', () => {
     });
     expect(repairedGuide?.turnId).toBeUndefined();
     expect(repairedGuide?.blocks).toEqual([{ type: 'text', text: 'guide ok' }]);
+  });
+
+  it('bypasses cache on non-enumerable own fields and never invokes message getters during snapshot capture or match', () => {
+    const store = createChatStore();
+    const safeParseSpy = vi.spyOn(chatMessageSchema, 'safeParse');
+
+    // 1. Non-enumerable own `id` mutated in place must not hit stale cache.
+    const nonEnumMsg: Record<string, unknown> = {
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:00',
+      blocks: [{ type: 'text', text: 'non-enum' }],
+    };
+    Object.defineProperty(nonEnumMsg, 'id', {
+      value: 'old',
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+    store.ingestLegacyProps({ messages: [nonEnumMsg] });
+    expect(store.getSnapshot().messages[0]?.id).toBe('old');
+
+    safeParseSpy.mockClear();
+    nonEnumMsg.id = 'new';
+    store.ingestLegacyProps({ messages: [nonEnumMsg] });
+    expect(safeParseSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().messages[0]?.id).toBe('new');
+
+    // 2. Message with a throwing undeclared getter must not throw on initial mount or update
+    // (Zod ignores undeclared fields, so snapshot capture must inspect descriptors first).
+    let getterCalls = 0;
+    const msgWithGetter: Record<string, unknown> = {
+      ...makeTextMessage('getter-1', 'valid with getter'),
+    };
+    Object.defineProperty(msgWithGetter, 'undeclaredBoom', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        getterCalls += 1;
+        throw new Error('getter must not be invoked');
+      },
+    });
+    const container = makeContainer();
+    expect(() => {
+      act(() => {
+        mount(container, {
+          chatSurfaceMode: 'full',
+          messages: [msgWithGetter],
+        } as unknown as ChatWindowProps);
+      });
+    }).not.toThrow();
+    expect(getterCalls).toBe(0);
+    expect(container.textContent).toContain('valid with getter');
+
+    // 3. Converting an already-cached plain property into a throwing getter on a later ingest
+    // must miss cache without invoking the getter.
+    const plainThenGetter: Record<string, unknown> = {
+      ...makeTextMessage('getter-2', 'initially plain'),
+      extraNote: 'plain',
+    };
+    store.ingestLegacyProps({ messages: [plainThenGetter] });
+    expect(store.getSnapshot().messages[0]?.id).toBe('getter-2');
+
+    let lateGetterCalls = 0;
+    Object.defineProperty(plainThenGetter, 'extraNote', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        lateGetterCalls += 1;
+        throw new Error('late getter must not be invoked');
+      },
+    });
+    expect(() => {
+      store.ingestLegacyProps({ messages: [plainThenGetter] });
+    }).not.toThrow();
+    expect(lateGetterCalls).toBe(0);
+    expect(store.getSnapshot().messages[0]?.id).toBe('getter-2');
+  });
+
+  it('freezes validated messages and snapshots without freezing caller raw inputs, and treats deep uiNotice empty patches as no-ops', () => {
+    const store = createChatStore();
+    const raw: Record<string, unknown> = {
+      ...makeTextMessage('imm-1', 'immutable check', { status: 'sent' }),
+      blocks: [
+        { type: 'text', text: 'immutable check' },
+        {
+          type: 'nekopower_ask',
+          taskId: 'task-1',
+          questionId: 'q-1',
+          title: 'Confirm',
+          question: { prompt: 'Proceed?', meta: { step: 1 } },
+          state: 'pending',
+        },
+      ],
+    };
+
+    const appended = store.appendMessage(raw);
+    expect(appended).not.toBeNull();
+    expect(Object.isFrozen(appended)).toBe(true);
+    expect(Object.isFrozen(appended!.blocks)).toBe(true);
+    expect(Object.isFrozen(appended!.blocks[0])).toBe(true);
+    expect(Object.isFrozen(store.getSnapshot())).toBe(true);
+    expect(Object.isFrozen(store.getSnapshot().messages)).toBe(true);
+
+    // Caller attempting to mutate returned message throws in strict mode and cannot corrupt cache/snapshot.
+    expect(() => {
+      (appended as unknown as { status: string }).status = 'failed';
+    }).toThrow(TypeError);
+    // Even sloppy-mode assignment must leave cached & snapshot state untouched.
+    const sloppyMutate = new Function('m', 'm.status = "failed";');
+    sloppyMutate(appended);
+    store.replaceMessages([raw]);
+    expect(store.getSnapshot().messages[0]?.status).toBe('sent');
+
+    // Caller's own raw input (including nested unknown payload) must stay mutable and unfrozen.
+    expect(Object.isFrozen(raw)).toBe(false);
+    const rawAsk = (raw.blocks as Array<Record<string, unknown>>)[1];
+    const rawMeta = (rawAsk.question as { meta: { step: number } }).meta;
+    expect(Object.isFrozen(rawMeta)).toBe(false);
+    rawMeta.step = 2;
+    store.replaceMessages([raw]);
+    const updatedAskBlock = store.getSnapshot().messages[0]?.blocks[1];
+    expect(updatedAskBlock?.type).toBe('nekopower_ask');
+    if (updatedAskBlock?.type === 'nekopower_ask') {
+      expect((updatedAskBlock.question.meta as { readonly step: number }).step).toBe(2);
+    }
+
+    // Empty patchMessage(id, {}) on a >8-level nested task_outcome.uiNotice.parts message must be a strict no-op.
+    let deepNotice: Record<string, unknown> = { fallback: 'leaf' };
+    for (let depth = 0; depth < 12; depth += 1) {
+      deepNotice = { fallback: `lvl-${depth}`, parts: [deepNotice] };
+    }
+    const deepMsg = store.appendMessage({
+      ...makeTextMessage('deep-notice-1', 'outcome'),
+      blocks: [
+        {
+          type: 'task_outcome',
+          commissionId: 'comm-1',
+          status: 'completed',
+          title: 'Done',
+          uiNotice: deepNotice,
+          detailRef: { page: 'commission', commission: 'comm-1' },
+        },
+      ],
+    });
+    expect(deepMsg).not.toBeNull();
+    const seqBefore = store.getErrorResetSeq();
+    const listBefore = store.getSnapshot().messages;
+    const listener = vi.fn();
+    store.subscribeSlice(s => s.messages, listener);
+
+    const patchedSame = store.patchMessage('deep-notice-1', {});
+    expect(patchedSame).toBe(deepMsg);
+    expect(store.getSnapshot().messages).toBe(listBefore);
+    expect(store.getErrorResetSeq()).toBe(seqBefore);
+    expect(listener).not.toHaveBeenCalled();
   });
 });
 
@@ -580,9 +736,63 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     expect(store.getSnapshot().messages).toHaveLength(1);
     expect(healthyListener).toHaveBeenCalledTimes(1);
     expect(healthyResetListener).toHaveBeenCalledTimes(1);
-    // Warnings must only record sanitized error names, never private error messages.
+    // Warnings must only record sanitized stage/category, never private error messages.
     expect(warn).toHaveBeenCalledTimes(3);
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private secret');
+
+    // Diagnostic resilience: thrown Error with a throwing `name` getter AND a throwing `console.warn`
+    // must never abort dispatch to remaining slice subscribers or errorResetListeners.
+    const throwingNameError = new Error('hidden private text');
+    let nameGetterCalls = 0;
+    Object.defineProperty(throwingNameError, 'name', {
+      configurable: true,
+      get() {
+        nameGetterCalls += 1;
+        throw new Error('name getter boom');
+      },
+    });
+    warn.mockImplementation(() => {
+      throw new Error('console.warn boom');
+    });
+
+    const resilientStore = createChatStore();
+    const order: string[] = [];
+    let shouldBadSelThrow = false;
+    resilientStore.subscribeSlice(
+      (s) => {
+        if (shouldBadSelThrow) throw throwingNameError;
+        return s.messages.length;
+      },
+      vi.fn(),
+    );
+    resilientStore.subscribeSlice(
+      s => s.messages,
+      () => { throw throwingNameError; },
+    );
+    let unsubVictim: (() => void) | null = null;
+    resilientStore.subscribeSlice(s => s.messages, () => {
+      order.push('A');
+      unsubVictim?.();
+    });
+    unsubVictim = resilientStore.subscribeSlice(s => s.messages, () => {
+      order.push('B-unsubscribed');
+    });
+    resilientStore.subscribeSlice(s => s.messages, () => {
+      order.push('C');
+    });
+    resilientStore.subscribeErrorReset(() => { throw throwingNameError; });
+    resilientStore.subscribeErrorReset(() => {
+      order.push('reset-healthy');
+    });
+
+    shouldBadSelThrow = true;
+    expect(() => {
+      resilientStore.appendMessage(makeTextMessage('m-resilient', 'ok'));
+    }).not.toThrow();
+
+    expect(nameGetterCalls).toBe(0);
+    // Listener B was unsubscribed by Listener A during the same dispatch batch and must be skipped.
+    expect(order).toEqual(['A', 'C', 'reset-healthy']);
   });
 
   it('keeps useChatStoreSelector synchronized when selector props or store identity change', () => {
@@ -663,9 +873,11 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
       suspendRef.resolve = resolve;
     });
     let suspended = false;
+    let suspendAttempts = 0;
 
     function MaybeSuspend({ shouldSuspend }: { shouldSuspend: boolean }) {
       if (shouldSuspend && !suspended) {
+        suspendAttempts += 1;
         throw pendingPromise;
       }
       return null;
@@ -702,6 +914,7 @@ describe('ChatStore ErrorBoundary unconditional recovery, slice isolation, and u
     act(() => {
       triggerRef.start?.();
     });
+    expect(suspendAttempts).toBeGreaterThan(0);
     expect(container.textContent).toBe('title:Shared');
 
     // While the transition is suspended, updating the still-committed title slice

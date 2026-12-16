@@ -57,5 +57,7 @@ export type {
   ChatStoreSlices,
   ChatSurfaceSlice,
   ChatWindowHandlers,
+  DeepReadonly,
+  ReadonlyChatMessage,
 } from './chat-store';
 export type { PluginContentBlock } from './mount-plugin-content';

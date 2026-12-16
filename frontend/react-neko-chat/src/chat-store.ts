@@ -142,38 +142,46 @@ export type ChatExtensionsPatch = Partial<Omit<ChatExtensionsSlice, 'avatarToolR
   avatarToolRequests?: Partial<AvatarToolRequestSlice>;
 };
 
+export type DeepReadonly<T> =
+  T extends (...args: never[]) => unknown ? T
+  : T extends readonly (infer U)[] ? readonly DeepReadonly<U>[]
+  : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> }
+  : T;
+
+export type ReadonlyChatMessage = DeepReadonly<ChatMessage>;
+
 export interface ChatStoreSlices {
-  /** High-frequency message list: every entry is validated at the ingress boundary. */
-  messages: readonly ChatMessage[];
+  /** High-frequency message list: every entry is validated and deeply frozen at ingress. */
+  readonly messages: readonly ReadonlyChatMessage[];
   /**
    * Lightweight streaming caption slice reserved for upcoming host/pipeline
    * caption migration (1B-A3a). CompactChatApp currently continues reading
    * legacy window caption events and streaming message fallback until wired.
    */
-  caption: ChatCaptionSlice | null;
+  readonly caption: Readonly<ChatCaptionSlice> | null;
   /** Surface and layout mode slice projected from host shell state. */
-  surface: ChatSurfaceSlice;
+  readonly surface: Readonly<ChatSurfaceSlice>;
   /** Composer controls, draft rollback, and pending attachments. */
-  composer: ChatComposerSlice;
+  readonly composer: Readonly<ChatComposerSlice>;
   /** Interactive extensions (GalGame, ChoicePrompt, Theater, VisitBar, tool requests). */
-  extensions: ChatExtensionsSlice;
+  readonly extensions: Readonly<ChatExtensionsSlice>;
   /** Static / low-frequency display labels and participant identities. */
-  chrome: ChatChromeLabelsSlice;
+  readonly chrome: Readonly<ChatChromeLabelsSlice>;
   /** Stable host callbacks wrapped with schema boundary validation. */
-  handlers: ChatWindowHandlers;
+  readonly handlers: Readonly<ChatWindowHandlers>;
 }
 
 export interface ChatStore {
-  getSnapshot(): ChatStoreSlices;
+  getSnapshot(): Readonly<ChatStoreSlices>;
   subscribeSlice<T>(
-    selector: (slices: ChatStoreSlices) => T,
+    selector: (slices: Readonly<ChatStoreSlices>) => T,
     listener: () => void,
     isEqual?: (a: T, b: T) => boolean,
   ): () => void;
   getErrorResetSeq(): number;
   subscribeErrorReset(listener: () => void): () => void;
-  appendMessage(raw: unknown): ChatMessage | null;
-  patchMessage(id: string, patch: Record<string, unknown>): ChatMessage | null;
+  appendMessage(raw: unknown): ReadonlyChatMessage | null;
+  patchMessage(id: string, patch: Record<string, unknown>): ReadonlyChatMessage | null;
   removeMessages(ids: readonly string[]): void;
   replaceMessages(rawList: readonly unknown[]): void;
   setCaption(caption: ChatCaptionSlice | null): void;
@@ -337,7 +345,7 @@ const extensionTopSliceSchema = chatWindowNonMessagePropsSchema.pick(makePickMas
 const chromeSliceSchema = chatWindowNonMessagePropsSchema.pick(makePickMask(CHROME_KEYS));
 const handlersSliceSchema = chatWindowNonMessagePropsSchema.pick(makePickMask(HANDLER_KEYS));
 
-const EMPTY_MESSAGES: readonly ChatMessage[] = Object.freeze([]);
+const EMPTY_MESSAGES: readonly ReadonlyChatMessage[] = Object.freeze([]);
 const EMPTY_SURFACE: ChatSurfaceSlice = Object.freeze({});
 const EMPTY_COMPOSER: ChatComposerSlice = Object.freeze({});
 const EMPTY_AVATAR_TOOL_REQUESTS: AvatarToolRequestSlice = Object.freeze({});
@@ -347,26 +355,47 @@ const EMPTY_EXTENSIONS: ChatExtensionsSlice = Object.freeze({
 const EMPTY_CHROME: ChatChromeLabelsSlice = Object.freeze({});
 const EMPTY_HANDLERS: ChatWindowHandlers = Object.freeze({});
 
+const SNAPSHOT_MAX_DEPTH = 8;
+const DEEP_EQUAL_MAX_DEPTH = 32;
+const FREEZE_MAX_DEPTH = 32;
 const UNSNAPSHOTABLE = Symbol('unsnapshotable');
 
 interface CachedValidatedMessage {
   rawSnapshot: unknown;
-  validated: ChatMessage | null;
+  validated: ReadonlyChatMessage | null;
 }
 
+/**
+ * Captures a deep plain-data snapshot of an incoming message object for WeakMap
+ * cache validation.
+ *
+ * Degradation contract: messages exceeding `SNAPSHOT_MAX_DEPTH` (8), containing
+ * cycles, non-plain objects (e.g. class instances), sparse arrays / extra array
+ * properties, non-enumerable own fields, or accessor properties (getters/setters)
+ * return `UNSNAPSHOTABLE`. They skip the cache without invoking any getters and
+ * safely degrade to full Zod re-validation on every ingest.
+ */
 function cloneSnapshotValue(value: unknown, depth: number, seen: WeakSet<object>): unknown {
   if (value === null || typeof value !== 'object') {
     return value;
   }
-  if (depth > 8 || seen.has(value)) {
+  if (depth > SNAPSHOT_MAX_DEPTH || seen.has(value)) {
     return UNSNAPSHOTABLE;
   }
   seen.add(value);
   try {
     if (Array.isArray(value)) {
+      const names = Object.getOwnPropertyNames(value);
+      if (names.length !== value.length + 1) {
+        return UNSNAPSHOTABLE;
+      }
       const cloned = new Array<unknown>(value.length);
       for (let i = 0; i < value.length; i += 1) {
-        const item = cloneSnapshotValue(value[i], depth + 1, seen);
+        const desc = Object.getOwnPropertyDescriptor(value, i);
+        if (!desc || !desc.enumerable || !('value' in desc)) {
+          return UNSNAPSHOTABLE;
+        }
+        const item = cloneSnapshotValue(desc.value, depth + 1, seen);
         if (item === UNSNAPSHOTABLE) return UNSNAPSHOTABLE;
         cloned[i] = item;
       }
@@ -377,11 +406,15 @@ function cloneSnapshotValue(value: unknown, depth: number, seen: WeakSet<object>
       return UNSNAPSHOTABLE;
     }
     const record = value as Record<string, unknown>;
-    const keys = Object.keys(record);
-    const cloned: Record<string, unknown> = {};
+    const keys = Object.getOwnPropertyNames(record);
+    const cloned: Record<string, unknown> = Object.create(null);
     for (let i = 0; i < keys.length; i += 1) {
       const key = keys[i];
-      const item = cloneSnapshotValue(record[key], depth + 1, seen);
+      const desc = Object.getOwnPropertyDescriptor(record, key);
+      if (!desc || !desc.enumerable || !('value' in desc)) {
+        return UNSNAPSHOTABLE;
+      }
+      const item = cloneSnapshotValue(desc.value, depth + 1, seen);
       if (item === UNSNAPSHOTABLE) return UNSNAPSHOTABLE;
       cloned[key] = item;
     }
@@ -395,13 +428,109 @@ function captureMessageSnapshot(raw: Record<string, unknown>): unknown {
   return cloneSnapshotValue(raw, 0, new WeakSet<object>());
 }
 
+/**
+ * Compares a live incoming value against a previously captured snapshot without
+ * ever invoking getters. Any newly introduced non-enumerable own property,
+ * accessor, non-plain prototype, or structural delta returns `false` so the
+ * caller falls back to full Zod re-validation.
+ */
+function matchesSnapshotValue(raw: unknown, snap: unknown, depth = 0): boolean {
+  if (Object.is(raw, snap)) return true;
+  if (
+    depth > SNAPSHOT_MAX_DEPTH
+    || raw === null
+    || snap === null
+    || typeof raw !== 'object'
+    || typeof snap !== 'object'
+  ) {
+    return false;
+  }
+  if (Array.isArray(raw)) {
+    if (!Array.isArray(snap) || raw.length !== snap.length) return false;
+    const names = Object.getOwnPropertyNames(raw);
+    if (names.length !== raw.length + 1) return false;
+    for (let i = 0; i < raw.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(raw, i);
+      if (!desc || !desc.enumerable || !('value' in desc)) return false;
+      if (!matchesSnapshotValue(desc.value, snap[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(snap)) return false;
+  const proto = Object.getPrototypeOf(raw);
+  if (proto !== Object.prototype && proto !== null) return false;
+  const recRaw = raw as Record<string, unknown>;
+  const recSnap = snap as Record<string, unknown>;
+  const keysRaw = Object.getOwnPropertyNames(recRaw);
+  const keysSnap = Object.keys(recSnap);
+  if (keysRaw.length !== keysSnap.length) return false;
+  for (let i = 0; i < keysRaw.length; i += 1) {
+    const key = keysRaw[i];
+    const desc = Object.getOwnPropertyDescriptor(recRaw, key);
+    if (!desc || !desc.enumerable || !('value' in desc)) return false;
+    if (!Object.prototype.hasOwnProperty.call(recSnap, key)) return false;
+    if (!matchesSnapshotValue(desc.value, recSnap[key], depth + 1)) return false;
+  }
+  return true;
+}
+
 function matchesMessageSnapshot(raw: Record<string, unknown>, rawSnapshot: unknown): boolean {
-  return rawSnapshot !== UNSNAPSHOTABLE && deepEqualData(raw, rawSnapshot);
+  return rawSnapshot !== UNSNAPSHOTABLE && matchesSnapshotValue(raw, rawSnapshot, 0);
+}
+
+/**
+ * Produces an isolated, deeply frozen copy of a Zod-validated `ChatMessage` so
+ * neither callers nor cached snapshots can mutate store-owned messages in place,
+ * while never mutating or freezing any objects owned by the caller's raw input
+ * (including nested values inside `z.record(z.string(), z.unknown())` fields).
+ */
+function cloneAndFreezeData(value: unknown, seen: WeakMap<object, unknown>, depth = 0): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  const existing = seen.get(value);
+  if (existing !== undefined) {
+    return existing;
+  }
+  if (depth > FREEZE_MAX_DEPTH) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const cloned = new Array<unknown>(value.length);
+    seen.set(value, cloned);
+    for (let i = 0; i < value.length; i += 1) {
+      const desc = Object.getOwnPropertyDescriptor(value, i);
+      if (desc && 'value' in desc) {
+        cloned[i] = cloneAndFreezeData(desc.value, seen, depth + 1);
+      }
+    }
+    return Object.freeze(cloned);
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  const cloned: Record<string, unknown> = {};
+  seen.set(value, cloned);
+  const keys = Object.keys(record);
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i];
+    const desc = Object.getOwnPropertyDescriptor(record, key);
+    if (desc && 'value' in desc) {
+      cloned[key] = cloneAndFreezeData(desc.value, seen, depth + 1);
+    }
+  }
+  return Object.freeze(cloned);
+}
+
+function freezeValidatedMessage(message: ChatMessage): ReadonlyChatMessage {
+  return cloneAndFreezeData(message, new WeakMap<object, unknown>(), 0) as ReadonlyChatMessage;
 }
 
 function deepEqualData(a: unknown, b: unknown, depth = 0): boolean {
   if (Object.is(a, b)) return true;
-  if (depth > 8 || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+  if (depth > DEEP_EQUAL_MAX_DEPTH || a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
     return false;
   }
   if (Array.isArray(a)) {
@@ -429,7 +558,7 @@ function reconcileValue<T>(prev: T, next: T): T {
   return deepEqualData(prev, next) ? prev : next;
 }
 
-function areMessageListsEqual(a: readonly ChatMessage[], b: readonly ChatMessage[]): boolean {
+function areMessageListsEqual(a: readonly ReadonlyChatMessage[], b: readonly ReadonlyChatMessage[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -510,13 +639,19 @@ type AnySliceSubscriber = {
 };
 
 function reportSubscriberError(stage: 'selector' | 'listener' | 'errorReset', error: unknown): void {
-  // Error name only: error messages can include private chat content.
-  const name = error instanceof Error ? error.name : typeof error;
-  console.warn('[neko-chat] chat store subscriber failed', { stage, error: name });
+  // Fixed stage + primitive category only: never dereference thrown error
+  // properties (which may leak private chat content or define throwing getters),
+  // and isolate logging failures so reporting can never abort subscriber dispatch.
+  try {
+    const category = typeof error === 'object' ? (error === null ? 'null' : 'object') : typeof error;
+    console.warn('[neko-chat] chat store subscriber failed', { stage, category });
+  } catch {
+    // Ignore diagnostic logging failures.
+  }
 }
 
 export function createChatStore(initialProps?: Record<string, unknown>): ChatStore {
-  let snapshot: ChatStoreSlices = {
+  let snapshot: Readonly<ChatStoreSlices> = Object.freeze({
     messages: EMPTY_MESSAGES,
     caption: null,
     surface: EMPTY_SURFACE,
@@ -524,14 +659,14 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
     extensions: EMPTY_EXTENSIONS,
     chrome: EMPTY_CHROME,
     handlers: EMPTY_HANDLERS,
-  };
+  });
   let errorResetSeq = 0;
   let validatedMessageCache = new WeakMap<object, CachedValidatedMessage>();
 
   const sliceSubscribers = new Set<AnySliceSubscriber>();
   const errorResetListeners = new Set<() => void>();
 
-  function resolveValidatedMessage(raw: unknown, index: number): ChatMessage | null {
+  function resolveValidatedMessage(raw: unknown, index: number): ReadonlyChatMessage | null {
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
       const record = raw as Record<string, unknown>;
       const cached = validatedMessageCache.get(record);
@@ -539,11 +674,14 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
         return cached.validated;
       }
       const rawSnapshot = captureMessageSnapshot(record);
-      const validated = validateAndRepairMessage(raw, index);
+      const rawValidated = validateAndRepairMessage(raw, index);
+      const validated = rawValidated ? freezeValidatedMessage(rawValidated) : null;
       if (rawSnapshot !== UNSNAPSHOTABLE) {
         validatedMessageCache.set(record, { rawSnapshot, validated });
+      } else {
+        validatedMessageCache.delete(record);
       }
-      if (validated && validated !== record) {
+      if (validated && (validated as unknown) !== record) {
         const validatedSnapshot = captureMessageSnapshot(validated as unknown as Record<string, unknown>);
         if (validatedSnapshot !== UNSNAPSHOTABLE) {
           validatedMessageCache.set(validated, {
@@ -554,17 +692,18 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       }
       return validated;
     }
-    return validateAndRepairMessage(raw, index);
+    const rawValidated = validateAndRepairMessage(raw, index);
+    return rawValidated ? freezeValidatedMessage(rawValidated) : null;
   }
 
-  function validateMessageList(rawList: readonly unknown[]): readonly ChatMessage[] {
+  function validateMessageList(rawList: readonly unknown[]): readonly ReadonlyChatMessage[] {
     if (rawList.length === 0) return EMPTY_MESSAGES;
-    const next: ChatMessage[] = [];
+    const next: ReadonlyChatMessage[] = [];
     for (let i = 0; i < rawList.length; i += 1) {
       const validated = resolveValidatedMessage(rawList[i], i);
       if (validated) next.push(validated);
     }
-    return next.length === 0 ? EMPTY_MESSAGES : next;
+    return next.length === 0 ? EMPTY_MESSAGES : Object.freeze(next);
   }
 
   function commit(
@@ -588,7 +727,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       || !Object.is(nextHandlers, snapshot.handlers);
 
     if (slicesChanged) {
-      snapshot = {
+      snapshot = Object.freeze({
         messages: nextMessages,
         caption: nextCaption,
         surface: nextSurface,
@@ -596,7 +735,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
         extensions: nextExtensions,
         chrome: nextChrome,
         handlers: nextHandlers,
-      };
+      });
     }
 
     const shouldBumpErrorReset = Boolean(options.forceErrorReset || slicesChanged);
@@ -605,22 +744,23 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
     }
 
     if (slicesChanged && sliceSubscribers.size > 0) {
-      const toNotify: Array<() => void> = [];
+      const toNotify: AnySliceSubscriber[] = [];
       for (const subscriber of Array.from(sliceSubscribers)) {
         if (!sliceSubscribers.has(subscriber)) continue;
         try {
           const nextValue = subscriber.selector(snapshot);
           if (!subscriber.isEqual(subscriber.lastValue, nextValue)) {
             subscriber.lastValue = nextValue;
-            toNotify.push(subscriber.listener);
+            toNotify.push(subscriber);
           }
         } catch (error) {
           reportSubscriberError('selector', error);
         }
       }
-      for (const notify of toNotify) {
+      for (const subscriber of toNotify) {
+        if (!sliceSubscribers.has(subscriber)) continue;
         try {
-          notify();
+          subscriber.listener();
         } catch (error) {
           reportSubscriberError('listener', error);
         }
@@ -703,18 +843,18 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       };
     },
 
-    appendMessage(raw: unknown): ChatMessage | null {
+    appendMessage(raw: unknown): ReadonlyChatMessage | null {
       // Do not fabricate or inject turnId for direct callers such as yui-guide-* messages.
       const validated = resolveValidatedMessage(raw, snapshot.messages.length);
       if (!validated) {
         return null;
       }
-      const nextMessages = [...snapshot.messages, validated];
+      const nextMessages = Object.freeze([...snapshot.messages, validated]);
       commit({ messages: nextMessages });
       return validated;
     },
 
-    patchMessage(id: string, patch: Record<string, unknown>): ChatMessage | null {
+    patchMessage(id: string, patch: Record<string, unknown>): ReadonlyChatMessage | null {
       const messages = snapshot.messages;
       let targetIndex = -1;
       for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -727,18 +867,22 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
         return null;
       }
       const existing = messages[targetIndex];
+      if (!patch || typeof patch !== 'object' || Object.keys(patch).length === 0) {
+        return existing;
+      }
       const candidate: Record<string, unknown> = {
         ...existing,
         ...patch,
         id: existing.id,
       };
-      const validated = validateAndRepairMessage(candidate, targetIndex);
-      if (!validated) {
+      const rawValidated = validateAndRepairMessage(candidate, targetIndex);
+      if (!rawValidated) {
         return null;
       }
-      if (deepEqualData(existing, validated)) {
+      if (deepEqualData(existing, rawValidated)) {
         return existing;
       }
+      const validated = freezeValidatedMessage(rawValidated);
       const validatedSnapshot = captureMessageSnapshot(validated as unknown as Record<string, unknown>);
       if (validatedSnapshot !== UNSNAPSHOTABLE) {
         validatedMessageCache.set(validated, {
@@ -748,7 +892,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       }
       const nextMessages = messages.slice();
       nextMessages[targetIndex] = validated;
-      commit({ messages: nextMessages });
+      commit({ messages: Object.freeze(nextMessages) });
       return validated;
     },
 
@@ -759,7 +903,7 @@ export function createChatStore(initialProps?: Record<string, unknown>): ChatSto
       if (nextMessages.length === snapshot.messages.length) {
         return;
       }
-      commit({ messages: nextMessages.length === 0 ? EMPTY_MESSAGES : nextMessages });
+      commit({ messages: nextMessages.length === 0 ? EMPTY_MESSAGES : Object.freeze(nextMessages) });
     },
 
     replaceMessages(rawList: readonly unknown[]): void {
