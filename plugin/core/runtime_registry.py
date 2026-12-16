@@ -26,7 +26,7 @@ import copy
 import sys
 import threading
 import time as _stdlib_time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple
@@ -695,7 +695,7 @@ class PluginRuntimeRegistry:
             "plugins", self._plugins_rwlock, self.plugins
         )
 
-    def _get_snapshot_cached(
+    def _get_snapshot_cached_with_freshness(
         self,
         cache_type: str,
         rwlock: RWLock,
@@ -704,8 +704,14 @@ class PluginRuntimeRegistry:
         timeout: float,
         force: bool,
         label: str,
-    ) -> Dict[str, Any]:
-        """Cached snapshot helper that never poisons the shared cache on lock timeout."""
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Cached snapshot helper returning ``(snapshot, is_fresh)`` without poisoning cache.
+
+        Returns ``(dict(snapshot), True)`` when served from a non-invalidated,
+        in-TTL cache entry or freshly read under the read lock. Returns
+        ``(stale_or_empty, False)`` when read-lock acquisition times out so
+        callers can distinguish an unresolved lookup from a confirmed empty table.
+        """
         clock = _facade_time()
         now = clock.time()
         with self._snapshot_cache_lock:
@@ -717,7 +723,7 @@ class PluginRuntimeRegistry:
                 and cache["timestamp"] > 0.0
                 and (now - cache["timestamp"]) < self._snapshot_cache_ttl
             ):
-                return dict(cached)
+                return dict(cached), True
             generation = self._snapshot_cache_gen[cache_type]
 
         if not rwlock.acquire_read(timeout=timeout):
@@ -733,13 +739,13 @@ class PluginRuntimeRegistry:
                     label,
                     timeout,
                 )
-                return stale_snapshot
+                return stale_snapshot, False
             _facade_logger().warning(
                 "Failed to acquire {} read lock within {}s, skipping cache update and returning empty snapshot",
                 label,
                 timeout,
             )
-            return {}
+            return {}, False
 
         try:
             snapshot = dict(source)
@@ -748,7 +754,28 @@ class PluginRuntimeRegistry:
             rwlock.release_read()
 
         self._store_snapshot_cache(cache_type, snapshot, captured_at, generation)
-        return dict(snapshot)
+        return dict(snapshot), True
+
+    def _get_snapshot_cached(
+        self,
+        cache_type: str,
+        rwlock: RWLock,
+        source: Dict[str, Any],
+        *,
+        timeout: float,
+        force: bool,
+        label: str,
+    ) -> Dict[str, Any]:
+        """Cached snapshot helper that never poisons the shared cache on lock timeout."""
+        snapshot, _is_fresh = self._get_snapshot_cached_with_freshness(
+            cache_type,
+            rwlock,
+            source,
+            timeout=timeout,
+            force=force,
+            label=label,
+        )
+        return snapshot
 
     def get_plugins_snapshot_cached(
         self,
@@ -765,6 +792,21 @@ class PluginRuntimeRegistry:
             label="plugins",
         )
 
+    def get_plugins_snapshot_cached_with_freshness(
+        self,
+        timeout: float = 2.0,
+        force: bool = False,
+    ) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+        """Cached plugins snapshot with freshness flag; see _get_snapshot_cached_with_freshness."""
+        return self._get_snapshot_cached_with_freshness(
+            "plugins",
+            self._plugins_rwlock,
+            self.plugins,
+            timeout=timeout,
+            force=force,
+            label="plugins",
+        )
+
     def get_plugin_hosts_snapshot_cached(
         self,
         timeout: float = 2.0,
@@ -772,6 +814,21 @@ class PluginRuntimeRegistry:
     ) -> Dict[str, Any]:
         """Cached plugin_hosts snapshot reducing contention."""
         return self._get_snapshot_cached(
+            "hosts",
+            self._plugin_hosts_rwlock,
+            self.plugin_hosts,
+            timeout=timeout,
+            force=force,
+            label="plugin_hosts",
+        )
+
+    def get_plugin_hosts_snapshot_cached_with_freshness(
+        self,
+        timeout: float = 2.0,
+        force: bool = False,
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Cached plugin_hosts snapshot with freshness flag; see _get_snapshot_cached_with_freshness."""
+        return self._get_snapshot_cached_with_freshness(
             "hosts",
             self._plugin_hosts_rwlock,
             self.plugin_hosts,
@@ -799,6 +856,21 @@ class PluginRuntimeRegistry:
     ) -> Dict[str, EventHandler]:
         """Cached event_handlers snapshot reducing contention."""
         return self._get_snapshot_cached(
+            "handlers",
+            self._event_handlers_rwlock,
+            self.event_handlers,
+            timeout=timeout,
+            force=force,
+            label="event_handlers",
+        )
+
+    def get_event_handlers_snapshot_cached_with_freshness(
+        self,
+        timeout: float = 2.0,
+        force: bool = False,
+    ) -> Tuple[Dict[str, EventHandler], bool]:
+        """Cached event_handlers snapshot with freshness flag; see _get_snapshot_cached_with_freshness."""
+        return self._get_snapshot_cached_with_freshness(
             "handlers",
             self._event_handlers_rwlock,
             self.event_handlers,
@@ -2232,34 +2304,21 @@ class PluginRuntimeRegistry:
                 current_dict is not None
                 and current_dict.get("runtime_load_state") == "failed"
             )
-            updated = updater(current_dict)
-            if updated is None:
-                if remove_if_none and pid in self._plugins:
-                    with self.acquire_plugin_hosts_read_lock():
+            need_hosts_read_lock = (remove_if_none and pid in self._plugins) or prev_load_failed
+            with (
+                self.acquire_plugin_hosts_read_lock()
+                if need_hosts_read_lock
+                else nullcontext()
+            ):
+                updated = updater(current_dict)
+                if updated is None:
+                    if remove_if_none and pid in self._plugins:
                         self._plugins.pop(pid, None)
                         changed = True
                         with self._lifecycle_lock:
                             rec = self._mark_meta_removed_locked(pid, _facade_time().time())
                             if rec is not None:
                                 snapshot = rec.snapshot()
-            else:
-                needs_hosts_read_lock = (
-                    prev_load_failed and updated.get("runtime_load_state") != "failed"
-                )
-                if needs_hosts_read_lock:
-                    with self.acquire_plugin_hosts_read_lock():
-                        self._plugins[pid] = updated
-                        changed = True
-                        with self._lifecycle_lock:
-                            rec = self._apply_meta_state_locked(
-                                pid,
-                                updated,
-                                target_state=target_state,
-                                error=error,
-                                prev_load_failed=prev_load_failed,
-                                has_attached_host=self._has_attached_host_locked(pid),
-                            )
-                            snapshot = rec.snapshot()
                 else:
                     self._plugins[pid] = updated
                     changed = True
@@ -2270,6 +2329,11 @@ class PluginRuntimeRegistry:
                             target_state=target_state,
                             error=error,
                             prev_load_failed=prev_load_failed,
+                            has_attached_host=(
+                                self._has_attached_host_locked(pid)
+                                if need_hosts_read_lock
+                                else None
+                            ),
                         )
                         snapshot = rec.snapshot()
             if changed or always_invalidate:
@@ -2315,39 +2379,19 @@ class PluginRuntimeRegistry:
         removed_ids: List[str] = []
         invalidate_plugins = False
         try:
-            prev_load_failed_ids = {
-                pid
-                for pid, m in self._plugins.items()
-                if isinstance(m, dict) and m.get("runtime_load_state") == "failed"
-            }
-            raw_updated, raw_removed = mutator(self._plugins)
-            updated_ids = list(raw_updated)
-            removed_ids = list(raw_removed)
-            invalidate_plugins = bool(updated_ids or removed_ids or always_invalidate)
-            actual_removed_ids = [pid for pid in removed_ids if pid not in self._plugins]
-            needs_hosts_read_lock = bool(actual_removed_ids) or any(
-                pid in prev_load_failed_ids
-                and isinstance(self._plugins.get(pid), dict)
-                and self._plugins[pid].get("runtime_load_state") != "failed"
-                for pid in updated_ids
-            )
-            if updated_ids or actual_removed_ids:
-                now = _facade_time().time()
-                if needs_hosts_read_lock:
-                    with self.acquire_plugin_hosts_read_lock():
-                        with self._lifecycle_lock:
-                            for pid in updated_ids:
-                                meta = self._plugins.get(pid)
-                                if isinstance(meta, dict):
-                                    self._apply_meta_state_locked(
-                                        pid,
-                                        meta,
-                                        prev_load_failed=pid in prev_load_failed_ids,
-                                        has_attached_host=self._has_attached_host_locked(pid),
-                                    )
-                            for pid in actual_removed_ids:
-                                self._mark_meta_removed_locked(pid, now)
-                else:
+            with self.acquire_plugin_hosts_read_lock():
+                prev_load_failed_ids = {
+                    pid
+                    for pid, m in self._plugins.items()
+                    if isinstance(m, dict) and m.get("runtime_load_state") == "failed"
+                }
+                raw_updated, raw_removed = mutator(self._plugins)
+                updated_ids = list(raw_updated)
+                removed_ids = list(raw_removed)
+                invalidate_plugins = bool(updated_ids or removed_ids or always_invalidate)
+                actual_removed_ids = [pid for pid in removed_ids if pid not in self._plugins]
+                if updated_ids or actual_removed_ids:
+                    now = _facade_time().time()
                     with self._lifecycle_lock:
                         for pid in updated_ids:
                             meta = self._plugins.get(pid)
@@ -2356,7 +2400,10 @@ class PluginRuntimeRegistry:
                                     pid,
                                     meta,
                                     prev_load_failed=pid in prev_load_failed_ids,
+                                    has_attached_host=self._has_attached_host_locked(pid),
                                 )
+                        for pid in actual_removed_ids:
+                            self._mark_meta_removed_locked(pid, now)
         finally:
             if invalidate_plugins:
                 self._mark_snapshot_cache_invalidated("plugins")

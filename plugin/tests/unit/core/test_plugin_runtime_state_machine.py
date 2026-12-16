@@ -3124,3 +3124,93 @@ def test_registry_post_attach_exception_detaches_and_shuts_down_host(
     assert failed_calls == [reg_pid]
     assert clean_global_registry.get_lifecycle_state(reg_pid) is PluginLifecycleState.FAILED
     assert clean_global_registry.check_state_consistency() == []
+
+
+def test_update_plugins_batch_and_meta_hosts_lock_timeout_leaves_state_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hosts read-lock timeout must reject batch/meta writes before mutating self._plugins."""
+    reg = PluginRuntimeRegistry()
+    pid_batch = "batch_timeout_p"
+    pid_meta = "meta_timeout_p"
+    reg.register_plugin_meta(pid_batch, {"id": pid_batch, "name": pid_batch})
+    reg.register_plugin_meta(
+        pid_meta,
+        {"id": pid_meta, "name": pid_meta, "runtime_load_state": "failed"},
+        target_state=PluginLifecycleState.FAILED,
+        error="load failed",
+    )
+    assert reg.get_plugins_snapshot_cached(timeout=1.0)
+    plugins_cache_ts = reg._snapshot_cache["plugins"]["timestamp"]
+    assert plugins_cache_ts > 0.0
+    assert reg.check_state_consistency() == []
+
+    import sys
+
+    state_mod = sys.modules["plugin.core.state"]
+    monkeypatch.setattr(state_mod, "DEFAULT_LOCK_TIMEOUT", 0.02)
+
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _hold_hosts_write() -> None:
+        assert reg._plugin_hosts_rwlock.acquire_write(timeout=2.0)
+        try:
+            acquired.set()
+            release.wait(timeout=5.0)
+        finally:
+            reg._plugin_hosts_rwlock.release_write()
+
+    holder = threading.Thread(target=_hold_hosts_write, daemon=True)
+    holder.start()
+    assert acquired.wait(timeout=2.0)
+    try:
+        batch_mutator_called = False
+
+        def _prune(plugins_map: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
+            nonlocal batch_mutator_called
+            batch_mutator_called = True
+            plugins_map.pop(pid_batch, None)
+            return [], [pid_batch]
+
+        with pytest.raises(TimeoutError):
+            reg.update_plugins_batch(_prune)
+
+        assert batch_mutator_called is False
+        assert pid_batch in reg.plugins
+        assert reg.get_lifecycle_state(pid_batch) is PluginLifecycleState.REGISTERED
+        assert reg._snapshot_cache["plugins"]["timestamp"] == plugins_cache_ts
+
+        meta_updater_called = False
+
+        def _in_place_recover(raw_meta: dict[str, Any] | None) -> dict[str, Any] | None:
+            nonlocal meta_updater_called
+            meta_updater_called = True
+            assert isinstance(raw_meta, dict)
+            raw_meta.pop("runtime_load_state", None)
+            return raw_meta
+
+        with pytest.raises(TimeoutError):
+            reg.update_plugin_meta(pid_meta, _in_place_recover)
+
+        assert meta_updater_called is False
+        assert reg.plugins[pid_meta].get("runtime_load_state") == "failed"
+        assert reg.get_lifecycle_state(pid_meta) is PluginLifecycleState.FAILED
+        assert reg._snapshot_cache["plugins"]["timestamp"] == plugins_cache_ts
+    finally:
+        release.set()
+        holder.join(timeout=2.0)
+
+    # Once the hosts write lock is released, consistency still holds and both writes succeed.
+    monkeypatch.setattr(state_mod, "DEFAULT_LOCK_TIMEOUT", 2.0)
+    assert reg.check_state_consistency() == []
+    _upd, removed = reg.update_plugins_batch(lambda pm: ([], [pid_batch] if pm.pop(pid_batch, None) else []))
+    assert removed == [pid_batch]
+    assert reg.get_lifecycle_state(pid_batch) is PluginLifecycleState.UNLOADED
+    changed, _snap = reg.update_plugin_meta(
+        pid_meta,
+        lambda m: {k: v for k, v in (m or {}).items() if k != "runtime_load_state"},
+    )
+    assert changed is True
+    assert reg.get_lifecycle_state(pid_meta) is PluginLifecycleState.REGISTERED
+    assert reg.check_state_consistency() == []

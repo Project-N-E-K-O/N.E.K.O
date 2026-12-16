@@ -1004,3 +1004,134 @@ def test_runs_manager_emit_runs_falls_back_to_shallow_copy_when_isolate_fails(
     assert published[0]["metrics"] is not rec.metrics
     assert len(seen) == 1
     assert seen[0]["metrics"] == {"k": "v"}
+
+
+def test_snapshot_cached_with_freshness_distinguishes_fresh_empty_vs_timeout() -> None:
+    """Cached snapshot freshness helpers distinguish confirmed empty tables from lock-timeout fallbacks."""
+    gs = GlobalState()
+    assert gs.get_plugin_hosts_snapshot_cached_with_freshness(timeout=0.1) == ({}, True)
+    assert gs.get_plugins_snapshot_cached_with_freshness(timeout=0.1) == ({}, True)
+    assert gs.get_event_handlers_snapshot_cached_with_freshness(timeout=0.1) == ({}, True)
+
+    host = _FakeHost(alive=True)
+    with gs.acquire_plugin_hosts_write_lock():
+        gs.plugin_hosts["demo"] = host
+
+    # Invalidated cache under write-lock timeout -> ({}, False), NOT confirmed empty.
+    thread, release = _hold_write_lock(gs._plugin_hosts_rwlock)
+    try:
+        assert gs.get_plugin_hosts_snapshot_cached_with_freshness(timeout=0.02) == ({}, False)
+    finally:
+        release.set()
+        thread.join(timeout=2.0)
+
+    # Fresh read after lock release -> ({"demo": host}, True).
+    assert gs.get_plugin_hosts_snapshot_cached_with_freshness(timeout=0.5) == ({"demo": host}, True)
+
+    # Expired (non-invalidated) cache under write-lock timeout -> (stale_dict, False).
+    gs._snapshot_cache["hosts"]["timestamp"] = 1.0
+    thread2, release2 = _hold_write_lock(gs._plugin_hosts_rwlock)
+    try:
+        snap, is_fresh = gs.get_plugin_hosts_snapshot_cached_with_freshness(timeout=0.02)
+        assert snap == {"demo": host}
+        assert is_fresh is False
+    finally:
+        release2.set()
+        thread2.join(timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_propagate_cancel_retries_after_deferred_timeout_and_stops_on_confirmed_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deferred cancel retries unresolved lock timeouts and stops immediately on confirmed-missing fresh snapshots."""
+    from plugin.runs import manager as runs_manager
+
+    monkeypatch.setattr(runs_manager, "_DEFERRED_CANCEL_LOCK_TIMEOUT", 0.02)
+    monkeypatch.setattr(runs_manager, "_DEFERRED_CANCEL_MAX_ATTEMPTS", 8)
+    monkeypatch.setattr(runs_manager, "_DEFERRED_CANCEL_RETRY_DELAY", 0.01)
+
+    # Subcase 1: Write lock held past the first deferred attempt timeout with invalidated empty cache.
+    gs_retry = GlobalState()
+    assert gs_retry.get_plugin_hosts_snapshot_nowait_with_freshness() == ({}, True)
+    target_host = _FakeHost(alive=True)
+    with gs_retry.acquire_plugin_hosts_write_lock():
+        gs_retry.plugin_hosts["slow_p"] = target_host
+
+    loop = asyncio.get_running_loop()
+    first_timeout_seen = asyncio.Event()
+    retry_calls = 0
+    orig_cached_with_freshness = gs_retry.get_plugin_hosts_snapshot_cached_with_freshness
+
+    def _spy_cached_with_freshness(
+        *, timeout: float = 0.5, force: bool = False
+    ) -> tuple[Dict[str, Any], bool]:
+        nonlocal retry_calls
+        retry_calls += 1
+        snap, fresh = orig_cached_with_freshness(timeout=timeout, force=force)
+        if not fresh:
+            loop.call_soon_threadsafe(first_timeout_seen.set)
+        return snap, fresh
+
+    monkeypatch.setattr(gs_retry, "get_plugin_hosts_snapshot_cached_with_freshness", _spy_cached_with_freshness)
+    monkeypatch.setattr(state_module, "state", gs_retry)
+    monkeypatch.setattr(runs_manager, "state", gs_retry)
+    runs_manager._pending_cancel_tasks.clear()
+
+    thread, release = _hold_write_lock(gs_retry._plugin_hosts_rwlock)
+    try:
+        runs_manager._propagate_cancel_to_plugin("slow_p", "run-retry-deliver")
+        assert len(runs_manager._pending_cancel_tasks) == 1
+        # Keep the write lock held until at least one unresolved timeout has been observed.
+        async with asyncio.timeout(2.0):
+            await first_timeout_seen.wait()
+    finally:
+        release.set()
+        await asyncio.to_thread(thread.join, 2.0)
+
+    pending = list(runs_manager._pending_cancel_tasks)
+    if pending:
+        await asyncio.gather(*pending)
+    assert retry_calls >= 2
+    assert target_host.cancelled_runs == ["run-retry-deliver"]
+
+    # Subcase 2: Confirmed missing host (is_fresh=True, {}) stops after 1 attempt without retrying.
+    gs_absent = GlobalState()
+    calls = 0
+
+    def _fresh_empty(*, timeout: float = 0.5, force: bool = False) -> tuple[Dict[str, Any], bool]:
+        nonlocal calls
+        calls += 1
+        return {}, True
+
+    monkeypatch.setattr(gs_absent, "get_plugin_hosts_snapshot_nowait_with_freshness", lambda: ({}, False))
+    monkeypatch.setattr(gs_absent, "get_plugin_hosts_snapshot_cached_with_freshness", _fresh_empty)
+    monkeypatch.setattr(state_module, "state", gs_absent)
+    monkeypatch.setattr(runs_manager, "state", gs_absent)
+    runs_manager._pending_cancel_tasks.clear()
+
+    runs_manager._propagate_cancel_to_plugin("absent_p", "run-confirmed-absent")
+    pending_absent = list(runs_manager._pending_cancel_tasks)
+    if pending_absent:
+        await asyncio.gather(*pending_absent)
+    assert calls == 1
+
+    # Subcase 3: Exhausting retries on an invalidated cache exits cleanly without raising.
+    monkeypatch.setattr(runs_manager, "_DEFERRED_CANCEL_MAX_ATTEMPTS", 2)
+    gs_exhaust = GlobalState()
+    with gs_exhaust.acquire_plugin_hosts_write_lock():
+        gs_exhaust.plugin_hosts["busy_p"] = _FakeHost(alive=True)
+    monkeypatch.setattr(state_module, "state", gs_exhaust)
+    monkeypatch.setattr(runs_manager, "state", gs_exhaust)
+    runs_manager._pending_cancel_tasks.clear()
+
+    thread_e, release_e = _hold_write_lock(gs_exhaust._plugin_hosts_rwlock)
+    try:
+        runs_manager._propagate_cancel_to_plugin("busy_p", "run-exhaust-timeout")
+        pending_e = list(runs_manager._pending_cancel_tasks)
+        if pending_e:
+            await asyncio.gather(*pending_e)
+    finally:
+        release_e.set()
+        await asyncio.to_thread(thread_e.join, 2.0)
+    assert len(runs_manager._pending_cancel_tasks) == 0

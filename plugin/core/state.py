@@ -716,6 +716,25 @@ class GlobalState:
     ) -> Tuple[Optional[Dict[str, Dict[str, Any]]], bool]:
         return self.runtime_registry.get_plugins_snapshot_nowait_with_freshness()
 
+    def _get_snapshot_cached_with_freshness(
+        self,
+        cache_type: str,
+        rwlock: RWLock,
+        source: Dict[str, Any],
+        *,
+        timeout: float,
+        force: bool,
+        label: str,
+    ) -> Tuple[Dict[str, Any], bool]:
+        return self.runtime_registry._get_snapshot_cached_with_freshness(
+            cache_type,
+            rwlock,
+            source,
+            timeout=timeout,
+            force=force,
+            label=label,
+        )
+
     def _get_snapshot_cached(
         self,
         cache_type: str,
@@ -742,12 +761,30 @@ class GlobalState:
     ) -> Dict[str, Dict[str, Any]]:
         return self.runtime_registry.get_plugins_snapshot_cached(timeout=timeout, force=force)
 
+    def get_plugins_snapshot_cached_with_freshness(
+        self,
+        timeout: float = 2.0,
+        force: bool = False,
+    ) -> Tuple[Dict[str, Dict[str, Any]], bool]:
+        return self.runtime_registry.get_plugins_snapshot_cached_with_freshness(
+            timeout=timeout, force=force
+        )
+
     def get_plugin_hosts_snapshot_cached(
         self,
         timeout: float = 2.0,
         force: bool = False,
     ) -> Dict[str, Any]:
         return self.runtime_registry.get_plugin_hosts_snapshot_cached(
+            timeout=timeout, force=force
+        )
+
+    def get_plugin_hosts_snapshot_cached_with_freshness(
+        self,
+        timeout: float = 2.0,
+        force: bool = False,
+    ) -> Tuple[Dict[str, Any], bool]:
+        return self.runtime_registry.get_plugin_hosts_snapshot_cached_with_freshness(
             timeout=timeout, force=force
         )
 
@@ -765,6 +802,15 @@ class GlobalState:
         force: bool = False,
     ) -> Dict[str, EventHandler]:
         return self.runtime_registry.get_event_handlers_snapshot_cached(
+            timeout=timeout, force=force
+        )
+
+    def get_event_handlers_snapshot_cached_with_freshness(
+        self,
+        timeout: float = 2.0,
+        force: bool = False,
+    ) -> Tuple[Dict[str, EventHandler], bool]:
+        return self.runtime_registry.get_event_handlers_snapshot_cached_with_freshness(
             timeout=timeout, force=force
         )
 

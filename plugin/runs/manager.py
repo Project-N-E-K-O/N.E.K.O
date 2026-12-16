@@ -716,6 +716,11 @@ def _lookup_host_for_cancel_nowait(plugin_id: str, active_state: Any) -> tuple[A
     return host, True
 
 
+_DEFERRED_CANCEL_LOCK_TIMEOUT: float = 0.5
+_DEFERRED_CANCEL_MAX_ATTEMPTS: int = 10
+_DEFERRED_CANCEL_RETRY_DELAY: float = 0.05
+
+
 def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
     """Best-effort: send CANCEL_RUN IPC to the plugin's child process without blocking the loop."""
     try:
@@ -741,16 +746,69 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
         else:
             async def _deferred_cancel(target_state: Any = active_state) -> None:
                 try:
-                    hosts_snapshot = await asyncio.to_thread(
-                        target_state.get_plugin_hosts_snapshot_cached, timeout=0.5
+                    state_dict = getattr(target_state, "__dict__", {})
+                    cached_with_freshness = getattr(
+                        target_state,
+                        "get_plugin_hosts_snapshot_cached_with_freshness",
+                        None,
                     )
-                    deferred_host = (
-                        hosts_snapshot.get(plugin_id)
-                        if isinstance(hosts_snapshot, dict)
-                        else None
+                    use_freshness = (
+                        callable(cached_with_freshness)
+                        and "get_plugin_hosts_snapshot_cached" not in state_dict
                     )
-                    if deferred_host is not None:
-                        await deferred_host.cancel_run(run_id)
+                    if not use_freshness:
+                        hosts_snapshot = await asyncio.to_thread(
+                            target_state.get_plugin_hosts_snapshot_cached,
+                            timeout=_DEFERRED_CANCEL_LOCK_TIMEOUT,
+                        )
+                        deferred_host = (
+                            hosts_snapshot.get(plugin_id)
+                            if isinstance(hosts_snapshot, dict)
+                            else None
+                        )
+                        if deferred_host is not None:
+                            await deferred_host.cancel_run(run_id)
+                        return
+
+                    attempts = max(1, int(_DEFERRED_CANCEL_MAX_ATTEMPTS))
+                    last_stale_host: Any = None
+                    for attempt in range(attempts):
+                        hosts_snapshot, is_fresh = await asyncio.to_thread(
+                            cached_with_freshness,
+                            timeout=_DEFERRED_CANCEL_LOCK_TIMEOUT,
+                        )
+                        deferred_host = (
+                            hosts_snapshot.get(plugin_id)
+                            if isinstance(hosts_snapshot, dict)
+                            else None
+                        )
+                        if is_fresh:
+                            if deferred_host is not None:
+                                await deferred_host.cancel_run(run_id)
+                            return
+                        if deferred_host is not None:
+                            last_stale_host = deferred_host
+                        if attempt + 1 < attempts:
+                            await asyncio.sleep(_DEFERRED_CANCEL_RETRY_DELAY)
+
+                    if last_stale_host is not None:
+                        logger.warning(
+                            "Timed out acquiring fresh plugin_hosts snapshot after {} attempts "
+                            "for cancel of run {} on plugin {}; falling back to stale host",
+                            attempts,
+                            run_id,
+                            plugin_id,
+                        )
+                        await last_stale_host.cancel_run(run_id)
+                        return
+
+                    logger.warning(
+                        "Timed out acquiring fresh plugin_hosts snapshot after {} attempts "
+                        "for cancel of run {} on plugin {}; cancellation could not be delivered",
+                        attempts,
+                        run_id,
+                        plugin_id,
+                    )
                 except Exception:
                     logger.debug(
                         "Failed deferred cancel for run {} to plugin {}",
