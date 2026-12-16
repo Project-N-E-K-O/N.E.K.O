@@ -330,6 +330,36 @@ def _release_character_mutation_barriers(leases: list[TakeoverLease]) -> None:
         lease.release()
 
 
+def _character_lifecycle_lock_error_message(
+    names: tuple[str, ...],
+    action_text: str,
+    *,
+    blocking_kind: TakeoverKind | None = None,
+) -> str:
+    """Build a refusal message matching the active lifecycle blocker kind."""
+    resolved_kind = blocking_kind
+    if resolved_kind is None:
+        registry = get_takeover_lease_registry()
+        for raw in names:
+            name = str(raw or "")
+            if not name:
+                continue
+            if registry.has_barrier(name):
+                resolved_kind = TakeoverKind.CHARACTER_MUTATION
+                break
+            lease = registry.get_exclusive_lease(name)
+            if lease is not None and lease.is_locked:
+                resolved_kind = lease.kind
+                break
+    if resolved_kind is TakeoverKind.ICEBREAKER:
+        return f"角色正在进行新手引导，请结束后再{action_text}"
+    if resolved_kind is TakeoverKind.CHARACTER_MUTATION:
+        return f"角色正在执行其他变更操作，请稍后再{action_text}"
+    if resolved_kind in (TakeoverKind.GAME, TakeoverKind.VISIT, None):
+        return f"角色正在串门或小游戏中，请结束后再{action_text}"
+    return f"角色当前正在进行其他活动，请结束后再{action_text}"
+
+
 async def _mark_new_character_greeting_pending_safe(config_manager, character_name: str, source: str) -> tuple[bool, str]:
     try:
         await mark_new_character_greeting_pending(config_manager, character_name, source=source)
@@ -1656,19 +1686,22 @@ async def _rename_catgirl_serialized(old_name: str, new_name: str, *, sync_commi
                     'error': '语音状态下无法修改角色名称，请先停止语音对话后再修改'
                 }, status_code=400)
     if is_character_lifecycle_locked(old_name):
-        # External routing (mini-games / visits) owns this character, or visit background writes still use its name
-        # (finalization, summaries, memory erasure): renaming would leave writes under the old name (OD-13).
+        # External routing (mini-games / visits / icebreaker) or a concurrent mutation barrier owns this character,
+        # or visit background writes still use its name (finalization, summaries, memory erasure): renaming would leave
+        # writes under the old name (OD-13).
         return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
-                             'error': '角色正在串门或小游戏中，请结束后再修改名称'}, status_code=400)
+                             'error': _character_lifecycle_lock_error_message((old_name,), '修改名称')}, status_code=400)
     # No await since the check above: hold explicit CHARACTER_MUTATION lease barriers so no new visit / mini-game
     # may start for either name before the transaction finishes.
     try:
         mutation_barriers = _acquire_character_mutation_barriers(
             old_name, new_name, owner_id="rename_catgirl"
         )
-    except TakeoverConflictError:
+    except TakeoverConflictError as exc:
         return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
-                             'error': '角色正在串门或小游戏中，请结束后再修改名称'}, status_code=400)
+                             'error': _character_lifecycle_lock_error_message(
+                                 (old_name, new_name), '修改名称', blocking_kind=exc.blocking_kind
+                             )}, status_code=400)
     try:
         from main_routers.visit_router import character_hooks as visit_hooks
 
@@ -2054,11 +2087,6 @@ async def _rename_catgirl_transaction(
                 if guard_cancelled:
                     raise asyncio.CancelledError
             rename_committed = True
-            # Placement is load-bearing: AFTER the last point a rollback can happen
-            # (so rolled-back renames keep old_name's active theater lease and guard
-            # intact), and still inside the CHARACTER_MUTATION barrier without
-            # claim-wide tombstoning so an open theater window keeps its claim under new_name.
-            get_takeover_lease_registry().release_character_theater_leases(old_name)
             _, finalize_cancelled = await _await_thread_call_to_completion(
                 finalize_character_recent_rename, memory_rename_result,
             )
@@ -2068,6 +2096,16 @@ async def _rename_catgirl_transaction(
             # Resume the moved ledger only after committing and releasing its file locks.
             _, replay_cancelled = await _await_coroutine_to_completion(
                 notify_memory_server_outbox_replay(new_name),
+            )
+            # Placement is load-bearing: AFTER every step that can enter the
+            # MaintenanceModeError / Exception rollback handlers above (so any
+            # rolled-back rename keeps old_name's theater lease and tombstone
+            # state intact), BEFORE propagating deferred cancellation (which
+            # does not roll back once rename_committed is True), and still
+            # inside the CHARACTER_MUTATION barrier so an open theater window
+            # keeps its claim under new_name (including A -> B -> A rename-back).
+            get_takeover_lease_registry().release_character_theater_leases(
+                old_name, renamed_to=new_name
             )
             if finalize_cancelled or replay_cancelled:
                 raise asyncio.CancelledError
@@ -2999,14 +3037,16 @@ async def _delete_catgirl_by_name_serialized(name: str):
     if is_character_lifecycle_locked(name):
         # After switching characters, old visit / mini-game finalization or background writes may remain; deleting now would recreate data (OD-13).
         return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
-                             'error': '角色正在串门或小游戏中，请结束后再删除'}, status_code=400)
+                             'error': _character_lifecycle_lock_error_message((name,), '删除')}, status_code=400)
     try:
         mutation_barriers = _acquire_character_mutation_barriers(
             name, owner_id="delete_catgirl"
         )
-    except TakeoverConflictError:
+    except TakeoverConflictError as exc:
         return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
-                             'error': '角色正在串门或小游戏中，请结束后再删除'}, status_code=400)
+                             'error': _character_lifecycle_lock_error_message(
+                                 (name,), '删除', blocking_kind=exc.blocking_kind
+                             )}, status_code=400)
     try:
         from main_routers.visit_router import character_hooks as visit_hooks
 

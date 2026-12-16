@@ -504,8 +504,8 @@ def test_numeric_theater_claimed_requests_use_isolated_handles_immune_to_legacy_
         assert registry.is_theater_active(name) is False
 
 
-def test_numeric_theater_shared_claim_release_scopes_per_character_when_catgirl_named(tmp_path, monkeypatch):
-    """POST /session/release with both claim_id and catgirl_name releases only that character, preserving peers."""
+def test_numeric_theater_claim_release_clears_renamed_alias_while_preserving_peer_window(tmp_path, monkeypatch):
+    """POST /session/release with a claim_id releases that window across renames while preserving peer windows."""
     registry = get_takeover_lease_registry()
     client = numeric_client(tmp_path, monkeypatch)
 
@@ -521,46 +521,64 @@ def test_numeric_theater_shared_claim_release_scopes_per_character_when_catgirl_
             "participants": {"catgirl_name": catgirl},
         }
 
-    assert numeric_theater_router._record_theater_session_activity(
-        _payload("Lan", "s-lan"), activity_claim_id="shared-win"
-    ) is True
-    assert numeric_theater_router._record_theater_session_activity(
-        _payload("Yui", "s-yui"), activity_claim_id="shared-win"
-    ) is True
-    lan_lease = registry.get_theater_lease("Lan", owner_id="shared-win")
-    yui_lease = registry.get_theater_lease("Yui", owner_id="shared-win")
-    assert lan_lease is not None and yui_lease is not None
+    # Two independent windows performing with Lan (win-closing and win-peer).
+    rec_lan = numeric_theater_router._record_theater_session_activity(
+        _payload("Lan", "s-lan-1"), activity_claim_id="win-closing"
+    )
+    rec_peer = numeric_theater_router._record_theater_session_activity(
+        _payload("Lan", "s-lan-2"), activity_claim_id="win-peer"
+    )
+    assert rec_lan is True
+    assert rec_peer is True
+
+    # Server commits rename Lan -> Yui (migrating both windows) and records a turn for win-closing under Yui,
+    # before win-closing's browser observes the new name.
+    migrated = registry.release_character_theater_leases("Lan", renamed_to="Yui")
+    assert migrated == 2
+    rec_yui = numeric_theater_router._record_theater_session_activity(
+        _payload("Yui", "s-lan-1"), activity_claim_id="win-closing"
+    )
+    assert rec_yui is True
+    yui_closing = registry.get_theater_lease("Yui", owner_id="win-closing")
+    yui_peer = registry.get_theater_lease("Yui", owner_id="win-peer")
+    assert yui_closing is not None and yui_peer is not None
 
     with client:
-        # Character-scoped release drops only Lan and keeps shared-win live for Yui.
+        # Browser closes sending stale catgirl_name="Lan" + activity_claim_id="win-closing":
+        # must release Yui's lease for win-closing and tombstone win-closing, while preserving win-peer on Yui!
         r1 = client.post(
             "/api/theater-numeric/session/release",
-            json={"activity_claim_id": "shared-win", "catgirl_name": "Lan"},
+            json={"activity_claim_id": "win-closing", "catgirl_name": "Lan"},
         )
         assert r1.status_code == 200
-        assert lan_lease.phase is LeasePhase.RELEASED
-        assert yui_lease.phase is LeasePhase.ACTIVE
+        assert yui_closing.phase is LeasePhase.RELEASED
+        assert yui_peer.phase is LeasePhase.ACTIVE
         assert registry.is_theater_active("Lan") is False
         assert registry.is_theater_active("Yui") is True
-        assert numeric_theater_router._record_theater_session_activity(
-            _payload("Yui", "s-yui"), activity_claim_id="shared-win"
-        ) is True
+        replay_closed = numeric_theater_router._record_theater_session_activity(
+            _payload("Yui", "s-lan-1"), activity_claim_id="win-closing"
+        )
+        assert replay_closed is False
 
-        # Claim-wide release (no catgirl_name) drops Yui and tombstones shared-win.
+        # Peer window (still holding stale name "Lan" after rename-back Yui -> Lan without any turn) closes cleanly!
+        hop_back = registry.release_character_theater_leases("Yui", renamed_to="Lan")
+        assert hop_back == 1
+        assert registry.is_theater_active("Yui") is False
+        assert registry.is_theater_active("Lan") is True
         r2 = client.post(
             "/api/theater-numeric/session/release",
-            json={"activity_claim_id": "shared-win"},
+            json={"activity_claim_id": "win-peer", "catgirl_name": "Lan"},
         )
         assert r2.status_code == 200
-        assert yui_lease.phase is LeasePhase.RELEASED
-        assert registry.is_theater_active("Yui") is False
-        assert numeric_theater_router._record_theater_session_activity(
-            _payload("Yui", "s-yui-2"), activity_claim_id="shared-win"
-        ) is False
+        assert registry.is_theater_active("Lan") is False
+        replay_peer = numeric_theater_router._record_theater_session_activity(
+            _payload("Lan", "s-lan-2"), activity_claim_id="win-peer"
+        )
+        assert replay_peer is False
 
 
-def test_numeric_theater_shared_claim_char_tombstone_and_generational_release_fencing(tmp_path, monkeypatch):
-    """Per-character /session/release fences delayed replays for Lan, and stale tracked handles never revoke a newer lease."""
+def test_numeric_theater_generational_release_fencing_and_expired_fallback(tmp_path, monkeypatch):
+    """A REVOKED tracked handle never revokes a newer live lease; an EXPIRED handle still tombstones its claim."""
     registry = get_takeover_lease_registry()
     client = numeric_client(tmp_path, monkeypatch)
 
@@ -576,36 +594,12 @@ def test_numeric_theater_shared_claim_char_tombstone_and_generational_release_fe
             "participants": {"catgirl_name": catgirl},
         }
 
-    # 1. Per-character release blocks delayed Lan replays while keeping Yui live on the shared claim.
-    assert numeric_theater_router._record_theater_session_activity(
-        _payload("Lan", "s-lan"), activity_claim_id="shared-fence"
-    ) is True
-    assert numeric_theater_router._record_theater_session_activity(
-        _payload("Yui", "s-yui"), activity_claim_id="shared-fence"
-    ) is True
-
     with client:
-        rel = client.post(
-            "/api/theater-numeric/session/release",
-            json={"activity_claim_id": "shared-fence", "catgirl_name": "Lan"},
-        )
-        assert rel.status_code == 200
-        assert registry.is_theater_active("Lan") is False
-        assert registry.is_theater_active("Yui") is True
-        # Delayed response for Lan under shared-fence must NOT resurrect Lan.
-        assert numeric_theater_router._record_theater_session_activity(
-            _payload("Lan", "s-lan-late"), activity_claim_id="shared-fence"
-        ) is False
-        assert registry.is_theater_active("Lan") is False
-        # Yui remains live and refreshable.
-        assert numeric_theater_router._record_theater_session_activity(
-            _payload("Yui", "s-yui"), activity_claim_id="shared-fence"
-        ) is True
-
-        # 2. Generational fencing: a stale tracked handle must NOT fall back and kill a newer live lease.
-        assert numeric_theater_router._record_theater_session_activity(
+        # 1. Generational fencing: a REVOKED tracked handle must NOT fall back and kill a newer live lease.
+        rec_gen1 = numeric_theater_router._record_theater_session_activity(
             _payload("Lan", "s-gen1"), activity_claim_id="win-gen"
-        ) is True
+        )
+        assert rec_gen1 is True
         gen1 = numeric_theater_router._theater_activity_leases[("Lan", "win-gen")]
         gen2 = registry.acquire(
             "Lan",
@@ -624,30 +618,28 @@ def test_numeric_theater_shared_claim_char_tombstone_and_generational_release_fe
         assert stale_rel.status_code == 200
         assert gen2.phase is LeasePhase.ACTIVE
         assert registry.get_theater_lease("Lan", owner_id="win-gen") is gen2
-        assert ("Lan", "win-gen") not in registry._theater_released_char_claims
+        assert "win-gen" not in registry._theater_released_claims
         assert ("Lan", "win-gen") not in numeric_theater_router._theater_activity_leases
 
-        # 3. When the tracked handle already expired (no newer live lease), fallback still tombstones the claim.
-        gen2.release(scope="character")
-        registry._theater_released_char_claims.pop(("Lan", "win-gen"), None)
-        registry._theater_released_char_claim_expiries.pop(("Lan", "win-gen"), None)
-        registry._theater_released_claims.pop("win-gen", None)
-        registry._theater_released_claim_expiries.pop("win-gen", None)
+        # 2. When the tracked handle already expired (no newer live lease), fallback still tombstones the claim.
+        gen2.release(scope="claim")
         expired_handle = registry.acquire(
             "Lan", TakeoverKind.THEATER, owner_id="win-exp", ttl_seconds=1.0, now=1.0, isolated=True
         )
         numeric_theater_router._theater_activity_leases[("Lan", "win-exp")] = expired_handle
-        assert registry.sweep_expired(now=5.0) >= 1
+        swept = registry.sweep_expired(now=5.0)
+        assert swept >= 1
         assert expired_handle.phase is LeasePhase.EXPIRED
         exp_rel = client.post(
             "/api/theater-numeric/session/release",
             json={"activity_claim_id": "win-exp", "catgirl_name": "Lan"},
         )
         assert exp_rel.status_code == 200
-        assert ("Lan", "win-exp") in registry._theater_released_char_claims
-        assert numeric_theater_router._record_theater_session_activity(
+        assert "win-exp" in registry._theater_released_claims
+        late_exp = numeric_theater_router._record_theater_session_activity(
             _payload("Lan", "s-exp-late"), activity_claim_id="win-exp"
-        ) is False
+        )
+        assert late_exp is False
 
 
 def test_numeric_theater_stale_ended_response_preserves_live_tracked_handle():
@@ -1215,8 +1207,8 @@ async def test_rename_catgirl_transaction_releases_theater_leases_only_after_com
 
     monkeypatch.setattr("utils.config_manager._config_manager", cm)
     monkeypatch.setattr(characters_crud, "get_config_manager", lambda: cm)
-    monkeypatch.setattr(characters_crud, "get_init_one_catgirl", lambda: AsyncMock())
-    monkeypatch.setattr(characters_crud, "get_remove_one_catgirl", lambda: AsyncMock())
+    monkeypatch.setattr(characters_crud, "get_init_one_catgirl", AsyncMock)
+    monkeypatch.setattr(characters_crud, "get_remove_one_catgirl", AsyncMock)
     monkeypatch.setattr(characters_crud, "release_memory_server_character", AsyncMock(return_value=True))
     monkeypatch.setattr(characters_crud, "notify_memory_server_outbox_replay", AsyncMock(return_value=True))
     monkeypatch.setattr(characters_crud, "_visit_name_refusal", AsyncMock(return_value=None))
@@ -1229,47 +1221,223 @@ async def test_rename_catgirl_transaction_releases_theater_leases_only_after_com
         session_scope=("story-r", "sess-r", 0),
         isolated=True,
     )
+    peer_lease = registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="win-peer",
+        session_scope=("story-p", "sess-p", 0),
+        isolated=True,
+    )
 
-    # 1. Rollback (notify_memory_server_reload=False) must preserve Lan's active theater lease and allow refresh/re-acquire.
+    # 1a. Rollback (notify_memory_server_reload=False) preserves Lan's active theater leases.
     monkeypatch.setattr(characters_crud, "notify_memory_server_reload", AsyncMock(return_value=False))
     failed_resp = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
     assert isinstance(failed_resp, JSONResponse)
     assert failed_resp.status_code == 500
     assert lan_lease.phase is LeasePhase.ACTIVE
+    assert peer_lease.phase is LeasePhase.ACTIVE
     assert registry.is_theater_active("Lan") is True
+    assert registry.is_theater_active("Yui") is False
     refreshed = registry.refresh_theater_lease(lan_lease, session_scope=("story-r", "sess-r", 1))
     assert refreshed is True
-    lan_reacquired = registry.acquire(
-        "Lan",
-        TakeoverKind.THEATER,
-        owner_id="win-active",
-        session_scope=("story-r", "sess-r", 1),
-        isolated=True,
-    )
-    assert lan_reacquired.phase is LeasePhase.ACTIVE
     assert registry.has_barrier("Lan") is False
     assert registry.has_barrier("Yui") is False
 
-    # 2. Committed rename releases old_name (recording per-character tombstone) while letting Yui keep the same claim_id.
+    # 1b. Rollback when finalize_character_recent_rename raises MUST still preserve Lan's theater leases.
     monkeypatch.setattr(characters_crud, "notify_memory_server_reload", AsyncMock(return_value=True))
+    orig_finalize = characters_crud.finalize_character_recent_rename
+
+    def _fail_finalize(_res):
+        raise RuntimeError("finalize boom")
+
+    monkeypatch.setattr(characters_crud, "finalize_character_recent_rename", _fail_finalize)
+    finalize_failed = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
+    assert isinstance(finalize_failed, JSONResponse)
+    assert finalize_failed.status_code == 500
+    assert lan_lease.phase is LeasePhase.ACTIVE
+    assert peer_lease.phase is LeasePhase.ACTIVE
+    assert registry.is_theater_active("Lan") is True
+    assert registry.is_theater_active("Yui") is False
+    assert ("Lan", "win-active") not in registry._theater_released_char_claims
+    monkeypatch.setattr(characters_crud, "finalize_character_recent_rename", orig_finalize)
+
+    # 1c. Rollback when notify_memory_server_outbox_replay raises MUST also preserve Lan's theater leases.
+    monkeypatch.setattr(
+        characters_crud,
+        "notify_memory_server_outbox_replay",
+        AsyncMock(side_effect=RuntimeError("outbox boom")),
+    )
+    outbox_failed = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
+    assert isinstance(outbox_failed, JSONResponse)
+    assert outbox_failed.status_code == 500
+    assert lan_lease.phase is LeasePhase.ACTIVE
+    assert peer_lease.phase is LeasePhase.ACTIVE
+    assert registry.is_theater_active("Lan") is True
+    assert registry.is_theater_active("Yui") is False
+    monkeypatch.setattr(
+        characters_crud, "notify_memory_server_outbox_replay", AsyncMock(return_value=True)
+    )
+
+    # 2. Committed rename Lan -> Yui retires Lan (fencing delayed Lan replays) and migrates both windows to Yui.
     ok_resp = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
     assert isinstance(ok_resp, dict)
     assert ok_resp["success"] is True
-    assert lan_reacquired.phase is LeasePhase.RELEASED
+    assert lan_lease.phase is LeasePhase.RELEASED
+    assert peer_lease.phase is LeasePhase.RELEASED
     assert registry.is_theater_active("Lan") is False
+    assert registry.is_theater_active("Yui") is True
     assert registry.has_barrier("Lan") is False
     assert registry.has_barrier("Yui") is False
 
     with pytest.raises(TakeoverConflictError):
         registry.acquire("Lan", TakeoverKind.THEATER, owner_id="win-active", isolated=True)
 
-    yui_lease = registry.acquire(
+    # Closing win-active on Yui keeps peer window win-peer active on Yui.
+    yui_active = registry.acquire(
         "Yui",
         TakeoverKind.THEATER,
         owner_id="win-active",
         session_scope=("story-r", "sess-r", 1),
         isolated=True,
     )
-    assert yui_lease.phase is LeasePhase.ACTIVE
+    assert yui_active.phase is LeasePhase.ACTIVE
+    closed_active = yui_active.release(scope="claim")
+    assert closed_active is True
     assert registry.is_theater_active("Yui") is True
-    yui_lease.release()
+    assert registry.get_theater_lease("Yui", owner_id="win-peer") is not None
+
+    # 3. Committed rename-back Yui -> Lan lifts Lan's rename tombstone and migrates win-peer back to Lan.
+    back_resp = await characters_crud._rename_catgirl_serialized("Yui", "Lan")
+    assert isinstance(back_resp, dict)
+    assert back_resp["success"] is True
+    assert registry.is_theater_active("Yui") is False
+    assert registry.is_theater_active("Lan") is True
+    lan_peer_back = registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="win-peer",
+        session_scope=("story-p", "sess-p", 1),
+        isolated=True,
+    )
+    assert lan_peer_back.phase is LeasePhase.ACTIVE
+    # Closed win-active remains fenced even after rename-back!
+    with pytest.raises(TakeoverConflictError):
+        registry.acquire("Lan", TakeoverKind.THEATER, owner_id="win-active", isolated=True)
+    lan_peer_back.release(scope="claim")
+
+
+@pytest.mark.asyncio
+async def test_game_route_precheck_and_route_start_agree_during_icebreaker(monkeypatch):
+    """is_route_slot_taken, _route_slot_owned_by_external, and /route/start all agree while ICEBREAKER is active."""
+    manager = TakeoverManagerDouble()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", AsyncMock())
+
+    with reset_game_route_state():
+        icebreaker_route_state.activate_icebreaker_route("Lan", "ice-game-1")
+        try:
+            assert external_route_registry.is_route_slot_taken("Lan", kind="game") is True
+            assert gr_runtime._route_slot_owned_by_external("Lan", manager) is True
+            started = await gr_runtime.game_route_start(
+                "soccer",
+                _FakeRequest({"lanlan_name": "Lan", "session_id": "soc-blocked"}),
+            )
+            assert started["ok"] is False
+            assert started["reason"] == "route_owned_by_external"
+        finally:
+            icebreaker_route_state.finalize_icebreaker_route("Lan", "ice-game-1")
+
+        assert external_route_registry.is_route_slot_taken("Lan", kind="game") is False
+        assert gr_runtime._route_slot_owned_by_external("Lan", manager) is False
+        allowed = await gr_runtime.game_route_start(
+            "soccer",
+            _FakeRequest({"lanlan_name": "Lan", "session_id": "soc-ok"}),
+        )
+        assert allowed["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_character_rename_and_delete_refusal_messages_match_blocking_kind(
+    tmp_path: Path, monkeypatch
+):
+    """Rename and delete report accurate refusal wording for ICEBREAKER, CHARACTER_MUTATION, and GAME blockers."""
+    from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+    from utils.config_manager import ConfigManager, ensure_catgirl_character_id
+
+    registry = get_takeover_lease_registry()
+    with (
+        patch.object(ConfigManager, "_get_documents_directory", return_value=tmp_path),
+        patch.object(ConfigManager, "_get_standard_data_directory_candidates", return_value=[tmp_path]),
+        patch.object(ConfigManager, "get_legacy_app_root_candidates", return_value=[]),
+        patch.object(ConfigManager, "_get_project_root", return_value=tmp_path),
+    ):
+        cm = ConfigManager("N.E.K.O")
+    cm._get_standard_data_directory_candidates = lambda: [tmp_path]
+    cm.get_legacy_app_root_candidates = lambda: []
+    cm.project_memory_dir = tmp_path / "memory" / "store"
+    bootstrap_local_cloudsave_environment(cm)
+
+    characters = cm.load_characters()
+    for name in ("Lan", "Mika"):
+        entry = {"昵称": name}
+        ensure_catgirl_character_id(entry)
+        characters.setdefault("猫娘", {})[name] = entry
+    characters["当前猫娘"] = "Mika"
+    cm.save_characters(characters, bypass_write_fence=True)
+
+    monkeypatch.setattr("utils.config_manager._config_manager", cm)
+    monkeypatch.setattr(characters_crud, "get_config_manager", lambda: cm)
+    monkeypatch.setattr(characters_crud, "get_session_manager", lambda: {})
+    monkeypatch.setattr(characters_crud, "_visit_name_refusal", AsyncMock(return_value=None))
+
+    # 1. Active ICEBREAKER: lifecycle guard returns True and both rename/delete cite onboarding, not visit/game.
+    icebreaker_route_state.activate_icebreaker_route("Lan", "ice-crud-1")
+    try:
+        assert external_route_registry.is_character_lifecycle_locked("Lan") is True
+        ren_ice = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
+        del_ice = await characters_crud._delete_catgirl_by_name_serialized("Lan")
+        assert isinstance(ren_ice, JSONResponse) and ren_ice.status_code == 400
+        assert isinstance(del_ice, JSONResponse) and del_ice.status_code == 400
+        ren_ice_body = json.loads(ren_ice.body)
+        del_ice_body = json.loads(del_ice.body)
+        assert ren_ice_body["error_code"] == "EXTERNAL_ROUTE_ACTIVE"
+        assert del_ice_body["error_code"] == "EXTERNAL_ROUTE_ACTIVE"
+        assert "新手引导" in ren_ice_body["error"] and "串门或小游戏" not in ren_ice_body["error"]
+        assert "新手引导" in del_ice_body["error"] and "串门或小游戏" not in del_ice_body["error"]
+    finally:
+        icebreaker_route_state.finalize_icebreaker_route("Lan", "ice-crud-1")
+
+    # 2. Active CHARACTER_MUTATION barrier on new_name (rename target) or name (delete): cites concurrent mutation.
+    target_barrier = registry.acquire("Yui", TakeoverKind.CHARACTER_MUTATION, owner_id="other-op")
+    try:
+        ren_mut = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
+        assert isinstance(ren_mut, JSONResponse) and ren_mut.status_code == 400
+        ren_mut_body = json.loads(ren_mut.body)
+        assert ren_mut_body["error_code"] == "EXTERNAL_ROUTE_ACTIVE"
+        assert "其他变更操作" in ren_mut_body["error"]
+    finally:
+        target_barrier.release()
+
+    del_barrier = registry.acquire("Lan", TakeoverKind.CHARACTER_MUTATION, owner_id="other-op")
+    try:
+        del_mut = await characters_crud._delete_catgirl_by_name_serialized("Lan")
+        assert isinstance(del_mut, JSONResponse) and del_mut.status_code == 400
+        del_mut_body = json.loads(del_mut.body)
+        assert del_mut_body["error_code"] == "EXTERNAL_ROUTE_ACTIVE"
+        assert "其他变更操作" in del_mut_body["error"]
+    finally:
+        del_barrier.release()
+
+    # 3. Active GAME lease: continues to cite visit/game wording.
+    game_lease = registry.acquire("Lan", TakeoverKind.GAME, owner_id="g-crud-1")
+    try:
+        ren_game = await characters_crud._rename_catgirl_serialized("Lan", "Yui")
+        del_game = await characters_crud._delete_catgirl_by_name_serialized("Lan")
+        assert isinstance(ren_game, JSONResponse) and ren_game.status_code == 400
+        assert isinstance(del_game, JSONResponse) and del_game.status_code == 400
+        ren_game_body = json.loads(ren_game.body)
+        del_game_body = json.loads(del_game.body)
+        assert "串门或小游戏" in ren_game_body["error"]
+        assert "串门或小游戏" in del_game_body["error"]
+    finally:
+        game_lease.release()

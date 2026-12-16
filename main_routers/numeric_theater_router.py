@@ -90,6 +90,7 @@ from utils.cloudsave_runtime import (
 )
 from utils.character_memory import character_config_mutation_lock
 from utils.takeover_lease import (
+    LeasePhase,
     TakeoverConflictError,
     TakeoverKind,
     TakeoverLease,
@@ -1535,14 +1536,13 @@ async def resume_numeric_session(request: Request, claim_activity: bool = True):
 
 @router.post("/session/release")
 async def release_numeric_session_activity(request: Request):
-    """Drop one character's server-side theater activity signal when its capsule exits.
+    """Drop one exiting capsule's server-side theater activity signal.
 
-    Only the character the exiting window performed with is released, so another
-    window's performance keeps its voice/proactive guard. The name is the
-    ``participants.catgirl_name`` this window received from its own session
-    responses, which is exactly the key those responses registered activity
-    under (a later rename does not re-key the registry). Clearing an unknown
-    name is a no-op, and the signal fails open by TTL anyway.
+    When ``activity_claim_id`` is present, releases that window's claim across
+    any character alias (including migrated leases after a server-side rename
+    that the browser has not observed yet) while keeping other open windows'
+    claims intact. Clearing an unknown name or claim is a no-op, and the signal
+    fails open by TTL anyway.
     """
 
     payload = await _json_object(request)
@@ -1559,42 +1559,44 @@ async def release_numeric_session_activity(request: Request):
     if len(claim) > 160 or (not catgirl_name and not claim) or len(catgirl_name) > 256:
         return _error("numeric_release_character_required", 400)
     registry = get_takeover_lease_registry()
-    if claim and catgirl_name:
-        lease_key = (catgirl_name, claim)
-        tracked = _theater_activity_leases.get(lease_key)
-        if tracked is not None:
+    if claim:
+        # An activity_claim_id uniquely identifies one exiting theater window;
+        # releasing it with scope="claim" retires every character alias recorded
+        # under that claim (including a server-side rename the browser has not
+        # observed yet) and tombstones the claim, matching origin/main's
+        # clear_theater_activity(..., activity_claim_id=claim) semantics while
+        # preserving generational fencing for a REVOKED tracked handle.
+        tracked_keys = [k for k in _theater_activity_leases if k[1] == claim]
+        tracked = _theater_activity_leases.get((catgirl_name, claim)) if catgirl_name else None
+        if tracked is not None and len(tracked_keys) == 1:
             released = registry.release_theater_claim(
                 catgirl_name,
                 activity_claim_id=claim,
                 expected_lease=tracked,
-                scope="character",
+                scope="claim",
                 include_isolated=True,
             )
-            if _theater_activity_leases.get(lease_key) is tracked:
-                _theater_activity_leases.pop(lease_key, None)
-            if not released and registry.get_theater_lease(catgirl_name, owner_id=claim) is None:
+            if _theater_activity_leases.get((catgirl_name, claim)) is tracked:
+                _theater_activity_leases.pop((catgirl_name, claim), None)
+            if not released and (
+                tracked.phase is not LeasePhase.REVOKED
+                or registry.get_theater_lease(catgirl_name, owner_id=claim) is None
+            ):
                 registry.release_theater_claim(
-                    catgirl_name,
+                    "",
                     activity_claim_id=claim,
-                    scope="character",
+                    scope="claim",
                     include_isolated=True,
                 )
         else:
+            for lease_key in tracked_keys:
+                _theater_activity_leases.pop(lease_key, None)
             registry.release_theater_claim(
-                catgirl_name,
+                "",
                 activity_claim_id=claim,
-                scope="character",
+                scope="claim",
                 include_isolated=True,
             )
-    elif claim:
-        for lease_key in [k for k in _theater_activity_leases if k[1] == claim]:
-            _theater_activity_leases.pop(lease_key, None)
-        registry.release_theater_claim(
-            "",
-            activity_claim_id=claim,
-            scope="claim",
-            include_isolated=True,
-        )
     else:
         lease_key = (catgirl_name, "")
         tracked = _theater_activity_leases.get(lease_key)

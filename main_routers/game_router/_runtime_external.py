@@ -149,11 +149,12 @@ def _deactivate_unstarted_route(state: dict, exit_reason: str) -> None:
 def _route_slot_owned_by_external(lanlan_name: str, mgr) -> bool:
     """True when a non-game external route or external GAME reservation occupies this character.
 
-    The game kind owned by game_router's own ``_game_route_states`` is
-    excluded so an older mini-game route is replaced by the supersede flow in
-    ``game_route_start``. Another kind, a character mutation barrier, or an
-    explicit non-route ``GAME`` lease keeps the slot until released, and a
-    takeover held by another owner would make the game's own acquire fail.
+    ``main_logic/core/turn.py`` consults the same ``is_route_slot_taken`` gate
+    before opening a mini-game window (including registered routes, active
+    icebreaker onboarding, and character mutation barriers). The game kind owned
+    by game_router's own ``_game_route_states`` is excluded so an older
+    mini-game route is replaced by the supersede flow in ``game_route_start``,
+    while an explicit non-route ``GAME`` lease keeps the slot until released.
     """
     from . import runtime as _rt
     takeover_owner = getattr(mgr, "takeover_owner", None)
