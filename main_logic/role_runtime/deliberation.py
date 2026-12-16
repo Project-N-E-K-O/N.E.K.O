@@ -12,13 +12,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from .reasoning_schema import INSTRUCTION, STAGE_TIME_INSTRUCTION, Advice as Advice, bounded_text, parse_advice
-
-
-_STAGE_FACTS = frozenset({
-    "project", "needed_s_since_settlement", "phase",
-    "max_credit_s_since_settlement", "budget_s_since_settlement",
-})
+from .reasoning_schema import INSTRUCTION, Advice as Advice, bounded_text, parse_advice
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +35,8 @@ class DeliberationRequest:
     ttl: float = 15.0
     # Expression carries both user requests and model proposals.
     explicit: bool = field(kw_only=True)
+    instruction: str = field(default=INSTRUCTION, kw_only=True, repr=False)
+    require_all: bool = field(default=False, kw_only=True)
 
     def _key(self) -> tuple:
         return (
@@ -56,25 +52,7 @@ class DeliberationRequest:
         """Freeze both messages before admission. Only original facts are citable."""
         facts = self._facts()
         payload = json.dumps({"question": self.question, "facts": facts}, ensure_ascii=False)
-        if self.purpose != "stage_time":
-            return INSTRUCTION, payload
-        from .stage_time import stage_settlement
-
-        settled = stage_settlement(facts)
-        if settled is None or not facts.get("project") or not facts.keys() <= _STAGE_FACTS:
-            raise ValueError("incomplete stage settlement")
-        # Only locally computed integers and fixed rules may enter the instruction.
-        # Keep the original question, titles and raw values in the user message.
-        limits = []
-        if (gap := settled.get("stage_shortfall_s")) is not None:
-            rounding = " (possible rounding)" if settled.get("possible_rounding") else ""
-            limits.append(f"Stage budget gap {gap:d}s{rounding}. Waiting adds no budget.")
-        if (gap := settled.get("interval_shortfall_s")) is not None:
-            limits.append(f"Interval gap {gap:d}s.")
-        elif facts.get("phase") == "rest":
-            limits.append("No work counts this interval. The stage balance stays unchanged.")
-        prefix, _, watermark = STAGE_TIME_INSTRUCTION.rpartition("\n")
-        return "\n".join((prefix, " ".join(limits), watermark)), payload
+        return self.instruction, payload
 
     def _facts(self) -> dict[str, str]:
         return {f.ref: f.value for f in self.facts}
@@ -109,6 +87,8 @@ def _valid(req: DeliberationRequest) -> bool:
         type(req) is DeliberationRequest
         and all(bounded_text(v, 256) for v in (req.role_id, req.scope, req.purpose))
         and type(req.explicit) is bool
+        and type(req.instruction) is str and bool(req.instruction.strip())
+        and type(req.require_all) is bool
         and (not req.explicit or req.source == "expression")
         and type(req.source) is str
         and req.source in ("expression", "specialist", "brainstem")
@@ -239,7 +219,8 @@ class DeliberationService:
         if job:
             self._check(job)
             if self._jobs.get(key) is job:
-                if req._facts() != job.request._facts():
+                if (req._facts() != job.request._facts() or req.instruction != job.request.instruction
+                        or req.require_all != job.request.require_all):
                     return self._reject("conflict")
                 if req.explicit:
                     self.prioritize_pending(job.request_id)
@@ -396,8 +377,8 @@ class DeliberationService:
                     raw = await self._reasoner(req.question, req._facts())
             try:
                 advice = parse_advice(raw, set(req._facts()))
-                if req.purpose == "stage_time" and len(advice.depends_on) != len(req.facts):
-                    raise ValueError("incomplete stage evidence")
+                if req.require_all and len(advice.depends_on) != len(req.facts):
+                    raise ValueError("incomplete evidence")
                 result = DeliberationResult("ready", advice)
             except (ValueError, RecursionError):
                 result = DeliberationResult("invalid_advice")

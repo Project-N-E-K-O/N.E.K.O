@@ -12,10 +12,31 @@ from itertools import count
 from . import expression, resources, settings
 from .deliberation import DeliberationRequest, DeliberationService, Evidence
 from .issues import Issue
+from .reasoning_schema import INSTRUCTION
 from .sessions import Leaf, SessionError, SessionHandle
 
 _SHARE = frozenset({"publish", "share"})
 _SOURCES = ("expression", "specialist", "brainstem")
+
+
+@dataclass(frozen=True, slots=True)
+class Policy:
+    """Only a trusted local domain can supply prompt rules and fact projections."""
+    instruction: Callable[[dict[str, str]], str] | None = None
+    require_all: bool = False
+    project: Callable[[Issue, dict[str, str]], dict | None] | None = None
+    prepare: Callable | None = None
+    observe: Callable | None = None
+
+
+_DEFAULT = Policy()
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    """A facts-only query must not be mistaken for a request for advice."""
+    issue: Issue
+    advice: bool = True
 
 
 @dataclass(slots=True, eq=False, repr=False)
@@ -26,6 +47,7 @@ class Review:
     reasoning: SessionHandle
     sources: set[str]
     reload_generation: int = field(kw_only=True)
+    policy: Policy = field(kw_only=True)
     proposed: bool = False
     status: str = "pending"
     request_id: str = ""
@@ -55,9 +77,8 @@ class Reviews:
             reasoner, is_current=self._valid_request, max_calls=limit,
             budget=resources.inference_budget,
         )
-        self.resolvers: dict[str, Callable[[expression.Turn], Issue | None]] = {}
+        self.resolvers: dict[str, tuple[Callable, Policy]] = {}
         self.last: Review | None = None
-        self._pending_timer = None
         self._closed = False
         self._interrupt_marker = None
 
@@ -134,6 +155,7 @@ class Reviews:
             if explicit:
                 existing.proposed = False
                 self._service.prioritize_pending(existing.request_id)
+            if source == "expression":
                 self.last = existing
             return existing
         if not explicit and (issue.purpose, issue.key) in self._withdrawn:
@@ -153,9 +175,11 @@ class Reviews:
             )
         except SessionError:
             return None
+        binding = self.resolvers.get(issue.purpose)
+        policy = binding[1] if binding else _DEFAULT
         item = Review(
             issue, next(self._serial), domain, reasoning, {source}, proposed,
-            reload_generation=self.owner.reload_generation,
+            reload_generation=self.owner.reload_generation, policy=policy,
         )
         self._reviews[issue.purpose] = item
         try:
@@ -165,10 +189,14 @@ class Reviews:
             if data is None or not self.valid(item):
                 self._drop(item)
                 return None
+            evidence = tuple(Evidence(*fact) for fact in data["facts"])
+            instruction = (policy.instruction({fact.ref: fact.value for fact in evidence})
+                           if policy.instruction else INSTRUCTION)
             request = DeliberationRequest(
                 self.kernel.role_id, self.owner.root.session_id, issue.purpose,
                 item.serial, item.serial, source, issue.question,
-                tuple(Evidence(*fact) for fact in data["facts"]), ttl=issue.remaining(), explicit=explicit,
+                evidence, ttl=issue.remaining(), explicit=explicit,
+                instruction=instruction, require_all=policy.require_all,
             )
             ticket = self._service.submit(request)
             item.request_id = ticket.request_id
@@ -176,10 +204,11 @@ class Reviews:
             task = asyncio.create_task(self._collect(item, ticket), name="role-review")
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
-            if explicit:
+            if source == "expression":
                 self.last = item
             return item
-        except (SessionError, RuntimeError, ValueError):
+        except Exception:
+            # A domain refusing malformed evidence must release both branches too.
             self._drop(item)
             return None
 
@@ -212,35 +241,10 @@ class Reviews:
         return self.kernel.read(self.owner.root, item.reasoning, revision=item.answer)
 
     def observe_stage(self, *, source: str) -> Review | None:
-        """A work transition and a settled draft can report the same constraint."""
-        from . import stage_time
-
-        prior = self._reviews.get("stage_time")
-        if prior and not self.valid(prior):
-            self._drop(prior)
-        desk = self.owner.component("work")
-        if source not in ("specialist", "brainstem") or desk is None or desk.quiet:
-            return None
-        interval = desk.timer.interval()
-        life = self.owner.component("life")
-        if interval is None or life is None:
-            self._pending_timer = None
-            return None
-        if life.writing:
-            # The change of interval may itself settle the last work slice.
-            # Retain only the originating clock revision, never the old totals.
-            if source == "brainstem":
-                self._pending_timer = (interval.revision, self.owner.input_revision)
-            return None
-        pending, self._pending_timer = self._pending_timer, None
-        if pending and pending != (interval.revision, self.owner.input_revision):
-            return None
-        candidate = stage_time.issue(self.owner)
-        if candidate is None:
-            return None
-        if pending and source == "specialist":
-            self.offer(candidate, source="brainstem")
-        return self.offer(candidate, source=source)
+        """Existing work and hobby producers share one per-role observer."""
+        binding = self.resolvers.get("stage_time")
+        observe = binding[1].observe if binding else None
+        return observe(source) if observe else None
 
     def consider(self, issue: Issue | None, *, declined: bool) -> bool:
         """Bind an existing review or allow one new expression candidate."""
@@ -263,33 +267,30 @@ class Reviews:
 
     def prepare(self, turn: expression.Turn):
         """Resolve the new input synchronously. Never await a ticket here."""
-        from .review_input import _phrase, follow_up, question, render
-        from .stage_time import stage_followup
+        from .review_input import follow_up, render
 
         if not turn.current() or not settings.deliberation_enabled():
             return None
+        bindings = tuple(self.resolvers.values())
         if turn.source == "text":
-            from . import stage_proposal
-
-            concern = stage_proposal.prepare(self, turn)
-            if concern is not None:
-                return concern
+            for _, policy in bindings:
+                if policy.prepare:
+                    reader = policy.prepare(self, turn)
+                    if reader is not None:
+                        return reader
         previous = self.last
-        issue = None
-        short = (stage_followup(_phrase(turn.text)) if previous and turn.source == "text"
-                 and previous.issue.purpose == "stage_time" else None)
-        if (short or follow_up(turn.text)) and previous is not None and self.valid(previous):
-            issue = previous.issue
+        match = None
+        if follow_up(turn.text) and previous is not None and self.valid(previous):
+            match = previous.issue
         else:
-            issue = question(turn, self._reviews.get("game_time"))
-            if issue is None:
-                for resolve in tuple(self.resolvers.values()):
-                    with suppress(Exception):
-                        issue = resolve(turn)
-                    if isinstance(issue, Issue):
-                        break
+            for resolve, _ in bindings:
+                with suppress(Exception):
+                    match = resolve(turn)
+                if isinstance(match, (Issue, Question)):
+                    break
         if not turn.current():
             return None
+        issue = match.issue if isinstance(match, Question) else match
         if not isinstance(issue, Issue):
             self._clear()
             return None
@@ -302,10 +303,8 @@ class Reviews:
         def read():
             if not turn.current() or not self.valid(item):
                 return None
-            numbers_only = item.issue.purpose == "stage_time" and not (
-                short == "strategy" or follow_up(turn.text)
-            )
-            return render(item.issue, None if numbers_only else self.read(item))
+            advice = None if isinstance(match, Question) and not match.advice else self.read(item)
+            return render(item.issue, advice, item.policy.project)
 
         return read
 
@@ -348,28 +347,34 @@ def install(owner) -> Reviews | None:
     limit = resources.deliberation_limit()
     if not settings.deliberation_enabled() or not limit:
         return None
-    from .review_input import configured_reasoner
+    from .review_input import configured_reasoner, install_domains
 
     callback = configured_reasoner(owner)
     if callback is None:
         return None
     host = owner.attach("reviews", Reviews(owner, callback, limit))
+    install_domains(host)
     expression.register(owner, "reviews", host.prepare, priority=100)
     return host
 
 
-def register(owner, name: str, resolver: Callable[[expression.Turn], Issue | None]):
+def register(owner, name: str, resolver: Callable[[expression.Turn], Issue | Question | None],
+             *, policy: Policy = _DEFAULT):
     """Bind a domain's own explicit question recognizer to this role only."""
     host = owner.component("reviews")
     if host is None:
         return lambda: None
-    if not name or not callable(resolver) or name in host.resolvers:
+    if not name or not callable(resolver) or name in host.resolvers or not isinstance(policy, Policy):
         raise ValueError("expected unique domain and synchronous resolver")
-    host.resolvers[name] = resolver
+    binding = (resolver, policy)
+    host.resolvers[name] = binding
 
     def unregister():
-        if host.resolvers.get(name) is resolver:
+        if host.resolvers.get(name) is binding:
             del host.resolvers[name]
+            previous = host._reviews.get(name)
+            if previous is not None and previous.policy is policy and policy is not _DEFAULT:
+                host._drop(previous)
 
     return unregister
 

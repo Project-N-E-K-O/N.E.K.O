@@ -6,7 +6,7 @@ import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from .conflicts import GameConflict
 from .issues import Issue
@@ -146,3 +146,49 @@ def compare(
         current=lambda: confirmed() and window.remaining() > 0,
         ttl=min(30.0, seconds),
     )
+
+
+_TIME = frozenset({
+    "/neko time", "这一局来得及吗", "时间够吗", "这局来得及吗", "這一局來得及嗎", "時間夠嗎",
+    "do we have time for this round", "is there enough time", "この一局は間に合う",
+    "이번 판 시간 충분해", "успеем сыграть", "¿nos da tiempo", "dá tempo de jogar",
+})
+
+
+def _question(turn):
+    from . import time_question
+
+    value = time_question.estimate(turn.text)
+    if not value:
+        return None
+    start = datetime.now(timezone.utc)
+    if isinstance(value.limit, timedelta):
+        deadline = RelativeWindow(value.limit.total_seconds())
+    elif (window := value.window(start, start)) is not None:
+        deadline = window[0]
+    else:
+        return None
+    return compare(
+        deadline, value.minutes, confirmed=turn.owner.current, revision=turn.revision,
+        now=lambda: datetime.now(timezone.utc), fixed=value.fixed,
+    )
+
+
+def _project(issue, facts):
+    left = seconds_left(issue.key[0], datetime.now(timezone.utc))
+    if left <= 0:
+        return None
+    facts["appointment_in_s"] = str(math.ceil(left))
+    return estimate_view(issue, facts, left)
+
+
+def install(host):
+    from .review_input import _phrase
+    from .supervisor import Policy, register
+
+    def current_round(turn):
+        active = host._reviews.get("game_time")
+        return active.issue if active and _phrase(turn.text) in _TIME else None
+
+    register(host.owner, "game_time", current_round)
+    register(host.owner, "appointment", _question, policy=Policy(project=_project))

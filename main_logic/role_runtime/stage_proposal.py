@@ -96,9 +96,7 @@ def prepare(host, turn):
         return None
 
     def submit():
-        item = propose(owner, issue)
-        if item is not None and host.valid(item):
-            host.last = item
+        propose(owner, issue)
 
     concern.proposal = ExpressionProposal(marker=marker, read=hint, submit=submit, topic=concern.line)
     return concern
