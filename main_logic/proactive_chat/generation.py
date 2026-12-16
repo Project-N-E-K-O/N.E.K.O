@@ -916,6 +916,19 @@ async def _finalize_messenger_phase2_output(
     )
 
 
+async def _messenger_candidate(mgr, payload, *, lanlan_name, log, preempted):
+    from main_logic.role_runtime.settings import enabled
+
+    def request():
+        return request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
+
+    if not enabled():
+        return await request()
+    from main_logic.role_runtime.execution import read_messenger
+
+    return await read_messenger(mgr, request, preempted=preempted)
+
+
 async def _run_phase2_generation(
     *,
     dispatch: ProactiveDispatch | None = None,
@@ -1209,14 +1222,12 @@ async def _run_phase2_generation(
         # Return the shared slot before any fallback starts its own call.
         try:
             with dispatch.attempt() if dispatch is not None else nullcontext():
-                messenger_outcome = await request_messenger_proactive_turn(
-                    messenger_payload,
-                    lanlan_name=lanlan_name,
-                    log=active_logger,
+                messenger_outcome = await _messenger_candidate(
+                    mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger, preempted=_messenger_preempted,
                 )
         except DispatchSkipped as skipped:
             return Phase2GuardedOutput(result=_dispatch_pass(skipped))
-        if messenger_outcome.succeeded and on_model_reply is not None:
+        if messenger_outcome is not None and messenger_outcome.succeeded and on_model_reply is not None:
             on_model_reply()
             on_model_reply = None
         silence_since_after_messenger = _proactive_silence_since(mgr)
@@ -1227,7 +1238,7 @@ async def _run_phase2_generation(
                 or silence_since_after_messenger > silence_since_before_generation
             )
         )
-        if _messenger_preempted() or messenger_user_interacted:
+        if messenger_outcome is None or _messenger_preempted() or messenger_user_interacted:
             active_logger.info(
                 "[%s] proactive messenger abandoned after user takeover during turn",
                 lanlan_name,
