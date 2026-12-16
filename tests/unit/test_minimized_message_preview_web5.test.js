@@ -191,6 +191,7 @@ async function createWeb5Harness(t, options = {}) {
     viewportRevision = 1,
     text = { width: 200, height: 200 },
     forceSyncBoundsNoChange = false,
+    onSyncBounds = null,
   } = options;
 
   const dom = new JSDOM(
@@ -208,6 +209,8 @@ async function createWeb5Harness(t, options = {}) {
 
   const state = {
     seq: 1,
+    hostSession: 'host-session-web5',
+    suppressions: [],
     viewportRevision,
     bounds: { ...initialBounds },
     workArea: { ...workArea },
@@ -297,6 +300,8 @@ async function createWeb5Harness(t, options = {}) {
   const subscribers = new Set();
   const buildCurrentSnapshot = (reason = 'snapshot') => makeSnapshot({
     seq: state.seq,
+    hostSession: state.hostSession,
+    suppressions: state.suppressions.slice(),
     reason,
     visible: state.visible,
     bounds: { ...state.bounds },
@@ -351,7 +356,13 @@ async function createWeb5Harness(t, options = {}) {
       w.dispatchEvent(new w.CustomEvent('neko:chat-surface-state-snapshot', { detail: { ...currentSnap } }));
     };
     page.pushSnapshot = (overrides = {}) => {
-      state.seq += 1;
+      if (overrides.hostSession !== undefined && overrides.hostSession !== state.hostSession) {
+        state.hostSession = overrides.hostSession;
+        state.seq = overrides.seq !== undefined ? overrides.seq : 1;
+      } else {
+        state.seq = overrides.seq !== undefined ? overrides.seq : state.seq + 1;
+      }
+      if (overrides.suppressions !== undefined) state.suppressions = overrides.suppressions.slice();
       if (overrides.visible !== undefined) state.visible = overrides.visible;
       if (overrides.hostDragActive !== undefined) state.hostDragActive = overrides.hostDragActive;
       if (overrides.bounds) state.bounds = { ...overrides.bounds };
@@ -360,7 +371,7 @@ async function createWeb5Harness(t, options = {}) {
       if (overrides.viewportRevision !== undefined) state.viewportRevision = overrides.viewportRevision;
       if (overrides.hostKind !== undefined) state.hostKind = overrides.hostKind;
       if (overrides.minimizedImplementation !== undefined) state.minimizedImplementation = overrides.minimizedImplementation;
-      const snap = makeSnapshot({ ...currentSnap, ...overrides, seq: state.seq });
+      const snap = makeSnapshot({ ...currentSnap, ...overrides, hostSession: state.hostSession, suppressions: state.suppressions.slice(), seq: state.seq });
       emitSnapshot(snap);
       return snap;
     };
@@ -413,6 +424,15 @@ async function createWeb5Harness(t, options = {}) {
           }
           state.seq += 1;
           currentSnap = buildCurrentSnapshot(reason);
+        }
+        if (typeof onSyncBounds === 'function') {
+          const override = onSyncBounds({ reason, reqBounds, state, buildCurrentSnapshot });
+          if (override && typeof override === 'object') {
+            if (override.snapshot) {
+              currentSnap = override.snapshot;
+            }
+            return override;
+          }
         }
         const { dx, dy } = applyViewShift(before, after);
         return {
@@ -1101,4 +1121,343 @@ test('static guard (V3-6 + WEB-PR-5 + C4): zero hostKind==="pet", zero legacy pr
     assert.equal(previewSource.includes(banned), false, `minimized-message-preview.js must not contain ${banned}`);
   }
   assert.match(previewSource, /openWindow\(\{\s*source:\s*['"]user['"]\s*\}\)/, 'C4: focus_chat must call openWindow({ source: "user" })');
+});
+
+// =========================================================================
+// 10. Adversarial edge-case regression guards (verifier #710 findings 1-4)
+// =========================================================================
+
+test('Finding 1: syncBounds reply with hostDragActive=true or visible=false aborts showPreview without opening, marking read, or violating V3-9', async (t) => {
+  // 1a: hostDragActive=true returned synchronously in syncBounds reply on fast-path-eligible view.
+  let dragTriggered = false;
+  const dragPage = await createWeb5Harness(t, {
+    initialBounds: { x: 700, y: 260, width: 400, height: 430 },
+    initialViewport: { width: 400, height: 430 },
+    viewportRevision: 2,
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && !dragTriggered) {
+        dragTriggered = true;
+        state.seq += 1;
+        state.hostDragActive = true;
+        return {
+          snapshot: buildCurrentSnapshot('host-drag-start'),
+          bounds: { ...state.bounds },
+          dx: 0,
+          dy: 0,
+          viewportChanged: false,
+          viewportRevision: state.viewportRevision,
+        };
+      }
+      return null;
+    },
+  });
+  dragPage.setMessage({ key: 'sync-drag-reply', text: 'must stay unread' });
+  await dragPage.hoverBall();
+
+  assert.equal(dragPage.isOpen(), false, 'must not open when syncBounds reply carried hostDragActive=true');
+  assert.equal(dragPage.setOpenTrueCalls, 0);
+  assert.equal(dragPage.shell.hasAttribute('data-minimized-message-unread'), true, 'message must stay unread');
+  assert.deepEqual(
+    dragPage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room'],
+    'V3-9: must not emit preview-open or preview-closed syncBounds after hostDragActive=true',
+  );
+
+  // 1b: visible=false returned synchronously in syncBounds reply after expanding view -> aborts & shrinks back.
+  let hiddenTriggered = false;
+  const hiddenPage = await createWeb5Harness(t, {
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && !hiddenTriggered) {
+        hiddenTriggered = true;
+        state.seq += 1;
+        state.visible = false;
+        return {
+          snapshot: buildCurrentSnapshot('hide-all'),
+          bounds: { ...state.bounds },
+          dx: 0,
+          dy: 0,
+          viewportChanged: true,
+          viewportRevision: state.viewportRevision,
+        };
+      }
+      return null;
+    },
+  });
+  hiddenPage.setMessage({ key: 'sync-hidden-reply', text: 'must stay unread too' });
+  await hiddenPage.hoverBall();
+
+  assert.equal(hiddenPage.isOpen(), false);
+  assert.equal(hiddenPage.setOpenTrueCalls, 0);
+  assert.equal(hiddenPage.shell.hasAttribute('data-minimized-message-unread'), true);
+  assert.deepEqual(
+    hiddenPage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed'],
+    'non-drag hide after expanding room must shrink view back cleanly',
+  );
+
+  // 1c: cat1PlayHidden becomes true while waiting for viewport -> settle aborts, stays unread, shrinks view.
+  const cat1Page = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
+  cat1Page.setMessage({ key: 'wait-cat1', text: 'cat1 hidden mid-wait' });
+  await cat1Page.hoverBall();
+  assert.equal(cat1Page.isOpen(), false);
+  cat1Page.shell.dataset.nekoCat1PlayHidden = 'true';
+  await cat1Page.deliverViewportResizeObserver();
+  assert.equal(cat1Page.isOpen(), false, 'settlePendingViewportWait must honor canPreview()');
+  assert.equal(cat1Page.shell.hasAttribute('data-minimized-message-unread'), true);
+  assert.deepEqual(cat1Page.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed']);
+});
+
+test('Finding 2: 150ms fallback syncs latest viewportRevision; re-entering showPreview while waiting avoids duplicate preview-room and resets fallback timer on revision update', async (t) => {
+  // 2a: fallback updates targetRevision from latestGeo before report-viewport-committed.
+  const page = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
+  page.setMessage({ key: 'rev-fallback', text: 'revision sync on fallback' });
+  await page.hoverBall();
+  assert.equal(page.syncBoundsCalls.length, 1);
+
+  // Re-entering showPreview while waiting MUST NOT fire a second preview-room syncBounds.
+  await page.hoverBall();
+  assert.deepEqual(page.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+
+  // Advance to 130ms, push a newer snapshot advancing viewportRevision to 7,
+  // and update visualViewport quietly without firing resize/ResizeObserver.
+  await page.clock.advance(130);
+  assert.equal(page.isOpen(), false);
+  page.pushSnapshot({ viewportRevision: 7 });
+  // Coalesce a message update while waiting -> updates targetRevision to 7 and resets 150ms fallback timer!
+  page.setMessage({ key: 'rev-fallback-2', text: 'updated while waiting' });
+  // 20ms later (t=150ms from original hover, only 20ms since reset): MUST still be waiting!
+  await page.clock.advance(20);
+  assert.equal(page.isOpen(), false, 'coalesced revision update must reset 150ms fallback timer');
+
+  // Quietly match CSS viewport without emitting resize events; at t=280ms (150ms after reset), fallback fires!
+  page.setCssViewport(page.state.bounds.width, page.state.bounds.height);
+  await page.clock.advance(130);
+  assert.equal(page.isOpen(), true);
+  const commits = page.commands.filter((c) => c.kind === 'report-viewport-committed');
+  assert.equal(commits.length, 1);
+  assert.equal(commits[0].viewportRevision, 7, 'fallback must report latest viewportRevision=7');
+});
+
+test('Finding 3: stale/out-of-order raw DOM STATE_SNAPSHOT event does not close open preview when protocol v1 rejects it', async (t) => {
+  const page = await createWeb5Harness(t, { text: { width: 200, height: 80 } });
+  page.setMessage({ key: 'stale-seq', text: 'monotonic snapshot guard' });
+  await page.hoverBall();
+  await page.deliverViewportResizeObserver();
+  assert.equal(page.isOpen(), true);
+
+  // Dispatch a stale DOM snapshot with seq=0 (< current seq) carrying visible:false + hostDragActive:true.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: makeSnapshot({ seq: 0, visible: false, hostDragActive: true }),
+  }));
+  assert.equal(page.isOpen(), true, 'protocol-rejected stale DOM snapshot must not close preview');
+});
+
+test('Finding 4: cross-display zoomFactor change triggers viewport wait, zoom clamping [0.25, 5] is uniform, and async idle-dock re-checks hostDragActive after await', async (t) => {
+  // 4a: same DIP bounds width/height, but zoomFactor changes 1 -> 1.5 in syncBounds reply -> viewportChanged=true!
+  let zoomed = false;
+  const zoomPage = await createWeb5Harness(t, {
+    initialBounds: { x: 400, y: 300, width: 400, height: 430 },
+    initialViewport: { width: 400, height: 430 },
+    viewportRevision: 1,
+    forceSyncBoundsNoChange: true,
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && !zoomed) {
+        zoomed = true;
+        state.seq += 1;
+        state.zoomFactor = 1.5;
+        return {
+          snapshot: buildCurrentSnapshot('dpi-change'),
+          bounds: { ...state.bounds },
+          dx: 0,
+          dy: 0,
+          viewportChanged: false, // Even if host omits viewportChanged, zoomFactor delta forces wait!
+          viewportRevision: state.viewportRevision,
+        };
+      }
+      return null;
+    },
+  });
+  zoomPage.setMessage({ key: 'dpi-shift', text: 'cross-display DPI shift' });
+  await zoomPage.hoverBall();
+  assert.equal(zoomPage.isOpen(), false, 'zoomFactor change 1 -> 1.5 must reject sync fast-path');
+  await zoomPage.deliverViewportResizeObserver(Math.round(400 / 1.5), Math.round(430 / 1.5));
+  assert.equal(zoomPage.isOpen(), true);
+
+  // 4b: zoomFactor clamping [0.25, 5] matches across getSurfaceGeometry and same-window-host.js.
+  zoomPage.pushSnapshot({ zoomFactor: 20 });
+  assert.equal(zoomPage.parts.getSurfaceGeometry().zoomFactor, 5, 'zoomFactor clamped to max 5');
+  zoomPage.shell.style.left = '100px';
+  zoomPage.shell.style.top = '100px';
+  zoomPage.w.dispatchEvent(new zoomPage.w.CustomEvent('neko:same-window-chat-view-shift', {
+    detail: { dx: 50, dy: 25, zoomFactor: 20 },
+  }));
+  assert.equal(parseFloat(zoomPage.shell.style.left), 110, 'same-window-host clamps zoomFactor 20 -> 5 (50/5=10)');
+  assert.equal(parseFloat(zoomPage.shell.style.top), 105, 'same-window-host clamps zoomFactor 20 -> 5 (25/5=5)');
+
+  zoomPage.pushSnapshot({ zoomFactor: 0.05 });
+  assert.equal(zoomPage.parts.getSurfaceGeometry().zoomFactor, 0.25, 'zoomFactor clamped to min 0.25');
+
+  // 4c: async CAT1 pair-move re-checks hostDragActive after await bridge.getBounds() resolves.
+  const asyncPage = await createWeb5Harness(t, { protocolV1: false, hostKind: 'standalone' });
+  let resolveBounds = null;
+  let committed = 0;
+  asyncPage.w.nekoChatWindow.getBounds = () => new Promise((resolve) => { resolveBounds = resolve; });
+  asyncPage.w.nekoChatWindow.idleDockCommitCollapsedBounds = () => { committed += 1; return Promise.resolve(true); };
+  asyncPage.w.nekoChatWindow.setBounds = () => { committed += 1; };
+  asyncPage.w.nekoChatWindow.isCollapsed = () => true;
+  asyncPage.parts.scheduleElectronCat1PairMoveBounds({ left: 200, top: 200, width: 58, height: 58 }, { force: true });
+  await asyncPage.clock.advance(20);
+  // Host drag starts while getBounds() promise is still in flight!
+  asyncPage.parts.dragState = { hostDrag: true };
+  assert.ok(resolveBounds, 'expected in-flight bridge.getBounds() call');
+  resolveBounds({ x: 100, y: 100, width: 88, height: 88 });
+  await flush();
+  assert.equal(committed, 0, 'V3-9: must not write bounds when hostDragActive turns true during await');
+
+  // Control: when hostDragActive stays false, CAT1 pair-move commits normally after await.
+  resolveBounds = null;
+  asyncPage.parts.dragState = null;
+  asyncPage.parts.scheduleElectronCat1PairMoveBounds({ left: 210, top: 210, width: 58, height: 58 }, { force: true });
+  await asyncPage.clock.advance(20);
+  assert.ok(resolveBounds, 'expected control in-flight bridge.getBounds() call');
+  resolveBounds({ x: 100, y: 100, width: 88, height: 88 });
+  await flush();
+  assert.equal(committed, 1, 'control: CAT1 pair-move commits bounds when hostDragActive is false');
+});
+
+test('adv-backend #712-1: authoritative snapshot cat-playground-ball keeps idle target available while hard suppressions disable it', async (t) => {
+  const page = await createWeb5Harness(t, {
+    hostKind: 'pet',
+    initialBounds: { x: 800, y: 700, width: 92, height: 92 },
+  });
+  page.w.nekoChatWindow.isCollapsed = () => true;
+  const publishedStates = [];
+  page.w.addEventListener('neko:idle-chat-minimized-state', (e) => {
+    publishedStates.push(e.detail);
+  });
+  const triggerMinimizedStateDispatch = async () => {
+    page.parts.electronChatMinimizedStateSignature = null;
+    page.w.dispatchEvent(new page.w.Event('resize'));
+    await page.clock.advance(20);
+    return publishedStates[publishedStates.length - 1];
+  };
+
+  // Enter CAT1 playground: desktop sets visible=false + suppressions=['cat-playground-ball'].
+  // Idle target MUST remain available (not tear down the CAT1 playground yarn ball!),
+  // while preview bubble still refuses to open because visible=false.
+  page.pushSnapshot({ visible: false, suppressions: ['cat-playground-ball'] });
+  const playgroundEvt = await triggerMinimizedStateDispatch();
+  assert.equal(playgroundEvt?.available, true, 'cat-playground-ball must keep idle target available');
+  assert.equal(playgroundEvt?.minimized, true, 'cat-playground-ball must keep minimized=true so playground yarn is not torn down');
+
+  page.setMessage({ key: 'playground-hidden', text: 'hidden during playground' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), false, 'preview bubble must still stay closed when visible=false during cat-playground-ball');
+
+  // Stacking hard suppressions alongside cat-playground-ball MUST mark idle target unavailable!
+  for (const hardSuppression of ['hide-all', 'user-closed', 'auto-show-suppressed', 'drawing-guess', 'storage-gate', 'full-selected']) {
+    page.pushSnapshot({ visible: false, suppressions: ['cat-playground-ball', hardSuppression] });
+    const suppressedEvt = await triggerMinimizedStateDispatch();
+    assert.equal(suppressedEvt?.available, false, `hard suppression "${hardSuppression}" must disable idle target`);
+    assert.equal(suppressedEvt?.minimized, false, `hard suppression "${hardSuppression}" must report minimized=false`);
+  }
+
+  // Plain visible=false without cat-playground-ball also disables idle target.
+  page.pushSnapshot({ visible: false, suppressions: [] });
+  const hiddenEvt = await triggerMinimizedStateDispatch();
+  assert.equal(hiddenEvt?.available, false, 'plain visible=false without cat-playground-ball must disable idle target');
+});
+
+test('adv-backend #712-2: hostSession change resets lastCommittedViewportRevision so fast-path recovers on new session', async (t) => {
+  const page = await createWeb5Harness(t, {
+    initialBounds: { x: 400, y: 300, width: 400, height: 430 },
+    initialViewport: { width: 400, height: 430 },
+    viewportRevision: 12,
+    forceSyncBoundsNoChange: true,
+  });
+  page.setMessage({ key: 'sess-1', text: 'first host session at high revision 12' });
+
+  // Session 1: settle and commit viewportRevision=12.
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  let committed = page.commands.filter((c) => c.kind === 'report-viewport-committed');
+  assert.equal(committed.length, 1);
+  assert.equal(committed[0].viewportRevision, 12);
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+  assert.equal(page.isOpen(), false);
+
+  // Host rebuilds store with a new hostSession and resets viewportRevision back to 1!
+  page.pushSnapshot({
+    hostSession: 'host-session-web5-rebuilt',
+    seq: 1,
+    viewportRevision: 1,
+    visible: true,
+    bounds: { x: 400, y: 300, width: 400, height: 430 },
+  });
+
+  // First open in new session: lastCommittedViewportRevision was reset to -1,
+  // so it must settle via B7.2 and report viewportRevision=1 (NOT stay stuck at 12!).
+  page.setMessage({ key: 'sess-2a', text: 'second host session rev 1 first open' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  committed = page.commands.filter((c) => c.kind === 'report-viewport-committed');
+  assert.equal(committed.length, 2, 'must report commit for new hostSession revision 1');
+  assert.equal(committed[1].viewportRevision, 1);
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+  assert.equal(page.isOpen(), false);
+
+  // Second open in new session at same viewportRevision=1 MUST now hit A5.1 fast-path!
+  page.setMessage({ key: 'sess-2b', text: 'second host session rev 1 second open' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  committed = page.commands.filter((c) => c.kind === 'report-viewport-committed');
+  assert.equal(committed.length, 2, 'second open at rev 1 in new session must hit A5.1 fast-path (no extra report)');
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+
+  // Session 3 ALSO starts at viewportRevision=1 (colliding value 1 === 1 across sessions):
+  // must reset and report rev 1 once for session 3 too.
+  page.pushSnapshot({
+    hostSession: 'host-session-web5-third',
+    seq: 1,
+    viewportRevision: 1,
+    visible: true,
+    bounds: { x: 400, y: 300, width: 400, height: 430 },
+  });
+  page.setMessage({ key: 'sess-3', text: 'third host session colliding rev 1' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  committed = page.commands.filter((c) => c.kind === 'report-viewport-committed');
+  assert.equal(committed.length, 3, 'hostSession change with colliding rev=1 must still report commit once');
+  assert.equal(committed[2].viewportRevision, 1);
+});
+
+test('adv-backend #712-3: Quadrant-3 legacy watchSameWindowPreviewHidden schedules ZERO timers when isIdleTargetAvailable is absent', async (t) => {
+  const page = await createWeb5Harness(t, {
+    protocolV1: false,
+    hostKind: 'pet',
+    text: { width: 200, height: 80 },
+  });
+  delete page.w.nekoChatWindow.isIdleTargetAvailable;
+  page.setMessage({ key: 'legacy-no-fn', text: 'legacy shell without isIdleTargetAvailable' });
+  const historyBefore = page.clock.timerHistory.length;
+
+  await page.hoverBall();
+  await page.deliverWindowResize();
+  assert.equal(page.isOpen(), true);
+
+  const timersAfterHover = page.clock.timerHistory.slice(historyBefore);
+  const polling500Timers = timersAfterHover.filter((entry) => entry.delay === 500);
+  assert.equal(polling500Timers.length, 0, 'legacy shim must not schedule 500ms no-op timer when isIdleTargetAvailable is missing');
+  assert.equal(
+    page.clock.activeTimeouts().some((entry) => entry.delay === 500),
+    false,
+    'zero active 500ms polling timers',
+  );
 });

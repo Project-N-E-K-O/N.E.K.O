@@ -692,7 +692,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
 
     function normalizeSurfaceZoomFactor(raw) {
         var z = Number(raw);
-        return Number.isFinite(z) && z > 0 ? z : 1;
+        return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
     }
 
     function normalizeSurfaceViewportRevision(raw) {

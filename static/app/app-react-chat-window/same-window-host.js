@@ -27,14 +27,14 @@
 
     function readZoomFactor(detail) {
         var explicit = detail && Number(detail.zoomFactor);
-        if (Number.isFinite(explicit) && explicit > 0) return explicit;
+        if (Number.isFinite(explicit) && explicit > 0) return Math.max(0.25, Math.min(5, explicit));
         var geo = typeof I.getSurfaceGeometry === 'function'
             ? I.getSurfaceGeometry()
             : (I.surfaceProtocol && typeof I.surfaceProtocol.getGeometry === 'function'
                 ? I.surfaceProtocol.getGeometry()
                 : null);
         var z = geo && Number(geo.zoomFactor);
-        return Number.isFinite(z) && z > 0 ? z : 1;
+        return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
     }
 
     function shiftInlinePosition(el, dx, dy) {

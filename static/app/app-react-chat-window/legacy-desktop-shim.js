@@ -400,19 +400,25 @@
             if (destroyed || isAuthoritativeSnapshotMode() || !isSameWindowChat() || typeof onHidden !== 'function') {
                 return function () {};
             }
+            var initialBridge = getWindowBridge();
+            if (!initialBridge || typeof initialBridge.isIdleTargetAvailable !== 'function') {
+                return function () {};
+            }
             var active = true;
             function pollOnce() {
                 previewHiddenTimer = 0;
                 if (!active || destroyed || isAuthoritativeSnapshotMode()) return;
                 var W = getWindowBridge();
-                if (W && typeof W.isIdleTargetAvailable === 'function') {
-                    var available = true;
-                    try { available = W.isIdleTargetAvailable() !== false; } catch (_) { available = true; }
-                    if (!available) {
-                        active = false;
-                        onHidden();
-                        return;
-                    }
+                if (!W || typeof W.isIdleTargetAvailable !== 'function') {
+                    active = false;
+                    return;
+                }
+                var available = true;
+                try { available = W.isIdleTargetAvailable() !== false; } catch (_) { available = true; }
+                if (!available) {
+                    active = false;
+                    onHidden();
+                    return;
                 }
                 previewHiddenTimer = targetWindow.setTimeout(pollOnce, LEGACY_PREVIEW_HIDDEN_CHECK_MS);
             }

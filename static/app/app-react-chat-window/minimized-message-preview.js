@@ -18,6 +18,7 @@
     const SAME_WINDOW_INPUT_PAD_PX = 2;
     let pendingViewportWait = null;
     let lastCommittedViewportRevision = -1;
+    let lastCommittedHostSession = null;
     let legacyHiddenWatchCancel = null;
     let syncingSameWindowBounds = false;
     // 上次摆气泡时它有多宽，以及内容想要多高（上下放不下时，摆出来的比想要的矮）。
@@ -197,9 +198,24 @@
         return I.minimized && !I.getShell()?.classList.contains('is-legacy-full-ball');
     }
 
+    function isAuthoritativeSurfaceHidden() {
+        if (document.hidden === true) return true;
+        const proto = getSurfaceProtocol();
+        if (proto && typeof proto.hasAuthoritativeSnapshot === 'function' && proto.hasAuthoritativeSnapshot()) {
+            if (typeof proto.getLatestSnapshot === 'function') {
+                try {
+                    const snap = proto.getLatestSnapshot();
+                    if (snap && snap.visible === false) return true;
+                } catch (_) {}
+            }
+        }
+        return false;
+    }
+
     function canPreview() {
         return isYarnBall()
             && !isHostDragActive()
+            && !isAuthoritativeSurfaceHidden()
             && !I.getOverlay()?.hidden
             && I.getShell()?.dataset.nekoCat1PlayHidden !== 'true'
             && !I.isYuiGuideDragLocked();
@@ -444,7 +460,7 @@
             viewportRevision: null,
             snapshot: null,
         };
-        if (!isSameWindowHost() || !I.minimized) return emptyResult;
+        if (!isSameWindowHost() || !I.minimized || isHostDragActive()) return emptyResult;
         const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
         const proto = getSurfaceProtocol();
         const geoBefore = getSurfaceGeometry();
@@ -503,7 +519,8 @@
                 viewBefore && afterBounds
                 && (afterBounds.width !== viewBefore.width || afterBounds.height !== viewBefore.height)
             );
-            const viewportChanged = reply?.viewportChanged === true || sizeChanged;
+            const zoomChanged = Math.abs(afterZoom - zoomBefore) > 1e-4;
+            const viewportChanged = reply?.viewportChanged === true || sizeChanged || zoomChanged;
             return {
                 applied: true,
                 viewportChanged,
@@ -523,12 +540,14 @@
             viewBefore && afterBounds
             && (afterBounds.width !== viewBefore.width || afterBounds.height !== viewBefore.height)
         );
+        const afterZoom = normalizeZoomFactor(geoAfter?.zoomFactor ?? zoomBefore);
+        const zoomChanged = Math.abs(afterZoom - zoomBefore) > 1e-4;
         return {
             applied: true,
-            viewportChanged: sizeChanged,
+            viewportChanged: sizeChanged || zoomChanged,
             bounds: afterBounds,
             workArea: geoAfter?.workArea || null,
-            zoomFactor: normalizeZoomFactor(geoAfter?.zoomFactor ?? zoomBefore),
+            zoomFactor: afterZoom,
             viewportRevision: geoAfter?.viewportRevision ?? null,
             snapshot: null,
         };
@@ -594,8 +613,31 @@
             && Math.abs(height - expectedH) <= SAME_WINDOW_VIEWPORT_TOLERANCE_PX;
     }
 
+    function extractHostSessionKey(snapshot) {
+        if (!snapshot || typeof snapshot !== 'object') return null;
+        const raw = snapshot.hostSession !== undefined && snapshot.hostSession !== null
+            ? String(snapshot.hostSession).trim()
+            : (snapshot.epoch !== undefined && snapshot.epoch !== null ? String(snapshot.epoch).trim() : '');
+        return raw || null;
+    }
+
+    function readCurrentHostSessionKey() {
+        const proto = getSurfaceProtocol();
+        if (!proto || typeof proto.getLatestSnapshot !== 'function') return null;
+        return extractHostSessionKey(proto.getLatestSnapshot());
+    }
+
+    function syncCommittedHostSession(sessionKey) {
+        if (!sessionKey) return;
+        if (lastCommittedHostSession !== null && lastCommittedHostSession !== sessionKey) {
+            lastCommittedViewportRevision = -1;
+        }
+        lastCommittedHostSession = sessionKey;
+    }
+
     function reportViewportCommitted(viewportRevision) {
         if (!Number.isFinite(viewportRevision) || viewportRevision < 0) return;
+        syncCommittedHostSession(readCurrentHostSessionKey());
         const normalizedRevision = Math.floor(viewportRevision);
         lastCommittedViewportRevision = Math.max(lastCommittedViewportRevision, normalizedRevision);
         const proto = getSurfaceProtocol();
@@ -619,6 +661,7 @@
     function canUseSyncFastPath(syncResult) {
         if (pendingViewportWait) return false;
         if (!syncResult || syncResult.viewportChanged) return false;
+        syncCommittedHostSession(readCurrentHostSessionKey());
         const geo = getSurfaceGeometry();
         const targetBounds = syncResult.bounds || geo?.bounds || null;
         const targetZoom = normalizeZoomFactor(syncResult.zoomFactor ?? geo?.zoomFactor ?? 1);
@@ -637,7 +680,20 @@
         if (matched && wait.targetRevision !== null) {
             reportViewportCommitted(wait.targetRevision);
         }
-        if (!panel || !I.minimized || isHostDragActive() || (panel.hidden && !wait.open)) return;
+        if (!panel || !canPreview() || !hasPreviewContent() || (panel.hidden && !wait.open)) {
+            if (wait.open && !view?.isOpen()) {
+                hovering = false;
+                stopLegacyHiddenWatch();
+                if (panel) panel.hidden = true;
+                if (I.minimized && !isHostDragActive()) {
+                    fitSameWindowView('preview-closed');
+                }
+            } else if (view?.isOpen() && (!canPreview() || !hasPreviewContent())) {
+                hovering = false;
+                closePreview();
+            }
+            return;
+        }
         panel.hidden = false;
         placePreview();
         if (wait.open) void view.setOpen(true);
@@ -649,6 +705,28 @@
         }
     }
 
+    function armPendingViewportFallbackTimer(wait) {
+        if (!wait) return;
+        if (wait.fallbackTimer) {
+            window.clearTimeout(wait.fallbackTimer);
+            wait.fallbackTimer = 0;
+        }
+        wait.fallbackTimer = window.setTimeout(() => {
+            if (pendingViewportWait !== wait) return;
+            const latestGeo = getSurfaceGeometry();
+            const boundsToCheck = latestGeo?.bounds || wait.targetBounds;
+            const zoomToCheck = normalizeZoomFactor(latestGeo?.zoomFactor ?? wait.targetZoom);
+            const matchedAtFallback = isViewportMatched(boundsToCheck, zoomToCheck);
+            if (matchedAtFallback) {
+                const latestRev = normalizeViewportRevision(latestGeo?.viewportRevision);
+                if (latestRev !== null) {
+                    wait.targetRevision = latestRev;
+                }
+            }
+            settlePendingViewportWait(matchedAtFallback);
+        }, SAME_WINDOW_VIEWPORT_FALLBACK_MS);
+    }
+
     function waitForSameWindowViewport(reason, open, syncResult) {
         const geo = getSurfaceGeometry();
         const targetBounds = syncResult?.bounds || geo?.bounds || null;
@@ -657,12 +735,25 @@
         const targetRevision = normalizeViewportRevision(rawRev);
 
         if (pendingViewportWait) {
-            pendingViewportWait.reason = reason;
-            pendingViewportWait.open = pendingViewportWait.open || open;
-            if (targetBounds) pendingViewportWait.targetBounds = targetBounds;
-            pendingViewportWait.targetZoom = targetZoom;
-            if (targetRevision !== null) pendingViewportWait.targetRevision = targetRevision;
-            if (syncResult?.viewportChanged) pendingViewportWait.viewportChanged = true;
+            const activeWait = pendingViewportWait;
+            const boundsChanged = Boolean(
+                targetBounds && activeWait.targetBounds
+                && (targetBounds.width !== activeWait.targetBounds.width
+                    || targetBounds.height !== activeWait.targetBounds.height)
+            );
+            const revChanged = targetRevision !== null && targetRevision !== activeWait.targetRevision;
+            activeWait.reason = reason;
+            activeWait.open = activeWait.open || open;
+            if (targetBounds) activeWait.targetBounds = targetBounds;
+            activeWait.targetZoom = targetZoom;
+            if (targetRevision !== null) activeWait.targetRevision = targetRevision;
+            if (syncResult?.viewportChanged) activeWait.viewportChanged = true;
+            if (syncResult?.viewportChanged || boundsChanged || revChanged) {
+                armPendingViewportFallbackTimer(activeWait);
+            }
+            if (!activeWait.viewportChanged && isViewportMatched(activeWait.targetBounds, activeWait.targetZoom)) {
+                settlePendingViewportWait(true);
+            }
             return;
         }
 
@@ -729,14 +820,7 @@
             } catch (_) {}
         }
 
-        wait.fallbackTimer = window.setTimeout(() => {
-            if (pendingViewportWait !== wait) return;
-            const latestGeo = getSurfaceGeometry();
-            const boundsToCheck = latestGeo?.bounds || wait.targetBounds;
-            const zoomToCheck = normalizeZoomFactor(latestGeo?.zoomFactor ?? wait.targetZoom);
-            const matchedAtFallback = isViewportMatched(boundsToCheck, zoomToCheck);
-            settlePendingViewportWait(matchedAtFallback);
-        }, SAME_WINDOW_VIEWPORT_FALLBACK_MS);
+        armPendingViewportFallbackTimer(wait);
     }
 
     // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
@@ -752,6 +836,11 @@
             return;
         }
         const syncResult = reserveSameWindowPreviewRoom();
+        if (!canPreview() || !hasPreviewContent()) {
+            hovering = false;
+            closePreview();
+            return;
+        }
         if (canUseSyncFastPath(syncResult)) {
             placePreview();
             fitSameWindowView(reason);
@@ -762,6 +851,7 @@
 
     function handleAuthoritativeSnapshot(snapshot) {
         if (!snapshot || typeof snapshot !== 'object') return;
+        syncCommittedHostSession(extractHostSessionKey(snapshot));
         if (snapshot.visible === false || snapshot.hostDragActive === true) {
             if (isPreviewShowing() || desktopRequested) {
                 hovering = false;
@@ -898,6 +988,11 @@
         view.update(webPayload);
         previewOpenGeneration += 1;
         if (sameWindow) {
+            if (pendingViewportWait) {
+                waitForSameWindowViewport('preview-open', true, null);
+                startLegacyHiddenWatchIfNeeded();
+                return true;
+            }
             const syncResult = !view.isOpen() ? reserveSameWindowPreviewRoom() : {
                 applied: false,
                 viewportChanged: false,
@@ -907,6 +1002,16 @@
                 viewportRevision: null,
                 snapshot: null,
             };
+            // syncBounds 同步回包可能已携带 visible:false / hostDragActive:true 等状态，必须立即复核。
+            if (!canPreview() || !hasPreviewContent()) {
+                hovering = false;
+                stopLegacyHiddenWatch();
+                if (panel) panel.hidden = true;
+                if (!isHostDragActive() && I.minimized && syncResult.applied && syncResult.viewportChanged) {
+                    fitSameWindowView('preview-closed');
+                }
+                return false;
+            }
             if (!canUseSyncFastPath(syncResult)) {
                 // 视口尚未匹配或 revision 未提交：走事件驱动等待（ResizeObserver + resize + 150ms 安全兜底）。
                 waitForSameWindowViewport('preview-open', true, syncResult);
@@ -1011,12 +1116,13 @@
     const initialProto = getSurfaceProtocol();
     if (initialProto && typeof initialProto.subscribe === 'function') {
         initialProto.subscribe(handleAuthoritativeSnapshot);
+    } else {
+        window.addEventListener('neko:chat-surface-state-snapshot', event => {
+            if (event && event.detail && typeof event.detail === 'object') {
+                handleAuthoritativeSnapshot(event.detail);
+            }
+        });
     }
-    window.addEventListener('neko:chat-surface-state-snapshot', event => {
-        if (event && event.detail && typeof event.detail === 'object') {
-            handleAuthoritativeSnapshot(event.detail);
-        }
-    });
     if (typeof document.addEventListener === 'function') {
         document.addEventListener('visibilitychange', () => {
             if (document.hidden && (isPreviewShowing() || desktopRequested)) {

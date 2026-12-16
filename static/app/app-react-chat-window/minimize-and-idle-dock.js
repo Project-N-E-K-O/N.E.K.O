@@ -329,12 +329,43 @@
         }
     }
 
+    var IDLE_TARGET_HARD_SUPPRESSIONS = [
+        'user-closed',
+        'hide-all',
+        'auto-show-suppressed',
+        'auto-show',
+        'drawing-guess',
+        'storage-gate',
+        'full-selected'
+    ];
+
     function isElectronChatIdleTargetAvailable(bridge) {
         var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
         if (proto && typeof proto.hasAuthoritativeSnapshot === 'function' && proto.hasAuthoritativeSnapshot()) {
             var snap = typeof proto.getLatestSnapshot === 'function' ? proto.getLatestSnapshot() : null;
-            if (snap && typeof snap.visible === 'boolean') {
-                return snap.visible === true;
+            if (snap && typeof snap === 'object') {
+                var suppressions = Array.isArray(snap.suppressions) ? snap.suppressions : [];
+                for (var i = 0; i < IDLE_TARGET_HARD_SUPPRESSIONS.length; i += 1) {
+                    if (suppressions.indexOf(IDLE_TARGET_HARD_SUPPRESSIONS[i]) >= 0) {
+                        return false;
+                    }
+                }
+                // Match desktop `computeIdleTargetAvailable`: `cat-playground-ball` hides the page ball
+                // (`snap.visible === false`) while intentionally keeping the idle target available so the
+                // CAT1 playground yarn ball is not torn down mid-play.
+                if (snap.visible === false && suppressions.indexOf('cat-playground-ball') >= 0) {
+                    if (bridge && typeof bridge.isIdleTargetAvailable === 'function') {
+                        try {
+                            return bridge.isIdleTargetAvailable() !== false;
+                        } catch (_) {
+                            return true;
+                        }
+                    }
+                    return true;
+                }
+                if (typeof snap.visible === 'boolean') {
+                    return snap.visible === true;
+                }
             }
         }
         if (bridge && typeof bridge.isIdleTargetAvailable === 'function') {
@@ -705,9 +736,12 @@
             try {
                 carrierBounds = await bridge.getBounds();
             } catch (_) {}
+            if (isHostDragActive() || !isElectronChatWindowCollapsed(bridge) || I.hasElectronIdleDockPendingOrActive()) {
+                return;
+            }
         }
         var targetBounds = electronVisibleYarnRectToWindowBounds(bounds, carrierBounds);
-        if (!targetBounds) return;
+        if (!targetBounds || isHostDragActive()) return;
         try {
             if (typeof bridge.idleDockCommitCollapsedBounds === 'function') {
                 await bridge.idleDockCommitCollapsedBounds(targetBounds);
@@ -828,7 +862,7 @@
             } catch (_) {
                 bounds = null;
             }
-            if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
             bounds = rememberElectronIdleDockBounds(bounds);
         }
         if (!bounds || !Number.isFinite(Number(bounds.width)) || !Number.isFinite(Number(bounds.height))) {
@@ -853,11 +887,11 @@
             } catch (_) {
                 workArea = null;
             }
-            if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
             I.electronIdleDockWorkArea = workArea;
         }
         nextBounds = clampElectronDockBounds(nextBounds, I.electronIdleDockWorkArea);
-        if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+        if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
 
         if (typeof bridge.idleDockCommitCollapsedBounds === 'function') {
             var committedBounds = null;
@@ -866,7 +900,7 @@
             } catch (_) {
                 committedBounds = null;
             }
-            if (!isElectronIdleDockPositionCurrent(positionSeq)) return;
+            if (isHostDragActive() || !isElectronIdleDockPositionCurrent(positionSeq)) return;
             if (committedBounds !== false && committedBounds !== null && committedBounds !== undefined) {
                 rememberElectronIdleDockBounds(committedBounds);
                 return;
