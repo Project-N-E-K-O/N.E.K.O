@@ -74,6 +74,7 @@ from utils.tokenize import count_tokens
 
 from .contracts import (
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
+    PROACTIVE_REASON_PASS_BUSY,
     PROACTIVE_REASON_PASS_DUPLICATE,
     PROACTIVE_REASON_PASS_GENERATION_EMPTY,
     PROACTIVE_REASON_PASS_MODEL_PASS,
@@ -999,11 +1000,17 @@ async def _run_phase2_generation(
         vision_consent_epoch = getattr(mgr, "_proactive_vision_revocation_epoch", 0)
     live_consent_check = _proactive_vision_consent_checker(mgr, vision_consent_epoch)
 
+    def _dispatch_build_current() -> bool:
+        # Preserve preemption through both the initial build and a rewrite.
+        if round_is_current is not None and not round_is_current():
+            raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+        return True
+
     base_make_llm = partial(
         _make_proactive_llm,
         model_config,
         live_consent_check=live_consent_check,
-        round_is_current=round_is_current,
+        round_is_current=_dispatch_build_current if dispatch is not None else round_is_current,
         vision_consent_required=vision_consent_required,
         cache_static_prefix=True,
     )
@@ -1193,7 +1200,10 @@ async def _run_phase2_generation(
                     log=active_logger,
                 )
         except DispatchSkipped as skipped:
-            await _release_proactive_turn(mgr, proactive_sid)
+            # A busy slot has no output to interrupt. The round owner finalizes
+            # it without rotating the turn through a synthetic user message.
+            if skipped.reason != PROACTIVE_REASON_PASS_BUSY:
+                await _release_proactive_turn(mgr, proactive_sid)
             return Phase2GuardedOutput(result=ProactiveChatResult(body=_proactive_pass_body(skipped.reason)))
         if messenger_outcome.succeeded and on_model_reply is not None:
             on_model_reply()
@@ -1265,6 +1275,10 @@ async def _run_phase2_generation(
                 return False
             return round_is_current is None or round_is_current()
 
+        async def before_text_retry() -> bool:
+            # A retry can precede the first chunk and its normal turn check.
+            return dispatch is not None and dispatch.current()
+
         generated = await _generate_phase2_stream(
             current=dispatch.current if dispatch is not None else None,
             mgr=mgr,
@@ -1283,7 +1297,10 @@ async def _run_phase2_generation(
             log=active_logger,
             on_model_reply=on_model_reply,
             on_image_refused=_chat_image_refusal_hook(model_config),
-            before_cache_retry=before_cache_retry if use_vision or vision_consent_required else None,
+            before_cache_retry=(
+                before_cache_retry if use_vision or vision_consent_required
+                else before_text_retry if dispatch is not None else None
+            ),
         )
     if generated.result is not None:
         return Phase2GuardedOutput(result=generated.result)
@@ -1592,6 +1609,10 @@ async def _generate_phase2_stream(
                 on_image_refused()
         _abort(PROACTIVE_REASON_PASS_GENERATION_EMPTY)
 
+    # EOF or client cleanup can yield after the final chunk's turn check.
+    if not aborted and current is not None and not current():
+        _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+
     if pass_probe and not aborted:
         if "[PASS]" in pass_probe.upper():
             _abort(PROACTIVE_REASON_PASS_MODEL_PASS)
@@ -1705,6 +1726,8 @@ async def _generate_phase2_stream(
     )
     if aborted or not full_text.strip():
         final_reason = abort_reason_code or PROACTIVE_REASON_PASS_GENERATION_EMPTY
+        if final_reason == PROACTIVE_REASON_PASS_BUSY:
+            return Phase2Generation(result=ProactiveChatResult(body=_proactive_pass_body(final_reason)))
         if await _release_proactive_turn(mgr, proactive_sid):
             active_logger.debug(
                 "[%s] Phase 2 abort，已中断 TTS + 前端音频", lanlan_name
@@ -2192,7 +2215,8 @@ async def _guard_phase2_output(
                         else ""
                     ) or ""
         except DispatchSkipped as skipped:
-            await _release_proactive_turn(mgr, proactive_sid)
+            if skipped.reason != PROACTIVE_REASON_PASS_BUSY:
+                await _release_proactive_turn(mgr, proactive_sid)
             return _output(result=ProactiveChatResult(body=_proactive_pass_body(skipped.reason)))
         except Exception as exc:
             active_logger.warning(

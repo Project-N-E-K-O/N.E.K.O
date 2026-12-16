@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Callable
 from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass
@@ -62,6 +64,25 @@ class DispatchSkipped(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+
+# A cancelled caller cannot own the lifetime of a constructor already running
+# in a worker. Keep the disposal task alive until it has consumed the result.
+_discarding: set[asyncio.Task] = set()
+
+
+async def _discard_client(preparation):
+    try:
+        client = await preparation
+    except DispatchSkipped:
+        return
+    except Exception:
+        logging.getLogger(__name__).debug("Cancelled proactive preparation ended in error")
+        return
+    try:
+        await client.aclose()
+    except Exception:
+        logging.getLogger(__name__).warning("Could not close unused proactive client")
 
 
 class _ProactiveCall:
@@ -140,13 +161,30 @@ class ProactiveDispatch:
     async def _request(self, build, args, kwargs):
         from main_logic.role_runtime.resources import inference_budget as pool
 
-        self._check()
-        if pool.preflight_external(self.role_id, "proactive") != "available":
-            raise DispatchSkipped(PROACTIVE_REASON_PASS_BUSY)
-        with pool.prepare_deliberation() as preparing:
-            if not preparing:
+        caller = asyncio.current_task()
+
+        async def prepare():
+            # Cancellation or a new user turn may precede this task's first tick.
+            if caller is not None and caller.cancelling():
+                raise asyncio.CancelledError
+            self._check()
+            if pool.preflight_external(self.role_id, "proactive") != "available":
                 raise DispatchSkipped(PROACTIVE_REASON_PASS_BUSY)
-            client = await build(*args, **kwargs)
+            with pool.prepare_deliberation() as preparing:
+                if not preparing:
+                    raise DispatchSkipped(PROACTIVE_REASON_PASS_BUSY)
+                return await build(*args, **kwargs)
+
+        preparation = asyncio.create_task(prepare())
+        try:
+            client = await asyncio.shield(preparation)
+        except asyncio.CancelledError:
+            # Even an already completed build may not have handed its result to us.
+            if not preparation.cancelled():
+                disposal = asyncio.create_task(_discard_client(preparation))
+                _discarding.add(disposal)
+                disposal.add_done_callback(_discarding.discard)
+            raise
         async with client as llm:
             # A user input can retire this round during client construction.
             with self.attempt():

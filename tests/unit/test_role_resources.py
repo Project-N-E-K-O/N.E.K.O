@@ -126,10 +126,13 @@ async def test_cancel_and_failure_do_not_leak_a_slot_or_charge_a_denied_call():
         await task
     with pool.admission("b", "deliberation", explicit=True, spend=lambda: False) as result:
         assert result == "budget"
-    with pytest.raises(TimeoutError):
+
+    def time_out_after_admission():
         with pool.admission("b", "deliberation", explicit=True) as result:
             assert result == "admitted"
             raise TimeoutError
+
+    pytest.raises(TimeoutError, time_out_after_admission)
     report = pool.diagnostics()
     assert (report["active"], report["peak_active"]) == (0, 1)
     assert report["classes"]["proactive"]["cancelled"] == 1

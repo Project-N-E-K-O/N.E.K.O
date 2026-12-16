@@ -1,0 +1,130 @@
+"""Exercise the real phase-two cleanup and local turn state, without a service."""
+
+import asyncio
+from types import MethodType, SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from main_logic.core.turn import TurnMixin
+from main_logic.proactive_chat import contracts, generation
+from main_logic.proactive_chat.attention import Opportunity, ProactiveDispatch
+from main_logic.proactive_chat.delivery import ProactiveLifecycle
+from main_logic.role_runtime import resources, runtime
+from main_logic.session_state import ProactivePhase, SessionEvent, TurnOwner
+
+from .test_proactive_attention import _manager, pool  # noqa: F401
+
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio, pytest.mark.usefixtures("pool")]
+
+
+async def _claimed_turn():
+    mgr = _manager()
+    mgr.handle_new_message = MethodType(TurnMixin.handle_new_message, mgr)
+    mgr.lock = asyncio.Lock()
+    mgr._takeover_active = False
+    mgr.audio_resampler = Mock()
+    mgr._clear_tts_pipeline = AsyncMock()
+    mgr._reset_ai_turn_buffer = Mock()
+    mgr.send_user_activity = AsyncMock()
+    mgr._proactive_screenshot_request_id = "old-round"
+    assert await mgr.state.try_start_proactive(round_id="old-round")
+    await mgr.state.fire(SessionEvent.PROACTIVE_CLAIM, sid="s")
+    await mgr.state.fire(SessionEvent.PROACTIVE_PHASE2)
+    return mgr
+
+
+@pytest.mark.parametrize("case", ["messenger", "stream", "format_retry", "bm25", "user"])
+async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
+    mgr = await _claimed_turn()
+    lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="old-round")
+    opening = Opportunity.capture(mgr)
+    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current)
+    previous_activity = mgr.state.last_user_activity
+    budget = resources.inference_budget
+    withdraw = None
+
+    class Draft:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            nonlocal withdraw
+            if case in ("format_retry", "bm25"):
+                withdraw = budget.contend("now", "B")
+
+        async def astream(self, messages, **kwargs):
+            if case == "user":
+                mgr.current_speech_id = "new"
+                await mgr.state.fire(SessionEvent.USER_INPUT, sid="new")
+                yield SimpleNamespace(content="[CHAT]old")
+                return
+            if case == "bm25":
+                yield SimpleNamespace(content="[CHAT]A synthetic topic for today.")
+                return
+            assert case == "format_retry"
+            yield SimpleNamespace(content='[CHAT]{"source":"fixture"}')
+
+    if case == "bm25":
+        from memory import anti_repeat
+
+        corpus = Mock(apreload=AsyncMock())
+        corpus.score_unanswered_proactive_draft.return_value = SimpleNamespace(triggered=False)
+        corpus.score_draft.return_value = (100.0, {"topic": 100.0})
+        monkeypatch.setattr(anti_repeat, "get_anti_repeat_corpus", lambda: corpus)
+        monkeypatch.setattr(generation, "_proactive_directive_hits", lambda *_: [])
+        for check in ("_find_similar_recent_proactive_chat", "_find_verbatim_recent_proactive_chat"):
+            monkeypatch.setattr(generation, check, lambda *_a, **_kw: generation.ProactiveSimilarityMatch())
+
+    monkeypatch.setattr(generation, "count_tokens", len)
+    monkeypatch.setattr(generation, "leaks_thinking_in_content", lambda _: False)
+    build = AsyncMock(return_value=Draft())
+    messenger = AsyncMock()
+    monkeypatch.setattr(generation, "_make_proactive_llm", build)
+    monkeypatch.setattr(generation, "request_messenger_proactive_turn", messenger)
+    monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *a, **kw: case == "messenger")
+    try:
+        if case in ("messenger", "stream"):
+            withdraw = budget.contend("now", "B")
+        output = await generation._run_phase2_generation(
+            dispatch=dispatch, round_is_current=dispatch.current, mgr=mgr, proactive_sid="s",
+            model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
+            lanlan_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
+            dynamic_context="", screenshot_b64=None, focus_thinking=False, expects_source_tag=True,
+            active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,
+            meme_content=None, is_playing_music=False, music_cooldown=False,
+        )
+        assert output.result.body["action"] == "pass"
+        reason = output.result.body["reason_code"]
+        messenger.assert_not_awaited()
+        assert build.await_count == int(case in ("format_retry", "bm25", "user"))
+        if case == "bm25":
+            corpus.score_draft.assert_called_once()
+        if case == "user":
+            assert reason == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert mgr.state.is_proactive_preempted()
+            assert mgr.state.user_sid == mgr.current_speech_id == "new"
+            mgr._clear_tts_pipeline.assert_not_awaited()
+        else:
+            assert reason == contracts.PROACTIVE_REASON_PASS_BUSY
+            assert not mgr.state.is_proactive_preempted()
+            assert lifecycle.owns_round() and opening.current()
+            assert mgr.state.owner is TurnOwner.PROACTIVE
+            assert mgr.state.last_user_activity == previous_activity
+            assert mgr.state.user_sid is None
+            mgr.send_user_activity.assert_not_awaited()
+        finished = await lifecycle.finalize(output.result)
+        assert finished.body["reason_code"] == reason
+        assert mgr.state.phase is ProactivePhase.IDLE
+        assert mgr.state.owner is (TurnOwner.USER if case == "user" else TurnOwner.NONE)
+        assert await mgr.state.try_start_proactive(round_id="next-round")
+        mgr._proactive_screenshot_request_id = "next-round"
+        await lifecycle.finalize(output.result)
+        assert mgr.state.phase is ProactivePhase.PHASE1
+        assert mgr.state.proactive_round_id == "next-round"
+        await mgr.state.fire(SessionEvent.PROACTIVE_DONE, round_id="next-round")
+    finally:
+        if withdraw is not None:
+            withdraw()
+        await runtime.close_all([mgr])

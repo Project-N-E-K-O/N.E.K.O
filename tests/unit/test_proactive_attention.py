@@ -61,7 +61,7 @@ async def test_opening_on_original_service_respects_work_without_waiting_for_mod
             config_manager=SimpleNamespace(), session_manager={"Yui": mgr},
             character_data=("Local", "Yui", None, None, None, {}, None, None, None),
             game_route_active_for=lambda _name: False,
-            break_config_manager_provider=lambda: SimpleNamespace(),
+            break_config_manager_provider=SimpleNamespace,
             run_mini_game_invite_short_circuit=AsyncMock(),
             push_mini_game_invite_options=AsyncMock(), push_mini_game_invite_resolved=AsyncMock(),
         )
@@ -157,7 +157,7 @@ async def test_phase_one_reserves_only_the_actual_call(pool, monkeypatch, cause)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("busy", [False, True])
-async def test_stream_releases_original_turn_on_busy_or_user_input(pool, monkeypatch, busy):
+async def test_stream_interrupts_only_on_user_input_not_busy(pool, monkeypatch, busy):
     mgr = _manager()
     opening = Opportunity.capture(mgr)
     dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current)
@@ -199,11 +199,12 @@ async def test_stream_releases_original_turn_on_busy_or_user_input(pool, monkeyp
         withdraw()
         assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_BUSY
         generation._make_proactive_llm.assert_not_awaited()
+        release.assert_not_awaited()
     else:
         assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
         assert client.closed
+        release.assert_awaited_once_with(mgr, "s")
     assert pool.diagnostics()["active"] == 0
-    release.assert_awaited_once_with(mgr, "s")
     await runtime.close_all([mgr])
 
 
@@ -255,7 +256,7 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
                 assert pool.diagnostics()["active"] == 1  # B still owns its slot.
             if case == "busy":
                 assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_BUSY
-                release.assert_awaited_once_with(mgr, "s")
+                release.assert_not_awaited()
         elif case in {"cancelled", "error"}:
             with pytest.raises(asyncio.CancelledError if case == "cancelled" else RuntimeError):
                 await phase
