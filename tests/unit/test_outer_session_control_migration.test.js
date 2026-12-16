@@ -610,12 +610,20 @@ test('5. live2d-ui-buttons mic click handler guards starting mic via SessionCont
     assert.equal(h3.dispatched[0].type, 'live2d-mic-toggle');
     assert.equal(h3.dispatched[0].detail.active, false);
 
-    // Isolated environment without store degrades safely and still toggles.
+    // Isolated environment without store degrades safely to window.isMicStarting
+    // (matching VRM/MMD/PNGTuber startup click guards).
     const h4 = createMicClickHarness({ sessionControl: undefined, isMicStarting: true, initialActive: 'false' });
     h4.click();
-    assert.equal(h4.dispatched.length, 1);
-    assert.equal(h4.dispatched[0].detail.active, true);
-    assert.deepEqual(h4.queriedLegacyIds, []);
+    assert.equal(h4.btn.dataset.active, 'true');
+    assert.equal(h4.imgOff.style.opacity, '0');
+    assert.equal(h4.imgOn.style.opacity, '1');
+    assert.equal(h4.dispatched.length, 0);
+
+    const h5 = createMicClickHarness({ sessionControl: undefined, isMicStarting: false, initialActive: 'false' });
+    h5.click();
+    assert.equal(h5.dispatched.length, 1);
+    assert.equal(h5.dispatched[0].detail.active, true);
+    assert.deepEqual(h5.queriedLegacyIds, []);
 });
 
 test('6. common_ui toggleScreenShare reads SessionControlStore without #screenButton DOM and degrades safely', () => {
@@ -741,21 +749,23 @@ test('7. yui-guide director foundation tracks voiceUsed via SessionControlStore 
     // Idle store on boot must not prematurely mark voiceUsed.
     assert.equal(ns.hasAvatarFloatingGuideUsage('voiceUsed'), false);
 
-    // Day 1 ends at t=1_001_000; voice starts via SessionControlStore at t=1_002_000; Day 3 starts at t=1_003_000.
+    // Day 1 ends at t=1_001_000. A failed/cancelled startup attempt that only sets
+    // mic.active without entering mic.recording must NOT falsely persist voiceUsed.
     clock.now = 1_001_000;
     ns.recordAvatarFloatingGuideRoundEnd(1);
 
+    clock.now = 1_001_500;
+    store.setMicState({ active: true, recording: false }, 'voice-start-attempt');
+    store.setMicState({ active: false, recording: false }, 'voice-start-cancelled');
+    assert.equal(ns.hasAvatarFloatingGuideUsage('voiceUsed'), false);
+
+    // Actual voice capture (mic.recording: false -> true) at t=1_002_000 records voiceUsed.
     clock.now = 1_002_000;
-    store.setMicState({ active: true }, 'voice-start');
+    store.setMicState({ active: true, recording: true }, 'mic-capture-starting');
     assert.equal(ns.hasAvatarFloatingGuideUsage('voiceUsed'), true);
     assert.equal(ns.readAvatarFloatingGuideUsageState().voiceUsedAt, 1_002_000);
 
-    // Recording becoming true while already active must NOT overwrite voiceUsedAt;
-    // stopping voice must NOT mark voiceUsed again.
-    clock.now = 1_002_500;
-    store.setMicState({ recording: true }, 'voice-recording');
-    assert.equal(ns.readAvatarFloatingGuideUsageState().voiceUsedAt, 1_002_000);
-
+    // Stopping voice must NOT mark voiceUsed again.
     clock.now = 1_002_800;
     store.setMicState({ active: false, recording: false }, 'voice-stop');
     assert.equal(ns.readAvatarFloatingGuideUsageState().voiceUsedAt, 1_002_000);
@@ -764,26 +774,27 @@ test('7. yui-guide director foundation tracks voiceUsed via SessionControlStore 
     ns.recordAvatarFloatingGuideRoundStart(3);
     assert.equal(ns.hasAvatarFloatingGuideVoiceUsedAfterDay1EndBeforeRoundStart(3), true);
 
-    // Starting voice again later updates voiceUsedAt on the new false -> true transition.
+    // A later reconnect after Day 3 starts must NOT overwrite the already-qualified
+    // Day 1 -> Day 3 voiceUsedAt timestamp past day3StartedAt.
     clock.now = 1_005_000;
-    store.setMicState({ active: true }, 'voice-restart');
-    assert.equal(ns.readAvatarFloatingGuideUsageState().voiceUsedAt, 1_005_000);
+    store.setMicState({ active: true, recording: true }, 'memory-edited-reconnect');
+    assert.equal(ns.readAvatarFloatingGuideUsageState().voiceUsedAt, 1_002_000);
+    assert.equal(ns.hasAvatarFloatingGuideVoiceUsedAfterDay1EndBeforeRoundStart(3), true);
     assert.deepEqual(doc.queriedLegacyIds, []);
 
-    // Already-active store at boot marks voiceUsed immediately.
-    const preActiveStore = createSessionControlStore({ document: null });
-    preActiveStore.setMicState({ active: true }, 'pre-active');
+    // Already-recording store at boot marks voiceUsed immediately.
+    const preRecordingStore = createSessionControlStore({ document: null });
+    preRecordingStore.setMicState({ active: true, recording: true }, 'pre-recording');
     const preClock = { now: 2_000_000 };
-    const preBoot = bootFoundation({ sessionControl: preActiveStore, clock: preClock });
+    const preBoot = bootFoundation({ sessionControl: preRecordingStore, clock: preClock });
     assert.equal(preBoot.ns.hasAvatarFloatingGuideUsage('voiceUsed'), true);
     assert.equal(preBoot.ns.readAvatarFloatingGuideUsageState().voiceUsedAt, 2_000_000);
 
-    // 1-arg subscribe(nextState) stub (without prevState) still detects false -> true transition.
+    // 1-arg subscribe(nextState) stub (without prevState) still detects false -> true recording transition.
     let singleArgListener = null;
     const singleArgClock = { now: 3_000_000 };
     const singleArgBoot = bootFoundation({
         sessionControl: {
-            isMicActive: () => false,
             isMicRecording: () => false,
             subscribe(fn) {
                 singleArgListener = fn;
@@ -794,7 +805,7 @@ test('7. yui-guide director foundation tracks voiceUsed via SessionControlStore 
     });
     assert.equal(singleArgBoot.ns.hasAvatarFloatingGuideUsage('voiceUsed'), false);
     singleArgClock.now = 3_001_000;
-    singleArgListener({ voiceActive: true });
+    singleArgListener({ voiceRecording: true });
     assert.equal(singleArgBoot.ns.hasAvatarFloatingGuideUsage('voiceUsed'), true);
     assert.equal(singleArgBoot.ns.readAvatarFloatingGuideUsageState().voiceUsedAt, 3_001_000);
 

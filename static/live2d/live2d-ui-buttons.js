@@ -419,8 +419,9 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
             e.stopPropagation();
 
             if (config.id === 'mic') {
+                const isMicStarting = window.isMicStarting || false;
                 const sessionControl = window.nekoSessionControl;
-                let isMicActive = false;
+                let isMicActive = Boolean(isMicStarting);
                 if (sessionControl) {
                     if (typeof sessionControl.isMicActive === 'function') {
                         isMicActive = Boolean(sessionControl.isMicActive());
@@ -429,18 +430,15 @@ Live2DManager.prototype.setupFloatingButtons = function(model) {
                         isMicActive = Boolean(controlState && controlState.mic && controlState.mic.active);
                     }
                 }
-                if (isMicActive) {
-                    const isMicStarting = window.isMicStarting || false;
-                    if (isMicStarting) {
-                        if (btn.dataset.active !== 'true') {
-                            btn.dataset.active = 'true';
-                            if (imgOff && imgOn) {
-                                imgOff.style.opacity = '0';
-                                imgOn.style.opacity = '1';
-                            }
+                if (isMicActive && isMicStarting) {
+                    if (btn.dataset.active !== 'true') {
+                        btn.dataset.active = 'true';
+                        if (imgOff && imgOn) {
+                            imgOff.style.opacity = '0';
+                            imgOn.style.opacity = '1';
                         }
-                        return;
                     }
+                    return;
                 }
             }
 

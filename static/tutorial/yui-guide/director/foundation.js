@@ -530,29 +530,36 @@
         }, true);
         const sessionControl = window.nekoSessionControl;
         if (sessionControl) {
-            const isVoiceActiveSnapshot = function (state) {
-                return Boolean(state && (state.voiceActive || (state.mic && (state.mic.active || state.mic.recording))));
+            const isVoiceRecordingSnapshot = function (state) {
+                return Boolean(state && (state.voiceRecording || (state.mic && state.mic.recording)));
             };
-            let lastKnownVoiceActive = false;
-            if (typeof sessionControl.isMicActive === 'function' && sessionControl.isMicActive()) {
-                lastKnownVoiceActive = true;
-            } else if (typeof sessionControl.isMicRecording === 'function' && sessionControl.isMicRecording()) {
-                lastKnownVoiceActive = true;
-            } else if (typeof sessionControl.getState === 'function') {
-                lastKnownVoiceActive = isVoiceActiveSnapshot(sessionControl.getState());
-            }
-            if (lastKnownVoiceActive) {
+            const markVoiceUsedFromSessionControl = function () {
+                // Preserve an already-qualified Day 1 -> Day 3 voice-usage record so a
+                // later automatic reconnect (e.g. memory-edited-reconnect after Day 3
+                // starts) cannot overwrite voiceUsedAt past day3StartedAt.
+                if (hasAvatarFloatingGuideVoiceUsedAfterDay1EndBeforeRoundStart(3)) {
+                    return;
+                }
                 markAvatarFloatingGuideUsage('voiceUsed');
+            };
+            let lastKnownVoiceRecording = false;
+            if (typeof sessionControl.isMicRecording === 'function') {
+                lastKnownVoiceRecording = Boolean(sessionControl.isMicRecording());
+            } else if (typeof sessionControl.getState === 'function') {
+                lastKnownVoiceRecording = isVoiceRecordingSnapshot(sessionControl.getState());
+            }
+            if (lastKnownVoiceRecording) {
+                markVoiceUsedFromSessionControl();
             }
             if (typeof sessionControl.subscribe === 'function') {
                 sessionControl.subscribe(function (nextState, prevState) {
-                    const nextVoiceActive = isVoiceActiveSnapshot(nextState);
-                    const prevVoiceActive = prevState && typeof prevState === 'object'
-                        ? isVoiceActiveSnapshot(prevState)
-                        : lastKnownVoiceActive;
-                    lastKnownVoiceActive = nextVoiceActive;
-                    if (nextVoiceActive && !prevVoiceActive) {
-                        markAvatarFloatingGuideUsage('voiceUsed');
+                    const nextVoiceRecording = isVoiceRecordingSnapshot(nextState);
+                    const prevVoiceRecording = prevState && typeof prevState === 'object'
+                        ? isVoiceRecordingSnapshot(prevState)
+                        : lastKnownVoiceRecording;
+                    lastKnownVoiceRecording = nextVoiceRecording;
+                    if (nextVoiceRecording && !prevVoiceRecording) {
+                        markVoiceUsedFromSessionControl();
                     }
                 });
             }
