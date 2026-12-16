@@ -1,0 +1,761 @@
+/**
+ * app-react-chat-window/bootstrap-03-launch-coordinator.js
+ * Unique openWindow coordinator mediating all 6+ concurrent launch sources.
+ *
+ * Priority lattice:
+ *   auto:0 < interpage:1 < nekopower-ask:2 < audio:3 < theater:4 < tutorial:5 < user:6
+ *
+ * Invariants:
+ * - While `bootPromise` is in flight (`bootPhase === 'booting'`), concurrent
+ *   `openWindow` calls monotonically upgrade and coalesce into one merged intent
+ *   (lower priority `auto` can never downgrade an explicit caller or drop
+ *   `desiredCompactState`).
+ * - When an explicit open beats `auto` on a reloaded folded same-window chat,
+ *   expands straight into the bar while preserving theater `input` state and
+ *   cancelling `initialMinimized` without detouring through ball mode (#4889).
+ * - Once `bootPhase === 'ready'`, late `auto` calls (e.g. legacy desktop
+ *   `_tryAutoOpen({ auto: true })`) are idempotent no-ops.
+ * - `refetchGalgameOptionsAfterOpen()` runs strictly once per `hidden -> open`
+ *   transition, never on repeated open calls while already visible.
+ * - When Electron authoritative snapshots are enabled (`supportsSurfaceSnapshot`),
+ *   closes the first-frame snapshot gap via listener + `getLatestSnapshot()` +
+ *   `get-snapshot` command fallback and dispatches `request-open` without local
+ *   optimistic writes.
+ *
+ * Classic global script; loaded after bootstrap-02-shell-state-machine.js and
+ * before bootstrap-state-and-geometry.js (listed in parts-manifest.json).
+ */
+(function () {
+    'use strict';
+
+    window.reactChatWindowHost = window.reactChatWindowHost || {};
+    var I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
+
+    var LAUNCH_SOURCE_PRIORITY = Object.freeze({
+        'auto': 0,
+        'interpage': 1,
+        'nekopower-ask': 2,
+        'audio': 3,
+        'theater': 4,
+        'tutorial': 5,
+        'user': 6
+    });
+
+    var COMPACT_CHAT_STATES = ['default', 'options', 'input'];
+    var SNAPSHOT_EVENT_NAME = 'neko:chat-surface-state-snapshot';
+
+    function isDomEventLike(value) {
+        if (!value || typeof value !== 'object') return false;
+        return typeof value.preventDefault === 'function' || typeof value.stopPropagation === 'function';
+    }
+
+    function normalizeDesiredCompactState(value) {
+        return COMPACT_CHAT_STATES.indexOf(value) >= 0 ? value : null;
+    }
+
+    function normalizeLaunchIntent(options) {
+        if (!options || typeof options !== 'object' || isDomEventLike(options)) {
+            return {
+                source: 'user',
+                priority: LAUNCH_SOURCE_PRIORITY.user,
+                requireExpanded: true,
+                auto: false,
+                desiredCompactState: null,
+                mergeCount: 1
+            };
+        }
+
+        var source = '';
+        if (
+            typeof options.source === 'string'
+            && Object.prototype.hasOwnProperty.call(LAUNCH_SOURCE_PRIORITY, options.source)
+        ) {
+            source = options.source;
+        } else if (options.auto === true) {
+            source = 'auto';
+        } else {
+            source = 'user';
+        }
+
+        var priority = LAUNCH_SOURCE_PRIORITY[source];
+        var requireExpanded = source === 'auto'
+            ? options.requireExpanded === true
+            : options.requireExpanded !== false;
+
+        return {
+            source: source,
+            priority: priority,
+            requireExpanded: requireExpanded,
+            auto: !requireExpanded,
+            desiredCompactState: normalizeDesiredCompactState(options.desiredCompactState),
+            mergeCount: 1
+        };
+    }
+
+    function mergeLaunchIntents(current, incoming) {
+        if (!current) return incoming;
+        if (!incoming) return current;
+
+        var winner = incoming.priority >= current.priority ? incoming : current;
+        var requireExpanded = !!(current.requireExpanded || incoming.requireExpanded);
+        var desiredCompactState = current.desiredCompactState;
+        if (
+            incoming.desiredCompactState
+            && (incoming.priority >= current.priority || !current.desiredCompactState)
+        ) {
+            desiredCompactState = incoming.desiredCompactState;
+        }
+
+        return {
+            source: winner.source,
+            priority: winner.priority,
+            requireExpanded: requireExpanded,
+            auto: !requireExpanded,
+            desiredCompactState: desiredCompactState,
+            mergeCount: (current.mergeCount || 1) + (incoming.mergeCount || 1)
+        };
+    }
+
+    function createChatWindowLaunchCoordinator(config) {
+        var opts = config && typeof config === 'object' ? config : {};
+        var bootPhase = 'idle'; // 'idle' | 'booting' | 'ready'
+        var bootPromise = null;
+        var pendingIntent = null;
+        var initialMinimizedHandled = false;
+        var snapshotListenerInstalled = false;
+        var pendingOpenAfterModelManagerHidden = false;
+        var lastResolvedIntent = null;
+        var openTransitionsCount = 0;
+
+        function getMachine() {
+            return opts.shellStateMachine || I.shellStateMachine;
+        }
+
+        function getDesktopChatSurface() {
+            if (typeof opts.getDesktopChatSurface === 'function') {
+                return opts.getDesktopChatSurface();
+            }
+            try {
+                return window.nekoDesktopHost && window.nekoDesktopHost.chatSurface
+                    ? window.nekoDesktopHost.chatSurface
+                    : null;
+            } catch (_) {
+                return null;
+            }
+        }
+
+        function isElectronChatWindow() {
+            if (typeof opts.isElectronChatWindow === 'function') return !!opts.isElectronChatWindow();
+            return typeof I.isElectronChatWindow === 'function' ? !!I.isElectronChatWindow() : false;
+        }
+
+        function isSameWindowHost() {
+            if (typeof opts.isSameWindowChatHost === 'function') return !!opts.isSameWindowChatHost();
+            return typeof I.isSameWindowChatHost === 'function' ? !!I.isSameWindowChatHost() : false;
+        }
+
+        function isMainUIHiddenByModelManager() {
+            if (typeof opts.isMainUIHiddenByModelManager === 'function') {
+                return !!opts.isMainUIHiddenByModelManager();
+            }
+            try {
+                if (typeof window.isMainUIHiddenByModelManager === 'function') {
+                    return !!window.isMainUIHiddenByModelManager();
+                }
+            } catch (_) {}
+            return !!(document.body && document.body.classList.contains('neko-main-ui-hidden-by-model-manager'));
+        }
+
+        function getOverlay() {
+            if (typeof opts.getOverlay === 'function') return opts.getOverlay();
+            return typeof I.getOverlay === 'function' ? I.getOverlay() : null;
+        }
+
+        function getShell() {
+            if (typeof opts.getShell === 'function') return opts.getShell();
+            return typeof I.getShell === 'function' ? I.getShell() : null;
+        }
+
+        function getSameWindowChatApi() {
+            if (typeof opts.getSameWindowChatApi === 'function') return opts.getSameWindowChatApi();
+            return typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        }
+
+        function getMinimizedSize() {
+            if (typeof opts.getMinimizedSize === 'function') return opts.getMinimizedSize();
+            return Number.isFinite(I.MINIMIZED_SIZE) ? I.MINIMIZED_SIZE : 58;
+        }
+
+        function prewarmUserDisplayName() {
+            if (typeof opts.prewarmUserDisplayName === 'function') {
+                opts.prewarmUserDisplayName();
+            } else if (typeof I.prewarmUserDisplayName === 'function') {
+                I.prewarmUserDisplayName();
+            }
+        }
+
+        function ensureBundleLoaded() {
+            if (typeof opts.ensureBundleLoaded === 'function') {
+                return Promise.resolve(opts.ensureBundleLoaded());
+            }
+            if (typeof I.ensureBundleLoaded === 'function') {
+                return Promise.resolve(I.ensureBundleLoaded());
+            }
+            return Promise.resolve();
+        }
+
+        function isMounted() {
+            if (typeof opts.isMounted === 'function') return !!opts.isMounted();
+            return !!I.mounted;
+        }
+
+        function mountWindow() {
+            if (typeof opts.mountWindow === 'function') return !!opts.mountWindow();
+            return typeof I.mountWindow === 'function' ? !!I.mountWindow() : false;
+        }
+
+        function showToast(text, duration) {
+            if (typeof opts.showToast === 'function') {
+                opts.showToast(text, duration);
+            } else if (typeof I.showToast === 'function') {
+                I.showToast(text, duration);
+            }
+        }
+
+        function getI18nText(key, fallback) {
+            if (typeof opts.getI18nText === 'function') return opts.getI18nText(key, fallback);
+            if (typeof I.getI18nText === 'function') return I.getI18nText(key, fallback);
+            return fallback;
+        }
+
+        function dispatchHostEvent(name, detail) {
+            if (typeof opts.dispatchHostEvent === 'function') {
+                opts.dispatchHostEvent(name, detail);
+            } else if (typeof I.dispatchHostEvent === 'function') {
+                I.dispatchHostEvent(name, detail);
+            }
+        }
+
+        function dispatchWindowOpened() {
+            if (typeof opts.dispatchWindowOpened === 'function') {
+                opts.dispatchWindowOpened();
+                return;
+            }
+            if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+                window.dispatchEvent(new Event('react-chat-window:opened'));
+            }
+        }
+
+        function refetchGalgameOptionsAfterOpen() {
+            if (typeof opts.refetchGalgameOptionsAfterOpen === 'function') {
+                opts.refetchGalgameOptionsAfterOpen();
+            } else if (typeof I.refetchGalgameOptionsAfterOpen === 'function') {
+                I.refetchGalgameOptionsAfterOpen();
+            }
+        }
+
+        function syncChatSurfaceModeUI() {
+            if (typeof opts.syncChatSurfaceModeUI === 'function') {
+                opts.syncChatSurfaceModeUI();
+            } else if (typeof I.syncChatSurfaceModeUI === 'function') {
+                I.syncChatSurfaceModeUI();
+            }
+        }
+
+        function syncCompactSurfaceAnchor() {
+            if (typeof opts.syncCompactSurfaceAnchor === 'function') {
+                opts.syncCompactSurfaceAnchor();
+            } else if (typeof I.syncCompactSurfaceAnchor === 'function') {
+                I.syncCompactSurfaceAnchor();
+            }
+        }
+
+        function seedCompactSurfaceAnchorForRender() {
+            if (typeof opts.seedCompactSurfaceAnchorForRender === 'function') {
+                opts.seedCompactSurfaceAnchorForRender();
+            } else if (typeof I.seedCompactSurfaceAnchorForRender === 'function') {
+                I.seedCompactSurfaceAnchorForRender();
+            }
+        }
+
+        function scheduleCompactMinimizeBallTracking() {
+            if (typeof opts.scheduleCompactMinimizeBallTracking === 'function') {
+                opts.scheduleCompactMinimizeBallTracking();
+            } else if (typeof I.scheduleCompactMinimizeBallTracking === 'function') {
+                I.scheduleCompactMinimizeBallTracking();
+            }
+        }
+
+        function scheduleMobileContentLayout() {
+            if (typeof opts.scheduleMobileContentLayout === 'function') {
+                opts.scheduleMobileContentLayout();
+            } else if (typeof I.scheduleMobileContentLayout === 'function') {
+                I.scheduleMobileContentLayout();
+            }
+        }
+
+        function restoreFullPosition() {
+            if (typeof opts.restoreFullPosition === 'function') {
+                opts.restoreFullPosition();
+            } else if (typeof I.restoreFullPosition === 'function') {
+                I.restoreFullPosition();
+            }
+        }
+
+        function shouldDelayCompactSurfaceOpenForModel() {
+            if (typeof opts.shouldDelayCompactSurfaceOpenForModel === 'function') {
+                return !!opts.shouldDelayCompactSurfaceOpenForModel();
+            }
+            return typeof I.shouldDelayCompactSurfaceOpenForModel === 'function'
+                ? !!I.shouldDelayCompactSurfaceOpenForModel()
+                : false;
+        }
+
+        function setCompactSurfacePendingModelOpen(pending) {
+            if (typeof opts.setCompactSurfacePendingModelOpen === 'function') {
+                opts.setCompactSurfacePendingModelOpen(pending);
+            } else {
+                I.compactSurfacePendingModelOpen = !!pending;
+            }
+        }
+
+        function setChatSurfaceMode(mode, transitionOptions) {
+            if (typeof opts.setChatSurfaceMode === 'function') {
+                return opts.setChatSurfaceMode(mode, transitionOptions);
+            }
+            if (typeof I.setChatSurfaceMode === 'function') {
+                return I.setChatSurfaceMode(mode, transitionOptions);
+            }
+            return mode;
+        }
+
+        function setCompactChatState(nextState) {
+            if (typeof opts.setCompactChatState === 'function') {
+                return opts.setCompactChatState(nextState);
+            }
+            if (typeof I.setCompactChatState === 'function') {
+                return I.setCompactChatState(nextState);
+            }
+            if (I.state) I.state.compactChatState = nextState;
+            return nextState;
+        }
+
+        function resetCompactChatState() {
+            if (typeof opts.resetCompactChatState === 'function') {
+                opts.resetCompactChatState();
+            } else if (typeof I.resetCompactChatState === 'function') {
+                I.resetCompactChatState();
+            }
+        }
+
+        function applyMinimizedShellState(minimized) {
+            if (typeof opts.applyMinimizedShellState === 'function') {
+                opts.applyMinimizedShellState(minimized);
+            } else if (typeof I.applyMinimizedShellState === 'function') {
+                I.applyMinimizedShellState(minimized);
+            }
+        }
+
+        function setSameWindowMinimizedTargetOverride(target) {
+            if (typeof opts.setSameWindowMinimizedTargetOverride === 'function') {
+                opts.setSameWindowMinimizedTargetOverride(target);
+            } else {
+                I.sameWindowMinimizedTargetOverride = target;
+            }
+        }
+
+        function installSnapshotListenerIfNeeded() {
+            if (snapshotListenerInstalled) return;
+            snapshotListenerInstalled = true;
+            var eventTarget = opts.eventTarget || window;
+            if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return;
+            eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event) {
+                var snapshot = event && event.detail;
+                var machine = getMachine();
+                if (snapshot && machine && typeof machine.applyAuthoritativeSnapshot === 'function') {
+                    machine.applyAuthoritativeSnapshot(snapshot);
+                }
+            });
+        }
+
+        // First-frame authoritative snapshot closure (B3):
+        // 1) attach listener -> 2) synchronous getLatestSnapshot() -> 3) fallback get-snapshot invoke.
+        function ensureAuthoritativeSnapshotSynced() {
+            var machine = getMachine();
+            if (!machine || typeof machine.isAuthoritativeSnapshotDriven !== 'function' || !machine.isAuthoritativeSnapshotDriven()) {
+                return null;
+            }
+            installSnapshotListenerIfNeeded();
+            var chatSurface = getDesktopChatSurface();
+            if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
+                var cached = null;
+                try {
+                    cached = chatSurface.getLatestSnapshot();
+                } catch (_) {}
+                if (cached && typeof cached === 'object') {
+                    machine.applyAuthoritativeSnapshot(cached);
+                    return Promise.resolve(cached);
+                }
+            }
+            if (typeof machine.dispatchAuthoritativeCommand === 'function') {
+                return machine.dispatchAuthoritativeCommand({
+                    protocolVersion: 1,
+                    clientSeq: machine.nextClientSeq(),
+                    rendererSession: machine.getRendererSession(),
+                    kind: 'get-snapshot'
+                });
+            }
+            return Promise.resolve(null);
+        }
+
+        function handleSameWindowInitialMinimized(intent) {
+            if (initialMinimizedHandled) return false;
+            initialMinimizedHandled = true;
+            var machine = getMachine();
+            if (!isSameWindowHost() || (machine && machine.isMinimized())) return false;
+
+            var machineState = machine ? machine.getState() : null;
+            var flag = typeof opts.getSameWindowFlag === 'function'
+                ? opts.getSameWindowFlag()
+                : window.__NEKO_SAME_WINDOW_CHAT__;
+            var wantsInitialMinimized = !!(
+                (machineState && machineState.initialMinimized === true)
+                || (flag && flag.initialMinimized === true)
+            );
+            if (!wantsInitialMinimized) return false;
+
+            if (intent.requireExpanded) {
+                // Explicit open beat auto-open on a reloaded ball: expand straight into bar
+                // without detouring through ball mode, preserving theater input state and
+                // avoiding audio-message collapse lockouts (#4889).
+                var sameWindowApi = getSameWindowChatApi();
+                if (sameWindowApi) {
+                    try {
+                        if (typeof sameWindowApi.cancelInitialMinimized === 'function') {
+                            sameWindowApi.cancelInitialMinimized();
+                        }
+                    } catch (_) {}
+                    try {
+                        if (typeof sameWindowApi.prepareExpand === 'function') {
+                            sameWindowApi.prepareExpand();
+                        }
+                    } catch (_) {}
+                }
+                syncCompactSurfaceAnchor();
+                dispatchHostEvent('chat-surface-mode-change', {
+                    mode: 'compact',
+                    previousMode: 'minimized',
+                    desktopBallAlreadyTakenOver: false
+                });
+                return true;
+            }
+
+            // Pure auto-open on a reloaded folded chat: draw ball centered inside the ball-sized view.
+            var size = getMinimizedSize();
+            var viewportW = typeof opts.getViewportWidth === 'function' ? opts.getViewportWidth() : window.innerWidth;
+            var viewportH = typeof opts.getViewportHeight === 'function' ? opts.getViewportHeight() : window.innerHeight;
+            setSameWindowMinimizedTargetOverride({
+                width: size,
+                height: size,
+                left: Math.max(0, Math.round((viewportW - size) / 2)),
+                top: Math.max(0, Math.round((viewportH - size) / 2))
+            });
+            setChatSurfaceMode('minimized', {
+                skipShellCollapseAnimation: true,
+                sameWindowInitialMinimized: true
+            });
+            setSameWindowMinimizedTargetOverride(null);
+            return true;
+        }
+
+        function emitOpenedTransitionOnce(wasHidden) {
+            if (!wasHidden) return;
+            openTransitionsCount += 1;
+            dispatchWindowOpened();
+            refetchGalgameOptionsAfterOpen();
+        }
+
+        function applyOpenWithIntent(intent) {
+            var machine = getMachine();
+            var overlay = getOverlay();
+            if (!overlay) {
+                return { opened: false, reason: 'no-overlay', intent: intent };
+            }
+
+            if (!isElectronChatWindow() && isMainUIHiddenByModelManager()) {
+                pendingOpenAfterModelManagerHidden = true;
+                return { opened: false, deferred: 'model-manager-hidden', intent: intent };
+            }
+
+            var wasHidden = !!overlay.hidden;
+            var wasMinimized = !!(machine ? machine.isMinimized() : false);
+            var authoritative = !!(machine && machine.isAuthoritativeSnapshotDriven());
+
+            if (authoritative) {
+                if (!isMounted() && !mountWindow()) {
+                    showToast(getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
+                    return { opened: false, reason: 'mount-failed', intent: intent };
+                }
+                initialMinimizedHandled = true;
+                var openCmd = {
+                    protocolVersion: 1,
+                    clientSeq: machine.nextClientSeq(),
+                    rendererSession: machine.getRendererSession(),
+                    kind: 'request-open',
+                    source: intent.source,
+                    requireExpanded: intent.requireExpanded
+                };
+                if (intent.desiredCompactState) {
+                    openCmd.desiredCompactState = intent.desiredCompactState;
+                }
+                var cmdPromise = machine.dispatchAuthoritativeCommand(openCmd);
+                lastResolvedIntent = intent;
+                overlay.hidden = false;
+                if (document.body && document.body.classList) {
+                    document.body.classList.add('react-chat-window-open');
+                }
+                emitOpenedTransitionOnce(wasHidden);
+                return {
+                    opened: true,
+                    delegatedToHost: true,
+                    wasHidden: wasHidden,
+                    intent: intent,
+                    command: openCmd,
+                    promise: cmdPromise
+                };
+            }
+
+            if (wasMinimized && isSameWindowHost() && getShell()) {
+                if (!isMounted() && !mountWindow()) {
+                    showToast(getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
+                    return { opened: false, reason: 'mount-failed', intent: intent };
+                }
+                // Already folded into a ball before first open; consume initialMinimized so a
+                // later auto-open after user expansion cannot fold the bar back down.
+                initialMinimizedHandled = true;
+                overlay.hidden = false;
+                if (document.body && document.body.classList) {
+                    document.body.classList.add('react-chat-window-open');
+                }
+                if (machine && typeof machine.setVisible === 'function') machine.setVisible(true);
+
+                if (intent.auto) {
+                    syncChatSurfaceModeUI();
+                } else {
+                    var targetRestorable = machine
+                        ? machine.getLastRestorableSurfaceMode()
+                        : 'compact';
+                    var expandOpts = { source: intent.source };
+                    if (intent.desiredCompactState) {
+                        expandOpts.desiredCompactState = intent.desiredCompactState;
+                    }
+                    setChatSurfaceMode(targetRestorable, expandOpts);
+                }
+
+                lastResolvedIntent = intent;
+                emitOpenedTransitionOnce(wasHidden);
+                return { opened: true, wasHidden: wasHidden, intent: intent };
+            }
+
+            if (wasMinimized) {
+                // Non-same-window minimized restore: reset logical surface BEFORE mountWindow()
+                // so React mounts the restorable surface instead of the blank minimized body.
+                var restoredMode = machine ? machine.getLastRestorableSurfaceMode() : 'compact';
+                if (machine) {
+                    machine.commitLocalSurfaceMode(restoredMode, {
+                        source: 'open-from-minimized',
+                        preserveRestorable: true
+                    });
+                }
+                if (intent.desiredCompactState && restoredMode === 'compact') {
+                    setCompactChatState(intent.desiredCompactState);
+                } else {
+                    resetCompactChatState();
+                }
+            } else if (
+                intent.desiredCompactState
+                && machine
+                && machine.getSurfaceMode() === 'compact'
+            ) {
+                setCompactChatState(intent.desiredCompactState);
+            }
+
+            if (machine && machine.getSurfaceMode() === 'compact') {
+                seedCompactSurfaceAnchorForRender();
+            }
+
+            if ((wasHidden || wasMinimized || !isMounted()) && !mountWindow()) {
+                showToast(getI18nText('chat.reactWindowMountFailed', '聊天框挂载失败'), 3000);
+                return { opened: false, reason: 'mount-failed', intent: intent };
+            }
+
+            if (wasMinimized) {
+                overlay.hidden = false;
+                if (document.body && document.body.classList) {
+                    document.body.classList.add('react-chat-window-open');
+                }
+                if (machine && typeof machine.setVisible === 'function') machine.setVisible(true);
+                applyMinimizedShellState(false);
+                scheduleMobileContentLayout();
+            } else {
+                if (shouldDelayCompactSurfaceOpenForModel()) {
+                    setCompactSurfacePendingModelOpen(true);
+                    overlay.hidden = true;
+                    if (document.body && document.body.classList) {
+                        document.body.classList.remove('react-chat-window-open');
+                    }
+                    return { opened: false, deferred: 'model-pending', intent: intent };
+                }
+                overlay.hidden = false;
+                if (document.body && document.body.classList) {
+                    document.body.classList.add('react-chat-window-open');
+                }
+                if (machine && typeof machine.setVisible === 'function') machine.setVisible(true);
+                var currentMode = machine ? machine.getSurfaceMode() : 'compact';
+                if (currentMode === 'compact') {
+                    syncCompactSurfaceAnchor();
+                    scheduleCompactMinimizeBallTracking();
+                    handleSameWindowInitialMinimized(intent);
+                } else if (currentMode === 'full') {
+                    restoreFullPosition();
+                }
+                scheduleMobileContentLayout();
+            }
+
+            lastResolvedIntent = intent;
+            emitOpenedTransitionOnce(wasHidden);
+            return { opened: true, wasHidden: wasHidden, intent: intent };
+        }
+
+        function openWindow(options) {
+            var intent = normalizeLaunchIntent(options);
+
+            if (!isElectronChatWindow() && isMainUIHiddenByModelManager()) {
+                pendingOpenAfterModelManagerHidden = true;
+                return Promise.resolve({ opened: false, deferred: 'model-manager-hidden', intent: intent });
+            }
+            pendingOpenAfterModelManagerHidden = false;
+
+            var overlay = getOverlay();
+            if (!overlay) {
+                return Promise.resolve({ opened: false, reason: 'no-overlay', intent: intent });
+            }
+
+            if (bootPhase === 'booting' && bootPromise) {
+                pendingIntent = mergeLaunchIntents(pendingIntent, intent);
+                return bootPromise;
+            }
+
+            var machine = getMachine();
+            if (bootPhase === 'ready') {
+                var legacySeparateWindowMinimized = !!(
+                    isElectronChatWindow()
+                    && !isSameWindowHost()
+                    && !(machine && machine.isAuthoritativeSnapshotDriven())
+                    && !overlay.hidden
+                    && machine
+                    && machine.isMinimized()
+                );
+                if (intent.auto && !legacySeparateWindowMinimized) {
+                    return Promise.resolve({
+                        opened: false,
+                        ignored: true,
+                        reason: 'already-ready-auto',
+                        bootPhase: bootPhase,
+                        intent: intent
+                    });
+                }
+                prewarmUserDisplayName();
+                return ensureBundleLoaded()
+                    .then(function () {
+                        return applyOpenWithIntent(intent);
+                    })
+                    .catch(function (error) {
+                        if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                            console.error('[ReactChatWindow] open failed:', error);
+                        }
+                        showToast(getI18nText('chat.reactWindowLoadFailed', '聊天框资源加载失败'), 3500);
+                        return { opened: false, error: error, intent: intent };
+                    });
+            }
+
+            bootPhase = 'booting';
+            pendingIntent = intent;
+            prewarmUserDisplayName();
+
+            var snapshotSyncPromise = ensureAuthoritativeSnapshotSynced();
+            var readyGate = snapshotSyncPromise
+                ? Promise.all([ensureBundleLoaded(), snapshotSyncPromise])
+                : ensureBundleLoaded();
+
+            bootPromise = readyGate
+                .then(function () {
+                    var resolvedIntent = pendingIntent || intent;
+                    pendingIntent = null;
+                    bootPromise = null;
+                    var result = applyOpenWithIntent(resolvedIntent);
+                    if (result && result.opened) {
+                        bootPhase = 'ready';
+                    } else {
+                        bootPhase = 'idle';
+                    }
+                    return result;
+                })
+                .catch(function (error) {
+                    pendingIntent = null;
+                    bootPromise = null;
+                    bootPhase = 'idle';
+                    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                        console.error('[ReactChatWindow] open failed:', error);
+                    }
+                    showToast(getI18nText('chat.reactWindowLoadFailed', '聊天框资源加载失败'), 3500);
+                    return { opened: false, error: error };
+                });
+
+            return bootPromise;
+        }
+
+        function notifyClosed() {
+            pendingOpenAfterModelManagerHidden = false;
+            var machine = getMachine();
+            if (machine && typeof machine.setVisible === 'function') {
+                machine.setVisible(false);
+            }
+        }
+
+        function handleModelManagerHiddenChange(hidden) {
+            if (isElectronChatWindow()) return false;
+            if (hidden || !pendingOpenAfterModelManagerHidden) return false;
+            pendingOpenAfterModelManagerHidden = false;
+            openWindow({ source: 'user' });
+            return true;
+        }
+
+        function getState() {
+            return {
+                bootPhase: bootPhase,
+                initialMinimizedHandled: initialMinimizedHandled,
+                pendingIntent: pendingIntent ? Object.assign({}, pendingIntent) : null,
+                lastResolvedIntent: lastResolvedIntent ? Object.assign({}, lastResolvedIntent) : null,
+                pendingOpenAfterModelManagerHidden: pendingOpenAfterModelManagerHidden,
+                openTransitionsCount: openTransitionsCount
+            };
+        }
+
+        return {
+            LAUNCH_SOURCE_PRIORITY: LAUNCH_SOURCE_PRIORITY,
+            normalizeLaunchIntent: normalizeLaunchIntent,
+            mergeLaunchIntents: mergeLaunchIntents,
+            openWindow: openWindow,
+            notifyClosed: notifyClosed,
+            handleModelManagerHiddenChange: handleModelManagerHiddenChange,
+            getState: getState
+        };
+    }
+
+    I.LAUNCH_SOURCE_PRIORITY = LAUNCH_SOURCE_PRIORITY;
+    I.normalizeLaunchIntent = normalizeLaunchIntent;
+    I.mergeLaunchIntents = mergeLaunchIntents;
+    I.createChatWindowLaunchCoordinator = createChatWindowLaunchCoordinator;
+    I.launchCoordinator = createChatWindowLaunchCoordinator();
+})();

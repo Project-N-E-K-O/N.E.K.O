@@ -1066,7 +1066,7 @@
         var overlay = I.getOverlay();
         var shell = I.getShell();
         var root = I.getRoot();
-        if (!overlay || overlay.hidden || !shell || !root || I.minimized || !I.isMobileWidth()) {
+        if (!overlay || overlay.hidden || !shell || !root || I.getCurrentChatSurfaceMode() === 'minimized' || !I.isMobileWidth()) {
             I.clearMobileContentCap();
             return;
         }

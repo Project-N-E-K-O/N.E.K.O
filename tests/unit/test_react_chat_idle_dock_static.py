@@ -657,7 +657,7 @@ def test_idle_dock_minimize_fallback_preserves_pending_surface_mode():
     assert "commitPendingMinimizedSurfaceMode();" in fallback_block
     assert "flushPendingChatSurfaceModeIfNeeded();" in fallback_block
     assert (
-        "if (!minimized || getCurrentChatSurfaceMode() !== 'minimized') {"
+        "if (!isSurfaceMinimized() || getCurrentChatSurfaceMode() !== 'minimized') {"
     ) in fallback_block
 
     flush_index = fallback_block.index("flushPendingChatSurfaceModeIfNeeded();")
@@ -690,7 +690,7 @@ def test_toggle_minimized_restores_position_before_expand_when_idle_docked():
         "function toggleMinimized() {",
         "function prewarmUserDisplayName()",
     )
-    assert "minimized && idleDockActive && idleDockSavedPosition" in toggle_block
+    assert "wasMinimized && idleDockActive && idleDockSavedPosition" in toggle_block
     assert "idleDockSavedPosition.left" in toggle_block
     assert "idleDockSavedPosition.top" in toggle_block
     assert "is-idle-docked" in toggle_block
@@ -718,7 +718,7 @@ def test_idle_dock_exit_clears_cat2_to_cat1_drag_binding():
     assert "preserveScreenRect: shouldPreserveCurrentPosition ? detail.screenRect : null" in source
     assert "await commitElectronIdleDockCollapsedBounds(bridge, preserveBounds, exitGeneration)" in source
     assert "wasActive && saved && !preserveCurrentPosition" in source
-    assert "wasActive && triggered && minimized && preserveCurrentPosition" in source
+    assert "wasActive && triggered && isSurfaceMinimized() && preserveCurrentPosition" in source
     assert "setChatSurfaceMode(coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode));" in source
 
 

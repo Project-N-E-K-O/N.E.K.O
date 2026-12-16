@@ -584,11 +584,12 @@ def test_chat_host_initial_surface_mode_prefers_template_override_before_storage
         "function initAfterStorageBarrier()",
         1,
     )[0]
-    initial_assignment = "state.chatSurfaceMode = readInitialChatSurfaceMode();"
+    initial_assignment = "var initialSurfaceMode = readInitialChatSurfaceMode();"
     storage_read = "readChatSurfaceModePreference()"
 
     assert initial_assignment in init_block
-    assert init_block.index(initial_assignment) < init_block.index("lastRestorableChatSurfaceMode = state.chatSurfaceMode;")
+    assert "shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);" in init_block
+    assert init_block.index(initial_assignment) < init_block.index("shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);")
     assert storage_read not in init_block.split(initial_assignment, 1)[0]
 
 
@@ -599,16 +600,16 @@ def test_close_from_minimized_preserves_compact_surface_mode():
         "window.addEventListener('neko:main-ui-hidden-by-model-manager-changed'",
         1,
     )[0]
-    minimized_block = close_block.split("if (minimized)", 1)[1].split("overlay.hidden = true;", 1)[0]
+    minimized_block = close_block.split("if (isSurfaceMinimized() || shellMinimizedApplied)", 1)[1].split("overlay.hidden = true;", 1)[0]
 
     assert "state.chatSurfaceMode = 'full'" not in minimized_block
-    assert "minimized = false;" in minimized_block
+    assert "shellMinimizedApplied = false;" in minimized_block
     # closeWindow clears the minimized shell without routing through
     # setChatSurfaceMode, so it must restore the logical surface to the last
-    # restorable mode. Otherwise the next openWindow() rebuilds the React props
-    # with chatSurfaceMode:'minimized' and renders a blank body.
+    # restorable mode via the unified state machine. Otherwise the next
+    # openWindow() rebuilds the React props with chatSurfaceMode:'minimized'.
     assert (
-        "state.chatSurfaceMode = coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);"
+        "commitSurfaceMode(coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode),"
         in minimized_block
     )
     assert "syncChatSurfaceModeUI();" in minimized_block
@@ -619,18 +620,17 @@ def test_close_from_minimized_preserves_compact_surface_mode():
 def test_open_from_minimized_restores_surface_mode_before_mounting():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    open_block = source.split("function openWindow(options)", 1)[1].split(
-        "function closeWindow()",
+    open_block = source.split("function applyOpenWithIntent(intent)", 1)[1].split(
+        "function openWindow(options)",
         1,
     )[0]
+    restore_branch = open_block.split("if (wasMinimized) {", 1)[1]
     # The minimized restore branch must reset the logical surface BEFORE
     # mountWindow() so React rebuilds the compact body instead of the blank
     # minimized surface — symmetric with closeWindow's reset.
-    restore_assignment = (
-        "state.chatSurfaceMode = coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);"
-    )
-    assert restore_assignment in open_block
-    assert open_block.index(restore_assignment) < open_block.index("if (!mountWindow())")
+    restore_assignment = "machine.commitLocalSurfaceMode(restoredMode,"
+    assert restore_assignment in restore_branch
+    assert restore_branch.index(restore_assignment) < restore_branch.index("!mountWindow()")
 
 
 def test_minimized_restore_uses_previous_real_surface_mode():
@@ -665,9 +665,11 @@ def test_minimized_restore_uses_previous_real_surface_mode():
     assert "return coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);" in next_mode_block
     assert "lastRestorableChatSurfaceMode = normalized;" in set_mode_block
     assert "lastRestorableChatSurfaceMode = previousMode;" in set_mode_block
+    assert "shellStateMachine.applyViewPropsSurfaceMode(" in set_view_props_block
     assert "lastRestorableChatSurfaceMode = normalizedChatSurfaceMode;" in set_view_props_block
     assert "lastRestorableChatSurfaceMode = previousChatSurfaceMode;" in set_view_props_block
-    assert "lastRestorableChatSurfaceMode = state.chatSurfaceMode;" in init_block
+    assert "shellStateMachine.applyInitialSurfaceMode(initialSurfaceMode);" in init_block
+    assert "lastRestorableChatSurfaceMode = initialSurfaceMode;" in init_block
 
 
 def test_home_tutorial_input_lock_blocks_compact_capsule_input_state():
@@ -2190,7 +2192,7 @@ def test_compact_minimize_targets_inline_yarn_ball_button_center():
         "rememberCompactMinimizeBallTargetAnchor();"
     )
     assert set_mode_block.index("rememberCompactMinimizeBallTargetAnchor();") < set_mode_block.index(
-        "state.chatSurfaceMode = normalized;"
+        "commitSurfaceMode(normalized,"
     )
 
     target_block = script.split("function getMinimizedTarget(rect)", 1)[1].split(

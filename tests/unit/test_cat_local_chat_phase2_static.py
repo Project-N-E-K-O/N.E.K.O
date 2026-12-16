@@ -113,7 +113,7 @@ def test_cat_text_only_prop_is_shared_and_auto_dock_is_guarded():
     assert "!catLocalTextOnly" in effective_hidden
     assert "I.state.composerHidden || I.state.goodbyeComposerHidden" in effective_hidden
     assert dock.count("isCatLocalChatActive()) return") >= 2
-    compact_restore = dock.split("I.state.chatSurfaceMode = normalized;", 1)[1].split(
+    compact_restore = dock.split("commitSurfaceMode(normalized,", 1)[1].split(
         "I.renderWindow();", 1
     )[0]
     assert "if (normalized === 'compact')" in compact_restore
