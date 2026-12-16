@@ -2743,6 +2743,7 @@ def test_zmq_sync_socket_roundtrip():
 
     ctx = zmq.Context()
     push = None
+    t = None
     received = []
     connected = threading.Event()
     recv_error = []
@@ -2781,7 +2782,10 @@ def test_zmq_sync_socket_roundtrip():
     finally:
         if push is not None:
             push.close(linger=0)
-        ctx.destroy(linger=0)
+        if t is not None and t.is_alive():
+            t.join(timeout=4.0)
+        if t is None or not t.is_alive():
+            ctx.term()
 
     assert received == [{"hello": "world"}], f"Expected message not received: {received}"
 
