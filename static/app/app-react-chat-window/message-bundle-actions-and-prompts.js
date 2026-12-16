@@ -340,6 +340,10 @@
             && typeof store.patchExtensions === 'function'
             && typeof store.patchChrome === 'function'
             && typeof store.setHandlers === 'function'
+            && typeof store.getSnapshot === 'function'
+            && typeof store.subscribeSlice === 'function'
+            && typeof store.getErrorResetSeq === 'function'
+            && typeof store.subscribeErrorReset === 'function'
         );
     }
 
@@ -666,7 +670,8 @@
         }
 
         if (syncState.messagesDirty) {
-            store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+            var dirtyMessages = hasCatMessages ? hostMessages.concat(catMessages) : hostMessages;
+            store.replaceMessages(dirtyMessages);
             syncState.hadCatMessages = hasCatMessages;
             syncState.lastHostMessagesRef = hostMessages;
             syncState.messagesDirty = false;
@@ -677,6 +682,9 @@
                     store.patchExtensions(I.buildExtensionsSlice());
                     syncState.extensionsDirty = false;
                 }
+            }
+            if (renderHint.type === 'patchSlices') {
+                triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedAllSlices, dirtyMessages);
             }
             return;
         }
@@ -796,16 +804,23 @@
             return true;
         }
 
+        var hasLegacyFallback = !!(api && (typeof api.mount === 'function' || typeof api.mountChatWindow === 'function'));
+        var preserveSameRootStoreOnFail = !hasLegacyFallback && !!(I.chatStore && I.chatStoreRoot === root);
+
         var store = null;
         try {
             store = api.createStore();
         } catch (error) {
             console.warn('[ReactChatWindow] createStore failed; falling back to legacy mount:', error);
-            I.rejectedChatStoreApi = api;
+            if (!preserveSameRootStoreOnFail) {
+                I.rejectedChatStoreApi = api;
+            }
             return false;
         }
         if (!isValidChatStore(store)) {
-            I.rejectedChatStoreApi = api;
+            if (!preserveSameRootStoreOnFail) {
+                I.rejectedChatStoreApi = api;
+            }
             if (store && typeof store.dispose === 'function') {
                 try { store.dispose(); } catch (_) {}
             }
@@ -818,27 +833,26 @@
             : [];
         var hasCatMessages = catMessages.length > 0;
         var hostMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
+        var willReleaseAudioLease = !!(I.chatStore || I.mounted) && !!(I.state && I.state.audioMessageActive);
+        var postSwitchAudioTarget = (willReleaseAudioLease && typeof I.state.deferredAudioMessageTarget === 'string')
+            ? I.state.deferredAudioMessageTarget
+            : null;
         var reachedMountWithStore = false;
         try {
-            syncAllNonMessageSlices(store, nextSyncState);
+            var syncedSlices = syncAllNonMessageSlices(store, nextSyncState);
+            if (postSwitchAudioTarget !== null) {
+                var switchedComposer = Object.assign({}, syncedSlices.composer, {
+                    audioMessageTarget: typeof I.state.onComposerAudioMessage === 'function'
+                        ? (postSwitchAudioTarget || undefined)
+                        : undefined
+                });
+                store.patchComposer(switchedComposer);
+                recordComposerScalars(nextSyncState, switchedComposer);
+            }
             store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
             nextSyncState.hadCatMessages = hasCatMessages;
             nextSyncState.lastHostMessagesRef = hostMessages;
             nextSyncState.messagesDirty = false;
-            var releasedAudioLease = false;
-            if (I.chatStore) {
-                teardownOwnedChatStore(true);
-                releasedAudioLease = true;
-            } else if (I.mounted) {
-                releaseAudioMessageLeaseForStoreSwitch();
-                I.mounted = false;
-                releasedAudioLease = true;
-            }
-            if (releasedAudioLease) {
-                var refreshedComposer = I.buildComposerSlice();
-                store.patchComposer(refreshedComposer);
-                recordComposerScalars(nextSyncState, refreshedComposer);
-            }
             reachedMountWithStore = true;
             api.mountWithStore(root, store);
         } catch (error) {
@@ -848,11 +862,18 @@
             if (typeof store.dispose === 'function') {
                 try { store.dispose(); } catch (_) {}
             }
-            if (reachedMountWithStore) {
+            if (reachedMountWithStore && !preserveSameRootStoreOnFail) {
                 I.rejectedChatStoreApi = api;
             }
             console.warn('[ReactChatWindow] store mount failed; falling back to legacy mount:', error);
             return false;
+        }
+
+        if (I.chatStore) {
+            teardownOwnedChatStore(true);
+        } else if (I.mounted) {
+            releaseAudioMessageLeaseForStoreSwitch();
+            I.mounted = false;
         }
 
         I._chatStoreSyncState = nextSyncState;
@@ -874,12 +895,18 @@
                 return true;
             }
         }
+
+        var mount = api && (api.mount || api.mountChatWindow);
+        if (typeof mount !== 'function') {
+            if (I.chatStore && I.chatStoreRoot !== root) {
+                teardownOwnedChatStore(true);
+            }
+            return false;
+        }
+
         if (I.chatStore) {
             teardownOwnedChatStore(true);
         }
-
-        var mount = api && (api.mount || api.mountChatWindow);
-        if (typeof mount !== 'function') return false;
 
         mount(root, I.buildRenderProps());
         I.mounted = true;
