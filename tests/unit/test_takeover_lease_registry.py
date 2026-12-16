@@ -630,6 +630,7 @@ def test_legacy_replacement_with_reused_owner_id_revokes_old_handle(
         "lanlan_name": "Lan",
         "game_type": "soccer",
         "session_id": "default",
+        "_route_activation_id": "act-1",
         "game_route_active": True,
     }
     game_route_state._game_route_states[game_key] = first_game
@@ -642,6 +643,7 @@ def test_legacy_replacement_with_reused_owner_id_revokes_old_handle(
         "lanlan_name": "Lan",
         "game_type": "soccer",
         "session_id": "default",
+        "_route_activation_id": "act-2",
         "game_route_active": True,
     }
     game_route_state._game_route_states[game_key] = replacement_game
@@ -793,4 +795,123 @@ def test_barrier_rejects_ttl_and_theater_respects_monkeypatched_ttl(
     monkeypatch.setattr(theater_activity, "THEATER_ACTIVITY_TTL_SECONDS", 5.0)
     assert theater_activity.is_theater_active("Lan", now=1004.0) is True
     assert theater_activity.is_theater_active("Lan", now=1005.0) is False
+
+
+def test_legacy_write_does_not_revoke_explicit_lease(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Legacy state-dict writes must never silently revoke an explicit acquire() lease."""
+    explicit_hooks: list[str] = []
+    explicit_lease = clean_global_registry.acquire(
+        "Lan",
+        TakeoverKind.VISIT,
+        owner_id="explicit-visit",
+        allow_same_kind_supersede=False,
+        on_release=lambda: explicit_hooks.append("explicit-released"),
+    )
+
+    legacy_state = visit_route_state.activate_visit_route(
+        "Lan", phase="active", visit_id="legacy-visit"
+    )
+    assert explicit_lease.phase is LeasePhase.ACTIVE
+    assert explicit_hooks == []
+    assert clean_global_registry.get_exclusive_lease("Lan") is explicit_lease
+
+    # Once the explicit lease releases, it must leave the unowned legacy slot intact
+    # and promote the still-active legacy visit into a legacy-managed lease.
+    assert explicit_lease.release() is True
+    assert explicit_hooks == ["explicit-released"]
+    assert visit_route_state.get_visit_route_state("Lan") is legacy_state
+    promoted = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.VISIT)
+    assert promoted is not None and promoted.owner_id == "legacy-visit"
+
+
+def test_explicit_lease_release_or_expiry_preserves_unowned_legacy_slots_and_takeover_token(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Superseding/releasing an explicit GAME lease must not drop legacy states holding _takeover_token."""
+    key = game_route_state._route_state_key("Lan", "soccer")
+    token = object()
+    legacy_state = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "legacy-s1",
+        "game_route_active": True,
+        "_takeover_token": token,
+    }
+    game_route_state._game_route_states[key] = legacy_state
+
+    explicit_lease = clean_global_registry.acquire(
+        "Lan",
+        TakeoverKind.GAME,
+        owner_id="explicit-game",
+        ttl_seconds=30.0,
+        now=100.0,
+    )
+    # The superseded legacy state is deactivated, yet kept in _game_route_states
+    # because it still carries _takeover_token for game_router teardown.
+    assert legacy_state["game_route_active"] is False
+    assert game_route_state._game_route_states.get(key) is legacy_state
+    assert legacy_state["_takeover_token"] is token
+
+    # Expiring the explicit lease must NOT pop legacy_state (which it does not own).
+    assert clean_global_registry.sweep_expired(now=131.0) == 1
+    assert explicit_lease.phase is LeasePhase.EXPIRED
+    assert game_route_state._game_route_states.get(key) is legacy_state
+    assert legacy_state["_takeover_token"] is token
+
+    # Because legacy_state still carries _takeover_token, the slot remains DRAINING until cleared.
+    draining = clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME, now=131.0)
+    assert draining is not None and draining.phase is LeasePhase.DRAINING
+    legacy_state.pop("_takeover_token")
+    assert clean_global_registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME, now=131.0) is None
+
+
+def test_second_exclusive_legacy_route_is_promoted_when_first_ends(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """When a second EXCLUSIVE legacy route coexists during a conflict, ending the first promotes the second."""
+    icebreaker_route_state.activate_icebreaker_route("Lan", "ice-1")
+    assert clean_global_registry.get_exclusive_lease("Lan").kind is TakeoverKind.ICEBREAKER
+
+    soccer_key = game_route_state._route_state_key("Lan", "soccer")
+    game_route_state._game_route_states[soccer_key] = {
+        "lanlan_name": "Lan",
+        "game_type": "soccer",
+        "session_id": "s-coexist",
+        "game_route_active": True,
+    }
+    # Icebreaker still owns the exclusive slot while active.
+    assert clean_global_registry.get_exclusive_lease("Lan").kind is TakeoverKind.ICEBREAKER
+
+    # Once icebreaker ends, the still-active soccer route is promoted into the registry.
+    icebreaker_route_state.finalize_icebreaker_route("Lan", "ice-1")
+    promoted = clean_global_registry.get_exclusive_lease("Lan")
+    assert promoted is not None
+    assert promoted.kind is TakeoverKind.GAME
+    assert promoted.phase is LeasePhase.ACTIVE
+    assert clean_global_registry.has_blocking_activity("Lan") is True
+    assert clean_global_registry.get_active_kinds("Lan") == (TakeoverKind.GAME,)
+
+
+def test_theater_same_claim_id_across_characters_preserves_prior_character_until_ttl(
+    clean_global_registry: TakeoverLeaseRegistry,
+):
+    """Reusing an activity_claim_id for another character keeps the earlier character active until TTL or release."""
+    assert theater_activity.mark_theater_activity("Lan", now=1000.0, activity_claim_id="w") is True
+    assert theater_activity.mark_theater_activity("Yui", now=1010.0, activity_claim_id="w") is True
+
+    # Matches pre-refactor theater_activity behavior: Lan stays active until its TTL expires.
+    assert theater_activity.is_theater_active("Lan", now=1050.0) is True
+    assert theater_activity.is_theater_active("Yui", now=1050.0) is True
+
+    # At 1120.0 Lan's 120s TTL expires while Yui (refreshed at 1010.0) remains active.
+    assert theater_activity.is_theater_active("Lan", now=1120.0) is False
+    assert theater_activity.is_theater_active("Yui", now=1120.0) is True
+
+    # Explicit release of claim_id "w" clears Yui and records a tombstone blocking reuse.
+    theater_activity.clear_theater_activity("", activity_claim_id="w")
+    assert theater_activity.is_theater_active("Yui", now=1120.0) is False
+    assert theater_activity.mark_theater_activity("Lan", now=1121.0, activity_claim_id="w") is False
+
 
