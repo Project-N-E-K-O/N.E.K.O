@@ -476,6 +476,8 @@
                 detail: {
                     reason: 'return-ball-drag-start',
                     container: container,
+                    activityId: state.dragActivity.activityId,
+                    tier: edgeButton?.getAttribute?.('data-neko-idle-tier'),
                     dragSessionId: dragToken,
                     screenX,
                     screenY,
@@ -596,19 +598,21 @@
             if (!state.hasMoved && movedPastClickThreshold) {
                 state.hasMoved = true;
                 container.setAttribute('data-dragging', 'true');
-                window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
-                    detail: {
-                        reason: 'return-ball-drag-active',
-                        container: container,
-                        dragSessionId: state.dragSessionToken
-                    }
-                }));
+                const detail = { activityId: state.dragActivity.activityId, dragSessionId: state.dragSessionToken };
+                if (typeof _dispatchNekoIdleReturnBallManualMove === 'function') {
+                    _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-active', detail);
+                } else {
+                    window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
+                        detail: { reason: 'return-ball-drag-active', container, ...detail }
+                    }));
+                }
             }
             if (state.hasMoved) {
                 window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
                     detail: {
                         reason: 'return-ball-drag-motion',
                         container: container,
+                        activityId: state.dragActivity.activityId,
                         dragSessionId: state.dragSessionToken,
                         clientX: sourcePoint && Number.isFinite(sourcePoint.clientX) ? sourcePoint.clientX : screenX,
                         clientY: sourcePoint && Number.isFinite(sourcePoint.clientY) ? sourcePoint.clientY : screenY,

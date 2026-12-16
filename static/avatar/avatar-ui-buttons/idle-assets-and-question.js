@@ -81,133 +81,75 @@ function _isNekoIdleCat1NativeWaylandSelfBallRuntime() {
     return _isNekoIdleCat1NativeWaylandRuntime() && runtime.isNiriWayland !== true;
 }
 
-// Cat-form emotional appearance, read from the registry's stateAppearances.
-// A visual-action profile with `appearanceState` (today only the CAT1
-// harassment hiss, 'angry') holds the state while it plays and for a short
-// tail afterwards, so the idle art restored in that window comes from the
-// state's slot. Empty slots fall back to the normal selection.
-const _NEKO_IDLE_CAT_APPEARANCE_STATE_HOLD_MS = 6000;
-const _nekoIdleCatAppearanceState = { state: '', tier: '', holding: false, until: 0, timer: 0 };
-
-function _getNekoIdleCatAppearanceStateName() {
-    const record = _nekoIdleCatAppearanceState;
-    if (!record.state) return '';
-    return Date.now() < record.until ? record.state : '';
+// Resolve after the owner has picked its normal slot. Never re-roll a
+// random asset, start a runner, or turn a missing override into a rejection.
+function _resolveNekoCatMoodAsset(normal, tier, pose) {
+    const registry = window.NekoCatResourceRegistry;
+    const appearance = window.nekoCatMind?.getAppearanceState?.();
+    if (!normal || !appearance || !registry?.resolveStateAppearanceUrl) return normal;
+    const variant = registry.resolveStateAppearanceUrl(appearance.name, tier, pose, () => normal,
+        { random: false, sadVariant: appearance.sadVariant });
+    if (!variant || variant === normal) return normal;
+    const a = registry.getAppearanceVisibleInsets(normal);
+    const b = registry.getAppearanceVisibleInsets(variant);
+    if (!a || !b) return normal;
+    // Registered idle variants share the idle support hull.
+    if (pose === 'idle' && registry.getStatePoseBaseUrl?.(variant)) return variant;
+    if (['left', 'right', 'top', 'bottom'].some(key => a[key] !== b[key])) return normal;
+    if (pose !== 'idle' && (!registry.getAppearanceDurationMs(normal) ||
+        registry.getAppearanceDurationMs(normal) !== registry.getAppearanceDurationMs(variant))) return normal;
+    return variant;
 }
 
-function _resolveNekoIdleCatStateAppearanceUrl(tier, pose, getNormalUrl, stateOverride = null) {
-    const state = stateOverride === null ? _getNekoIdleCatAppearanceStateName() : stateOverride;
-    const registry = typeof _NEKO_CAT_RESOURCE_REGISTRY !== 'undefined' ? _NEKO_CAT_RESOURCE_REGISTRY : null;
-    if (!state || !registry || typeof registry.resolveStateAppearanceUrl !== 'function') return getNormalUrl();
-    try {
-        return registry.resolveStateAppearanceUrl(state, tier, pose, getNormalUrl, { random: false }) || '';
-    } catch (_) {
-        return getNormalUrl();
-    }
-}
-
-function _clearNekoIdleCatAppearanceStateTimer() {
-    if (_nekoIdleCatAppearanceState.timer) {
-        clearTimeout(_nekoIdleCatAppearanceState.timer);
-        _nekoIdleCatAppearanceState.timer = 0;
-    }
-}
-
-// Safety bound for a holding state whose owner disappears without its
-// cancel path; normal owners end the state well before this.
-const _NEKO_IDLE_CAT_APPEARANCE_STATE_MAX_HOLD_MS = 60 * 1000;
-
-function _beginNekoIdleCatAppearanceState(state, tier = _NEKO_IDLE_TIER_CAT1) {
-    if (!state) return;
-    _clearNekoIdleCatAppearanceStateTimer();
-    _nekoIdleCatAppearanceState.state = state;
-    _nekoIdleCatAppearanceState.tier = tier;
-    _nekoIdleCatAppearanceState.holding = true;
-    _nekoIdleCatAppearanceState.until = Date.now() + _NEKO_IDLE_CAT_APPEARANCE_STATE_MAX_HOLD_MS;
-}
-
-// Exit paths (return, cat-form exit, tier change, container removal) end the
-// state directly: by then the owning visual action may already be inactive
-// and only the hold tail is left, which its cancel path no longer reaches.
-function _clearNekoIdleCatAppearanceStateUnlessTier(tier = _NEKO_IDLE_TIER_NONE) {
-    const record = _nekoIdleCatAppearanceState;
-    if (!record.state || record.tier === tier) return;
-    _clearNekoIdleCatAppearanceStateTimer();
-    record.state = '';
-    record.tier = '';
-    record.holding = false;
-    record.until = 0;
-}
-
-// Ends the state now, or after the hold tail. When the tail expires, any
-// return art still showing the state's idle look is synced back to normal.
-function _endNekoIdleCatAppearanceState(state, options = {}) {
-    const record = _nekoIdleCatAppearanceState;
-    if (!state || record.state !== state) return;
-    _clearNekoIdleCatAppearanceStateTimer();
-    record.holding = false;
-    const holdMs = options.hold === true ? _NEKO_IDLE_CAT_APPEARANCE_STATE_HOLD_MS : 0;
-    if (holdMs <= 0) {
-        record.state = '';
-        record.until = 0;
-        return;
-    }
-    record.until = Date.now() + holdMs;
-    record.timer = setTimeout(() => {
-        record.timer = 0;
-        if (record.state !== state || record.holding) return;
-        record.state = '';
-        record.until = 0;
-        _forEachNekoIdleReturnButton((button) => {
-            const tier = _normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier'));
-            if (tier === _NEKO_IDLE_TIER_NONE) return;
-            const art = button.querySelector('.neko-idle-return-art');
-            const stateUrl = _getNekoIdleReturnAssetUrl(tier, state);
-            if (!art || !stateUrl || stateUrl === _getNekoIdleReturnAssetUrl(tier)) return;
-            if (!_isNekoIdleAnimationRestartUrlForSource(art.getAttribute('src') || '', stateUrl)) return;
-            _syncNekoIdleReturnCurrentArt(button, tier);
-        });
-    }, holdMs);
-}
-
-// `stateOverride` lets the state tail compare against the look it is ending.
-function _getNekoIdleReturnAssetUrl(tier, stateOverride = null) {
+function _getNekoIdleReturnAssetUrl(tier, button) {
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
     const versionSuffix = _getNekoIdleReturnAssetVersionSuffix();
     const slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'idle.cat2' :
         (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'idle.cat3' : 'idle.cat1');
-    const src = _resolveNekoIdleCatStateAppearanceUrl(normalizedTier, 'idle',
-        () => _getNekoCatAppearanceUrl(slot, { random: false }), stateOverride);
-    return src ? `${src}${versionSuffix}` : '';
+    const normal = _getNekoCatAppearanceUrl(slot, { random: false });
+    const src = _resolveNekoCatMoodAsset(normal, normalizedTier, 'idle');
+    const url = src ? `${src}${versionSuffix}` : '';
+    if (button?.__nekoFailedIdleMoodSrc && normalizedTier === _NEKO_IDLE_TIER_CAT1) {
+        if (url === button.__nekoFailedIdleMoodSrc) return normal + versionSuffix;
+        button.__nekoFailedIdleMoodSrc = '';
+    }
+    return url;
 }
 
 const _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS = Object.freeze([
     'click.cat1', 'action.cat1.wag_1', 'action.cat1.wag_2'
 ]);
 
-function _getNekoIdleReturnClickAssetUrl(tier, options = {}) {
+function _getNekoIdleReturnClickAssetUrl(tier, options = {}, selection = null) {
     const normalizedTier = _normalizeNekoIdleReturnTier(tier);
     const versionSuffix = _getNekoIdleReturnAssetVersionSuffix();
 
-    // Hover art does not go through the emotional state yet: the state tail
-    // only resyncs idle art, so a filled hover slot could outlive the state.
-    let slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'click.cat2' :
-        (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'click.cat3' : 'click.cat1');
-    if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && options.userInitiated === true) {
-        const slots = _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS;
-        slot = slots[Math.floor(Math.random() * slots.length)];
-    }
-    const src = _getNekoCatAppearanceUrl(slot, { random: false });
-    return src ? `${src}${versionSuffix}` : '';
+    const getDefault = () => {
+        let slot = normalizedTier === _NEKO_IDLE_TIER_CAT2 ? 'click.cat2' :
+            (normalizedTier === _NEKO_IDLE_TIER_CAT3 ? 'click.cat3' : 'click.cat1');
+        if (normalizedTier === _NEKO_IDLE_TIER_CAT1 && options.userInitiated === true) {
+            const slots = _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS;
+            slot = slots[Math.floor(Math.random() * slots.length)];
+        }
+        const url = _getNekoCatAppearanceUrl(slot, { random: false });
+        return url ? url + versionSuffix : '';
+    };
+    // Draw from the happy pool only if no variant exists or its image fails to load.
+    const mood = window.nekoCatMind?.getAppearanceState?.();
+    const variant = mood && window.NekoCatResourceRegistry?.resolveStateAppearanceUrl?.(
+        mood.name, normalizedTier, 'hover', () => '', { random: false });
+    if (!variant) return getDefault();
+    if (selection) selection.fallback = getDefault;
+    return variant + versionSuffix;
 }
 
 function _getNekoIdleCat1WalkingAssetUrl() {
-    const src = _getNekoCatAppearanceUrl('movement.cat1.walking', { random: false });
+    const src = _resolveNekoCatMoodAsset(_getNekoCatAppearanceUrl('movement.cat1.walking', { random: false }), 'cat1', 'walking');
     return src ? `${src}${_getNekoIdleReturnAssetVersionSuffix()}` : '';
 }
 
 function _getNekoIdleCat1StretchAssetUrl() {
-    const src = _getNekoCatAppearanceUrl('movement.cat1.stretch', { random: false });
+    const src = _resolveNekoCatMoodAsset(_getNekoCatAppearanceUrl('movement.cat1.stretch', { random: false }), 'cat1', 'stretch');
     return src ? `${src}${_getNekoIdleReturnAssetVersionSuffix()}` : '';
 }
 
@@ -242,7 +184,8 @@ function _getNekoIdleReturnDragAssetUrl(tier) {
 function _pickNekoIdleReturnDragAssetUrl(tier) {
     const urls = _NEKO_IDLE_RETURN_DRAG_ASSET_URLS_BY_TIER[_normalizeNekoIdleReturnTier(tier)] || null;
     if (!urls || !urls.length) return '';
-    const src = urls[Math.floor(Math.random() * urls.length)] || urls[0] || '';
+    const src = _resolveNekoCatMoodAsset(urls[Math.floor(Math.random() * urls.length)] || urls[0] || '',
+        _normalizeNekoIdleReturnTier(tier), 'drag');
     return src ? `${src}${_getNekoIdleReturnAssetVersionSuffix()}` : '';
 }
 
@@ -654,9 +597,7 @@ function _getNekoCatMindActionPresentationCapability(actionId) {
     if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) return 'play';
     if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_HARASS_HISS) return 'visual-actions';
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) return 'visual-actions';
     return undefined;
 }
 
@@ -741,9 +682,7 @@ function _attachNekoCatMindProviderDiagnostics(actionId, decision, context = {})
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_HARASS_HISS) {
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) {
         checks.push({ id: 'return_art_ready', passed: facts.hasArt });
     }
     if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING) {
@@ -783,14 +722,15 @@ function _findNekoCatMindVisibleButtonForTier(tier) {
     });
     return found;
 }
-function _isNekoIdleReturnPending(button) {
+function _isNekoIdleReturnPending(button, releasedButton = null) {
     const container = button && _getNekoIdleReturnContainerFromButton(button);
-    return !!(container && (container.getAttribute('data-neko-return-click-suppressed') === 'true' ||
+    return !!(container && ((button !== releasedButton && container.getAttribute('data-neko-return-click-suppressed') === 'true') ||
         container.getAttribute('data-neko-model-cat-transitioning') === 'cat-to-model'));
 }
-function _isAnyNekoIdleReturnPending() {
+function _isAnyNekoIdleReturnPending(releasedButton = null) {
     let pending = false;
-    _forEachNekoIdleReturnButton((button) => { pending = pending || _isNekoIdleReturnPending(button); });
+    // Ignore only this release's synthetic click guard, never a return transition.
+    _forEachNekoIdleReturnButton((button) => { pending ||= _isNekoIdleReturnPending(button, releasedButton); });
     return pending;
 }
 function _isNekoCatMindReturnPending(button) {
@@ -843,33 +783,6 @@ function _canNekoCatMindControlPlayYarn(button) {
     }
     return !!(_getNekoIdleReactChatMinimizedShell() || (_getNekoIdleDesktopChatMinimizedRect() && typeof window.dispatchEvent === 'function'));
 }
-// Independent-action gate shared by the CAT1 button providers. With
-// `ignoreOwnVisualAction` (only the right-click hiss preflight) it skips the
-// visual-only presentation on this button, which that poke is about to stop,
-// and still checks every other blocker: other buttons' visual actions,
-// eat/stretch/play, Playground entry/drop, desktop window interactions and
-// Cat Mind audio. MAINTENANCE: the ignore branch hand-copies the union of
-// _isNekoIdleCat1IndependentActionActive and
-// _isAnyNekoIdleCat1IndependentActionActive (idle-actions-and-audio.js);
-// any blocker added there must be added here too.
-function _isNekoCatMindIndependentActionBlocking(button, capability, options = {}) {
-    if (options.ignoreOwnVisualAction !== true) {
-        return _isNekoIdleCat1IndependentActionActive(button, capability) ||
-            _isAnyNekoIdleCat1IndependentActionActive(capability) || _isNekoCatMindAudioActionActive();
-    }
-    let otherVisualActive = false;
-    _forEachNekoIdleReturnButton((other) => {
-        if (other !== button && _isNekoIdleCat1VisualActionActive(other)) otherVisualActive = true;
-    });
-    return otherVisualActive ||
-        _isAnyNekoIdleCat1EatActionActive() || _isAnyNekoIdleCat1StretchActionActive() ||
-        _isAnyNekoIdleCat1PlayActionActive() ||
-        _isNekoIdleCat1PlaygroundEntryOrDropActive(button, capability) ||
-        _isAnyNekoIdleCat1PlaygroundDropActive(capability) ||
-        _isNekoIdleDesktopWindowInteractionActionActive(button) ||
-        _isNekoIdleDesktopWindowInteractionActionActive() ||
-        _isNekoCatMindAudioActionActive();
-}
 function _evaluateNekoCatMindActionProvider(actionId, context = {}) {
     if (actionId && typeof actionId === 'object') { context = actionId; actionId = context.actionId; }
     const tier = _getNekoCatMindActionTier(actionId);
@@ -878,9 +791,7 @@ function _evaluateNekoCatMindActionProvider(actionId, context = {}) {
         returnBallVisible: _isNekoCatMindButtonContainerVisible(button), returnPending: _isAnyNekoCatMindReturnPending(),
         transitionActive: _isNekoCatMindTransitionActive(button), compactSurfaceDragging: _isNekoIdleCompactSurfaceDragging(),
         cat1PositionPresentationBusy: tier === _NEKO_IDLE_TIER_CAT1 && _isNekoCatMindCat1PositionBusy(button),
-        independentActionActive: context.ignoreOwnVisualAction === true
-            ? _isNekoCatMindIndependentActionBlocking(button, _getNekoCatMindActionPresentationCapability(actionId), { ignoreOwnVisualAction: true })
-            : _isAnyNekoIdleCat1IndependentActionActive(_getNekoCatMindActionPresentationCapability(actionId)) || _isNekoCatMindAudioActionActive(),
+        independentActionActive: _isAnyNekoIdleCat1IndependentActionActive(_getNekoCatMindActionPresentationCapability(actionId)) || _isNekoCatMindAudioActionActive(),
         edgePeekActive: tier === _NEKO_IDLE_TIER_CAT1 && _isNekoIdleCat1EdgePeekActive(button),
         audioEnabled: isNekoIdleCatAudioEnabled(),
         nearChat: _isNekoCatMindCat1NearChat(button) };
@@ -899,9 +810,7 @@ function _evaluateNekoCatMindActionProvider(actionId, context = {}) {
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD ||
-        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_HARASS_HISS) &&
+        actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) &&
         !button.querySelector('.neko-idle-return-art')) reason = 'missing_art';
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN && !facts.nearChat) reason = 'near_chat_unavailable';
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN && !_canNekoCatMindControlPlayYarn(button)) reason = 'play_yarn_unavailable';
@@ -915,15 +824,15 @@ function _evaluateNekoCatMindActionProvider(actionId, context = {}) {
     return _makeNekoCatMindProviderDecision(!reason, reason || 'allowed', { actionId, facts });
 }
 
-function _dryRunNekoCatMindCat1ButtonProvider(actionId, button, options = {}) {
+function _dryRunNekoCatMindCat1ButtonProvider(actionId, button) {
     if (!button) return _makeNekoCatMindProviderDecision(false, 'missing_button');
     if (_isNekoIdleReturnDragActionBlocking(button) || _isAnyNekoIdleReturnDragActionBlocking()) return _makeNekoCatMindProviderDecision(false, 'return_ball_drag_active');
     if (_isNekoIdleCompactSurfaceDragging()) return _makeNekoCatMindProviderDecision(false, 'compact_surface_dragging');
     if (_isNekoCatMindReturnPending(button) || _isAnyNekoCatMindReturnPending()) return _makeNekoCatMindProviderDecision(false, 'return_pending');
     if (_isNekoCatMindTransitionActive(button)) return _makeNekoCatMindProviderDecision(false, 'transition_active');
     const capability = _getNekoCatMindActionPresentationCapability(actionId);
-    if (_isNekoCatMindIndependentActionBlocking(button, capability, options) || _isNekoCatMindAudioActionActive()) return _makeNekoCatMindProviderDecision(false, 'active_independent_action');
-    return _evaluateNekoCatMindActionProvider(actionId, { button, ignoreOwnVisualAction: options.ignoreOwnVisualAction === true });
+    if (_isNekoIdleCat1IndependentActionActive(button, capability) || _isAnyNekoIdleCat1IndependentActionActive(capability) || _isNekoCatMindAudioActionActive()) return _makeNekoCatMindProviderDecision(false, 'active_independent_action');
+    return _evaluateNekoCatMindActionProvider(actionId, { button });
 }
 function _dryRunNekoCatMindSocialPingProvider(context = {}) {
     if (_isNekoIdleCompactSurfaceDragging()) return _makeNekoCatMindProviderDecision(false, 'compact_surface_dragging');
@@ -966,10 +875,6 @@ function _dryRunNekoCatMindActionProvider(actionId, context = {}) {
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM) decision = _dryRunNekoCatMindCat1ButtonProvider(normalizedActionId, context.button || _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1));
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
         normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) decision = _evaluateNekoCatMindActionProvider(normalizedActionId, context);
-    else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD) decision = _dryRunNekoCatMindCat1ButtonProvider(normalizedActionId, context.button || _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1));
-    else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_HARASS_HISS) decision = _dryRunNekoCatMindCat1ButtonProvider(normalizedActionId, context.button || _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1), {
-        ignoreOwnVisualAction: context.ignoreOwnVisualAction === true
-    });
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING) decision = _dryRunNekoCatMindSocialPingProvider(context);
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) decision = _dryRunNekoCatMindPlayYarnProvider(context);
     else if (normalizedActionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE) decision = _dryRunNekoCatMindSmallMoveProvider(context);
@@ -1002,10 +907,7 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
     };
     let resultReported = false;
     const playgroundRun = _isNekoIdleCat1PlaygroundDropActive(button);
-    // Playground runs, and profiles whose start has Cat Mind side effects
-    // (the harassment hiss), report started from real playback, not acceptance.
-    const startOnPlayback = playgroundRun || profile.startedOnPlayback === true;
-    let acceptedReported = !startOnPlayback;
+    let acceptedReported = !playgroundRun;
     let playbackStarted = false;
     let startedReported = false;
     let pendingTerminal = null;
@@ -1022,7 +924,7 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
             runId: run.runId,
             requestId: run.requestId,
             startedAt: run.startedAt,
-            durationMs: startOnPlayback && !playbackStarted ? 0 : undefined,
+            durationMs: playgroundRun && !playbackStarted ? 0 : undefined,
             reason: detail.reason || result,
             detail: { actionKey }
         });
@@ -1041,7 +943,7 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
         }
     };
     const accepted = _playNekoIdleCat1VisualAction(button, actionKey, {
-        onPlaybackStarted: startOnPlayback ? () => {
+        onPlaybackStarted: playgroundRun ? () => {
             if (playbackStarted) return;
             playbackStarted = true;
             run.startedAt = Date.now();
@@ -1051,7 +953,7 @@ function _playNekoCatMindVisualAction(button, actionId, actionKey, defaultSource
     });
     if (!accepted) return false;
     _notifyNekoCatMindRunnerAccepted(options, run);
-    if (startOnPlayback) {
+    if (playgroundRun) {
         acceptedReported = true;
         if (pendingTerminal) reportTerminal(pendingTerminal.result, pendingTerminal.detail);
         else reportPlaybackStarted();
@@ -1077,28 +979,6 @@ function _playNekoCatMindIdleRandomVisualAction(button, options = {}) {
     );
 }
 
-function _playNekoCatMindInactiveSadAction(button, options = {}) {
-    return _playNekoCatMindVisualAction(
-        button,
-        _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD,
-        'sad',
-        'cat1-inactive-sad-runner',
-        options
-    );
-}
-
-// Deterministic harassment answer. The registry owns which art/voice the
-// 'hiss' profile plays, so a dedicated hiss animation is a registry-only swap.
-function _playNekoCatMindHarassHissAction(button, options = {}) {
-    return _playNekoCatMindVisualAction(
-        button,
-        _NEKO_CAT_MIND_ACTION_IDS.CAT1_HARASS_HISS,
-        'hiss',
-        'cat1-harass-hiss-runner',
-        options
-    );
-}
-
 function _runNekoCatMindActionRequest(request) {
     if (!request || request.source !== 'cat_mind' || !request.requestId || !request.actionId || !request.tier) return;
     const actionId = request.actionId;
@@ -1116,8 +996,6 @@ function _runNekoCatMindActionRequest(request) {
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT2_IDLE_RANDOM ||
         actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT3_IDLE_RANDOM) accepted = _playNekoCatMindIdleRandomVisualAction(button, { ...options, tier: expectedTier });
-    else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_INACTIVE_SAD) accepted = _playNekoCatMindInactiveSadAction(button, options);
-    else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_HARASS_HISS) accepted = _playNekoCatMindHarassHissAction(button, options);
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SMALL_MOVE) accepted = _startNekoIdleCat1PairMove(button, options);
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_PLAY_YARN) accepted = _playNekoIdleCat1PlayAction(button, options);
     else if (actionId === _NEKO_CAT_MIND_ACTION_IDS.CAT1_SOCIAL_PING) accepted = _playNekoIdleCat1AmbientSound(_nekoIdleCat1AmbientSoundState.token, options);
@@ -1141,11 +1019,11 @@ function _getNekoCatMindYarnRuntimeGateSnapshot() {
         return { yarnDragActive: false, yarnSettling: false };
     }
 }
-function _isNekoIdleCat1PositionStateMoving(state) {
+function _isNekoIdleCat1PositionStateMoving(state, allowUnsettledIdle = false) {
     if (state.paused || state.frame || state.pendingWalkTimer || state.pendingWalkReady ||
         state.pairMovePlan || state.pairMoveFrame) return true;
     if (!state.profile) return true;
-    return state.substate !== state.profile.idleSubstate || state.actionSettled !== true;
+    return state.substate !== state.profile.idleSubstate || (!allowUnsettledIdle && state.actionSettled !== true);
 }
 function _isNekoIdleCat1PositionPresentationBusy(button) {
     if (_isNekoIdleCat1PlaygroundDropActive(button)) return _isNekoIdleCat1PlaygroundMoveActive(button) ||
@@ -1165,6 +1043,78 @@ function _isNekoCatMindCat1PositionBusy(button) {
     if (!state) return false;
     return _isNekoIdleCat1PositionStateMoving(state);
 }
+// Recovery is separate from action eligibility: hover, audio and bubbles
+// may own a presentation gate while the cat is still resting.
+let _nekoCatMindRestChanged = null;
+let _nekoCatMindRestSuspended = false;
+
+function _isNekoCatMindResting(tier) {
+    if (_nekoCatMindRestSuspended || document.hidden) return false;
+    const button = _findNekoCatMindVisibleButtonForTier(tier);
+    if (!button || button.isConnected === false) return false;
+    const container = _getNekoIdleReturnContainerFromButton(button);
+    if (!container || container.isConnected === false || container.getAttribute('data-neko-return-visible') === 'false' ||
+        !_getNekoIdleVisibleElementRect(container) || _isNekoIdleReturnPending(button) ||
+        _isNekoIdleReturnDragActionBlocking(button) || _isNekoIdlePresentationTransitionActive(button) ||
+        _isNekoIdleCat1EatActionActive(button) || _isNekoIdleCat1PlayActionActive(button) ||
+        _isNekoIdleCat1StretchActionActive(button) || _isNekoIdleCat1VisualActionActive(button)) return false;
+    const gravity = window.NekoDesktopWindowGravity;
+    if (gravity?.isMoving?.(button) || (gravity?.isActive?.(button) && gravity.getState().pointerHeld)) return false;
+    const journey = button.__nekoIdleReturnSubactionState || button.__nekoIdleCat1Journey;
+    if (journey && (journey.pairMovePlan || journey.walkActivity || journey.playgroundJourney ||
+        journey.compactTopEdgeDropAnimationTimer || (journey.profile && journey.substate === journey.profile.walkingSubstate))) return false;
+    if (_isNekoIdleCat1PlaygroundDropActive(button)) {
+        return _isNekoIdleCat1PlaygroundCatPresentationStable(button, { allowOwnedHoverTransition: true });
+    }
+    if (window.NekoDesktopWindowTopEdgePerch?.isActive?.(button)) {
+        return window.NekoDesktopWindowTopEdgePerch.getState().phase === 'perched';
+    }
+    return !_isNekoIdleDesktopWindowInteractionActionActive(button) && !_isNekoIdleCat1EdgePeekActive(button);
+}
+
+function _watchNekoCatMindRest(changed) {
+    _nekoCatMindRestChanged = changed;
+    _nekoCatMindRestSuspended = false;
+    const suspend = () => { _nekoCatMindRestSuspended = true; changed(); };
+    const resume = () => { _nekoCatMindRestSuspended = false; changed(); };
+    const listeners = [
+        [document, 'visibilitychange', changed], [document, 'freeze', suspend], [document, 'resume', resume],
+        [window, 'pagehide', suspend], [window, 'pageshow', resume],
+        [window, 'neko:desktop-window-gravity-motion', changed],
+        [window, 'neko:idle-cat1-playground-state', changed],
+        [window, 'neko:return-ball-manual-move', changed]
+    ];
+    listeners.forEach(([target, name, listener]) => target.addEventListener?.(name, listener));
+    // A container may be hidden by inline styles. Ignore per-frame position
+    // writes without consulting layout or opening an extra decision tick.
+    const visibleStyles = new WeakMap();
+    const styleChanged = element => {
+        const { display, visibility, opacity } = element.style;
+        const visible = display !== 'none' && visibility !== 'hidden' && (!opacity || Number(opacity) > 0.01);
+        if (visibleStyles.get(element) === visible) return false;
+        visibleStyles.set(element, visible);
+        return true;
+    };
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(records => {
+        if (records.some(record => record.attributeName !== 'style' || styleChanged(record.target))) changed();
+    }) : null;
+    if (observer) _forEachNekoIdleReturnButton((button) => {
+        const container = _getNekoIdleReturnContainerFromButton(button);
+        observer.observe(button, { attributeFilter: ['class', 'data-neko-idle-tier'] });
+        if (!container) return;
+        styleChanged(container);
+        observer.observe(container, { attributeFilter: [
+            'class', 'style', 'hidden', 'data-dragging', 'data-neko-return-visible',
+            'data-neko-return-click-suppressed', 'data-neko-model-cat-transitioning'
+        ] });
+    });
+    return () => {
+        observer?.disconnect();
+        listeners.forEach(([target, name, listener]) => target.removeEventListener?.(name, listener));
+        _nekoCatMindRestChanged = null;
+    };
+}
+
 function _getNekoCatMindRuntimeGateSnapshot() {
     const tier = _getActiveNekoIdleReturnTier(); const button = _findNekoCatMindVisibleButtonForTier(tier);
     const yarnGate = _getNekoCatMindYarnRuntimeGateSnapshot();
@@ -1206,6 +1156,7 @@ function _clearNekoIdleThoughtBubbleForTier(tier, poppingAudio = null) {
 }
 if (typeof window !== 'undefined') {
     window.NekoCatMindActionProviders = Object.freeze({ ACTION_IDS: _NEKO_CAT_MIND_ACTION_IDS, RESULTS: _NEKO_CAT_MIND_ACTION_RESULTS,
+        isResting: _isNekoCatMindResting, watchRest: _watchNekoCatMindRest,
         dryRun: _dryRunNekoCatMindActionProvider, getRuntimeGateSnapshot: _getNekoCatMindRuntimeGateSnapshot });
     window.addEventListener(_getNekoCatMindActionRequestEventName(), function (event) {
         _runNekoCatMindActionRequest(event && event.detail);
@@ -1623,9 +1574,10 @@ function _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(src) {
 }
 
 function _isNekoIdleCat1QuestionMarkKeyboardDefaultAsset(src) {
-    const normalizedPath = _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(src);
+    const base = window.NekoCatResourceRegistry?.getStatePoseBaseUrl?.(src);
+    const normalizedPath = _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(base || src);
     if (!normalizedPath) return false;
-    return normalizedPath === _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoIdleReturnAssetUrl(_NEKO_IDLE_TIER_CAT1)) ||
+    return normalizedPath === _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoCatAppearanceUrl('idle.cat1', { random: false })) ||
         _NEKO_IDLE_CAT1_HOVER_ASSET_SLOTS.some((slot) => normalizedPath ===
             _normalizeNekoIdleCat1QuestionMarkKeyboardAssetPath(_getNekoCatAppearanceUrl(slot, { random: false })));
 }

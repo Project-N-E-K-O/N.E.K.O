@@ -11,9 +11,17 @@
     const SAME_WINDOW_PREVIEW_MAX_WIDTH = 328 + 28;
     const SAME_WINDOW_PREVIEW_MAX_HEIGHT = 280 + 28;
     // 同窗：视图改大小是同步的，可本页的视口要等渲染进程收到新尺寸才跟上（异步）。腾完地方后
-    // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），这么多帧后照样摆。
+    // 先等视口跟上（resize 事件）再量；万一等不到（比如没真变），过了这么多帧、这么久照样摆。
+    // 两样都要够：高刷新率的屏上几帧只有二三十毫秒，新尺寸可能还在路上。
     const SAME_WINDOW_VIEWPORT_WAIT_FRAMES = 6;
+    const SAME_WINDOW_VIEWPORT_WAIT_MS = 80;
+    const SAME_WINDOW_HIDDEN_CHECK_MS = 500;
     let sameWindowViewportWait = null;
+    // 上次是等够了时间、按还没跟上的视口摆的。真跟上时重摆一次；只补一次，免得一直跟不上时来回摆。
+    let placedTooEarly = false;
+    // 上次摆气泡时它有多宽，以及内容想要多高（上下放不下时，摆出来的比想要的矮）。
+    let placedPanelWidth = 0;
+    let placedPreferredHeight = 0;
     // 每次发起打开加一；关闭动画放完时若已经又发起了打开，旧的关闭回调不再藏面板。
     let previewOpenGeneration = 0;
     let message = null;
@@ -129,6 +137,8 @@
 
     function closePreview() {
         window.clearTimeout(dismissTimer);
+        window.clearTimeout(hiddenCheckTimer);
+        placedTooEarly = false;
         if (sameWindowViewportWait) {
             // 还在等视口跟上就关了：不再打开，视图缩回只包着球。
             const waitedToOpen = sameWindowViewportWait.open && !view?.isOpen();
@@ -186,7 +196,8 @@
     function markRead(key) {
         if (message?.key !== key || readKeys.has(key)) return;
         rememberRead(key);
-        I.syncMinimizedChatMessage();
+        // 只有球上的未读标记变了，气泡的内容和大小没变，不用重摆。
+        I.syncMinimizedChatMessage({ relayout: false });
     }
 
     // 同窗：本页叠在形象窗上，视图只贴着球。气泡打开前先把视图撑到够放（球上方或下方，
@@ -209,9 +220,10 @@
         const height = SAME_WINDOW_PREVIEW_MAX_HEIGHT + 2 * gap;
         const workArea = typeof api.getWorkArea === 'function' ? api.getWorkArea() : null;
         const view = typeof api.getBounds === 'function' ? api.getBounds() : null;
-        // 页面坐标里的工作区上沿：放不下就翻到球下方（placePreview 也是按「上方放不下翻下方」摆）。
-        const workTop = workArea && view ? workArea.y - view.y : -Infinity;
-        const showAbove = ball.top - height >= workTop;
+        // 工作区在球上方、下方各剩多少。和 placePreview 一样挑：上方够就放上方，不够就放宽敞的那边。
+        const above = workArea && view ? ball.top - (workArea.y - view.y) : Infinity;
+        const below = workArea && view ? workArea.y + workArea.height - view.y - ball.bottom : 0;
+        const showAbove = above >= height || above >= below;
         const ballCenter = (ball.left + ball.right) / 2;
         const room = {
             left: ballCenter - width / 2,
@@ -224,12 +236,32 @@
         return !!(view && after && (after.width !== view.width || after.height !== view.height));
     }
 
+    function readViewportSize() {
+        const viewport = window.visualViewport;
+        return {
+            width: viewport?.width ?? document.documentElement.clientWidth,
+            height: viewport?.height ?? document.documentElement.clientHeight,
+        };
+    }
+
+    // 本页的视口是不是已经和视图现在一样大。视图收紧又撑开时，收紧那次的 resize 可能晚到，
+    // 按那个小视口摆会把气泡压窄压矮。读不到视图大小就当作已经跟上。
+    function isSameWindowViewportSettled(api) {
+        const bounds = typeof api.getBounds === 'function' ? api.getBounds() : null;
+        const { width, height } = readViewportSize();
+        return !bounds || (Math.abs(width - bounds.width) <= 2 && Math.abs(height - bounds.height) <= 2);
+    }
+
     // 视口跟上了（或等够了帧）：按新视口摆气泡，需要的话打开，再把视图收紧到球加气泡。
-    function settleSameWindowViewport() {
+    // tooEarly：等够了时间、视口还没跟上就摆的，真跟上时要补摆一次。
+    function settleSameWindowViewport(tooEarly = false) {
         const wait = sameWindowViewportWait;
-        if (!wait) return false;
+        if (!wait) return;
         sameWindowViewportWait = null;
-        if (!panel || panel.hidden || !I.minimized) return true;
+        placedTooEarly = false;
+        if (!panel || !I.minimized || (panel.hidden && !wait.open)) return;
+        placedTooEarly = tooEarly;
+        panel.hidden = false;
         placePreview();
         if (wait.open) void view.setOpen(true);
         fitSameWindowView(wait.reason);
@@ -238,22 +270,26 @@
             recordPreviewShownTasks(getTasksPreview());
             if (message?.key) markRead(message.key);
         }
-        return true;
     }
 
-    function waitSameWindowViewport(reason, open) {
+    function waitSameWindowViewport(reason, open, retry = false) {
         if (sameWindowViewportWait) {
             sameWindowViewportWait.reason = reason;
             sameWindowViewportWait.open = sameWindowViewportWait.open || open;
             return;
         }
-        const wait = { reason, open, frames: 0 };
+        const wait = { reason, open, frames: 0, startedAt: 0 };
         sameWindowViewportWait = wait;
-        const tick = () => {
+        const tick = (now) => {
             if (sameWindowViewportWait !== wait) return;
+            if (!wait.frames) wait.startedAt = now;
             wait.frames += 1;
-            if (wait.frames >= SAME_WINDOW_VIEWPORT_WAIT_FRAMES) {
-                settleSameWindowViewport();
+            const api = I.getSameWindowChatApi();
+            const waitedLongEnough = wait.frames >= SAME_WINDOW_VIEWPORT_WAIT_FRAMES
+                && now - wait.startedAt >= SAME_WINDOW_VIEWPORT_WAIT_MS;
+            const caughtUp = Boolean(api && isSameWindowViewportSettled(api));
+            if (waitedLongEnough || caughtUp) {
+                settleSameWindowViewport(!caughtUp && !retry);
                 return;
             }
             requestAnimationFrame(tick);
@@ -263,14 +299,50 @@
 
     // 开着的气泡内容变了（新回复更长、多了任务）：同窗时先按最大的样子腾地方再摆，摆好再收紧，
     // 免得按已经收紧的视图把气泡压窄压矮。
-    function replaceOpenPreview(reason) {
-        // 已经在等视口时一并等：这次尺寸没变不代表视口已经跟上了上一次的变化。
-        if (reserveSameWindowPreviewRoom() || sameWindowViewportWait) {
-            waitSameWindowViewport(reason, false);
+    function replaceOpenPreview(reason, retry = false) {
+        // 已经在等视口时一并等：地方已经按最大的腾好了，尺寸没变也不代表视口跟上了上一次的变化。
+        if (sameWindowViewportWait || reserveSameWindowPreviewRoom()) {
+            waitSameWindowViewport(reason, false, retry);
             return;
         }
         placePreview();
         fitSameWindowView(reason);
+    }
+
+    // 同窗：桌面端把聊天藏起来（全部隐藏、关聊天、你画我猜）时页面收不到 pointerleave，也没有别的事件
+    // （视图藏着页面照常跑，document.hidden 不变），气泡会一直留到聊天再亮出来。开着时隔一会儿问一次桌面端。
+    let hiddenCheckTimer = 0;
+    function watchSameWindowHidden() {
+        window.clearTimeout(hiddenCheckTimer);
+        if (!isPreviewShowing() || typeof I.getSameWindowChatApi !== 'function' || !I.getSameWindowChatApi()) return;
+        const desktop = window.nekoChatWindow;
+        if (typeof desktop?.isIdleTargetAvailable === 'function' && desktop.isIdleTargetAvailable() === false) {
+            hovering = false;
+            closePreview();
+            return;
+        }
+        hiddenCheckTimer = window.setTimeout(watchSameWindowHidden, SAME_WINDOW_HIDDEN_CHECK_MS);
+    }
+
+    // 气泡里的内容自己变了大小（字体晚到、换行变了）。
+    function onPreviewContentResize() {
+        if (!view.isOpen()) return;
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (!api) {
+            placePreview();
+            return;
+        }
+        // 同窗：视图已经收紧到气泡那么大，变高了要先腾地方再摆，直接摆会被裁掉。
+        // 只变宽（一行字换了字体）也要重摆，气泡和尾巴是按宽度对准毛线球的。
+        // 宽高都没变就不动，免得刚打开时白白多撑一次。
+        if (sameWindowViewportWait) return;
+        if (Math.abs(view.preferredHeight() - placedPreferredHeight) > 1
+            || Math.abs(panel.offsetWidth - placedPanelWidth) > 1) {
+            replaceOpenPreview('preview-layout');
+        } else {
+            // 大小不变，但字可能刚好超出或不再超出气泡，末尾的渐隐要跟着变。
+            view.syncCopyOverflow();
+        }
     }
 
     function placePreview() {
@@ -281,16 +353,17 @@
         const viewport = window.visualViewport;
         const left = viewport?.offsetLeft ?? 0;
         const topEdge = viewport?.offsetTop ?? 0;
-        const width = viewport?.width ?? document.documentElement.clientWidth;
-        const height = viewport?.height ?? document.documentElement.clientHeight;
+        const { width, height } = readViewportSize();
         const above = ball.top - topEdge - 2 * gap;
         const below = topEdge + height - ball.bottom - 2 * gap;
         panel.style.setProperty('--message-available-inline-size', Math.max(1, width - 2 * gap) + 'px');
         view.fitWidth();
-        const naturalHeight = Math.min(Math.max(1, height - 2 * gap), view.preferredHeight());
+        placedPreferredHeight = view.preferredHeight();
+        const naturalHeight = Math.min(Math.max(1, height - 2 * gap), placedPreferredHeight);
         const showAbove = above >= naturalHeight || above >= below;
         panel.style.height = Math.min(naturalHeight, Math.max(72, showAbove ? above : below)) + 'px';
         const panelWidth = panel.offsetWidth;
+        placedPanelWidth = panelWidth;
         const panelHeight = panel.offsetHeight;
         const ballCenter = (ball.left + ball.right) / 2;
         const x = Math.max(left + gap, Math.min(ballCenter - panelWidth / 2, left + width - panelWidth - gap));
@@ -324,29 +397,34 @@
                 onAction: handlePreviewAction,
             });
             panel = view.frame;
+            // 摆好之前先藏着：等视口期间桌面端重量视图时，不把还没摆的气泡算进去。
+            panel.hidden = true;
             panel.setAttribute('data-neko-capture-mask', 'history');
             I.getOverlay().appendChild(panel);
-            view.observeLayout(() => { if (view.isOpen()) placePreview(); });
+            view.observeLayout(onPreviewContentResize);
         }
         window.clearTimeout(dismissTimer);
         if (!view.isOpen() || gesture === 'pin') {
             panel.dataset.pinned = String(gesture === 'pin');
         }
+        // 同窗：已经开着就不重摆。视图已经收紧，按它重摆文字会换一种折行；内容变了走 syncMinimizedChatMessage。
+        if (view.isOpen() && typeof I.getSameWindowChatApi === 'function' && I.getSameWindowChatApi()) return true;
         const webPayload = buildWebPreviewPayload();
         view.update(webPayload);
         const roomResized = !view.isOpen() && reserveSameWindowPreviewRoom();
-        panel.hidden = false;
         previewOpenGeneration += 1;
         if (roomResized || sameWindowViewportWait) {
             // 视口还是腾地方之前的大小：先不量、不打开，等视口跟上再摆、打开、收紧。
             waitSameWindowViewport('preview-open', true);
         } else {
+            panel.hidden = false;
             placePreview();
             void view.setOpen(true);
             fitSameWindowView('preview-open');
             recordPreviewShownTasks(webPayload.tasks_preview);
             if (message?.key) markRead(message.key);
         }
+        watchSameWindowHidden();
         return true;
     }
 
@@ -422,7 +500,18 @@
         if (view?.isOpen()) view.escape();
     });
     function onViewportResize() {
-        if (settleSameWindowViewport()) return;
+        const api = typeof I.getSameWindowChatApi === 'function' ? I.getSameWindowChatApi() : null;
+        if (api) {
+            // 同窗：视口变化都是视图自己收放引起的。在等视口就等到它跟上；没在等时气泡在屏幕上的位置已经
+            // 摆好，按收紧后的视口再摆一遍会把靠边的气泡挪开，和桌面端记着的可点范围对不上。
+            if (sameWindowViewportWait) {
+                if (isSameWindowViewportSettled(api)) settleSameWindowViewport();
+            } else if (placedTooEarly) {
+                placedTooEarly = false;
+                if (view?.isOpen() && I.minimized) replaceOpenPreview('preview-layout', true);
+            }
+            return;
+        }
         if (view?.isOpen()) placePreview();
     }
     window.addEventListener('resize', onViewportResize);
@@ -449,7 +538,8 @@
         if (hovering) showPreview('hover');
     };
 
-    I.syncMinimizedChatMessage = function () {
+    // relayout：气泡的内容可能变了，开着的要重摆。
+    I.syncMinimizedChatMessage = function ({ relayout = true } = {}) {
         const shell = I.getShell();
         if (!shell) return;
         const minimized = isYarnBall();
@@ -480,7 +570,7 @@
             }
         }
         if (usesPageBall()) {
-            if (isPreviewShowing()) {
+            if (relayout && isPreviewShowing()) {
                 if (hasContent) {
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
@@ -521,8 +611,7 @@
         if (!hasPreviewContent()) {
             if (desktopRequested || isPreviewShowing()) closePreview();
         } else if (isPreviewShowing()) {
-            replaceOpenPreview('preview-message');
-            // 还在等着打开（没显示过）时不算读过，打开时再标。
+            // 上面已经按新内容重摆过。还在等着打开（没显示过）时不算读过，打开时再标。
             if (message?.key && view?.isOpen()) markRead(message.key);
         } else if (hovering && !desktopRequested) {
             showPreview('hover');

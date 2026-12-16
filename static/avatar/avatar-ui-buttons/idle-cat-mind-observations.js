@@ -196,6 +196,17 @@ function _releaseNekoCatMindYarnGate() {
     _nekoCatMindYarnSettlingSessionId = '';
 }
 
+// A drag belongs to one cat session and one surface. Invalidate both the
+// delayed RAF and the timeout before accepting samples from the next owner.
+function _resetNekoCatMindYarnSession(timestamp) {
+    _nekoCatMindYarnSettleSequence += 1;
+    _releaseNekoCatMindYarnGate();
+    _nekoCatMindStableYarnRectBySpace = Object.create(null);
+    _nekoCatMindLastYarnTerminalSignature = '';
+    _nekoCatMindLastYarnTerminalAt = 0;
+    _nekoCatMindLatestYarnDragSourceAt = Math.max(_nekoCatMindLatestYarnDragSourceAt, Number(timestamp) || 0);
+}
+
 function _armNekoCatMindYarnDragStaleTimer(session) {
     _clearNekoCatMindYarnDragStaleTimer();
     _nekoCatMindYarnDragStaleTimer = window.setTimeout(() => {
@@ -219,7 +230,15 @@ function _beginNekoCatMindYarnDragSession(detail, rect, coordinateSpace, geometr
     _nekoCatMindYarnSettling = false;
     _nekoCatMindYarnSettlingSessionId = '';
     _nekoCatMindYarnDragActive = true;
+    const button = _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1);
+    const journey = button?.__nekoIdleReturnSubactionState || button?.__nekoIdleCat1Journey;
+    const play = button?.__nekoIdleCat1PlayActionState;
     _nekoCatMindYarnDragSession = {
+        // This adapter owns the normal chat ball. Playground has its own
+        // versioned body and cannot receive a second reward from a mirror.
+        button,
+        walk: journey?.targetKind === 'minimized-side' ? journey.walkActivity : null,
+        play: play?.active ? play.playbackActivity : null,
         sessionId: typeof detail.sessionId === 'string' && detail.sessionId
             ? detail.sessionId
             : `yarn-drag:${timestamp}:${_nekoCatMindYarnDragSequence}`,
@@ -296,6 +315,10 @@ function _makeNekoCatMindYarnDragCompletedObservation(session, detail, geometry)
             sessionId: session.sessionId,
             originSource: session.source,
             userInitiated: true,
+            // Cat Mind retains the first 24 fields. Reserve the settlement
+            // flags here and keep optional geometry diagnostics last.
+            interruptedYarn: false,
+            playable: false,
             coordinateSpace: session.coordinateSpace,
             startedAt: session.startedAt,
             durationMs: Math.max(0, timestamp - session.startedAt),
@@ -303,12 +326,8 @@ function _makeNekoCatMindYarnDragCompletedObservation(session, detail, geometry)
             endRect: session.endRect,
             pathDistancePx: round(session.pathDistancePx),
             startDistanceToCatPx: Number.isFinite(startDistance) ? round(startDistance) : null,
-            startCenterDistanceToCatPx: Number.isFinite(Number(session.startCenterDistanceToCatPx))
-                ? round(session.startCenterDistanceToCatPx)
-                : null,
             maxDistanceToCatPx: round(maxDistance),
             endDistanceToCatPx: round(endDistance),
-            endCenterDistanceToCatPx: round(geometry.centerDistancePx),
             // The direct start-to-end change is the primary offer signal.
             // Maximum excursion and path length remain auxiliary evidence for
             // repeated near-to-near offering, never a far-to-near substitute.
@@ -321,7 +340,11 @@ function _makeNekoCatMindYarnDragCompletedObservation(session, detail, geometry)
             startedFarFromCat: Number.isFinite(startDistance) && startDistance >= geometry.nearThresholdPx,
             movedFarFromCatDuringDrag: maxDistance >= geometry.nearThresholdPx,
             endedNearCat: endDistance < geometry.nearThresholdPx,
-            endedSettledNearCat: endDistance <= geometry.settledThresholdPx
+            endedSettledNearCat: endDistance <= geometry.settledThresholdPx,
+            startCenterDistanceToCatPx: Number.isFinite(Number(session.startCenterDistanceToCatPx))
+                ? round(session.startCenterDistanceToCatPx)
+                : null,
+            endCenterDistanceToCatPx: round(geometry.centerDistancePx)
         }
     };
 }
@@ -368,6 +391,10 @@ function _settleNekoCatMindYarnDragSession(session, detail, geometry, shouldDisp
     const observation = shouldDispatch
         ? _makeNekoCatMindYarnDragCompletedObservation(session, detail, geometry)
         : null;
+    // A real drag can take the ball away before it reaches the offer threshold.
+    const shortDrag = !observation && shouldDispatch && geometry &&
+        session.pathDistancePx > _NEKO_IDLE_CAT1_PLAYGROUND_MIN_CLICK_DRAG_PX;
+    const endedAt = Number(detail.timestamp) || Date.now();
     let finalized = false;
     const finalize = () => {
         if (finalized) return;
@@ -376,6 +403,20 @@ function _settleNekoCatMindYarnDragSession(session, detail, geometry, shouldDisp
         _clearNekoCatMindYarnSettleTimer();
         _nekoCatMindYarnSettling = false;
         _nekoCatMindYarnSettlingSessionId = '';
+        if (observation || shortDrag) {
+            const button = _findNekoCatMindVisibleButtonForTier(_NEKO_IDLE_TIER_CAT1);
+            if (button && button === session.button && !button.__nekoIdleCat1PlaygroundDropState?.active) {
+                const interrupted = !!(session.walk?.cancelled || session.play?.cancelled);
+                if (shortDrag) {
+                    // Only report the interruption. No new intent or scheduler observation.
+                    if (interrupted) window.nekoCatMind?.recordYarnInteraction?.(true, endedAt);
+                    return;
+                }
+                observation.detail.interruptedYarn = interrupted;
+                observation.detail.playable = typeof _isNekoCatMindCat1NearChat === 'function' &&
+                    _isNekoCatMindCat1NearChat(button) && _canNekoCatMindControlPlayYarn(button);
+            }
+        }
         _dispatchNekoCatMindYarnDragCompleted(observation);
     };
     // Hidden/background pages may pause RAF. Let the normal two-frame journey
@@ -597,6 +638,9 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     window.NekoCatMindYarnObservationAdapter = Object.freeze({
         getGateSnapshot: _getNekoCatMindYarnGateSnapshot
     });
+    const resetYarnSession = event => _resetNekoCatMindYarnSession(event.detail?.timestamp);
+    window.addEventListener('neko:cat-mind:interaction-reset', resetYarnSession);
+    window.addEventListener('neko:idle-cat1-playground-state', resetYarnSession);
     window.addEventListener(_NEKO_CAT_MIND_YARN_DRAG_EVENT, (event) => {
         _handleNekoCatMindYarnDragPhase(event && event.detail, 'viewport');
     });

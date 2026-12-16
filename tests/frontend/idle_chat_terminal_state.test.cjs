@@ -102,10 +102,10 @@ function createHarness() {
         CustomEvent: CustomEventLike,
         Date: { now: () => now },
         window,
-        document: {
+        document: Object.assign(new WindowLike(), {
             getElementById() { return null; },
             querySelectorAll() { return []; },
-        },
+        }),
         _NEKO_IDLE_RETURN_BUTTON_SELECTOR: '.neko-idle-return-btn',
         _NEKO_IDLE_CAT1_RECHECK_MOVE_DISTANCE_PX: 24,
         _NEKO_IDLE_DESKTOP_CHAT_RECT_STALE_MS: 10_000,
