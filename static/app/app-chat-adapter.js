@@ -61,13 +61,15 @@
             : '',
         requestId: null,
         turnVersionFresh: false,
-        syncFlushInFlight: false
+        syncFlushTokens: [],
+        resetEpoch: 0
     };
 
     var _subscribers = [];
     var _drainWaiters = [];
     var _legacyGlobalWriteCounts = {};
     var _turnSeq = 0;
+    var _syncFlushSeq = 0;
     var _suspendedSwitchSnapshot = null;
 
     function _arraysMatchSnapshotRefs(val, savedList) {
@@ -100,12 +102,16 @@
         return true;
     }
 
+    function _hasActiveSyncFlush() {
+        return Array.isArray(_state.syncFlushTokens) && _state.syncFlushTokens.length > 0;
+    }
+
     function _isQueueDrained() {
-        return !_state.isProcessingQueue && _state.queue.length === 0 && _state.syncFlushInFlight !== true;
+        return !_state.isProcessingQueue && _state.queue.length === 0 && !_hasActiveSyncFlush();
     }
 
     function _derivePhase() {
-        if (_state.isProcessingQueue || _state.queue.length > 0 || _state.syncFlushInFlight === true) {
+        if (_state.isProcessingQueue || _state.queue.length > 0 || _hasActiveSyncFlush()) {
             return _state.endSealed ? 'draining' : 'streaming';
         }
         if (_state.endSealed) {
@@ -124,7 +130,7 @@
     }
 
     function isInFlight() {
-        if (_state.isProcessingQueue || _state.queue.length > 0 || _state.syncFlushInFlight === true) return true;
+        if (_state.isProcessingQueue || _state.queue.length > 0 || _hasActiveSyncFlush()) return true;
         if (_state.buffer && _state.buffer.trim().length > 0) return true;
         if (!_state.endSealed && (
             Boolean(_state.activeBubble)
@@ -1105,6 +1111,7 @@
     var _PENDING_HOST_PLUGIN_MAX = 20;
     var _PENDING_HOST_MESSAGES_MAX = _PENDING_HOST_ASSISTANT_MAX + _PENDING_HOST_PLUGIN_MAX;
     var _pendingHostMessages = [];
+    var _activeSyncFlushDeliveredLists = [];
     var _pendingFlushTimer = null;
 
     function _isPluginPendingMessage(message) {
@@ -1185,6 +1192,16 @@
                 }
             }
             if (appendHostMessageSafely(host, pendingMsg, 'flush_pending_host_message')) {
+                if (
+                    typeof _activeSyncFlushDeliveredLists !== 'undefined'
+                    && _activeSyncFlushDeliveredLists.length > 0
+                    && pendingMsg
+                    && typeof pendingMsg === 'object'
+                ) {
+                    for (var dl = 0; dl < _activeSyncFlushDeliveredLists.length; dl++) {
+                        _activeSyncFlushDeliveredLists[dl].push(pendingMsg);
+                    }
+                }
                 if (pendingMsg && typeof pendingMsg === 'object') {
                     pendingMsg._nekoCommittedOutcomes = null;
                 }
@@ -1299,8 +1316,9 @@
         var resolvedReason = reason ? String(reason) : 'manual';
         _suspendedSwitchSnapshot = null;
         _state.version += 1;
+        _state.resetEpoch += 1;
         _state.turnVersionFresh = false;
-        _state.syncFlushInFlight = false;
+        _state.syncFlushTokens = [];
         _state.queue = [];
         _state.processingOwner = null;
         _state.isProcessingQueue = false;
@@ -1427,6 +1445,7 @@
         ref._deliveryOutcome = !msg
             ? 'skipped'
             : (appendedToHost ? 'appended' : (queuedToPending ? 'queued' : 'failed'));
+        ref._pendingHostMessageRef = queuedToPending ? msg : null;
 
         _state.spokenAwaitingBubble = false;
         _state.turnVersionFresh = false;
@@ -1505,7 +1524,7 @@
                     _state.isProcessingQueue = false;
                     if (_state.queue && _state.queue.length > 0) {
                         processRealisticQueue(_state.version || 0);
-                    } else {
+                    } else if (_isQueueDrained()) {
                         _maybeResolveDrainedWaiters();
                         window.dispatchEvent(new Event('neko-realistic-queue-idle'));
                         _notifySubscribers({ type: 'queue-idle', version: _state.version });
@@ -1630,50 +1649,98 @@
     }
 
     function _flushPendingRealisticQueue() {
-        var flushVersion = _state.version || 0;
+        var flushResetEpoch = _state.resetEpoch || 0;
+        var hadActiveAsyncWorker = Boolean(_state.isProcessingQueue || _state.processingOwner);
         // 无论队列是否为空，都要先释放处理锁，避免 stale owner 阻塞下一轮。
         _state.isProcessingQueue = false;
         _state.processingOwner = null;
         var queue = _state.queue;
         if (!Array.isArray(queue) || queue.length === 0) {
-            _maybeResolveDrainedWaiters();
+            if (_isQueueDrained()) {
+                _maybeResolveDrainedWaiters();
+                if (hadActiveAsyncWorker) {
+                    window.dispatchEvent(new Event('neko-realistic-queue-idle'));
+                }
+            }
+            if ((_state.resetEpoch || 0) !== flushResetEpoch) {
+                return { completed: false, invalidated: true, allRetained: true };
+            }
             return { completed: true, invalidated: false, allRetained: true };
         }
         var items = queue.slice();
         _state.queue = [];
-        _state.syncFlushInFlight = true;
+        var flushToken = { id: ++_syncFlushSeq };
+        if (!Array.isArray(_state.syncFlushTokens)) _state.syncFlushTokens = [];
+        _state.syncFlushTokens.push(flushToken);
         var allRetained = true;
+        var queuedBatchMessages = [];
+        var deliveredBatchMessages = [];
+        _activeSyncFlushDeliveredLists.push(deliveredBatchMessages);
         try {
-            // 同步创建所有待排队的 bubble；每条提交前复查 version，若订阅者同步 reset()/beginTurn()
-            // 使批次失效，立刻停止并跳过失效批次的排空通知。
-            for (var i = 0; i < items.length; i++) {
-                if ((_state.version || 0) !== flushVersion) {
-                    return { completed: false, invalidated: true, allRetained: allRetained };
-                }
-                try {
-                    var flushedRef = createGeminiBubble(getRealisticQueueItemText(items[i]), {
-                        turnId: getRealisticQueueItemTurnId(items[i]),
-                        status: _state.endSealed ? 'sent' : 'streaming'
-                    });
-                    if (!flushedRef || flushedRef._deliveryOutcome === 'failed') {
+            try {
+                // 同步创建所有待排队的 bubble；每条提交前复查 resetEpoch，仅在真正抢占
+                //（reset / beginTurn / 新段切换）时中止批次，同时 finally 无条件释放本层 token。
+                for (var i = 0; i < items.length; i++) {
+                    if ((_state.resetEpoch || 0) !== flushResetEpoch) {
+                        return { completed: false, invalidated: true, allRetained: allRetained };
+                    }
+                    try {
+                        var flushedRef = createGeminiBubble(getRealisticQueueItemText(items[i]), {
+                            turnId: getRealisticQueueItemTurnId(items[i]),
+                            status: _state.endSealed ? 'sent' : 'streaming'
+                        });
+                        if (!flushedRef || flushedRef._deliveryOutcome === 'failed') {
+                            allRetained = false;
+                        } else if (flushedRef._deliveryOutcome === 'queued' && flushedRef._pendingHostMessageRef) {
+                            queuedBatchMessages.push(flushedRef._pendingHostMessageRef);
+                        }
+                    } catch (_) {
                         allRetained = false;
                     }
-                } catch (_) {
-                    allRetained = false;
+                }
+                if ((_state.resetEpoch || 0) !== flushResetEpoch) {
+                    return { completed: false, invalidated: true, allRetained: allRetained };
+                }
+            } finally {
+                if (Array.isArray(_state.syncFlushTokens)) {
+                    var tokenIdx = _state.syncFlushTokens.indexOf(flushToken);
+                    if (tokenIdx >= 0) {
+                        _state.syncFlushTokens.splice(tokenIdx, 1);
+                    }
                 }
             }
-            if ((_state.version || 0) !== flushVersion) {
+            if (_isQueueDrained()) {
+                _maybeResolveDrainedWaiters();
+                window.dispatchEvent(new Event('neko-realistic-queue-idle'));
+            }
+            if (window.nekoReplyTail) window.nekoReplyTail.changed();
+            if ((_state.resetEpoch || 0) !== flushResetEpoch) {
                 return { completed: false, invalidated: true, allRetained: allRetained };
             }
+            if (allRetained && queuedBatchMessages.length > 0) {
+                var pendingSet = typeof Set === 'function' ? new Set(_pendingHostMessages) : null;
+                var deliveredSet = typeof Set === 'function' ? new Set(deliveredBatchMessages) : null;
+                for (var qi = 0; qi < queuedBatchMessages.length; qi++) {
+                    var queuedMsg = queuedBatchMessages[qi];
+                    var stillPending = pendingSet
+                        ? pendingSet.has(queuedMsg)
+                        : _pendingHostMessages.indexOf(queuedMsg) !== -1;
+                    var deliveredToHost = deliveredSet
+                        ? deliveredSet.has(queuedMsg)
+                        : deliveredBatchMessages.indexOf(queuedMsg) !== -1;
+                    if (!stillPending && !deliveredToHost) {
+                        allRetained = false;
+                        break;
+                    }
+                }
+            }
+            return { completed: true, invalidated: false, allRetained: allRetained };
         } finally {
-            if ((_state.version || 0) === flushVersion) {
-                _state.syncFlushInFlight = false;
+            var dlIdx = _activeSyncFlushDeliveredLists.indexOf(deliveredBatchMessages);
+            if (dlIdx >= 0) {
+                _activeSyncFlushDeliveredLists.splice(dlIdx, 1);
             }
         }
-        _maybeResolveDrainedWaiters();
-        window.dispatchEvent(new Event('neko-realistic-queue-idle'));
-        if (window.nekoReplyTail) window.nekoReplyTail.changed();
-        return { completed: true, invalidated: false, allRetained: allRetained };
     }
 
     // ======================== appendMessage（覆盖核心） ========================
@@ -1701,9 +1768,6 @@
         // 维护"本段 AI 回复"的完整文本（emotion analysis / subtitle 需要）
         if (sender === 'gemini') {
             var resolvedTurnId = optionTurnId ? String(optionTurnId).trim() : getCurrentAssistantTurnId();
-            if (optionDeliveryIds && optionDeliveryIds.length > 0 && resolvedTurnId) {
-                _queueStagedDeliveriesForTurn(optionDeliveryIds, resolvedTurnId);
-            }
 
             // 超长回复切换至小模型摘要后的纯口播片（ui_enabled === false && tts_enabled === true）：
             // 只累积到 spokenStreamText 并推进字幕/胶囊口播流，绝不重复拼入主气泡正文。
@@ -1722,6 +1786,8 @@
                             return false;
                         }
                         _state.version = (_state.version || 0) + 1;
+                        _state.resetEpoch += 1;
+                        _state.syncFlushTokens = [];
                         _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
                     }
                     _state.fullText = '';
@@ -1740,6 +1806,10 @@
                             window.beginSubtitleTurn();
                         }
                     }
+                }
+                resolvedTurnId = optionTurnId ? String(optionTurnId).trim() : getCurrentAssistantTurnId();
+                if (optionDeliveryIds && optionDeliveryIds.length > 0 && resolvedTurnId) {
+                    _queueStagedDeliveriesForTurn(optionDeliveryIds, resolvedTurnId);
                 }
                 _state.spokenSplit = true;
                 var prevSpoken = typeof _state.spokenText === 'string' ? _state.spokenText : '';
@@ -1763,6 +1833,9 @@
                 return false;
             }
             if (uiEnabled === false) {
+                if (optionDeliveryIds && optionDeliveryIds.length > 0 && resolvedTurnId) {
+                    _queueStagedDeliveriesForTurn(optionDeliveryIds, resolvedTurnId);
+                }
                 return false;
             }
 
@@ -1804,6 +1877,8 @@
                         return false;
                     }
                     _state.version = (_state.version || 0) + 1;
+                    _state.resetEpoch += 1;
+                    _state.syncFlushTokens = [];
                     _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
                 }
                 _state.fullText = '';
@@ -1833,6 +1908,10 @@
                 if (!reuseFreshTurnVersion && typeof window.beginSubtitleTurn === 'function') {
                     window.beginSubtitleTurn();
                 }
+            }
+            resolvedTurnId = optionTurnId ? String(optionTurnId).trim() : getCurrentAssistantTurnId();
+            if (optionDeliveryIds && optionDeliveryIds.length > 0 && resolvedTurnId) {
+                _queueStagedDeliveriesForTurn(optionDeliveryIds, resolvedTurnId);
             }
             var prevFull = typeof _state.fullText === 'string' ? _state.fullText : '';
             _state.fullText = prevFull + normalizeGeminiText(text);
@@ -1947,7 +2026,7 @@
                 _state.processingOwner = null;
                 var structuredRenderResult = renderStructuredGeminiMessage(streamingText || combined);
                 _maybeResolveDrainedWaiters();
-                if (hadActiveRealisticQueue) {
+                if (hadActiveRealisticQueue && _isQueueDrained()) {
                     window.dispatchEvent(new Event('neko-realistic-queue-idle'));
                     if (window.nekoReplyTail) window.nekoReplyTail.changed();
                 }
@@ -2097,8 +2176,9 @@
         var nextRequestId = opts.requestId ? String(opts.requestId).trim() : null;
         _suspendedSwitchSnapshot = null;
         _state.version += 1;
+        _state.resetEpoch += 1;
         _state.turnVersionFresh = true;
-        _state.syncFlushInFlight = false;
+        _state.syncFlushTokens = [];
         _cancelDrainWaiters();
         _state.turnId = nextTurnId;
         _state.requestId = nextRequestId;
@@ -2273,7 +2353,12 @@
             _patchPendingHostMessage(messageId, { status: status });
             return;
         }
-        host.updateMessage(messageId, { status: status });
+        // host 刚挂载但待发队列尚未重放时，真实 host.updateMessage 会显式返回 null；
+        // 仅在严格 === null 时补写待发队列，兼容只记录调用并返回 undefined 的测试桩。
+        var updated = host.updateMessage(messageId, { status: status });
+        if (updated === null) {
+            _patchPendingHostMessage(messageId, { status: status });
+        }
     }
 
     // ======================== appendReactUserMessage（覆盖） ========================
