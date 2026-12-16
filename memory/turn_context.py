@@ -257,7 +257,14 @@ def _assemble_passive_pools(
     # cut, otherwise the old assertion can be the only hit left.
     if callable(getattr(type(pins), "current_observations", None)):
         try:
-            facts = pins.current_observations(lanlan_name, facts)
+            # Either end of the same replacement can move to the archive.
+            # Compare once, then retain the original row and tier of each hit.
+            rows = facts + [row for row in archive if isinstance(row, dict) and 'source' in row]
+            current = pins.current_observations(lanlan_name, rows)
+            if current is not rows:
+                hidden = set(map(id, rows)).difference(map(id, current))
+                facts = [row for row in facts if id(row) not in hidden]
+                archive = [row for row in archive if id(row) not in hidden]
         except Exception:
             # An optional or unreadable pin file must not take down recall.
             pass

@@ -273,3 +273,66 @@ def test_late_pin_batch_does_not_retire_a_newer_or_simultaneous_source(tmp_path,
     target = _pin_project(store, old)
     _pin_project(store, late, target)
     assert store.current_observations("Neko", [old, late]) == [old, late]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archived", [("f1",), ("f2",), ("f1", "f2")])
+async def test_archive_correction_keeps_only_the_current_project_in_passive_recall(tmp_path, monkeypatch, archived):
+    from memory.archive_shards import append_fact_archive_sync, read_fact_archive_sync
+
+    old, new = _project_fact(1, "IndigoMoth"), _project_fact(2, "JadeCrane")
+    pins = _store(tmp_path)
+    _pin_project(pins, new, _pin_project(pins, old))
+    active = [row for row in (old, new) if row["id"] not in archived]
+    stored = [row for row in (old, new) if row["id"] in archived]
+    facts, reflections, persona = _stores(tmp_path, facts=deepcopy(active))
+    append_fact_archive_sync(str(tmp_path), stored)
+    facts._pinned_fact_store = _store(tmp_path)
+
+    async def ask():
+        result = await mtc.amemory_turn_context(
+            lanlan_name="Neko", text="What is my project now called?", fact_store=facts,
+            reflection_engine=reflections, persona_manager=persona, config_manager=MagicMock(),
+            budget_ms=1000, language="en",
+        )
+        return result["context"]
+
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    baseline = await ask()
+    assert "IndigoMoth" in baseline and "JadeCrane" in baseline
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    current = await ask()
+    assert "IndigoMoth" not in current and current.count("JadeCrane") == 1
+    lexical, vectors = await mtc._aload_pools("Neko", facts, reflections, persona, None)
+    assert [row["id"] for row in lexical] == ["f2"]
+    if "f2" in archived:
+        assert not {"source", "source_message_ids", "source_created_at"}.intersection(lexical[0])
+    assert [row["id"] for row in vectors] == ([] if "f2" in archived else ["f2"])
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    assert await ask() == baseline
+    assert read_fact_archive_sync(str(tmp_path)) == stored
+    assert facts.aload_facts.return_value == active
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [None, "incomplete", "different", "imported"])
+async def test_archive_correction_requires_the_exact_unambiguous_observation(tmp_path, change):
+    from memory.archive_shards import append_fact_archive_sync
+
+    old, new = _project_fact(1, "IndigoMoth"), _project_fact(2, "JadeCrane")
+    pins = _store(tmp_path)
+    _pin_project(pins, new, _pin_project(pins, old))
+    facts, reflections, persona = _stores(tmp_path, facts=[new])
+    facts._pinned_fact_store = pins
+    unrelated = _project_fact(3, "IndigoMoth")
+    if change == "incomplete":
+        old.pop("source_message_ids")
+    elif change == "different":
+        old["source_message_ids"] = [f"sync:{9:032x}"]
+    elif change == "imported":
+        old["external_import"] = True
+    append_fact_archive_sync(str(tmp_path), [old, unrelated])
+
+    lexical, _ = await mtc._aload_pools("Neko", facts, reflections, persona, None)
+    expected = {"f2", "f3"} if change is None else {"f1", "f2", "f3"}
+    assert {row["id"] for row in lexical} == expected
