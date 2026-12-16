@@ -893,10 +893,9 @@ def run_step_protocol_tts_worker(
                                 logger.debug(f"Step TTS interrupted receive task cleanup failed: {e}")
                             receive_task = None
                         if ws:
-                            try:
-                                await ws.close()
-                            except Exception as e:
-                                logger.debug(f"Step TTS interrupted websocket close failed: {e}")
+                            # Off the interrupt path so ack is not delayed by a slow close;
+                            # the next connect waits on spare.await_cleanup() and finally drains.
+                            spare.close_tracked(ws)
                             ws = None
                     finally:
                         session_id = None

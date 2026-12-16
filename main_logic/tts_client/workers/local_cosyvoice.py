@@ -233,22 +233,23 @@ def local_cosyvoice_worker(request_queue, response_queue, audio_api_key, voice_i
                 break
 
             if sid == "__interrupt__":
-                # Interruption: close immediately without sending an end signal.
+                # Interruption: stop receiver and reset state, ack immediately, then close socket.
                 if receive_task and not receive_task.done():
                     receive_task.cancel()
                     try:
                         await receive_task
                     except (asyncio.CancelledError, Exception):
                         pass
-                    receive_task = None
-                if ws:
-                    try:
-                        await ws.close()
-                    except Exception:
-                        pass
-                    ws = None
+                receive_task = None
+                retired_ws = ws
+                ws = None
                 current_speech_id = None
                 emit_interrupt_ack(response_queue, tts_text)
+                if retired_ws:
+                    try:
+                        await retired_ws.close()
+                    except Exception:
+                        pass
                 continue
 
             # speech_id changed: interrupt old speech and establish a new connection.

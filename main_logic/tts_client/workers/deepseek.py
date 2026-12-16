@@ -69,7 +69,13 @@ class _SynthesisError(RuntimeError):
 
 
 async def _synthesize_speech(
-    text_queue: asyncio.Queue[str | None], response_queue, speech_id, url, headers,
+    text_queue: asyncio.Queue[str | None],
+    response_queue,
+    speech_id,
+    url,
+    headers,
+    *,
+    on_interrupt_muted=None,
 ) -> None:
     """Own the connection, audio buffer, and terminal events for one speech."""
     resampler = soxr.ResampleStream(24_000, 48_000, 1, dtype="float32")
@@ -129,15 +135,23 @@ async def _synthesize_speech(
             ) as ws:
                 sender = asyncio.create_task(send_text(ws))
                 receiver = asyncio.create_task(receive_audio(ws))
+                cancelled = False
                 try:
                     completed, _ = await asyncio.wait((sender, receiver), return_when=asyncio.FIRST_COMPLETED)
                     if receiver not in completed:
                         await sender
                     await receiver
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
                 finally:
                     sender.cancel()
                     receiver.cancel()
                     await asyncio.gather(sender, receiver, return_exceptions=True)
+                    if cancelled and on_interrupt_muted is not None:
+                        # Both sender and receiver are stopped so no more audio can be queued;
+                        # notify interrupt waiter before websockets.connect.__aexit__ closes ws.
+                        on_interrupt_muted()
         jitter.append(_resample_audio(np.empty(0, dtype="<i2"), 24_000, 48_000, resampler, last=True))
         jitter.flush()
     except asyncio.CancelledError:
@@ -171,12 +185,24 @@ def deepseek_tts_worker(request_queue, response_queue, audio_api_key, voice_id, 
         speech_id = None
         text_queue = None
         pending_speeches = asyncio.Queue()
+        on_interrupt_muted_hook = None
 
         async def synthesize_in_order():
             nonlocal text_queue
             while True:
                 sid, queued_text = await pending_speeches.get()
-                await _synthesize_speech(queued_text, response_queue, sid, url, headers)
+                await _synthesize_speech(
+                    queued_text,
+                    response_queue,
+                    sid,
+                    url,
+                    headers,
+                    on_interrupt_muted=lambda: (
+                        on_interrupt_muted_hook()
+                        if on_interrupt_muted_hook is not None
+                        else None
+                    ),
+                )
                 if text_queue is queued_text:
                     text_queue = None
 
@@ -198,11 +224,23 @@ def deepseek_tts_worker(request_queue, response_queue, audio_api_key, voice_id, 
                 if sid == TTS_SHUTDOWN_SENTINEL:
                     break
                 if sid == "__interrupt__":
-                    await stop_synthesis()
+                    ack_emitted = False
+
+                    def _emit_ack_once() -> None:
+                        nonlocal ack_emitted
+                        if not ack_emitted:
+                            ack_emitted = True
+                            emit_interrupt_ack(response_queue, text)
+
+                    on_interrupt_muted_hook = _emit_ack_once
+                    try:
+                        await stop_synthesis()
+                    finally:
+                        on_interrupt_muted_hook = None
                     speech_id = text_queue = None
                     pending_speeches = asyncio.Queue()
                     synthesis = asyncio.create_task(synthesize_in_order())
-                    emit_interrupt_ack(response_queue, text)
+                    _emit_ack_once()
                     continue
                 if sid is None:
                     finish_text()

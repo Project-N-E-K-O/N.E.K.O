@@ -441,6 +441,7 @@ def vllm_omni_tts_worker(request_queue, response_queue, audio_api_key, voice_id,
                 # Match step/qwen/grok/elevenlabs/gptsovits try/finally: unexpected teardown
                 # failures must not strand emitters in interrupted state, silently suppressing
                 # audio_done on every later turn of this session.
+                retired_ws = None
                 try:
                     if receive_task is not None and not receive_task.done():
                         receive_task.cancel()
@@ -453,13 +454,8 @@ def vllm_omni_tts_worker(request_queue, response_queue, audio_api_key, voice_id,
                             # Receiver shutdown errors are unrelated to this interruption; swallow and continue teardown.
                             pass
                     receive_task = None
-                    if ws is not None:
-                        try:
-                            await ws.close()
-                        except Exception:
-                            # The connection is being discarded; close failures cannot block teardown.
-                            pass
-                        ws = None
+                    retired_ws = ws
+                    ws = None
                     try:
                         resampler.clear()
                     except Exception:
@@ -475,7 +471,14 @@ def vllm_omni_tts_worker(request_queue, response_queue, audio_api_key, voice_id,
                     audio_done.reset()
                 finally:
                     audio_done.end_interrupt()
+                # Ack once receiver and local state are cleared, before ws.close() can block.
                 emit_interrupt_ack(response_queue, tts_text)
+                if retired_ws is not None:
+                    try:
+                        await retired_ws.close()
+                    except Exception:
+                        # The connection is being discarded; close failures cannot block teardown.
+                        pass
                 continue
 
             if sid is None:
