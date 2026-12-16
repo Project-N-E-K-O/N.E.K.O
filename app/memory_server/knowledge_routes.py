@@ -71,6 +71,7 @@ from services.knowledge.subscriptions import (
 from utils.http.knowledge_proxy import JSON_BODY_MAX_BYTES, PACK_BODY_MAX_BYTES, SOURCE_BODY_MAX_BYTES, capped_body, BodyTooLarge
 
 from ._shared import logger
+from .lifecycle_gate import CharacterWriteMode, character_write_policy
 
 
 async def _refuse_browsers(request: Request) -> None:
@@ -364,6 +365,10 @@ def _pack_id(payload: dict[str, Any]) -> str:
 
 
 @router.post("/query")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def query_knowledge(request: Request):
     payload = await _json_object(request)
     if payload is None:
@@ -391,6 +396,10 @@ async def query_knowledge(request: Request):
 
 
 @router.post("/turn_context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_turn_context(request: Request):
     payload = await _json_object(request)
     if payload is None:
@@ -508,6 +517,10 @@ async def knowledge_diagnostics():
 
 
 @router.post("/settings")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_settings(request: Request):
     payload = await _json_object(request)
     if payload is None or not isinstance(payload.get("enabled"), bool):
@@ -628,6 +641,10 @@ async def _await_file_owner(operation):
 
 
 @router.post("/packs/import")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_import_pack(request: Request):
     """Import unchanged v1 JSON or a bounded v2 ZIP through the same pack path."""
     service = _service
@@ -642,6 +659,10 @@ async def knowledge_import_pack(request: Request):
 
 
 @router.post("/packs/jobs/cancel")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_cancel_job(request: Request):
     payload = await _json_object(request)
     job_id = payload.get("job_id") if payload else None
@@ -655,6 +676,10 @@ async def knowledge_cancel_job(request: Request):
 
 
 @router.post("/packs/jobs/discard")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_discard_job(request: Request):
     payload = await _json_object(request)
     job_id = payload.get("job_id") if payload else None
@@ -668,6 +693,10 @@ async def knowledge_discard_job(request: Request):
 
 
 @router.post("/packs/jobs/retry")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_retry_job(request: Request):
     """Retry the retained task input; the client cannot substitute source text."""
     payload = await _json_object(request)
@@ -678,6 +707,10 @@ async def knowledge_retry_job(request: Request):
 
 
 @router.post("/packs/exports/delete")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_delete_export(request: Request):
     """Delete a completed local export through the existing mutation boundary."""
     payload = await _json_object(request)
@@ -688,6 +721,10 @@ async def knowledge_delete_export(request: Request):
 
 
 @router.post("/entry/disabled")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_entry_disabled(request: Request):
     payload = await _json_object(request)
     if (
@@ -703,6 +740,10 @@ async def knowledge_entry_disabled(request: Request):
 
 
 @router.post("/packs/auto-context")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_auto_context(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload) or not isinstance(payload.get("enabled"), bool):
@@ -711,6 +752,10 @@ async def knowledge_pack_auto_context(request: Request):
 
 
 @router.post("/packs/enabled")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_enabled(request: Request):
     """Apply participation policy to every pack origin, independently of indexing."""
     payload = await _json_object(request)
@@ -737,6 +782,10 @@ async def knowledge_source_versions(pack_id: str = Query(...), doc_id: str = Que
 
 
 @router.post("/sources/preview")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_preview(request: Request, pack_id: str = "", doc_id: str = ""):
     """Keep private names in headers rather than ordinary HTTP access-log URLs."""
     if _media_type(request) != "application/octet-stream":
@@ -787,6 +836,10 @@ async def knowledge_source_preview(request: Request, pack_id: str = "", doc_id: 
 
 
 @router.post("/sources/commit")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_commit(request: Request):
     payload = await _json_object(request)
     if (payload is None or not isinstance(payload.get("preview_id"), str)
@@ -798,6 +851,10 @@ async def knowledge_source_commit(request: Request):
 
 
 @router.post("/sources/preview/discard")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_preview_discard(request: Request):
     payload = await _json_object(request)
     if payload is None or not isinstance(payload.get("preview_id"), str):
@@ -806,6 +863,10 @@ async def knowledge_source_preview_discard(request: Request):
 
 
 @router.post("/sources/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_remove(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload) or not isinstance(payload.get("doc_id"), str):
@@ -814,6 +875,10 @@ async def knowledge_source_remove(request: Request):
 
 
 @router.post("/sources/restore")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_source_restore(request: Request):
     payload = await _json_object(request)
     if (payload is None or not _pack_id(payload) or not isinstance(payload.get("doc_id"), str)
@@ -829,6 +894,10 @@ async def knowledge_source_restore(request: Request):
 
 
 @router.post("/packs/export")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_export(request: Request):
     payload = await _json_object(request)
     # Both the ZIP format and release-version policy belong to the server.
@@ -852,6 +921,10 @@ async def knowledge_pack_artifact(artifact_id: str = Query(...)):
 
 
 @router.post("/packs/index-policy")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_index_policy(request: Request):
     payload = await _json_object(request)
     enabled = payload.get("local_embedding_enabled") if payload else None
@@ -861,6 +934,10 @@ async def knowledge_pack_index_policy(request: Request):
 
 
 @router.post("/packs/material-type")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_material_type(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload):
@@ -872,6 +949,10 @@ async def knowledge_pack_material_type(request: Request):
 
 
 @router.post("/packs/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_pack_remove(request: Request):
     payload = await _json_object(request)
     if payload is None or not _pack_id(payload):
@@ -880,6 +961,10 @@ async def knowledge_pack_remove(request: Request):
 
 
 @router.post("/subscriptions/apply")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_apply_subscription(request: Request):
     """Install the market's hash-bound artifact without buffering a whole ZIP."""
     service = _service
@@ -904,6 +989,10 @@ async def knowledge_subscriptions():
 
 
 @router.post("/subscriptions/notices")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_notices(request: Request):
     data = await _json_object(request)
     if not data or data.get("action") not in ("claim", "release", "shown", "manual"):
@@ -921,6 +1010,10 @@ async def knowledge_notices(request: Request):
 
 
 @router.post("/subscriptions/remove")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global knowledge pack store; isolated from character memory",
+)
 async def knowledge_remove_subscription(request: Request):
     """Unsubscribe: remove the named releases of a market package, installed or on the way.
 

@@ -47,6 +47,53 @@ _UNSET = object()
 DEFAULT_RELEASED_CLAIM_TOKEN_LIMIT = 4096
 
 
+def track_detached_background_task(
+    task: asyncio.Task,
+    background_tasks: set[asyncio.Task],
+    *,
+    current_tasks_getter: Callable[[], set[asyncio.Task]] | None = None,
+) -> asyncio.Task:
+    """Keep a detached background task alive and log unhandled exceptions on completion."""
+    background_tasks.add(task)
+
+    def _on_done(done_task: asyncio.Task) -> None:
+        background_tasks.discard(done_task)
+        if current_tasks_getter is not None:
+            current_tasks = current_tasks_getter()
+            if current_tasks is not background_tasks:
+                current_tasks.discard(done_task)
+        if not done_task.cancelled():
+            exc = done_task.exception()
+            if exc:
+                logger.warning(f"[MemoryServer] 后台任务异常: {exc}")
+
+    task.add_done_callback(_on_done)
+    return task
+
+
+def spawn_detached_task_with_context(
+    coro: Coroutine[Any, Any, Any],
+    *,
+    admitted_context: ContextVar[frozenset[str]],
+    background_tasks: set[asyncio.Task],
+    current_tasks_getter: Callable[[], set[asyncio.Task]] | None = None,
+    track_task: Callable[[asyncio.Task], asyncio.Task] | None = None,
+) -> asyncio.Task:
+    """Create a detached task with an empty admission context and strong ref."""
+    context_token = admitted_context.set(frozenset())
+    try:
+        task = asyncio.create_task(coro)
+    finally:
+        admitted_context.reset(context_token)
+    if track_task is not None:
+        return track_task(task)
+    return track_detached_background_task(
+        task,
+        background_tasks,
+        current_tasks_getter=current_tasks_getter,
+    )
+
+
 class CharacterTaskKind(str, Enum):
     """Per-character background task categories managed by the registry."""
 
@@ -422,27 +469,17 @@ class CharacterTaskRegistry:
             if self._admitted_context_binding is not None
             else self._owned_admitted_context
         )
-        token = ctx_var.set(frozenset())
-        try:
-            task = asyncio.create_task(coro)
-        finally:
-            ctx_var.reset(token)
-        tasks = (
-            self._background_tasks_binding.get()
+        tasks_getter = (
+            self._background_tasks_binding.get
             if self._background_tasks_binding is not None
-            else self._owned_background_tasks
+            else (lambda: self._owned_background_tasks)
         )
-        tasks.add(task)
-
-        def _on_done(done_task: asyncio.Task) -> None:
-            tasks.discard(done_task)
-            if not done_task.cancelled():
-                exc = done_task.exception()
-                if exc:
-                    logger.warning(f"[MemoryServer] 后台任务异常: {exc}")
-
-        task.add_done_callback(_on_done)
-        return task
+        return spawn_detached_task_with_context(
+            coro,
+            admitted_context=ctx_var,
+            background_tasks=tasks_getter(),
+            current_tasks_getter=tasks_getter,
+        )
 
     # ── Spawn lock & task lookup ─────────────────────────────────────────
 
@@ -454,17 +491,6 @@ class CharacterTaskRegistry:
             lock = asyncio.Lock()
             locks[name] = lock
         return lock
-
-    def resolve_single_slot_kind(
-        self, container: Mapping[str, asyncio.Task] | None,
-    ) -> CharacterTaskKind | None:
-        """Map an existing single-slot dict back to its ``CharacterTaskKind``."""
-        if container is None:
-            return None
-        for kind in SINGLE_SLOT_KINDS:
-            if self.slot_map(kind) is container:
-                return kind
-        return None
 
     def get_task(self, kind: CharacterTaskKind, name: str) -> asyncio.Task | None:
         """Return the current single-slot task for ``(kind, name)``, if any."""

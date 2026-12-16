@@ -71,7 +71,11 @@ from utils.host_origin_guard import HostOriginGuardMiddleware
 
 from . import gates, locale_state
 from ._shared import logger, validate_lanlan_name
-from .lifecycle_gate import CharacterLifecycleGate
+from .lifecycle_gate import (
+    CharacterLifecycleGate,
+    CharacterWriteMode,
+    character_write_policy,
+)
 
 
 class ContinueStorageStartupRequest(BaseModel):
@@ -79,56 +83,9 @@ class ContinueStorageStartupRequest(BaseModel):
 
 
 app = FastAPI()
-# Character write endpoints -> allowed methods, driving fencing/draining. Method matters:
-# /prompt-locale/{name} GET reads only, while PUT writes.
-_CHARACTER_WRITE_ROUTES: tuple[tuple[str, frozenset[str]], ...] = (
-    ("/cache/", frozenset({"POST"})),
-    ("/process/", frozenset({"POST"})),
-    ("/renew/", frozenset({"POST"})),
-    ("/settle/", frozenset({"POST"})),
-    ("/replay_character_outbox/", frozenset({"POST"})),
-    # Reflection synthesis and surfaced cooldown registration also write reflections.json /
-    # surfaced.json under character directories; late post-deletion writes recreate old identities.
-    ("/reflect/", frozenset({"POST"})),
-    ("/record_surfaced/", frozenset({"POST"})),
-    # Only PUT writes; GET reads sidecars and bypasses fencing.
-    # Callers already treat 409 as retryable (cloud-save maintenance fences also return it).
-    ("/prompt-locale/", frozenset({"PUT"})),
-    # Memory Browser character-scoped writers (cache files & safety snapshots).
-    ("/internal/memory/browser/imprint_note/", frozenset({"POST"})),
-    ("/internal/memory/browser/star_map/label_clusters/", frozenset({"POST"})),
-    ("/internal/memory/browser/snapshots/create/", frozenset({"POST"})),
-    ("/internal/memory/browser/snapshots/restore/", frozenset({"POST"})),
-    ("/internal/memory/browser/snapshots/delete/", frozenset({"POST"})),
-)
-# Group-memory writes use /internal/memory/{lanlan_name}/<op>, ultimately writing the character's
-# FactStore / TimeIndexedMemory. Missing fences neither reject nor drain these requests during deletion,
-# letting checked-out SQLite connections survive disposal.
-# scoped_context is read-only and excluded; engine admission protects reads.
+# Scoped write route prefix used to derive the backward-compatible
+# ``_CHARACTER_SCOPED_WRITE_OPS`` view from declarative route policies.
 _CHARACTER_SCOPED_WRITE_PATH_PREFIX = "/internal/memory/"
-_CHARACTER_SCOPED_WRITE_OPS = frozenset({
-    "scoped_facts",
-    "scoped_history",
-    "scoped_forget",
-    "scoped_mentions",
-    # Visit remember-as-diary fact writes (OD-16 v4).
-    "visit_facts",
-    # Verified Owner DM Stage-1 fact extraction (Decision 1C).
-    "owner_dm_extract",
-    # Theater forgetting changes recent and time indexes; it must share the fence during character deletion.
-    "theater/forget",
-    # Retracting a declined archive capsule writes recent and the time index too.
-    "theater/retract",
-    # The memory browser's "recompute now" rewrites habitual_phrases.json.
-    "habitual_phrases/recompute",
-    # Restoring what the one-time duplicate cleanup folded away rewrites facts.json.
-    "legacy_dedup/restore",
-    # Undoing legacy in-game fact consolidation deletes legacy:* cards and restores cold facts.
-    "legacy_ingame_cleanup/restore",
-    # Shared-experience cards written by Main (a finished mini game, a
-    # watch-together video) rewrite shared_experiences.json.
-    "experiences/upsert",
-})
 _admitted_character_context: ContextVar[frozenset[str]] = ContextVar(
     "admitted_character_context",
     default=frozenset(),
@@ -159,38 +116,20 @@ _STORAGE_LIMITED_MODE_ALLOWED_PATHS = {
 
 
 def _character_write_name_from_path(path: str, method: str) -> str | None:
-    raw_name = None
-    method = (method or "").upper()
-    for prefix, methods in _CHARACTER_WRITE_ROUTES:
-        if path.startswith(prefix):
-            candidate = path[len(prefix):]
-            if method in methods and candidate and "/" not in candidate:
-                raw_name = candidate
-            break
-    if (
-        raw_name is None
-        and method in {"POST", "GET"}
-        and path.startswith(_CHARACTER_SCOPED_WRITE_PATH_PREFIX)
-    ):
-        segments = path[len(_CHARACTER_SCOPED_WRITE_PATH_PREFIX):].split("/")
-        # Operation names may contain fixed subpaths but still match complete-string allowlists exactly.
-        operation = "/".join(segments[1:])
-        if len(segments) >= 2 and (
-            (method == "POST" and operation in _CHARACTER_SCOPED_WRITE_OPS)
-            # The private snapshot uses the normal ensure path, which may
-            # initialize, migrate or synchronize and save persona data.
-            or (method == "GET" and operation == "persona")
-        ):
-            raw_name = segments[0]
-    if not raw_name:
-        return None
-    # Endpoints normalize via validate_lanlan_name before character I/O; admission must use
-    # the same key, or /process/ Alice evades all fences except the spaced name,
-    # and request leases mismatch the engine's actual Alice key.
-    try:
-        return validate_lanlan_name(raw_name)
-    except HTTPException:
-        return None
+    """Resolve normalized character name for a path-addressed write route."""
+    return lifecycle_gate.match_path_write(path, method)
+
+
+def __getattr__(name: str):
+    if name == "_CHARACTER_SCOPED_WRITE_OPS":
+        return lifecycle_gate.derived_scoped_write_ops(
+            prefix=_CHARACTER_SCOPED_WRITE_PATH_PREFIX,
+        )
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"_CHARACTER_SCOPED_WRITE_OPS"})
 
 
 def _begin_character_request(
@@ -725,6 +664,10 @@ async def reload_memory_components(
 
 
 @app.post("/release_character/{lanlan_name}")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="establishes the character release fence itself; cannot be fenced by itself",
+)
 async def release_character_resources(
     lanlan_name: str,
     hold_derived_task_admission: bool = False,
@@ -1023,6 +966,10 @@ def _track_background_task(task: asyncio.Task) -> asyncio.Task:
 
 
 @app.post("/shutdown")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide server shutdown control endpoint",
+)
 async def shutdown_memory_server():
     """Receive the shutdown signal from main_server"""
     global enable_shutdown
@@ -1471,6 +1418,10 @@ async def startup_event_handler():
 
 
 @app.post("/internal/storage/startup/continue")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide storage startup gate control endpoint",
+)
 async def continue_storage_startup(payload: ContinueStorageStartupRequest | None = None):
     global _memory_storage_blocked_after_init
     blocking_reason = await asyncio.to_thread(get_storage_startup_blocking_reason, _config_manager)
@@ -1510,6 +1461,10 @@ async def continue_storage_startup(payload: ContinueStorageStartupRequest | None
 
 
 @app.post("/internal/storage/startup/block")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide storage startup gate control endpoint",
+)
 async def block_storage_startup(payload: ContinueStorageStartupRequest | None = None):
     global _memory_storage_blocked_after_init
     reason = str(getattr(payload, "reason", "") or "").strip()
@@ -1523,6 +1478,10 @@ async def block_storage_startup(payload: ContinueStorageStartupRequest | None = 
 
 
 @app.post("/internal/memory/reset_confirmed_at")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="global all-character config migration when disabling powerful memory",
+)
 async def internal_reset_confirmed_at():
     """Powerful-memory ON→OFF migration: reset the confirmed_at anchor of every
     character's confirmed reflections to now.
@@ -1661,6 +1620,10 @@ async def shutdown_event_handler():
 
 
 @app.post("/reload")
+@character_write_policy(
+    CharacterWriteMode.EXEMPT,
+    reason="process-wide component reload control endpoint",
+)
 async def reload_config(request: Request):
     """Reload the memory server config (used after a new character is created)"""
     try:
@@ -1722,6 +1685,7 @@ async def reload_config(request: Request):
 
 
 @app.post("/replay_character_outbox/{lanlan_name}")
+@character_write_policy(CharacterWriteMode.PATH)
 async def replay_character_outbox(lanlan_name: str):
     """Schedule pending work after the caller commits or rolls back a character change."""
     from . import outbox_infra

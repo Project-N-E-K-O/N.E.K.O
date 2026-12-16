@@ -15,10 +15,10 @@
 
 """Unified per-character lifecycle gate for the memory server.
 
-Coordinates foreground request admission, ContextVar lease isolation for
-detached background tasks, race-free request draining using Python 3.11
-``asyncio.timeout_at``, deadline-bounded lock acquisition, and cross-generation
-SQLite engine disposal.
+Coordinates foreground request admission, declarative route write policies,
+ContextVar lease isolation for detached background tasks, race-free request
+draining using Python 3.11 ``asyncio.timeout_at``, deadline-bounded lock
+acquisition, and cross-generation SQLite engine disposal.
 
 Production instances bind dynamically to ``runtime`` and ``review`` globals via
 ``SlotBinding`` so every test monkeypatch that rebinds module containers stays
@@ -28,14 +28,24 @@ coherent without stale aliases.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+import re
+from typing import Any, TypeVar
 
-from ._shared import logger
-from .task_registry import CharacterTaskRegistry, SlotBinding
+from fastapi import HTTPException, routing as fastapi_routing
+from starlette.routing import compile_path
+
+from ._shared import logger, validate_lanlan_name
+from .task_registry import (
+    CharacterTaskRegistry,
+    SlotBinding,
+    spawn_detached_task_with_context,
+    track_detached_background_task,
+)
 
 
 class CharacterLifecyclePhase(str, Enum):
@@ -45,6 +55,139 @@ class CharacterLifecyclePhase(str, Enum):
     PUBLICATION_HELD = "publication_held"
     RELEASING = "releasing"
     RETIRED = "retired"
+
+
+class CharacterWriteMode(str, Enum):
+    """How a FastAPI route declares its per-character write-admission contract."""
+
+    PATH = "path"
+    BODY = "body"
+    EXEMPT = "exempt"
+
+
+CHARACTER_WRITE_POLICY_ATTR = "_character_write_policy"
+
+_RouteHandlerT = TypeVar("_RouteHandlerT", bound=Callable[..., Any])
+
+
+@dataclass(frozen=True)
+class CharacterWritePolicy:
+    """Declarative write-admission policy attached directly to a route handler.
+
+    - ``mode=PATH``: middleware matches the route's compiled path template and
+      extracts ``param`` (default ``"lanlan_name"``) before invoking the handler.
+    - ``mode=BODY``: the character name lives in the request body (``param``,
+      default ``"character_name"``); the handler admits writes via
+      ``lifecycle_gate.admit_foreground_write(name)`` after validating it.
+    - ``mode=EXEMPT``: the route is explicitly classified as not requiring
+      middleware character-write fencing, with a mandatory ``reason``.
+    """
+
+    mode: CharacterWriteMode
+    param: str | None = None
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, CharacterWriteMode):
+            object.__setattr__(self, "mode", CharacterWriteMode(self.mode))
+        if self.mode is CharacterWriteMode.PATH:
+            param = "lanlan_name" if self.param is None else str(self.param).strip()
+            if not param:
+                raise ValueError("PATH write policy requires a non-empty param name")
+            object.__setattr__(self, "param", param)
+            object.__setattr__(self, "reason", str(self.reason or "").strip())
+        elif self.mode is CharacterWriteMode.BODY:
+            param = "character_name" if self.param is None else str(self.param).strip()
+            if not param:
+                raise ValueError("BODY write policy requires a non-empty param name")
+            object.__setattr__(self, "param", param)
+            object.__setattr__(self, "reason", str(self.reason or "").strip())
+        else:
+            if self.param is not None and str(self.param).strip():
+                raise ValueError("EXEMPT write policy must not specify a param name")
+            object.__setattr__(self, "param", None)
+            reason = str(self.reason or "").strip()
+            if not reason:
+                raise ValueError("EXEMPT write policy requires a non-empty reason")
+            object.__setattr__(self, "reason", reason)
+
+
+def character_write_policy(
+    mode: CharacterWriteMode | str,
+    *,
+    param: str | None = None,
+    reason: str = "",
+) -> Callable[[_RouteHandlerT], _RouteHandlerT]:
+    """Attach a declarative ``CharacterWritePolicy`` onto a FastAPI route handler.
+
+    Returns the original handler function unchanged (no wrapper) so FastAPI
+    parameter inspection and handler identity checks remain intact.
+    """
+    policy = CharacterWritePolicy(mode=mode, param=param, reason=reason)
+
+    def _decorate(func: _RouteHandlerT) -> _RouteHandlerT:
+        setattr(func, CHARACTER_WRITE_POLICY_ATTR, policy)
+        return func
+
+    return _decorate
+
+
+def get_route_write_policy(route_or_endpoint: Any) -> CharacterWritePolicy | None:
+    """Return the ``CharacterWritePolicy`` attached to a route or endpoint."""
+    endpoint = getattr(route_or_endpoint, "endpoint", route_or_endpoint)
+    policy = getattr(endpoint, CHARACTER_WRITE_POLICY_ATTR, None)
+    if isinstance(policy, CharacterWritePolicy):
+        return policy
+    return None
+
+
+@dataclass(frozen=True)
+class CompiledPathWriteRule:
+    """Compiled path-matching rule derived from one ``PATH``-policy route."""
+
+    path_template: str
+    methods: frozenset[str]
+    path_regex: re.Pattern[str]
+    param: str
+    policy: CharacterWritePolicy
+
+
+@dataclass(frozen=True)
+class _CompiledRouteMatch:
+    """Route-precedence entry preserving FastAPI's exact registration order."""
+
+    path_regex: re.Pattern[str]
+    path_rule: CompiledPathWriteRule | None
+
+
+def _iter_http_routes(
+    routes: Any,
+    prefix: str = "",
+) -> Iterator[tuple[str, Any]]:
+    """Yield ``(full_path_template, leaf_route)`` across flat, tree-router, and Mount layouts."""
+    if not routes:
+        return
+    iter_contexts = getattr(fastapi_routing, "iter_route_contexts", None)
+    entries = iter_contexts(routes) if iter_contexts is not None else routes
+    for route in entries:
+        route_path = getattr(route, "path", None) or ""
+        if not route_path:
+            context = getattr(route, "_route_context", None)
+            route_path = (
+                getattr(getattr(context, "starlette_route", None), "path", None) or ""
+            )
+        if isinstance(route_path, str) and route_path:
+            full_path = f"{prefix.rstrip('/')}{route_path}" if prefix else route_path
+        else:
+            full_path = prefix
+        underlying = getattr(route, "original_route", route)
+        nested_routes = getattr(underlying, "routes", None)
+        endpoint = getattr(route, "endpoint", None)
+        if nested_routes is not None and endpoint is None:
+            yield from _iter_http_routes(nested_routes, prefix=full_path)
+            continue
+        if isinstance(full_path, str) and full_path:
+            yield full_path, route
 
 
 class CharacterLifecycleGate:
@@ -59,6 +202,9 @@ class CharacterLifecycleGate:
     def __init__(
         self,
         *,
+        app: Any = None,
+        app_binding: SlotBinding | None = None,
+        validate_name_binding: SlotBinding | None = None,
         task_registry: CharacterTaskRegistry | None = None,
         task_registry_binding: SlotBinding | None = None,
         active_requests_binding: SlotBinding | None = None,
@@ -73,6 +219,9 @@ class CharacterLifecycleGate:
         periodic_write_admitted_binding: SlotBinding | None = None,
         default_drain_timeout_seconds: float = 2.0,
     ) -> None:
+        self._app = app
+        self._app_binding = app_binding
+        self._validate_name_binding = validate_name_binding
         self._task_registry = task_registry
         self._task_registry_binding = task_registry_binding
         self._active_requests_binding = active_requests_binding
@@ -89,6 +238,14 @@ class CharacterLifecycleGate:
 
         # Active release depth per character (pure lifecycle-gate metadata).
         self._releasing_counts: dict[str, int] = {}
+
+        # Lazily compiled path-write rules derived from app.routes metadata.
+        # Stores only immutable metadata/compiled regexes (never live containers).
+        self._compiled_route_signature: tuple[Any, ...] | None = None
+        self._compiled_path_rules: tuple[CompiledPathWriteRule, ...] = ()
+        self._compiled_match_rules_by_method: dict[
+            str, tuple[_CompiledRouteMatch, ...]
+        ] = {}
 
         # Self-owned containers used only when constructed without bindings.
         self._owned_task_registry: CharacterTaskRegistry | None = (
@@ -115,6 +272,10 @@ class CharacterLifecycleGate:
     ) -> "CharacterLifecycleGate":
         """Build the production gate late-bound to ``runtime`` and ``review``."""
         return cls(
+            app_binding=SlotBinding(runtime_module, "app"),
+            validate_name_binding=SlotBinding(
+                runtime_module, "validate_lanlan_name",
+            ),
             task_registry_binding=SlotBinding(
                 review_module, "task_registry", import_if_missing=True,
             ),
@@ -153,6 +314,184 @@ class CharacterLifecycleGate:
         )
 
     # ── Dynamic container accessors (never cached) ───────────────────────
+
+    def _current_app(self) -> Any:
+        if self._app_binding is not None:
+            return self._app_binding.get(None)
+        return self._app
+
+    def _validate_character_name(self, raw_name: str) -> str:
+        validator = (
+            self._validate_name_binding.get()
+            if self._validate_name_binding is not None
+            else validate_lanlan_name
+        )
+        return validator(raw_name)
+
+    # ── Declarative route write-policy compilation & matching ────────────
+
+    def _ensure_compiled_route_rules(
+        self,
+    ) -> tuple[
+        tuple[CompiledPathWriteRule, ...],
+        dict[str, tuple[_CompiledRouteMatch, ...]],
+    ]:
+        """Compile and cache PATH rules plus exact-order route match tables."""
+        app = self._current_app()
+        if app is None:
+            return (), {}
+        leaf_routes = tuple(_iter_http_routes(getattr(app, "routes", None)))
+        signature = (
+            id(app),
+            tuple(
+                (
+                    id(getattr(route, "original_route", route)),
+                    full_path,
+                    tuple(sorted(getattr(route, "methods", None) or ())),
+                    id(endpoint := getattr(route, "endpoint", None)),
+                    get_route_write_policy(endpoint),
+                )
+                for full_path, route in leaf_routes
+            ),
+        )
+        if signature == self._compiled_route_signature:
+            return (
+                self._compiled_path_rules,
+                self._compiled_match_rules_by_method,
+            )
+
+        path_rules: list[CompiledPathWriteRule] = []
+        by_method: dict[str, list[_CompiledRouteMatch]] = {}
+        for full_path, route in leaf_routes:
+            methods = frozenset(
+                str(m).upper()
+                for m in (getattr(route, "methods", None) or ())
+                if m and str(m).upper() != "OPTIONS"
+            )
+            if not methods:
+                continue
+            path_regex = (
+                getattr(route, "path_regex", None)
+                if full_path == getattr(route, "path", None)
+                else None
+            )
+            if path_regex is None:
+                path_regex = compile_path(full_path)[0]
+            if path_regex is None:
+                continue
+
+            endpoint = getattr(route, "endpoint", None)
+            policy = get_route_write_policy(endpoint)
+            compiled_path_rule: CompiledPathWriteRule | None = None
+            if policy is not None and policy.mode is CharacterWriteMode.PATH:
+                param = policy.param
+                if not param or param not in getattr(path_regex, "groupindex", {}):
+                    raise ValueError(
+                        f"Route {full_path!r} declares PATH write policy for "
+                        f"missing path parameter {param!r}"
+                    )
+                compiled_path_rule = CompiledPathWriteRule(
+                    path_template=full_path,
+                    methods=methods,
+                    path_regex=path_regex,
+                    param=param,
+                    policy=policy,
+                )
+                path_rules.append(compiled_path_rule)
+
+            entry = _CompiledRouteMatch(
+                path_regex=path_regex,
+                path_rule=compiled_path_rule,
+            )
+            for method_name in methods:
+                by_method.setdefault(method_name, []).append(entry)
+
+        compiled_paths = tuple(path_rules)
+        compiled_by_method = {
+            method_name: tuple(entries)
+            for method_name, entries in by_method.items()
+        }
+        self._compiled_route_signature = signature
+        self._compiled_path_rules = compiled_paths
+        self._compiled_match_rules_by_method = compiled_by_method
+        return compiled_paths, compiled_by_method
+
+    def compiled_path_write_rules(self) -> tuple[CompiledPathWriteRule, ...]:
+        """Return lazily compiled ``PATH`` write rules for the bound FastAPI app."""
+        compiled_paths, _ = self._ensure_compiled_route_rules()
+        return compiled_paths
+
+    def match_path_write(self, path: str, method: str) -> str | None:
+        """Resolve normalized character name if ``(path, method)`` has a PATH write policy.
+
+        Matches routes in exact FastAPI registration order so an earlier
+        ``EXEMPT``/``BODY``/un-annotated literal route never falls through to a
+        lower-precedence parameterized ``PATH`` route.
+        """
+        normalized_method = (method or "").upper()
+        if not path or not normalized_method:
+            return None
+        _, by_method = self._ensure_compiled_route_rules()
+        for entry in by_method.get(normalized_method, ()):
+            match = entry.path_regex.match(path)
+            if match is None:
+                continue
+            path_rule = entry.path_rule
+            if path_rule is None:
+                return None
+            raw_name = match.groupdict().get(path_rule.param)
+            if not raw_name:
+                return None
+            # Endpoints normalize via validate_lanlan_name before character I/O;
+            # admission must key on the exact same normalized name.
+            try:
+                return self._validate_character_name(raw_name)
+            except HTTPException:
+                return None
+        return None
+
+    def derived_scoped_write_ops(
+        self,
+        *,
+        prefix: str = "/internal/memory/",
+    ) -> frozenset[str]:
+        """Derive ``POST <prefix>{<param>}/<op>`` operation names from route policies."""
+        normalized_prefix = prefix if prefix.endswith("/") else f"{prefix}/"
+        ops: set[str] = set()
+        for rule in self.compiled_path_write_rules():
+            if "POST" not in rule.methods:
+                continue
+            if not rule.path_template.startswith(normalized_prefix):
+                continue
+            remainder = rule.path_template[len(normalized_prefix):]
+            first, sep, operation = remainder.partition("/")
+            if not sep or not operation:
+                continue
+            if first == f"{{{rule.param}}}" or (
+                first.startswith(f"{{{rule.param}:") and first.endswith("}")
+            ):
+                ops.add(operation)
+        return frozenset(ops)
+
+    def iter_route_write_policies(
+        self,
+    ) -> tuple[tuple[str, frozenset[str], Any, CharacterWritePolicy | None], ...]:
+        """Snapshot ``(path, methods, endpoint, policy)`` across all HTTP routes."""
+        app = self._current_app()
+        if app is None:
+            return ()
+        snapshot: list[tuple[str, frozenset[str], Any, CharacterWritePolicy | None]] = []
+        for full_path, route in _iter_http_routes(getattr(app, "routes", None)):
+            methods = frozenset(
+                str(m).upper()
+                for m in (getattr(route, "methods", None) or ())
+                if m
+            )
+            endpoint = getattr(route, "endpoint", None)
+            snapshot.append(
+                (full_path, methods, endpoint, get_route_write_policy(endpoint))
+            )
+        return tuple(snapshot)
 
     def _get_task_registry(self) -> CharacterTaskRegistry:
         if self._task_registry_binding is not None:
@@ -384,31 +723,20 @@ class CharacterLifecycleGate:
 
     def spawn_detached_task(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
         """Create a background task with empty admission context and strong ref."""
-        ctx_var = self._admitted_context()
-        context_token = ctx_var.set(frozenset())
-        try:
-            task = asyncio.create_task(coro)
-        finally:
-            ctx_var.reset(context_token)
-        return self.track_background_task(task)
+        return spawn_detached_task_with_context(
+            coro,
+            admitted_context=self._admitted_context(),
+            background_tasks=self._background_tasks(),
+            track_task=self.track_background_task,
+        )
 
     def track_background_task(self, task: asyncio.Task) -> asyncio.Task:
         """Keep detached work alive and log unhandled exceptions on completion."""
-        tasks = self._background_tasks()
-        tasks.add(task)
-
-        def _on_done(done_task: asyncio.Task) -> None:
-            tasks.discard(done_task)
-            current_tasks = self._background_tasks()
-            if current_tasks is not tasks:
-                current_tasks.discard(done_task)
-            if not done_task.cancelled():
-                exc = done_task.exception()
-                if exc:
-                    logger.warning(f"[MemoryServer] 后台任务异常: {exc}")
-
-        task.add_done_callback(_on_done)
-        return task
+        return track_detached_background_task(
+            task,
+            self._background_tasks(),
+            current_tasks_getter=self._background_tasks,
+        )
 
     # ── Deferred TimeIndexedMemory bookkeeping & engine disposal ─────────
 
