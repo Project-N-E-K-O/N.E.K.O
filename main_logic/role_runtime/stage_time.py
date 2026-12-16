@@ -122,8 +122,8 @@ def issue(owner, *, require_shortfall=True):
     snapshot = _snapshot(owner)
     if not snapshot:
         return None
-    key, interval, maximum = snapshot
-    kind, goal, _, needed, left, language, _ = key
+    evidence_key, interval, maximum = snapshot
+    kind, goal, allocation, needed, left, language, window = evidence_key
     facts = [
         ("project", goal.version, f"{kind} stage {goal.stage}, adopted target {goal.target}"),
         ("needed_s_since_settlement", goal.version, str(needed)),
@@ -135,20 +135,27 @@ def issue(owner, *, require_shortfall=True):
         ]
     if left is not None:
         facts.append(("budget_s_since_settlement", goal.version, str(left)))
-    if require_shortfall:
-        settled = stage_settlement({name: value for name, _, value in facts})
-        if not settled or not (settled.get("stage_shortfall_s") or settled.get("interval_shortfall_s")):
-            return None
+    settled = stage_settlement({name: value for name, _, value in facts})
+    if not settled:
+        return None
+    over_budget = bool(settled.get("stage_shortfall_s"))
+    over_interval = bool(settled.get("interval_shortfall_s"))
+    if require_shortfall and not (over_budget or over_interval):
+        return None
+
+    # The supervisor suppresses automatic retries by key, even after expiry.
+    # Saving work spends the allocation without changing its revision. A new
+    # goal, allocation, interval or kind of conflict can warrant a fresh review.
+    review_key = (kind, goal, allocation, over_budget, over_interval, language, window)
 
     def current():
-        # Changing credit invalidates the facts, not the interval's deduplication
-        # key. A clock tick alone must never buy a new background review.
+        # Advice still requires the exact numbers that were used to generate it.
         now = _snapshot(owner)
-        return now is not None and now[0] == key and now[2] == maximum and (
+        return now is not None and now[0] == evidence_key and now[2] == maximum and (
             not interval or now[1].remaining_s <= interval.remaining_s
         )
 
-    return Issue("hobby", "stage_time", key, STAGE_TIME_QUESTION[language],
+    return Issue("hobby", "stage_time", review_key, STAGE_TIME_QUESTION[language],
                  tuple(facts), current, min(120.0, interval.remaining_s) if interval else 120.0)
 
 

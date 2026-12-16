@@ -13,8 +13,8 @@ from main_logic.role_runtime import install_life, install_work, resources
 from tests.unit.test_role_supervisor import collect, create as create, say
 
 
-@pytest.mark.asyncio
-async def test_stage_judgment_from_an_existing_work_allocation(create, tmp_path, monkeypatch):
+@pytest.fixture
+async def working_stage(create, tmp_path, monkeypatch):
     owner, host, reason = create()
     day = date(2026, 12, 16)
     ledger = HobbyLedger(tmp_path / "companion", owner.kernel.role_id)
@@ -38,6 +38,13 @@ async def test_stage_judgment_from_an_existing_work_allocation(create, tmp_path,
     await collect(host)
     assert life.work.budget == before
     reason.assert_not_called()
+    return owner, host, reason, ledger, life, desk, now
+
+
+@pytest.mark.asyncio
+async def test_stage_judgment_from_an_existing_work_allocation(working_stage):
+    owner, host, reason, ledger, life, desk, now = working_stage
+    before = life.work.budget
     now[0] += 1
     say(owner, "休息5分钟，到点提醒我")
     await desk._pending
@@ -64,3 +71,40 @@ async def test_stage_judgment_from_an_existing_work_allocation(create, tmp_path,
     assert after.credited_s == 1
     assert reason.await_count == 1
     assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ticks", [(90, 180, 270), (90.031, 181, 271.031), tuple(range(90, 811, 90))])
+async def test_draft_saves_refresh_facts_without_rebuying_the_same_conflict(working_stage, ticks):
+    owner, host, reason, _, life, desk, now = working_stage
+    say(owner, "/neko focus")
+    await desk._pending
+    await life.settle()
+    await collect(host)
+    first = host._reviews["stage_time"]
+    assert host.read(first)["suggestion"] == "Wait"
+    calls = [reason.await_count]
+    start = now[0]
+    for elapsed in ticks:
+        now[0] = start + elapsed
+        life._timer.cancel()
+        life._save()
+        await life.settle()
+        await collect(host)
+        calls.append(reason.await_count)
+    assert calls == [1] * (len(ticks) + 1)
+    assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == 1
+    assert host.read(first) is None
+    budget = life.work.budget
+    facts = say(owner, "这件作品的阶段目标来得及吗？")
+    answer = json.loads(facts())["role_observation"]["answer"]
+    assert f"还需{budget.needed_s}秒" in answer
+    assert (f"剩{budget.remaining_s}秒" if budget.remaining_s else "剩0分钟") in answer
+    assert "advice" not in json.loads(facts())
+    assert json.loads(say(owner, "还差多少时间？")())["role_observation"]["answer"] == answer
+    reason.assert_awaited_once()
+    strategy = say(owner, "那具体怎么安排？")
+    await collect(host)
+    assert json.loads(strategy())["advice"]["conditions"] == "Same deadline"
+    assert reason.await_count == 2
+    assert reason.await_args.args[1]["needed_s_since_settlement"] == str(budget.needed_s)
