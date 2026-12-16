@@ -31,6 +31,7 @@
     const roleScoped = window.document?.documentElement?.getAttribute?.('data-neko-role-runtime') === '1';
     const visibleIds = new Map();
     let switchedAt = 0;
+    let committedEpoch = 0;
 
     function currentIdentity() {
         const name = window.lanlan_config?.lanlan_name;
@@ -55,12 +56,20 @@
             || (identity && (identity.uid !== previous.uid || identity.identityEpoch !== previous.identityEpoch)));
     }
 
-    function belongsHere(data, identity) {
+    function belongsHere(data, identity, fromPeer = false) {
         if (!identity || !data || (data.character && data.character !== identity.name)) return false;
         const matches = msg => !msg?.author || msg.role === 'user' || msg.author === identity.name;
         if (!matches(data.message) || !matches(data.patch)) return false;
         if (Array.isArray(data.messages) && !data.messages.every(matches)) return false;
-        if (data.type === 'update') return visibleIds.has(data.messageId) && !changedOwner(data.messageId, identity);
+        if (data.type === 'update') {
+            const owner = visibleIds.get(data.messageId);
+            if (!owner) return false;
+            // Local callbacks belong to the exact original epoch. A peer can
+            // keep updating a retained card across a rollback, but not a commit.
+            if (!fromPeer) return !changedOwner(data.messageId, identity);
+            return owner.uid === identity.uid && owner.name === identity.name
+                && owner.identityEpoch >= committedEpoch;
+        }
         if (data.type === 'append' && data.message?.id) visibleIds.set(data.message.id, identity);
         if (data.type === 'recommendation_snapshot' && Array.isArray(data.messages)) {
             for (const message of data.messages.slice(-128)) if (message?.id) visibleIds.set(message.id, identity);
@@ -88,7 +97,7 @@
             const role = data.mirrorRole;
             const identity = currentIdentity();
             if (!role || !identity || role.uid !== identity.uid || role.name !== identity.name
-                || !Number.isFinite(role.at) || role.at < switchedAt || !belongsHere(data, identity)) return;
+                || !Number.isFinite(role.at) || role.at < switchedAt || !belongsHere(data, identity, true)) return;
         } else if (data.mirrorRole) {
             return;
         }
@@ -147,9 +156,14 @@
 
     if (typeof window.addEventListener === 'function') {
         window.addEventListener(ELECTRON_BRIDGE_EVENT_NAME, onElectronBridgeEvent);
-        if (roleScoped) window.addEventListener('neko-character-switch-settled', () => {
-            switchedAt = Date.now();
-        });
+        if (roleScoped) {
+            window.addEventListener('chat-avatar-display-updated', ({ detail }) => {
+                if (detail?.reason === 'identity') committedEpoch = detail.identityEpoch;
+            });
+            window.addEventListener('neko-character-switch-settled', () => {
+                switchedAt = Date.now();
+            });
+        }
         window.addEventListener('pagehide', (event) => {
             if (event && event.persisted) return;
             try {

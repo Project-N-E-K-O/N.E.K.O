@@ -271,6 +271,50 @@ for (const mode of ['bc', 'ipc']) {
         }
     });
 
+    test('cross-window-chat-mirror ' + mode + ': rollback keeps peer updates for retained cards, not old callbacks', () => {
+        const binding = boundRole('A', 'a', 1, null);
+        const recipient = createMirrorPeer({ mode, binding });
+        const sender = createMirrorPeer({ mode, binding: boundRole('A', 'a', 8) });
+        const send = patch => sender.win.__nekoMirrorChatUpdate(sender.win.reactChatWindowHost, 'card', patch);
+        const deliver = event => mode === 'bc'
+            ? recipient.openedChannels[0].onmessage({ data: structuredClone(event) })
+            : recipient.receiveIpc(event);
+        const win = recipient.win;
+        const settle = (name, uid, epoch, reason) => {
+            win.lanlan_config.lanlan_name = name;
+            binding.identity = boundRole(name, uid, epoch).identity;
+            win.dispatchEvent({ type: 'chat-avatar-display-updated',
+                detail: { character_uid: uid, identityEpoch: epoch, reason } });
+            win.appState.isSwitchingCatgirl = false;
+            win.dispatchEvent({ type: 'neko-character-switch-settled' });
+        };
+        sender.win.__nekoMirrorChatAppend(sender.win.reactChatWindowHost,
+            { id: 'card', author: 'A', status: 'pending' });
+        deliver(sender.sent[0]);
+        send({ status: 'queued' });
+        const queued = structuredClone(sender.sent.at(-1));
+        (mode === 'bc' ? queued : queued.payload).mirrorRole.at = 1;
+        win.appState.isSwitchingCatgirl = true;
+        binding.identity = null;
+        deliver(sender.sent.at(-1));
+        assert.equal(recipient.messages.get('card').status, 'pending');
+        settle('A', 'a', 3, 'switch-rollback');
+        deliver(queued);
+        assert.equal(recipient.messages.get('card').status, 'pending');
+        send({ status: 'ready' });
+        deliver(sender.sent.at(-1));
+        assert.equal(recipient.messages.get('card').status, 'ready');
+        win.__nekoMirrorChatUpdate(win.reactChatWindowHost, 'card', { status: 'old callback' });
+        assert.equal(recipient.messages.get('card').status, 'ready');
+        assert.equal(recipient.sent.length, 0);
+
+        settle('B', 'b', 5, 'identity');
+        settle('A', 'a', 7, 'identity');
+        send({ status: 'obsolete card' });
+        deliver(sender.sent.at(-1));
+        assert.equal(recipient.messages.get('card').status, 'ready', 'a committed switch retires the old card');
+    });
+
     test('cross-window-chat-mirror ' + mode + ': unbound, mismatched or changing pages cannot deliver stale UI', () => {
         const binding = boundRole('A', 'a');
         const sender = createMirrorPeer({ mode, binding });
