@@ -11,7 +11,7 @@ import pytest
 
 from main_logic import core, turn_context
 from main_logic.omni_offline_client import _genai_support
-from main_logic.role_runtime import resources, review_input, runtime, settings
+from main_logic.role_runtime import resources, runtime, settings
 from tests.unit.test_core_game_route_memory_contract import (
     _make_callback_media_manager,
     _make_offline_session_for_callback_media,
@@ -385,12 +385,12 @@ async def test_proposal_empty_response_retry(monkeypatch, provider, case):
     "exhausted", "spaced", "newline", "after_marker",
 ])
 async def test_typed_work_proposal(monkeypatch, provider, case):
-    env = {
-        "NEKO_ROLE_RUNTIME": "1", "NEKO_DELIBERATION": "1", "NEKO_DELIBERATION_SESSION_MODEL": "local",
-        "NEKO_DELIBERATION_PROPOSALS": "0" if case == "off" else "1",
-    }
-    monkeypatch.setattr(settings, "os", SimpleNamespace(getenv=env.get))
-    monkeypatch.setattr(review_input, "os", SimpleNamespace(environ=env))
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION", "1")
+    monkeypatch.setenv("NEKO_DELIBERATION_SESSION_MODEL", "local")
+    monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "0" if case == "off" else "1")
+    monkeypatch.delenv("NEKO_DELIBERATION_MODEL", raising=False)
+    monkeypatch.delenv("NEKO_OFFLINE_REVIEW", raising=False)
     monkeypatch.setattr(settings, "_reasoner_factory", None)
     monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget())

@@ -437,24 +437,24 @@ class _BrokenReceipt(dict):
     pytest.param("session", {"usage_metadata": _BrokenReceipt(input_tokens=6)}, None, id="broken"),
 ])
 async def test_role_creation_selects_one_explicit_reasoner(monkeypatch, mode, metadata, expected):
-    from main_logic.role_runtime import review_input
     from main_logic.role_runtime.deliberation import MessageReasoner
     from main_logic.role_runtime.reasoning_schema import INSTRUCTION
     from utils.llm_client import _normalize_messages
     from utils.token_tracker import hooks
 
-    # Only a local settings view and an in-memory session object participate.
-    env = {"NEKO_ROLE_RUNTIME": "1", "NEKO_DELIBERATION_SESSION_MODEL": "synthetic"}
-    if mode != "off":
-        env["NEKO_DELIBERATION"] = "1"
-    if mode == "offline":
-        env["NEKO_OFFLINE_REVIEW"] = "1"
-    if mode == "legacy":
-        env["NEKO_DELIBERATION_MODEL"] = "synthetic"
-    if mode == "no_model":
-        del env["NEKO_DELIBERATION_SESSION_MODEL"]
-    monkeypatch.setattr(settings, "os", SimpleNamespace(getenv=env.get))
-    monkeypatch.setattr(review_input, "os", SimpleNamespace(environ=env))
+    # Both configuration and the role runtime read these process switches.
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.delenv("NEKO_DELIBERATION_PROPOSALS", raising=False)
+    for key, value in {
+        "NEKO_DELIBERATION": None if mode == "off" else "1",
+        "NEKO_OFFLINE_REVIEW": "1" if mode == "offline" else None,
+        "NEKO_DELIBERATION_MODEL": "synthetic" if mode == "legacy" else None,
+        "NEKO_DELIBERATION_SESSION_MODEL": None if mode == "no_model" else "synthetic",
+    }.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
     monkeypatch.setattr(settings, "_reasoner_factory", None)
     monkeypatch.setattr(resources, "inference_budget", resources.InferenceBudget(deliberations=12))
     monkeypatch.setattr(resources, "deliberation_limit", lambda: 12)
