@@ -86,24 +86,26 @@ class _Prepared:
         for raw in self._lines(True, _LIVE_BYTES):
             try:
                 state = json.loads(raw)
+                if not isinstance(state, dict) or not state:
+                    continue
+                length = state.pop("length", None)
+                preference = _LENGTH.get(length) if isinstance(length, str) else None
+                candidate = topic
+                if topic is None and state:
+                    observation = json.dumps({"role_observation": state}, ensure_ascii=False, separators=(",", ":"))
+                    if len(observation.encode("utf-8")) <= available:
+                        candidate = observation
+                if preference:
+                    style = json.dumps({"reply_length": length, "prefer": preference}, separators=(",", ":"))
+                    combined = f"{candidate}\n{style}" if candidate else style
+                    if len(combined.encode("utf-8")) <= available:
+                        candidate = combined
             except (ValueError, RecursionError):
+                # Escaped lone surrogates can parse but fail UTF-8 encoding (also a ValueError).
                 continue
-            if not isinstance(state, dict) or not state:
-                continue
-            length = state.pop("length", None)
-            preference = _LENGTH.get(length) if isinstance(length, str) else None
-            if not state and not preference:
-                continue
-            if topic is None and state:
-                observation = json.dumps({"role_observation": state}, ensure_ascii=False, separators=(",", ":"))
-                if len(observation.encode("utf-8")) <= available:
-                    topic = observation
-            if preference:
-                style = json.dumps({"reply_length": length, "prefer": preference}, separators=(",", ":"))
-                combined = f"{topic}\n{style}" if topic else style
-                if len(combined.encode("utf-8")) <= available:
-                    topic = combined
-            break
+            if candidate != topic:
+                topic = candidate
+                break
         return topic if self.turn.current() else None
 
 
@@ -175,6 +177,24 @@ def begin(owner: RoleRuntime | None, text: str, source: Literal["text", "voice"]
     if expression is None:
         return None
     return expression.prepare(Turn(owner, text, source, owner.input_revision))
+
+
+def capture_voice_input(
+    manager, *, on_role_advice: Callable[[Reader], None] | None = None,
+) -> Callable[[str], None] | None:
+    """Bind the input before transcript processing can yield to a newer session."""
+    owner = getattr(manager, "_role_runtime", None)
+    if owner is None or not owner.current():
+        return None
+    scope = SessionScope(owner)
+    revision = owner.input_revision
+    generation = owner.reload_generation
+
+    def accept(text: str) -> None:
+        if scope.current(owner, revision, generation):
+            observe_voice(manager, text, on_role_advice=on_role_advice)
+
+    return accept
 
 
 def observe_voice(

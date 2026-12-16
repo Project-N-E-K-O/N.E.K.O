@@ -2947,6 +2947,12 @@ class TurnMixin:
             twice would double-bump _conv_seq and add the text to the
             buffer twice)
         """
+        accept_role_voice = None
+        if is_voice_source and getattr(self, "_role_runtime", None) is not None:
+            from main_logic.role_runtime.expression import capture_voice_input
+
+            accept_role_voice = capture_voice_input(self, on_role_advice=on_role_advice)
+
         transcript_text = transcript.strip()
         admission = assess_transcript(
             transcript_text, (metadata or {}).get("speech_evidence"),
@@ -3081,10 +3087,8 @@ class TurnMixin:
             # emotion-tier LLMs. Empty transcripts trigger none of these.
             if record_transcript_text:
                 self._note_user_turn(text=transcript)
-                if getattr(self, "_role_runtime", None) is not None:
-                    from main_logic.role_runtime.expression import observe_voice
-
-                    observe_voice(self, record_transcript_text, on_role_advice=on_role_advice)
+                if accept_role_voice is not None:
+                    accept_role_voice(record_transcript_text)
                 # Only genuine nonempty, echo-filtered voice messages refresh true-message timestamps
                 # used for mini-game implicit dismissal, excluding echoes/noise.
                 # Use captured arrival time, not current time, so takeover-dispatch awaits

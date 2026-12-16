@@ -292,6 +292,32 @@ async def test_empty_or_suppressed_voice_does_not_replace_a_prepared_answer(monk
     prepare.assert_called_once()
 
 
+async def test_late_transcript_cannot_replace_a_new_sessions_prepared_fact(monkeypatch):
+    manager = SimpleNamespace(lanlan_name="A", session=object())
+    owner = _owner(monkeypatch, manager)
+    prepared = []
+
+    def prepare(turn):
+        prepared.append(turn.text)
+        return lambda: "current-plan"
+
+    expression.register(owner, "plan", prepare)
+    revision = owner.input_revision
+    readers = []
+    accept = expression.capture_voice_input(manager, on_role_advice=readers.append)
+    assert accept is not None
+
+    # Only the underlying session changes. No input has advanced the revision.
+    manager.session = object()
+    current = expression.begin(owner, "new question", "text")
+    accept("old transcript")
+    assert owner.input_revision == revision
+    assert not readers
+    await asyncio.sleep(0)
+    assert prepared == ["new question"]
+    assert current() == "current-plan"
+
+
 async def test_voice_observation_waits_for_no_reader_and_expires_before_next_tick(monkeypatch):
     owner = _owner(monkeypatch)
     prepare = Mock()
@@ -368,6 +394,36 @@ def test_topic_precedes_background_and_optional_style_yields_to_budget(monkeypat
     assert calls.call_count <= 1
     runtime.interrupt(owner.manager)
     assert kwargs["turn_context"].request_ephemeral() is base
+
+
+@pytest.mark.parametrize(
+    "first, available, contribution",
+    [
+        pytest.param(r'{"mode":"\ud800"}', 40, None, id="escaped-surrogate"),
+        pytest.param('{"mode":"too-long-for-wrapper"}', 40, None, id="oversized-wrapper"),
+        pytest.param('{"mode":"work"}', 40, '{"role_observation":{"mode":"work"}}', id="fits"),
+        pytest.param(
+            '{"mode":"' + "x" * 50 + '","length":"brief"}', 70,
+            '{"reply_length":"brief","prefer":"one sentence unless asked for more"}',
+            id="only-length-fits",
+        ),
+    ],
+)
+def test_background_stops_at_first_usable_contribution(monkeypatch, first, available, contribution):
+    from main_logic.omni_offline_client import TurnContext
+    from utils.llm_client import HumanMessage
+
+    owner = _owner(monkeypatch)
+    fallback = Mock(return_value='{"mode":"ok"}')
+    expression.register(owner, "first", lambda turn: lambda: first, priority=2, background=True)
+    expression.register(owner, "fallback", lambda turn: fallback, priority=1, background=True)
+    base = HumanMessage(content="a" * (6144 - 1 - available))
+    context = expression.with_advice(TurnContext(ephemeral=base), expression.begin(owner, "ask", "text"))
+    message = context.request_ephemeral()
+    assert fallback.call_count == int(contribution is None)
+    expected = contribution or '{"role_observation":{"mode":"ok"}}'
+    assert message.content == expected + "\n" + base.content
+    assert context.ephemeral is base
 
 
 def test_invalid_background_is_absent_and_cannot_add_empty_messages(monkeypatch):
