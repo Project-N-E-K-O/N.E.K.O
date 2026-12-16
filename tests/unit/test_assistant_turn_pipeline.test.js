@@ -1597,3 +1597,56 @@ test('flushNow reports failure when pending-host 50-item cap evicts a batch item
         ['Pre-mount item 1.', 'Post-mount item 2.'],
     );
 });
+
+test('sealTurnEnd patches pending-host message when mounted host.updateMessage returns null before replay', () => {
+    // 1) Message queued while host is unmounted; host mounts before replay; sealTurnEnd() runs ->
+    //    host.updateMessage() returns null -> setReactMessageStatus MUST fall back to _patchPendingHostMessage
+    const h1 = createPipelineHarness({ mergeMessages: false, hostReady: false });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-seal-before-replay' });
+    h1.window._realisticGeminiQueue.push({ text: 'Queued before host mount.', turnId: 'turn-seal-before-replay' });
+    assert.equal(p1.flushNow(), true);
+    assert.equal(h1.messages.length, 0, 'message must still sit in pending queue while host is unmounted');
+
+    // Mount host without replaying pending queue yet (host.updateMessage returns null for unknown ID, matching real host)
+    let updateCalls = 0;
+    const origUpdate1 = h1.host.updateMessage;
+    h1.host.updateMessage = (id, patch) => {
+        updateCalls += 1;
+        return origUpdate1(id, patch);
+    };
+    h1.window.reactChatWindowHost = h1.host;
+    assert.equal(p1.sealTurnEnd('turn-seal-before-replay'), true);
+    assert.equal(updateCalls, 1, 'setReactMessageStatus must still attempt host.updateMessage first');
+
+    // Now trigger pending queue replay via a subsequent bubble
+    p1.beginTurn({ turnId: 'turn-replay-trigger', discardPending: true });
+    h1.window._realisticGeminiQueue.push({ text: 'Replay trigger.', turnId: 'turn-replay-trigger' });
+    assert.equal(p1.flushNow(), true);
+    const replayed = h1.messages.find((m) => m.turnId === 'turn-seal-before-replay');
+    assert.ok(replayed, 'queued message must replay into host');
+    assert.equal(replayed.status, 'sent', 'replayed message must arrive sealed (sent), not stuck in streaming');
+
+    // 2) Compatibility: a test mock returning undefined (not null) must NOT rewrite _pendingHostMessages
+    const h2 = createPipelineHarness({ mergeMessages: false, hostReady: false });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-undefined-mock' });
+    h2.window._realisticGeminiQueue.push({ text: 'Queued under undefined mock.', turnId: 'turn-undefined-mock' });
+    assert.equal(p2.flushNow(), true);
+    const mockCalls = [];
+    h2.window.reactChatWindowHost = {
+        appendMessage(msg) { return h2.host.appendMessage(msg); },
+        updateMessage(id, patch) { mockCalls.push([id, patch]); return undefined; },
+        getState() { return h2.host.getState(); },
+        removeMessage(id) { return h2.host.removeMessage(id); },
+    };
+    assert.equal(p2.sealTurnEnd('turn-undefined-mock'), true);
+    assert.equal(mockCalls.length, 1);
+    assert.equal(mockCalls[0][1].status, 'sent');
+    p2.beginTurn({ turnId: 'turn-undefined-replay', discardPending: true });
+    h2.window._realisticGeminiQueue.push({ text: 'Trigger replay.', turnId: 'turn-undefined-replay' });
+    assert.equal(p2.flushNow(), true);
+    const untouched = h2.messages.find((m) => m.turnId === 'turn-undefined-mock');
+    assert.ok(untouched);
+    assert.equal(untouched.status, 'streaming', 'strict === null guard must leave pending queue untouched for undefined-returning mocks');
+});

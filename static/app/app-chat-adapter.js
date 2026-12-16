@@ -2341,7 +2341,12 @@
             _patchPendingHostMessage(messageId, { status: status });
             return;
         }
-        host.updateMessage(messageId, { status: status });
+        // host 刚挂载但待发队列尚未重放时，真实 host.updateMessage 会显式返回 null；
+        // 仅在严格 === null 时补写待发队列，兼容只记录调用并返回 undefined 的测试桩。
+        var updated = host.updateMessage(messageId, { status: status });
+        if (updated === null) {
+            _patchPendingHostMessage(messageId, { status: status });
+        }
     }
 
     // ======================== appendReactUserMessage（覆盖） ========================
