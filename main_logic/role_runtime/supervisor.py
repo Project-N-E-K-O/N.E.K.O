@@ -112,11 +112,16 @@ class Reviews:
         handoff = self._interrupt_marker
         if handoff is None:
             return self._match(turn)
-        if handoff.turn is not turn:
-            handoff.turn = turn
-            handoff.match, handoff.binding = self._match(turn)
-        if handoff.binding is not None and handoff.binding not in self.resolvers.values():
-            return None, None
+        if handoff.turn is turn:
+            if handoff.binding is not None and handoff.binding not in self.resolvers.values():
+                return None, None
+            cached = handoff.match
+            issue = cached.issue if isinstance(cached, Question) else cached
+            if issue is None or _current(issue):
+                return cached, handoff.binding
+        # The clock may tick between a queued job's check and voice preparation.
+        handoff.turn = turn
+        handoff.match, handoff.binding = self._match(turn)
         return handoff.match, handoff.binding
 
     def _match(self, turn):
@@ -224,7 +229,7 @@ class Reviews:
                     existing.proposed = False
                     self._service.prioritize_pending(existing.request_id)
                 if source == "expression":
-                    self.last = existing
+                    self._select(existing, issue)
                 return existing
         if not explicit and (issue.purpose, issue.key) in self._withdrawn:
             return None
@@ -275,7 +280,7 @@ class Reviews:
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
             if source == "expression":
-                self.last = item
+                self._select(item, issue)
             return item
         except Exception:
             # A domain refusing malformed evidence must release both branches too.
@@ -321,7 +326,7 @@ class Reviews:
         existing = self._reviews.get(issue.purpose) if issue else None
         if (not declined and existing and self.valid(existing) and existing.issue.matches(issue)):
             self._clear(keep=existing)
-            self.last = existing
+            self._select(existing, issue)
             return None
         self._clear()
         if not issue:
@@ -343,12 +348,38 @@ class Reviews:
 
         return replace(issue, current=current)
 
+    def _select(self, item: Review | None, issue: Issue, binding: _Binding | None = None):
+        """Keep the subject of one follow-up separate from the shared advice."""
+        from .runtime import SessionScope
+
+        self.last = item
+        self._local_question = None
+        binding = binding or self.resolvers.get(issue.purpose)
+        if binding is None:
+            return
+        revision, generation = self.owner.input_revision, self.owner.reload_generation
+        scope = SessionScope(self.owner)
+
+        def subject():
+            now = self.owner.input_revision
+            if (now in (revision, revision + 1) and scope.current(self.owner, now, generation)
+                    and binding in self.resolvers.values() and settings.deliberation_enabled()):
+                return issue
+            return None
+
+        self._local_question = subject
+
+    def follows(self, fresh: Issue) -> bool:
+        """Only freshly resolved evidence can resume a topic after expiry."""
+        prior = self._local_question and self._local_question()
+        return prior is not None and prior.matches(fresh) and _current(fresh)
+
     def last_question(self, purpose: str) -> Issue | None:
         """A domain can resolve a short follow-up even if only facts were requested."""
         if self._local_question is not None:
             issue = self._local_question()
             if issue is not None:
-                return issue if issue.purpose == purpose else None
+                return issue if issue.purpose == purpose and _current(issue) else None
             self._local_question = None
         item = self.last
         if item is not None and item.issue.purpose == purpose and self.valid(item):
@@ -357,7 +388,6 @@ class Reviews:
 
     def _facts_reader(self, turn, issue, binding):
         from .review_input import render
-        from .runtime import SessionScope
 
         if (binding is None or binding not in self.resolvers.values()
                 or not issue.well_formed() or not _current(issue)):
@@ -369,21 +399,7 @@ class Reviews:
         self._clear(keep=existing)
         if existing is not None:
             existing.bindings.add(binding)
-            self.last = existing
-        else:
-            # Only keep the subject for the next resolver, never the user's turn.
-            revision, generation = turn.revision, self.owner.reload_generation
-            scope = SessionScope(self.owner)
-
-            def subject():
-                now = self.owner.input_revision
-                if (now in (revision, revision + 1) and scope.current(self.owner, now, generation)
-                        and binding in self.resolvers.values() and settings.deliberation_enabled()
-                        and _current(issue)):
-                    return issue
-                return None
-
-            self._local_question = subject
+        self._select(existing, issue, binding)
 
         def read():
             if not turn.current() or binding not in self.resolvers.values() or not _current(issue):
@@ -434,7 +450,8 @@ class Reviews:
         return read
 
     def _clear(self, keep=None):
-        self._local_question = None
+        if keep is None:
+            self._local_question = None
         self._interrupt_marker = None
         for item in tuple(self._reviews.values()):
             if item is not keep:

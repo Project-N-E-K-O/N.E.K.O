@@ -272,10 +272,10 @@ async def test_unregister_does_not_drop_an_independent_offer(create, registered)
     reason.assert_awaited_once()
 
 
-async def test_unregister_does_not_decline_the_issue_or_remove_another_registration(create):
+@pytest.mark.parametrize("policy", [supervisor.Policy(), supervisor.Policy(require_all=True)])
+async def test_unregister_does_not_decline_the_issue_or_remove_another_registration(create, policy):
     owner, host, reason = create()
     issue = _choice()
-    policy = supervisor.Policy(require_all=True)
 
     def resolve(turn):
         return issue if turn.text == QUESTION else None

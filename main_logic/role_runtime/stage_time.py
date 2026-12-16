@@ -228,9 +228,9 @@ def install(host):
     def resolve(turn):
         phrase = _phrase(turn.text)
         if turn.source == "text" and (short := stage_followup(phrase)):
-            prior = host.last_question("stage_time")
-            if prior:
-                return Question(prior, advice=short == "strategy")
+            fresh = issue(turn.owner, require_shortfall=False)
+            if fresh and host.follows(fresh):
+                return Question(fresh, advice=short == "strategy")
         if phrase.removeprefix("¿") in _QUESTIONS:
             candidate = issue(turn.owner, require_shortfall=False)
             if candidate:

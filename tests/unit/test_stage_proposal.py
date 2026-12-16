@@ -62,6 +62,86 @@ async def test_explicit_stage_time_with_enough_budget_is_still_readable(funded_s
     reasoner.assert_not_called()
 
 
+@pytest.mark.parametrize("change", ["same", "proposal", "budget", "topic"])
+async def test_stage_strategy_after_natural_expiry_uses_the_current_question(funded_stage, monkeypatch, change):
+    from tests.unit.test_role_supervisor import say
+
+    owner, host, reason = funded_stage
+    budget = owner.component("life").work.budget
+    budget.remaining_s = 600
+    if change == "proposal":
+        from main_logic.role_runtime import expression
+
+        monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")
+        owner.manager.session = object()
+        turn = expression.Turn(owner, WORRY, "text", owner.input_revision)
+        host.prepare(turn).proposal.submit()
+    else:
+        assert say(owner, "这件作品的阶段目标来得及吗？")()
+        assert say(owner, "那具体怎么安排？")
+    await collect(host)
+    old = host.last
+    assert host.read(old)["suggestion"] == "Wait"
+    # Expire the existing evidence, leaving genuinely new snapshots a full TTL.
+    remaining = type(old.issue).remaining
+    monkeypatch.setattr(type(old.issue), "remaining", lambda item: 0 if item is old.issue else remaining(item))
+    host._expire(old)
+    assert host.read(old) is None and host.last is None and host.last_question("stage_time") is None
+    assert host.observe("stage_time", source="brainstem") is None
+    reason.assert_awaited_once()
+
+    if change == "budget":
+        budget.remaining_s = 1200
+    elif change == "topic":
+        assert say(owner, "换个话题") is None
+    result = say(owner, "那具体怎么安排？")
+    await collect(host)
+    if change in ("same", "proposal"):
+        assert result and json.loads(result())["advice"]["suggestion"] == "Wait"
+        assert host.last is not old and reason.await_count == 2
+    else:
+        assert result is None
+        reason.assert_awaited_once()
+
+
+async def test_stage_facts_outlive_the_previous_review(funded_stage, monkeypatch):
+    from main_logic.role_runtime.issues import Issue
+    from tests.unit.test_role_supervisor import say
+
+    owner, host, reason = funded_stage
+    owner.component("life").work.budget.remaining_s = 600
+    previous = host.observe("stage_time", source="brainstem")
+    await collect(host)
+    read = say(owner, "这件作品的阶段目标来得及吗？")
+    assert read and "还需15分钟" in read()
+    assert host.last is previous
+    remaining = Issue.remaining
+    monkeypatch.setattr(Issue, "remaining", lambda item: 0 if item is previous.issue else remaining(item))
+    host._expire(previous)
+    assert host.last is None and host.read(previous) is None
+    assert "还需15分钟" in (read() or "") and "advice" not in json.loads(read())
+    reason.assert_awaited_once()
+
+
+async def test_voice_handoff_refreshes_changed_stage_cap(funded_stage):
+    from main_logic.role_runtime import expression
+
+    owner, host, reason = funded_stage
+    interval = SimpleNamespace(phase="focus", revision=1, deadline=1500, remaining_s=800)
+    owner.component("work").timer.interval = lambda: interval
+    previous = host.observe("stage_time", source="brainstem")
+    readers = []
+    expression.observe_voice(owner.manager, "这件作品的阶段目标来得及吗？", on_role_advice=readers.append)
+    assert host._valid_request(SimpleNamespace(purpose="stage_time", intent_revision=previous.serial))
+    interval.remaining_s = 799
+    await asyncio.sleep(0)
+    await collect(host)
+    line = readers[0]()
+    assert line and "799秒" in line and "还差101秒" in line
+    assert host.last is None
+    reason.assert_not_called()
+
+
 async def test_focus_cap_refreshes_without_another_automatic_review(funded_stage):
     from tests.unit.test_role_supervisor import say
 
