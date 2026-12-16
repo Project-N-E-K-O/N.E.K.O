@@ -337,6 +337,9 @@ class CharacterLifecycleGate:
                 await lock.acquire()
         except TimeoutError:
             return False
+        if loop.time() >= deadline:
+            lock.release()
+            return False
         return True
 
     async def wait_for_foreground_requests(

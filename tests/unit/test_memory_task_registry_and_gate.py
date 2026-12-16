@@ -201,11 +201,14 @@ async def test_registry_multi_slot_rebind_post_turn_and_draining_backups(monkeyp
     name = "multi-slot-rebind"
     release_draining = asyncio.Event()
     draining_cancelled = False
+    draining_completed = False
 
     async def _draining_worker():
-        nonlocal draining_cancelled
+        nonlocal draining_cancelled, draining_completed
         try:
             await release_draining.wait()
+            draining_completed = True
+            return "drained"
         except asyncio.CancelledError:
             draining_cancelled = True
             raise
@@ -238,10 +241,14 @@ async def test_registry_multi_slot_rebind_post_turn_and_draining_backups(monkeyp
         assert count == 2
         assert pt_task.cancelled()
         assert not draining_cancelled
-        assert dr_task.done()
+        assert draining_completed
+        assert dr_task.done() and not dr_task.cancelled()
+        assert dr_task.result() == "drained"
         assert name not in rebound_post_turn
         assert name not in rebound_draining
     finally:
+        if not pt_task.done():
+            pt_task.cancel()
         release_draining.set()
         await asyncio.gather(pt_task, dr_task, return_exceptions=True)
 
@@ -510,6 +517,33 @@ async def test_acquire_within_deadline_semantics():
     # Past deadline fails immediately even if unlocked.
     lock.release()
     assert await gate.acquire_within_deadline(lock, loop.time() - 0.1) is False
+    assert not lock.locked()
+
+
+@pytest.mark.asyncio
+async def test_acquire_within_deadline_releases_lock_when_clock_passes_deadline_on_wakeup(
+    monkeypatch,
+):
+    """If the event loop stalls past deadline as the lock frees, release and return False."""
+    gate = CharacterLifecycleGate()
+    lock = asyncio.Lock()
+    loop = asyncio.get_running_loop()
+    orig_time = loop.time
+    offset = [0.0]
+    monkeypatch.setattr(loop, "time", lambda: orig_time() + offset[0])
+
+    await lock.acquire()
+    deadline = loop.time() + 10.0
+    waiter = asyncio.create_task(gate.acquire_within_deadline(lock, deadline))
+    await asyncio.sleep(0)
+    assert not waiter.done()
+
+    # Simulate one callback releasing the lock and blocking the loop past deadline
+    # before the waiter's acquire() resumption runs.
+    lock.release()
+    offset[0] = 20.0
+
+    assert await waiter is False
     assert not lock.locked()
 
 
