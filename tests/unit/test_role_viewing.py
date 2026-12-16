@@ -132,6 +132,37 @@ def test_old_progress_and_ended_sessions_cannot_restore_position(roles, boundary
     assert before() is None and ask(a) is None
 
 
+def test_replay_requires_fresh_play_of_the_same_unexited_watch(roles):
+    owner, _ = roles
+    view = owner.component("viewing")
+    now = 10.0
+    view._clock = lambda: now
+    view.selected("one")
+    view.record("one", "progress", 41, 9.0)
+    view.record("one", "ended", 42, now)
+    view.record("one", "play", 32, 9.5)  # Delivered late from the first run.
+    assert ask(owner) is None
+
+    now = 20.0
+    view.record("one", "play", 0, 11.0)  # This replay observation has expired.
+    view.record("one", "progress", 42, 19.0)
+    assert ask(owner) is None
+
+    view.record("one", "play", 0, now)
+    first = ask(owner)
+    assert first is not None
+    assert activity(first)["last_reported_video_position_s"] == 0
+    view.record("one", "ended", 42, 10.0)  # Late duplicate.
+    now = 22.0
+    view.record("one", "progress", 2, now)
+    assert activity(ask(owner))["last_reported_video_position_s"] == 2
+    now = 26.0
+    view.record("one", "ended", 42, 24.0)
+    view.record("one", "exit", 42, 25.0)
+    view.record("one", "play", 0, now)
+    assert ask(owner) is None
+
+
 def test_slow_record_does_not_renew_a_stale_report(roles):
     a, _ = roles
     view = a.component("viewing")

@@ -110,13 +110,15 @@ def live_role(monkeypatch):
     monkeypatch.setattr("utils.tokenize.truncate_to_tokens", lambda text, n: text[:n])
     monkeypatch.setattr("utils.tokenize.count_tokens", len)
 
-    async def compose():
-        return await live.compose(manager, mode="interject", callbacks=[], video={},
-                                  language="en", cm=object(), seconds=3)
+    async def compose(*callbacks, mode="interject"):
+        return await live.compose(manager, mode=mode, callbacks=callbacks, video={},
+                                  language="en", cm=object(), seconds=4)
 
     run = SimpleNamespace(pool=pool, manager=manager, compose=compose, role=role, now=10.0,
                           before=None, during=None, receipts=[], calls=[], choice=choice)
-    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: run.now))
+    clock = SimpleNamespace(monotonic=lambda: run.now)
+    monkeypatch.setattr(live, "time", clock)
+    monkeypatch.setattr("main_logic.proactive_delivery.time", clock)
 
     async def invoke(*args, **kwargs):
         run.calls.append((_current_call_type.get(), pool.snapshot(role)["watch_live"]["active"]))
@@ -145,7 +147,7 @@ async def test_live_slots_yield_to_questions_without_a_deliberation_quota(live_r
         assert active
         withdraw = run.pool.contend("next", "other")
         try:
-            assert await run.compose() == [] and not run.calls
+            assert await run.compose() is None and not run.calls
         finally:
             withdraw()
         for _ in range(13):
@@ -202,8 +204,52 @@ async def test_live_attempts_record_only_their_own_receipts(live_role):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("when", ["before", "during", "interrupt", "retire"])
+@pytest.mark.parametrize("when", ["before", "during"])
+async def test_speech_length_does_not_expire_a_live_request(live_role, when):
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+
+    run = live_role
+    # The scene may be paused. Six seconds of preparation or generation do
+    # not invalidate a current cue asking for at most four seconds of speech.
+    setattr(run, when, lambda: setattr(run, "now", 16.0))
+    run.receipts.append(_reply({"prompt_tokens": 9, "completion_tokens": 1}))
+    cue = {"source_kind": "plugin", "summary": "Hello", CALLBACK_EXPIRES_AT_KEY: 20.0}
+    assert await run.compose(cue) == ["Nice!"]
+    assert run.calls == [("watch_live", 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,change", [
+    ("interject", "expire_one"),
+    ("intermission", "expire_one"),
+    ("intermission", "expire_all"),
+    ("intermission", "interrupt"),
+])
+async def test_live_keeps_current_cues_or_the_intermission_summary(live_role, mode, change):
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
+    from main_logic.role_runtime import runtime
+
+    run = live_role
+    first = {"source_kind": "plugin", "summary": "Hi", CALLBACK_EXPIRES_AT_KEY: 11.0}
+    second = {"source_kind": "plugin", "summary": "Hello", CALLBACK_EXPIRES_AT_KEY: 20.0}
+    if change == "interrupt":
+        run.during = lambda: runtime.interrupt(run.manager)
+    else:
+        run.during = lambda: setattr(run, "now", 20.0 if change == "expire_all" else 11.0)
+    expected = ["Nice!"]
+    if mode == "intermission":
+        run.receipts.append(_reply(text='{"summary":"Summary","replies":["Nice!"]}'))
+        expected.insert(0, "Summary")
+    else:
+        run.receipts.append(_reply())
+    assert await run.compose(first, second, mode=mode) == expected
+    assert run.calls == [("watch_live", 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("when", ["before", "during", "interrupt", "retire", "reload"])
 async def test_late_live_reply_preserves_only_an_actual_debit(live_role, when):
+    from main_logic.proactive_delivery import CALLBACK_EXPIRES_AT_KEY
     from main_logic.role_runtime import runtime
 
     run = live_role
@@ -211,10 +257,13 @@ async def test_late_live_reply_preserves_only_an_actual_debit(live_role, when):
         run.during = lambda: runtime.interrupt(run.manager)
     elif when == "retire":
         run.during = lambda: runtime.retire(run.manager)
+    elif when == "reload":
+        run.during = lambda: setattr(run.manager, "_reload_generation", 1)
     else:
         setattr(run, when, lambda: setattr(run, "now", 13.0))
     run.receipts.append(_reply({"prompt_tokens": 9, "completion_tokens": 1}))
-    assert await run.compose() == []
+    cue = {"source_kind": "plugin", "summary": "Hello", CALLBACK_EXPIRES_AT_KEY: 13.0}
+    assert await run.compose(cue) is None
     row = run.pool.snapshot()["watch_live"]
     assert row["attempts"] == row["usage_reports"] == len(run.calls) == int(when != "before")
     assert row["active"] == 0
@@ -225,7 +274,7 @@ async def test_question_arriving_during_setup_keeps_the_last_slot(live_role):
     run = live_role
     with run.pool.attempt("other", "proactive"):
         run.before = lambda: setattr(run, "withdraw", run.pool.contend("question", "other"))
-        assert await run.compose() == []
+        assert await run.compose() is None
         run.withdraw()
     assert run.calls == [] and run.pool.snapshot()["watch_live"]["busy"] == 1
 

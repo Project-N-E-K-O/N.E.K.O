@@ -165,6 +165,8 @@ async def live(request: Request):
         async def produce():
             lines = await live_lines.compose(manager, mode=action, callbacks=callbacks, video=video,
                                              language=language, position=position, seconds=speakable)
+            if lines is None:  # Skipped work has no delivery, unlike a completed empty response.
+                return None
             return await live_lines.speak(manager, lines, language)
         spoken = await asyncio.wait_for(produce(), 90)
     except (HTTPException, asyncio.CancelledError):
@@ -180,7 +182,7 @@ async def live(request: Request):
     # A gap line exists only to answer its cues; if they all expired while the
     # model and TTS ran (danmaku replies are short-lived), it would be stale.
     stale = action == "interject" and callbacks and all(callback_is_expired(callback) for callback in callbacks)
-    if not state.get("game_route_active") or stale:
+    if spoken is None or not state.get("game_route_active") or stale:
         live_lines.settle(callbacks, False)
         return {"lines": []}
     live_lines.settle(callbacks, True)
@@ -216,7 +218,7 @@ def _viewing(name):
             return None
         owner = get_runtime(manager)
         return owner.component("viewing") if owner is not None else None
-    except RuntimeError:
+    except Exception:
         # During role startup the original history write must still run.
         return None
 

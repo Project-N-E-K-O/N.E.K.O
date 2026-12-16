@@ -216,8 +216,8 @@ class _MissedWindow(Exception):
 
 
 async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
-                  position: float = 0.0, seconds: float = 6.0, cm=None) -> list[str]:
-    """Write the lines to speak: one gap response, or a summary plus replies."""
+                  position: float = 0.0, seconds: float = 6.0, cm=None) -> list[str] | None:
+    """Return prepared lines (possibly empty), or None if the request was skipped."""
     from config.prompts.prompts_watch_together import (
         WATCH_LIVE_EMPTY_TEXT, WATCH_LIVE_INTERJECT_PROMPT, WATCH_LIVE_INTERMISSION_PROMPT,
         WATCH_LIVE_SYSTEM_PROMPT, watch_live_template,
@@ -228,26 +228,33 @@ async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
     from .engine import _usage_context, image_json_completion, vision_model_choice
 
     # The player has already selected its role. Never create a host or attribute
-    # a legacy call to a display name. A gap is timed from the original offer.
+    # a legacy call to a display name. The scene chooses the playback gap
+    # after synthesis. "seconds" only tells the model how short to write.
     owner = getattr(manager, "_role_runtime", None) if settings.enabled() else None
-    revision = owner.input_revision if owner is not None else None
-    until = time.monotonic() + seconds if owner is not None and mode == "interject" else math.inf
+    if owner is not None:
+        revision, generation = owner.input_revision, owner.reload_generation
 
     def current():
-        return owner is None or (
-            owner.manager is manager and owner.current() and owner.input_revision == revision
-            and time.monotonic() < until
-            and not any(item.get(DELIVERY_RETRACTED_KEY) or callback_is_expired(item) for item in callbacks)
-        )
+        if owner is None:
+            return True
+        if owner.manager is not manager or not owner.current() or owner.reload_generation != generation:
+            return False
+        # An intermission has a summary of its own. Only an interjection
+        # depends on the current turn and at least one still-live cue.
+        if mode != "interject":
+            return True
+        return owner.input_revision == revision and (not callbacks or any(
+            not item.get(DELIVERY_RETRACTED_KEY) and not callback_is_expired(item) for item in callbacks
+        ))
 
     if owner is not None:
         from main_logic.role_runtime import resources
 
         if not current():
-            return []
+            return None
         pool, role = resources.inference_budget, owner.kernel.role_id
         if pool.preflight_external(role, "watch_live") != "available":
-            return []
+            return None
 
     @contextmanager
     def attempt():
@@ -311,14 +318,14 @@ async def compose(manager, *, mode: str, callbacks, video: dict, language: str,
                 stage=f"Live {mode}", label=f"live_{mode}", where="watch-together live",
                 max_completion_tokens=1024, request_scope=attempt if owner is not None else None)
     except _MissedWindow:
-        return []
+        return None
     raw = [value["line"]] if mode == "interject" else [value["summary"], *value.get("replies", [])[:MAX_REPLIES]]
     lines = []
     for line in raw:
         clean = " ".join(line.split())
         if clean:
             lines.append(await bounded(clean, LINE_TOKEN_LIMIT))
-    return lines if current() else []
+    return lines if current() else None
 
 
 async def synthesize(manager, text: str, language: str) -> tuple[bytes, float]:

@@ -45,12 +45,14 @@ class Viewing:
         self._clock = clock
         self.media = MediaSession(clock=clock)
         self._watch: str | None = None
+        self._ended_at: float | None = None
         self._position: tuple[float, str, float] | None = None
         self._shown: _Shown | None = None
         self.unregister = None
 
-    def _reset(self):
-        self._watch = self._position = self._shown = None
+    def _reset(self, identifier: str | None = None):
+        self._watch = identifier
+        self._ended_at = self._position = self._shown = None
         self.media.clear()
 
     def revoke(self):
@@ -67,8 +69,7 @@ class Viewing:
     def selected(self, identifier: str):
         """After start_watch succeeds. Selection alone proves no playback."""
         if self.owner.current():
-            self._reset()
-            self._watch = identifier
+            self._reset(identifier)
 
     def record(self, identifier: str, kind: str, position: float, observed: float):
         """After record_watch succeeds. Ignore stale writes and unconfirmed audio."""
@@ -76,10 +77,21 @@ class Viewing:
             return
         if self._position is not None and observed < self._position[0]:
             return
-        if kind in {"exit", "ended"}:
+        if self._ended_at is not None and observed < self._ended_at:
+            return
+        if kind == "exit":
             self._reset()
+        elif kind == "ended":
+            # Replay reuses the watch ID. A trailing progress event is not a replay.
+            self._reset(identifier)
+            self._ended_at = observed
         elif kind in {"play", "pause", "seek", "progress", "rate"}:
+            if self._ended_at is not None and (
+                kind != "play" or observed <= self._ended_at or self._clock() - observed >= _POSITION_TTL
+            ):
+                return
             if math.isfinite(position) and 0 <= position <= 86400:
+                self._ended_at = None
                 self._position = (observed, kind, position)
 
     def captions(self, *, position_s=0.0, rate=1.0) -> Playback:

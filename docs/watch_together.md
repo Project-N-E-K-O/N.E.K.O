@@ -234,8 +234,12 @@ and scheduled cues. A shared laugh file can serve several cues. These counts
 cannot establish whether a cue played, synthesis cost or missing token usage.
 For an already running role, each live attempt takes a shared background
 slot only while generating. The scene controls the pace. There is no hourly
-deliberation debit. A busy slot or an expired gap skips the line without a
-queue. A late reply still contributes its reported usage to process counters,
+deliberation debit. The requested gap guides the length of the spoken line.
+The scene can generate ahead and choose a suitable gap after synthesis.
+A busy slot skips generation without queuing. Interjections lapse on new
+input or when every cue expires or is withdrawn. The intermission summary
+can still run in those cases. Skipped requests settle their callbacks as
+undelivered. A late reply still contributes its reported usage to process counters,
 even when the line is discarded. Missing receipts stay unknown. Calls without
 a role keep the original path and are never assigned to a name by guesswork.
 
