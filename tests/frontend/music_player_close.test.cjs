@@ -7,14 +7,27 @@ const test = require('node:test');
 const root = path.resolve(__dirname, '../..');
 const frontendRequire = createRequire(path.join(root, 'frontend/react-neko-chat/package.json'));
 const { JSDOM } = frontendRequire('jsdom');
+const { execFileSync } = require('node:child_process');
 // Allows the same behavioral cases to run against the unmodified checkout.
 const source = process.env.MUSIC_UI_REVISION
-    ? require('node:child_process').execFileSync('git', ['show', `${process.env.MUSIC_UI_REVISION}:static/jukebox/music_ui.js`], {cwd:root, encoding:'utf8'})
+    ? execFileSync('git', ['show', `${process.env.MUSIC_UI_REVISION}:static/jukebox/music_ui.js`], { cwd: root, encoding: 'utf8' })
     : fs.readFileSync(process.env.MUSIC_UI_SOURCE_PATH
         || path.join(root, 'static/jukebox/music_ui.js'), 'utf8');
-const chatMirrorSource = process.env.MUSIC_UI_REVISION
-    ? null
-    : fs.readFileSync(path.join(root, 'static/app/cross-window-chat-mirror.js'), 'utf8');
+const chatMirrorSource = (() => {
+    if (process.env.MUSIC_UI_REVISION) {
+        try {
+            return execFileSync(
+                'git',
+                ['show', `${process.env.MUSIC_UI_REVISION}:static/app/cross-window-chat-mirror.js`],
+                { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+            );
+        } catch (_) {
+            // Revisions prior to extracting cross-window-chat-mirror.js still inline the mirror bus in music_ui.js.
+            return null;
+        }
+    }
+    return fs.readFileSync(path.join(root, 'static/app/cross-window-chat-mirror.js'), 'utf8');
+})();
 
 async function flush() {
     for (let i = 0; i < 20; i++) await Promise.resolve();
