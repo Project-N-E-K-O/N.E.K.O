@@ -6,6 +6,27 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 
+function createSessionControlStore(options = {}) {
+  const src = fs.readFileSync(path.join(ROOT, 'static/app/session-control-store.js'), 'utf8');
+  const win = options.window || {};
+  const ctx = {
+    window: win,
+    document: Object.prototype.hasOwnProperty.call(options, 'document') ? options.document : null,
+    console: { log() {}, warn() {}, error() {} },
+    Object,
+    Array,
+    Set,
+    Map,
+    String,
+    Boolean,
+    Number,
+    Date,
+  };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(src, ctx, { filename: 'static/app/session-control-store.js', timeout: 5000 });
+  return win.nekoSessionControl;
+}
+
 function extractStandaloneWindowScript() {
   const html = fs.readFileSync(path.join(ROOT, 'templates/chat.html'), 'utf8');
   const marker = '// 独立窗口：窗口级 resize / 折叠';
@@ -341,16 +362,12 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   const composerHiddenCalls = [];
   const hostCallbacks = {};
 
-  // Only keep the non-legacy hidden #sidebar controls (never part of #chat-container).
-  // All #chat-container descendants (#textSendButton, #textInputBox, #screenshotButton,
-  // #screenshots-list, #screenshot-thumbnail-container, #screenshot-count, #clear-all-screenshots,
-  // #text-input-area) are intentionally absent.
+  // Zero legacy DOM controls: neither #sidebar nor #chat-container descendants exist.
   const elements = new Map();
-  for (const id of ['micButton', 'muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton']) {
-    const btn = makeFakeElement('button');
-    btn.id = id;
-    elements.set(id, btn);
-  }
+  const statusEl = makeFakeElement('div');
+  statusEl.id = 'status';
+  statusEl.style.display = 'none';
+  elements.set('status', statusEl);
 
   const windowListeners = new Map();
   const documentListeners = new Map();
@@ -365,6 +382,8 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
       documentListeners.get(type).push(fn);
     },
   };
+
+  const sessionControl = createSessionControlStore({ document: docObj });
 
   const reactChatWindowHost = {
     getState: () => ({ composerAttachments: [] }),
@@ -397,6 +416,7 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
     appState: S,
     appConst: {},
     appUtils: { isMobile: () => false },
+    nekoSessionControl: sessionControl,
     reactChatWindowHost,
     lanlan_config: { lanlan_name: 'Lan' },
     t: (key) => key,
@@ -527,14 +547,436 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   assert.equal(S.dom.screenshotsList.children.length, 0, 'pending screenshot list should clear after send');
   assert.deepEqual(reactAttachments[reactAttachments.length - 1], []);
 
-  // 4) Voice start failure (e.g. voice config switch timeout) cleanly restores React composer
-  //    and shows error toast even when legacy #text-input-area is absent.
+  // 4) All 6 SessionControlStore actions are registered without #sidebar DOM, and voice start failure
+  //    cleanly restores React composer + SessionControlStore state + error toast.
+  for (const action of ['startVoice', 'startScreenShare', 'stopScreenShare', 'stopVoice', 'resetSession', 'returnSession']) {
+    assert.equal(sessionControl.hasAction(action), true, `SessionControlStore must register ${action}`);
+  }
   S.isTextSessionActive = false;
-  const micClickListeners = elements.get('micButton').listeners.get('click') || [];
-  assert.equal(micClickListeners.length, 1);
   const toastsBeforeVoiceFail = toasts.length;
-  await micClickListeners[0]();
+  assert.equal(sessionControl.startVoice(), true, 'startVoice action should dispatch cleanly without #sidebar DOM');
+  await flushMicrotasks();
+  await flushMicrotasks();
   assert.deepEqual(composerHiddenCalls, [true, false], 'React composer should hide on start and unhide on catch');
-  assert.equal(elements.get('micButton').disabled, false, 'micButton should be re-enabled after failure');
+  assert.equal(sessionControl.isMicDisabled(), false, 'mic should be re-enabled in SessionControlStore after failure');
+  assert.equal(sessionControl.isMicActive(), false, 'mic active flag should clear in SessionControlStore after failure');
   assert.ok(toasts.length > toastsBeforeVoiceFail, 'error toast should still be shown after catch recovery');
+});
+
+test('templates/index.html hoists hidden <div id="status"> outside deleted #sidebar and removes #chat-container', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'templates/index.html'), 'utf8');
+  const chatHtml = fs.readFileSync(path.join(ROOT, 'templates/chat.html'), 'utf8');
+
+  // 1) Life-saving contract: <div id="status" style="display: none;"></div> stays in templates/index.html.
+  const statusMatch = indexHtml.match(/<div\s+id=["']status["']([^>]*)><\/div>/);
+  assert.ok(statusMatch, 'templates/index.html must retain standalone <div id="status"></div>');
+  assert.match(statusMatch[1], /display\s*:\s*none/i, '<div id="status"> must remain hidden via display: none');
+
+  // 2) Neither templates/index.html nor templates/chat.html may contain #sidebar or #chat-container DOM shells.
+  const forbiddenDomIds = [
+    'sidebar',
+    'sidebarbox',
+    'chat-container',
+    'chatContainer',
+    'micButton',
+    'muteButton',
+    'screenButton',
+    'stopButton',
+    'resetSessionButton',
+    'returnSessionButton',
+  ];
+  for (const [label, html] of [['templates/index.html', indexHtml], ['templates/chat.html', chatHtml]]) {
+    for (const id of forbiddenDomIds) {
+      const idRe = new RegExp(`\\bid\\s*=\\s*["']${id}["']`);
+      assert.equal(idRe.test(html), false, `${label} must not contain deleted DOM element id="${id}"`);
+    }
+  }
+
+  // 3) templates/chat.html must preserve Track 1B / WEB-PR-4 deferred shells and standalone inline script.
+  assert.match(chatHtml, /id=["']live2d-container["']/, 'templates/chat.html must keep deferred #live2d-container');
+  assert.match(chatHtml, /id=["']vrm-container["']/, 'templates/chat.html must keep deferred #vrm-container');
+  assert.match(chatHtml, /id=["']subtitle-display["']/, 'templates/chat.html must keep deferred #subtitle-display');
+  assert.ok(chatHtml.includes('// 独立窗口：窗口级 resize / 折叠'), 'templates/chat.html must keep standalone inline script for WEB-PR-4');
+});
+
+test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat-adapter, surface-floating-controls, and app-terminal-control cleanly', async () => {
+  function makeNode(tag, id = '') {
+    const classes = new Set();
+    const attrs = new Map();
+    const styles = new Map();
+    const children = [];
+    const node = {
+      tagName: String(tag || 'div').toUpperCase(),
+      id,
+      textContent: '',
+      innerHTML: '',
+      className: '',
+      dataset: {},
+      children,
+      childNodes: children,
+      style: {
+        setProperty(k, v) { styles.set(k, v); this[k] = v; },
+        removeProperty(k) { styles.delete(k); delete this[k]; },
+        getPropertyValue(k) { return styles.get(k) || ''; },
+      },
+      classList: {
+        add(...names) { names.forEach((n) => classes.add(n)); },
+        remove(...names) { names.forEach((n) => classes.delete(n)); },
+        contains(name) { return classes.has(name); },
+        toggle(name, force) {
+          const next = typeof force === 'boolean' ? force : !classes.has(name);
+          if (next) classes.add(name);
+          else classes.delete(name);
+          return next;
+        },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener() {},
+      removeEventListener() {},
+      appendChild(child) { children.push(child); child.parentNode = node; return child; },
+      querySelector(sel) {
+        if (sel === '#status-toast-text') return children.find((c) => c.id === 'status-toast-text') || null;
+        if (sel === '#status-toast-close') return children.find((c) => c.id === 'status-toast-close') || null;
+        return null;
+      },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      matches() { return false; },
+    };
+    return node;
+  }
+
+  // Active non-legacy DOM only (#status, #status-toast, #live2d-container) — zero #sidebar, zero #chat-container.
+  const statusEl = makeNode('div', 'status');
+  statusEl.style.display = 'none';
+  const statusToastEl = makeNode('div', 'status-toast');
+  const live2dContainerEl = makeNode('div', 'live2d-container');
+  const live2dCanvasEl = makeNode('canvas', 'live2d-canvas');
+  const bodyEl = makeNode('body');
+  const docEl = makeNode('html');
+  const domMap = new Map([
+    ['status', statusEl],
+    ['status-toast', statusToastEl],
+    ['live2d-container', live2dContainerEl],
+    ['live2d-canvas', live2dCanvasEl],
+  ]);
+
+  const doc = {
+    readyState: 'complete',
+    body: bodyEl,
+    documentElement: docEl,
+    getElementById: (id) => domMap.get(id) || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: (tag) => makeNode(tag),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  // 1) app.js init_app caches S.dom.statusElement and omits deleted #sidebar / #chat-container DOM fields.
+  const appState = { dom: {}, isRecording: false, voiceChatActive: false, isTextSessionActive: false, isSwitchingMode: false };
+  const appWin = {
+    appState,
+    location: { pathname: '/', origin: 'http://localhost:48911' },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+    appUi: { initFloatingButtonListeners() {}, ensureHiddenElements() {}, initFinalUiGuards() {} },
+    appButtons: { init() {} },
+    appAutostartPrompt: { init() {} },
+    appChatAvatar: { init() {} },
+    appWebSocket: { connectWebSocket() {} },
+    appSettings: { initProactiveChatScheduler() {} },
+    appAgent: {},
+  };
+  appWin.window = appWin;
+  const appCtx = {
+    window: appWin,
+    document: doc,
+    console: { log() {}, warn() {}, error() {} },
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    Object,
+    Array,
+    Date,
+    String,
+    Number,
+    Promise,
+  };
+  appCtx.globalThis = appCtx;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'static/app/app.js'), 'utf8'), appCtx, {
+    filename: 'static/app/app.js',
+    timeout: 5000,
+  });
+  appCtx.init_app();
+  assert.equal(appState.dom.statusElement, statusEl, 'app.js must continue caching S.dom.statusElement');
+  assert.equal(appState.dom.statusToast, statusToastEl, 'app.js must continue caching S.dom.statusToast');
+  for (const removedKey of ['micButton', 'muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton', 'chatContainer']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(appState.dom, removedKey), false, `app.js must not cache removed S.dom.${removedKey}`);
+  }
+
+  // 2) app-chat-adapter.js marks react-chat-adapter-active and routes appendMessage without #chat-container.
+  const reactMessages = [];
+  const adapterWin = {
+    appState: { dom: { statusElement: statusEl }, isRecording: false },
+    appChat: { isFirstUserInput: () => false, markFirstUserInput() {} },
+    lanlan_config: { lanlan_name: 'Lan' },
+    location: { pathname: '/', origin: 'http://localhost:48911' },
+    reactChatWindowHost: {
+      appendMessage(msg) { reactMessages.push(msg); return msg; },
+      openWindow() {},
+      getState: () => ({ messages: reactMessages }),
+      setPowerDetailHandler() {},
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  adapterWin.window = adapterWin;
+  const adapterCtx = {
+    window: adapterWin,
+    document: doc,
+    console: { log() {}, warn() {}, error() {} },
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    setTimeout: () => 0,
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    Promise,
+    Object,
+    Array,
+    Date,
+    String,
+    Number,
+    JSON,
+    Math,
+    Set,
+    Map,
+  };
+  adapterCtx.globalThis = adapterCtx;
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), adapterCtx, {
+    filename: 'static/app/app-chat-adapter.js',
+    timeout: 5000,
+  });
+  assert.equal(bodyEl.classList.contains('react-chat-adapter-active'), true, 'app-chat-adapter must mark body without #chat-container');
+  adapterWin.appendMessage('hello without legacy container', 'user', true);
+  assert.ok(
+    reactMessages.some((m) => m && m.role === 'user' && JSON.stringify(m).includes('hello without legacy container')),
+    'appendMessage must route messages to React host without #chat-container'
+  );
+
+  // 3) bootstrap-goodbye-and-toasts.js + surface-floating-controls.js + app-terminal-control.js
+  //    run end-to-end with zero #sidebar / #chat-container DOM and write status text into #status.
+  const uiWinListeners = new Map();
+  const composerHiddenCalls = [];
+  const startVoiceCalls = [];
+  const resetCalls = [];
+  const uiState = {
+    dom: { statusElement: statusEl, statusToast: statusToastEl },
+    isRecording: false,
+    voiceChatActive: false,
+    voiceStartPending: false,
+    isSwitchingMode: false,
+    isTextSessionActive: false,
+    socket: null,
+  };
+  const uiStore = createSessionControlStore({ document: doc });
+  uiStore.registerAction('startVoice', () => { startVoiceCalls.push(true); return true; });
+  uiStore.registerAction('resetSession', () => { resetCalls.push(true); return true; });
+
+  const uiWin = {
+    appState: uiState,
+    appConst: {},
+    appUtils: { isMobile: () => false },
+    nekoSessionControl: uiStore,
+    lanlan_config: { lanlan_name: 'Lan' },
+    location: { pathname: '/', origin: 'http://localhost:48911' },
+    innerWidth: 1280,
+    isMobileWidth: () => false,
+    t: (k) => k,
+    syncVoiceChatComposerHidden: (hidden) => composerHiddenCalls.push(hidden),
+    syncFloatingMicButtonState() {},
+    syncFloatingScreenButtonState() {},
+    stopMicCapture() {},
+    startScreenSharing() {},
+    stopScreenSharing() {},
+    addEventListener(type, fn) {
+      if (!uiWinListeners.has(type)) uiWinListeners.set(type, []);
+      uiWinListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = uiWinListeners.get(type) || [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(ev) {
+      const list = (uiWinListeners.get(ev.type) || []).slice();
+      for (const fn of list) fn(ev);
+      return true;
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    setTimeout: (fn) => { if (typeof fn === 'function') fn(); return 1; },
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    requestAnimationFrame: (fn) => { if (typeof fn === 'function') fn(0); return 1; },
+    cancelAnimationFrame() {},
+  };
+  uiWin.window = uiWin;
+
+  const observedNodes = [];
+  const uiCtx = {
+    window: uiWin,
+    document: doc,
+    lanlan_config: uiWin.lanlan_config,
+    console: { log() {}, warn() {}, error() {} },
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    MutationObserver: class FakeMutationObserver {
+      constructor(cb) { this.cb = cb; }
+      observe(target, opts) { observedNodes.push({ target, opts }); }
+      disconnect() {}
+    },
+    getComputedStyle: (el) => ({ display: (el && el.style && el.style.display) || 'none', visibility: (el && el.style && el.style.visibility) || 'hidden' }),
+    WebSocket: { OPEN: 1 },
+    navigator: { userAgent: '' },
+    localStorage: uiWin.localStorage,
+    sessionStorage: uiWin.sessionStorage,
+    setTimeout: (fn) => { if (typeof fn === 'function') fn(); return 1; },
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    requestAnimationFrame: (fn) => { if (typeof fn === 'function') fn(0); return 1; },
+    cancelAnimationFrame() {},
+    Promise,
+    Object,
+    Array,
+    Date,
+    String,
+    Number,
+    JSON,
+    Math,
+    Set,
+    Map,
+    RegExp,
+    encodeURIComponent,
+  };
+  uiWin.getComputedStyle = uiCtx.getComputedStyle;
+  uiCtx.globalThis = uiCtx;
+  vm.createContext(uiCtx);
+
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-terminal-control.js'), 'utf8'), uiCtx, {
+    filename: 'static/app/app-terminal-control.js',
+    timeout: 5000,
+  });
+  for (const part of [
+    'bootstrap-goodbye-and-toasts.js',
+    'model-display.js',
+    'return-transitions.js',
+    'return-window-drag.js',
+    'surface-floating-controls.js',
+    'wrapup-final-guards.js',
+  ]) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-ui', part), 'utf8'), uiCtx, {
+      filename: `static/app/app-ui/${part}`,
+      timeout: 5000,
+    });
+  }
+
+  // Final UI guards keep hoisted #status hidden and observed even without #sidebar/#sidebarbox.
+  assert.doesNotThrow(() => uiWin.appUi.initFinalUiGuards());
+  assert.equal(statusEl.style.getPropertyValue('display'), 'none');
+  assert.ok(observedNodes.some((entry) => entry.target === statusEl), 'MutationObserver must still watch hoisted #status');
+
+  // Status text chain writes directly into hoisted #status without #sidebar.
+  uiWin.showStatusToast('Voice system ready', 3000);
+  assert.equal(statusEl.textContent, 'Voice system ready', 'showStatusToast must still write into hoisted #status');
+
+  // Floating controls operate cleanly on SessionControlStore with zero #sidebar / #chat-container DOM.
+  assert.doesNotThrow(() => uiWin.appUi.initFloatingButtonListeners());
+  uiStore.setScreenState({ active: true }, 'test-screen-active');
+  uiWin.dispatchEvent({ type: 'live2d-return-click', detail: {} });
+  await flushMicrotasks();
+  assert.equal(uiStore.isScreenSharing(), false, 'return click must clear screen sharing via SessionControlStore');
+  assert.equal(uiStore.isMicDisabled(), false, 'return click must restore mic enabled via SessionControlStore');
+  assert.ok(composerHiddenCalls.includes(false), 'return click must unhide React composer');
+
+  // Terminal control gates returnSession / startVoice and demotes cleanly via SessionControlStore.
+  uiStore.patch({ mic: { active: true, recording: true, disabled: true }, screen: { active: true, disabled: false } }, 'pre-demote');
+  uiWin.nekoTerminalControl.receive({ event: 'handover_pending' });
+  assert.equal(uiWin.nekoTerminalControl.canExecuteSessionAction('returnSession'), false);
+  uiWin.nekoTerminalControl.receive({ event: 'role', role: 'readonly' });
+  assert.equal(uiStore.isMicActive(), false, 'readonly demote must clear mic active via SessionControlStore');
+  assert.equal(uiStore.isScreenSharing(), false, 'readonly demote must clear screen sharing via SessionControlStore');
+  assert.equal(uiWin.nekoTerminalControl.canExecuteSessionAction('startVoice'), false);
+});
+
+test('static guard: all WEB-PR-2a production files prohibit reintroducing #sidebar, #chat-container, and deleted button IDs', () => {
+  const forbiddenPatterns = [
+    /#sidebar\b/,
+    /#sidebarbox\b/,
+    /#chat-container\b/,
+    /#chatContainer\b/,
+    /['"`]sidebar['"`]/,
+    /['"`]sidebarbox['"`]/,
+    /['"`]chat-container['"`]/,
+    /['"`]chatContainer['"`]/,
+    /['"`#]micButton\b/,
+    /['"`#]muteButton\b/,
+    /['"`#]screenButton\b/,
+    /['"`#]stopButton\b/,
+    /['"`#]resetSessionButton\b/,
+    /['"`#]returnSessionButton\b/,
+  ];
+
+  const fullFileTargets = [
+    'templates/index.html',
+    'static/css/index.css',
+    'static/css/dark-mode.css',
+    'static/css/tutorial-styles.css',
+    'static/css/yui-guide.css',
+    'static/app/app.js',
+    'static/app/app-chat-adapter.js',
+    'static/app/app-character.js',
+    'static/app/app-buttons.js',
+    'static/app/app-websocket.js',
+    'static/app/app-terminal-control.js',
+    'static/app/app-ui/surface-floating-controls.js',
+  ];
+
+  for (const rel of fullFileTargets) {
+    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    for (const pattern of forbiddenPatterns) {
+      const match = src.match(pattern);
+      assert.equal(
+        match,
+        null,
+        `${rel} must not reintroduce legacy #sidebar / #chat-container / hidden button reference (matched: ${match && match[0]})`
+      );
+    }
+  }
+
+  // templates/chat.html: guard everything before the deferred WEB-PR-4 standalone inline script.
+  const chatHtml = fs.readFileSync(path.join(ROOT, 'templates/chat.html'), 'utf8');
+  const standaloneMarker = '// 独立窗口：窗口级 resize / 折叠';
+  const markerIdx = chatHtml.indexOf(standaloneMarker);
+  assert.ok(markerIdx > 0, 'templates/chat.html standalone inline script marker must exist');
+  const chatPreScript = chatHtml.slice(0, markerIdx);
+  for (const pattern of forbiddenPatterns) {
+    const match = chatPreScript.match(pattern);
+    assert.equal(
+      match,
+      null,
+      `templates/chat.html (markup & styles) must not reintroduce legacy reference (matched: ${match && match[0]})`
+    );
+  }
+
+  // Preserve public hotkey entrypoints (toggleVoiceSession / toggleScreenShare) intact.
+  const commonUiSrc = fs.readFileSync(path.join(ROOT, 'static/common_ui.js'), 'utf8');
+  assert.ok(commonUiSrc.includes('window.toggleVoiceSession = function'), 'toggleVoiceSession must remain exposed');
+  assert.ok(commonUiSrc.includes('window.toggleScreenShare = function'), 'toggleScreenShare must remain exposed');
 });

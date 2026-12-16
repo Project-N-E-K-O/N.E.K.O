@@ -16,6 +16,7 @@ def test_legacy_chat_minimized_animation_matches_css_size():
 
     assert "const CHAT_MINIMIZED_SIZE_PX = 51;" in script
     assert "const targetSize = CHAT_MINIMIZED_SIZE_PX;" in script
-    minimized_block = css.split("#chat-container.minimized {", 1)[1].split("}", 1)[0]
+    assert "#chat-container.minimized {" not in css
+    minimized_block = css.split("body.subtitle-web-host #react-chat-window-shell.is-minimized {", 1)[1].split("}", 1)[0]
     assert "width: 51px !important;" in minimized_block
     assert "height: 51px !important;" in minimized_block

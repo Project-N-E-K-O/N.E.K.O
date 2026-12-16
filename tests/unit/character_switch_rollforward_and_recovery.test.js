@@ -853,8 +853,7 @@ for (const rendererSpec of [
         assert.equal(h.win.appCharacter.needsModelRecovery('CatB'), true);
         assert.equal(h.achievements.length, 0, 'must not unlock achievement on incomplete switch');
         assert.equal(h.toasts.some(t => String(t.msg).includes('已切换到')), false, 'must not show switched success toast');
-        assert.equal(h.chatComposer.classList.contains('minimized'), false, 'chat composer must stay usable after roll-forward');
-        assert.equal(h.textInputArea.classList.contains('hidden'), false);
+        assert.deepEqual(h.composerCalls, [false], 'chat composer must stay usable after roll-forward');
         assert.ok(h.agentResets.includes('CatB'), 'agent UI must reset for CatB on roll-forward');
         assert.ok(h.avatarCalls.some(c => c[0] === 'commit' && c[2]?.name === 'CatB'), 'avatar state must commit to CatB');
         if (rendererSpec.label !== 'mmd') {
@@ -1029,12 +1028,8 @@ test('G9: PNGTuber switch restores chat composer symmetrically unless model mana
         const ok = await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 5 });
         assert.equal(ok, true);
         if (hiddenByModelManager) {
-            assert.equal(h.chatComposer.classList.contains('minimized'), true);
-            assert.equal(h.textInputArea.classList.contains('hidden'), true);
             assert.deepEqual(h.composerCalls, []);
         } else {
-            assert.equal(h.chatComposer.classList.contains('minimized'), false, 'G9: chat-container unminimized');
-            assert.equal(h.textInputArea.classList.contains('hidden'), false, 'G9: text-input-area shown');
             assert.deepEqual(h.composerCalls, [false], 'G9: syncVoiceChatComposerHidden(false) invoked');
         }
     }

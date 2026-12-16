@@ -197,25 +197,7 @@
                     mute: { disabled: true },
                     stop: { disabled: true }
                 }, 'avatar-drop-voice-cleanup');
-            } else {
-                var micButton = document.getElementById('micButton');
-                if (micButton) {
-                    micButton.classList.remove('active');
-                    micButton.classList.remove('recording');
-                    micButton.disabled = false;
-                }
-                var screenButton = document.getElementById('screenButton');
-                if (screenButton) {
-                    screenButton.classList.remove('active');
-                    screenButton.disabled = true;
-                }
-                var muteButton = document.getElementById('muteButton');
-                if (muteButton) muteButton.disabled = true;
-                var stopButton = document.getElementById('stopButton');
-                if (stopButton) stopButton.disabled = true;
             }
-            var textInputArea = document.getElementById('text-input-area');
-            if (textInputArea) textInputArea.classList.remove('hidden');
             if (typeof window.syncVoiceChatComposerHidden === 'function') {
                 window.syncVoiceChatComposerHidden(false);
             }
@@ -2601,13 +2583,7 @@
     mod.init = function init() {
         mod.ensureAvatarInteractionTextContinuationLifecycle();
 
-        // Cache DOM references
-        var micButton            = S.dom.micButton            = document.getElementById('micButton');
-        var muteButton           = S.dom.muteButton           = document.getElementById('muteButton');
-        var screenButton         = S.dom.screenButton         = document.getElementById('screenButton');
-        var stopButton           = S.dom.stopButton           = document.getElementById('stopButton');
-        var resetSessionButton   = S.dom.resetSessionButton   = document.getElementById('resetSessionButton');
-        var returnSessionButton  = S.dom.returnSessionButton  = document.getElementById('returnSessionButton');
+        // Cache DOM references (detached fallback screenshotsList stays active for React composer queueing)
         var textSendButton       = S.dom.textSendButton       = document.getElementById('textSendButton');
         var textInputBox         = S.dom.textInputBox         = document.getElementById('textInputBox');
         var screenshotButton     = S.dom.screenshotButton     = document.getElementById('screenshotButton');
@@ -2672,7 +2648,7 @@
         }
 
         // ----------------------------------------------------------------
-        // Start voice action (registered on SessionControlStore + legacy #micButton)
+        // Start voice action (registered on SessionControlStore)
         // ----------------------------------------------------------------
         async function handleStartVoiceAction() {
             // A host-mediated (mini-game) start offers a receipt right before it
@@ -2682,9 +2658,8 @@
                 ? window.takeVoiceStartReceipt()
                 : null;
             var sessionControl = window.nekoSessionControl;
-            var micDisabled = sessionControl && typeof sessionControl.isMicDisabled === 'function'
-                ? sessionControl.isMicDisabled()
-                : !!(micButton && micButton.disabled);
+            var micDisabled = !!(sessionControl && typeof sessionControl.isMicDisabled === 'function'
+                && sessionControl.isMicDisabled());
             if (micDisabled || S.isRecording) return;
             // 邀请等待也已占用串门输入通道，在修改启动状态或结束文本会话前直接提示。
             if (typeof window.isNekoVisitVoiceBlocked === 'function' && window.isNekoVisitVoiceBlocked()) {
@@ -2715,16 +2690,13 @@
                 );
                 return;
             }
-            var micActive = sessionControl && typeof sessionControl.isMicActive === 'function'
-                ? sessionControl.isMicActive()
-                : !!(micButton && micButton.classList && micButton.classList.contains('active'));
+            var micActive = !!(sessionControl && typeof sessionControl.isMicActive === 'function'
+                && sessionControl.isMicActive());
             if (micActive) return;
 
             // Immediately activate
             if (sessionControl && typeof sessionControl.setMicState === 'function') {
                 sessionControl.setMicState({ active: true }, 'voice-start-activate');
-            } else if (micButton && micButton.classList) {
-                micButton.classList.add('active');
             }
             if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(true);
             window.isMicStarting = true;
@@ -2754,8 +2726,6 @@
             }
             if (sessionControl && typeof sessionControl.setMicState === 'function') {
                 sessionControl.setMicState({ disabled: true }, 'voice-start-disable-mic');
-            } else if (micButton) {
-                micButton.disabled = true;
             }
 
             // Show preparing toast
@@ -2807,12 +2777,6 @@
                     reset: { disabled: true },
                     returnSession: { disabled: true }
                 }, 'voice-start-disable-controls');
-            } else {
-                if (muteButton) muteButton.disabled = true;
-                if (screenButton) screenButton.disabled = true;
-                if (stopButton) stopButton.disabled = true;
-                if (resetSessionButton) resetSessionButton.disabled = true;
-                if (returnSessionButton) returnSessionButton.disabled = true;
             }
 
             window.showStatusToast(window.t ? window.t('app.initializingVoice') : '\u6B63\u5728\u521D\u59CB\u5316\u8BED\u97F3\u5BF9\u8BDD...', 3000);
@@ -3225,9 +3189,6 @@
 
                 if (sessionControl && typeof sessionControl.setMicState === 'function') {
                     sessionControl.setMicState({ active: false, recording: false }, 'voice-start-failed-clear');
-                } else if (micButton && micButton.classList) {
-                    micButton.classList.remove('active');
-                    micButton.classList.remove('recording');
                 }
 
                 S.isRecording = false;
@@ -3252,16 +3213,6 @@
                         failedControlsPatch.returnSession = { disabled: false };
                     }
                     sessionControl.patch(failedControlsPatch, 'voice-start-failed-restore');
-                } else {
-                    if (micButton) micButton.disabled = preserveGoodbyeUi ? true : false;
-                    if (muteButton) muteButton.disabled = true;
-                    if (screenButton) screenButton.disabled = true;
-                    if (stopButton) stopButton.disabled = true;
-                    if (resetSessionButton) resetSessionButton.disabled = preserveGoodbyeUi ? true : false;
-                    if (returnSessionButton) {
-                        returnSessionButton.disabled = preserveGoodbyeUi ? false : returnSessionButton.disabled;
-                    }
-                    if (screenButton && screenButton.classList) screenButton.classList.remove('active');
                 }
                 if (textInputArea) {
                     if (preserveGoodbyeUi) {
@@ -3302,7 +3253,7 @@
         }
 
         // ----------------------------------------------------------------
-        // Reset session action (registered on SessionControlStore + legacy #resetSessionButton)
+        // Reset session action (registered on SessionControlStore)
         // ----------------------------------------------------------------
         function handleResetSessionAction() {
             console.log(window.t('console.resetButtonClicked'));
@@ -3375,9 +3326,6 @@
                     mic: { active: false },
                     screen: { active: false }
                 }, 'reset-session-clear-active');
-            } else {
-                if (micButton && micButton.classList) micButton.classList.remove('active');
-                if (screenButton && screenButton.classList) screenButton.classList.remove('active');
             }
 
             // Clear all screenshots
@@ -3412,13 +3360,6 @@
                         reset: { disabled: true },
                         returnSession: { disabled: true }
                     }, 'reset-session-normal');
-                } else {
-                    if (micButton) micButton.disabled = false;
-                    if (muteButton) muteButton.disabled = true;
-                    if (screenButton) screenButton.disabled = true;
-                    if (stopButton) stopButton.disabled = true;
-                    if (resetSessionButton) resetSessionButton.disabled = true;
-                    if (returnSessionButton) returnSessionButton.disabled = true;
                 }
                 if (textSendButton) textSendButton.disabled = false;
                 if (textInputBox) textInputBox.disabled = false;
@@ -3445,13 +3386,6 @@
                         reset: { disabled: true },
                         returnSession: { disabled: false }
                     }, 'reset-session-goodbye');
-                } else {
-                    if (micButton) micButton.disabled = true;
-                    if (muteButton) muteButton.disabled = true;
-                    if (screenButton) screenButton.disabled = true;
-                    if (stopButton) stopButton.disabled = true;
-                    if (resetSessionButton) resetSessionButton.disabled = true;
-                    if (returnSessionButton) returnSessionButton.disabled = false;
                 }
                 if (textSendButton) textSendButton.disabled = true;
                 if (textInputBox) textInputBox.disabled = true;
@@ -3508,14 +3442,6 @@
                         mic: { recording: false, active: false },
                         screen: { active: false }
                     }, 'return-session-clear-active');
-                } else {
-                    if (micButton && micButton.classList) {
-                        micButton.classList.remove('recording');
-                        micButton.classList.remove('active');
-                    }
-                    if (screenButton && screenButton.classList) {
-                        screenButton.classList.remove('active');
-                    }
                 }
 
                 S.isRecording = false;
@@ -3588,35 +3514,6 @@
 
                 await window.showCurrentModel();
 
-                // Restore chat container if minimized
-                var chatContainerEl = document.getElementById('chat-container');
-                if (chatContainerEl && (chatContainerEl.classList.contains('minimized') || chatContainerEl.classList.contains('mobile-collapsed'))) {
-                    console.log('[App] \u81EA\u52A8\u6062\u590D\u5BF9\u8BDD\u533A');
-                    chatContainerEl.classList.remove('minimized');
-                    chatContainerEl.classList.remove('mobile-collapsed');
-
-                    var chatContentWrapper = document.getElementById('chat-content-wrapper');
-                    var chatHeader = document.getElementById('chat-header');
-                    var tia = document.getElementById('text-input-area');
-                    if (chatContentWrapper) chatContentWrapper.style.display = '';
-                    if (chatHeader) chatHeader.style.display = '';
-                    if (tia) tia.style.display = '';
-
-                    var toggleChatBtn = document.getElementById('toggle-chat-btn');
-                    if (toggleChatBtn) {
-                        var iconImg = toggleChatBtn.querySelector('img');
-                        if (iconImg) {
-                            iconImg.src = '/static/icons/expand_icon_off.png';
-                            iconImg.alt = window.t ? window.t('common.minimize') : '\u6700\u5C0F\u5316';
-                        }
-                        toggleChatBtn.title = window.t ? window.t('common.minimize') : '\u6700\u5C0F\u5316';
-
-                        if (typeof window.scrollToBottom === 'function') {
-                            setTimeout(window.scrollToBottom, 300);
-                        }
-                    }
-                }
-
                 // Enable basic input buttons and disable voice control buttons
                 if (returnSessionControl && typeof returnSessionControl.patch === 'function') {
                     returnSessionControl.patch({
@@ -3627,13 +3524,6 @@
                         stop: { disabled: true },
                         returnSession: { disabled: true }
                     }, 'return-session-started');
-                } else {
-                    if (micButton) micButton.disabled = false;
-                    if (resetSessionButton) resetSessionButton.disabled = false;
-                    if (muteButton) muteButton.disabled = true;
-                    if (screenButton) screenButton.disabled = true;
-                    if (stopButton) stopButton.disabled = true;
-                    if (returnSessionButton) returnSessionButton.disabled = true;
                 }
                 if (textSendButton) textSendButton.disabled = false;
                 if (textInputBox) textInputBox.disabled = false;
@@ -3662,8 +3552,6 @@
                     window.hideVoicePreparingToast();
                     if (window.nekoSessionControl && typeof window.nekoSessionControl.setReturnSessionState === 'function') {
                         window.nekoSessionControl.setReturnSessionState({ disabled: false }, 'return-session-cancelled');
-                    } else if (returnSessionButton) {
-                        returnSessionButton.disabled = false;
                     }
                     return;
                 }
@@ -3690,8 +3578,6 @@
 
                 if (window.nekoSessionControl && typeof window.nekoSessionControl.setReturnSessionState === 'function') {
                     window.nekoSessionControl.setReturnSessionState({ disabled: false }, 'return-session-failed');
-                } else if (returnSessionButton) {
-                    returnSessionButton.disabled = false;
                 }
             } finally {
                 setTimeout(function () {
@@ -3700,7 +3586,7 @@
             }
         }
 
-        // Register explicit actions on SessionControlStore (works without #sidebar DOM)
+        // Register explicit actions on SessionControlStore (pure JS, no hidden DOM buttons)
         var initSessionControl = window.nekoSessionControl;
         if (initSessionControl && typeof initSessionControl.registerAction === 'function') {
             initSessionControl.registerAction('startVoice', handleStartVoiceAction);
@@ -3709,25 +3595,11 @@
             initSessionControl.registerAction('stopVoice', handleStopVoiceAction);
             initSessionControl.registerAction('resetSession', handleResetSessionAction);
             initSessionControl.registerAction('returnSession', handleReturnSessionAction);
-            // One-shot reconciliation after <body>/#sidebar mounts so any patches
-            // written before DOM parsing finished stay mirrored for WEB-PR-1b readers.
+            // One-shot reconciliation after DOM ready so any early patches stay synced.
             if (typeof initSessionControl.syncToDom === 'function') {
                 initSessionControl.syncToDom();
             }
         }
-
-        // Transition bridge: keep legacy #sidebar click listeners wired when DOM exists
-        if (micButton) micButton.addEventListener('click', handleStartVoiceAction);
-        if (screenButton) screenButton.addEventListener('click', handleStartScreenShareAction);
-        if (stopButton) stopButton.addEventListener('click', function () {
-            // Preserve baseline legacy #stopButton click behavior (truthy event arg forced stream release).
-            if (typeof window.stopScreenSharing === 'function') {
-                return window.stopScreenSharing(true);
-            }
-        });
-        if (muteButton) muteButton.addEventListener('click', handleStopVoiceAction);
-        if (resetSessionButton) resetSessionButton.addEventListener('click', handleResetSessionAction);
-        if (returnSessionButton) returnSessionButton.addEventListener('click', handleReturnSessionAction);
 
         function markFirstUserInputForAchievement() {
             if (window.appChat && typeof window.appChat.isFirstUserInput === 'function' && window.appChat.isFirstUserInput()) {
@@ -3929,8 +3801,6 @@
                 if (screenshotButton) screenshotButton.disabled = true;
                 if (window.nekoSessionControl && typeof window.nekoSessionControl.setResetState === 'function') {
                     window.nekoSessionControl.setResetState({ disabled: false }, 'text-session-start');
-                } else if (resetSessionButton) {
-                    resetSessionButton.disabled = false;
                 }
 
                 var composerStartOwner = null;

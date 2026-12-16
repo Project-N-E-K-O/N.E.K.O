@@ -114,10 +114,8 @@
         return true;
     }
 
-    function restoreChatComposerUnlessModelManagerHidden(chatContainer, textInputArea) {
+    function restoreChatComposerUnlessModelManagerHidden() {
         if (isMainUIHiddenByModelManager()) return;
-        if (chatContainer) chatContainer.classList.remove('minimized');
-        if (textInputArea) textInputArea.classList.remove('hidden');
         if (typeof window.syncVoiceChatComposerHidden === 'function') {
             window.syncVoiceChatComposerHidden(false);
         }
@@ -909,7 +907,6 @@
         );
         let targetCharacterUid = '';
         let chatUiClearedForSwitch = false;
-        let previousChatContainerNodes = null;
         let previousReactMessages = null;
         let previousReactSwitchSnapshot = null;
         let previousDocumentTitle = document.title;
@@ -922,19 +919,6 @@
             try {
                 if (typeof previousDocumentTitle === 'string') {
                     document.title = previousDocumentTitle;
-                }
-                const chatContainer = document.getElementById('chatContainer');
-                if (chatContainer && Array.isArray(previousChatContainerNodes)) {
-                    const postClearNodes = Array.from(chatContainer.childNodes);
-                    chatContainer.innerHTML = '';
-                    previousChatContainerNodes.forEach(node => {
-                        try { chatContainer.appendChild(node); } catch (_e) { /* ignore */ }
-                    });
-                    postClearNodes.forEach(node => {
-                        if (!previousChatContainerNodes.includes(node)) {
-                            try { chatContainer.appendChild(node); } catch (_e) { /* ignore */ }
-                        }
-                    });
                 }
                 if (previousReactSwitchSnapshot
                         && window.reactChatWindowHost
@@ -1458,8 +1442,6 @@
             }
 
             // 先保存旧角色聊天 UI 与全局 turn 状态快照，以便未 commit 前失败回滚时恢复
-            const chatContainer = document.getElementById('chatContainer');
-            previousChatContainerNodes = chatContainer ? Array.from(chatContainer.childNodes) : null;
             previousReactSwitchSnapshot = (window.reactChatWindowHost && typeof window.reactChatWindowHost.captureSwitchSnapshot === 'function')
                 ? window.reactChatWindowHost.captureSwitchSnapshot()
                 : null;
@@ -1483,9 +1465,6 @@
             chatUiClearedForSwitch = true;
 
             // 清空聊天记录和相关全局状态
-            if (chatContainer) {
-                chatContainer.innerHTML = '';
-            }
             if (window.reactChatWindowHost && typeof window.reactChatWindowHost.clearMessages === 'function') {
                 window.reactChatWindowHost.clearMessages();
             }
@@ -1589,9 +1568,7 @@
                     window.pngtuberManager._goodbyeClicked = false;
                 }
                 resetAvatarLockForCharacterSwitch('pngtuber');
-                const chatContainerPngtuber = document.getElementById('chat-container');
-                const textInputAreaPngtuber = document.getElementById('text-input-area');
-                restoreChatComposerUnlessModelManagerHidden(chatContainerPngtuber, textInputAreaPngtuber);
+                restoreChatComposerUnlessModelManagerHidden();
             } else if (effectiveModelType === 'vrm') {
                 // 加载 VRM 模型（currentSwitchId 在 try 顶部已无条件刷过，VRM 分支直接复用）
                 console.log('[猫娘切换] 进入VRM加载分支');
@@ -1992,11 +1969,7 @@
                     console.warn('[猫娘切换] VRM渲染器不存在或未初始化');
                 }
 
-                const chatContainerVrm = document.getElementById('chat-container');
-                const textInputArea = document.getElementById('text-input-area');
-                console.log('[猫娘切换] VRM - 恢复对话框 - chatContainer存在:', !!chatContainerVrm, '当前类:', chatContainerVrm ? chatContainerVrm.className : 'N/A');
-                restoreChatComposerUnlessModelManagerHidden(chatContainerVrm, textInputArea);
-                console.log('[猫娘切换] VRM - 对话框已恢复，当前类:', chatContainerVrm ? chatContainerVrm.className : 'N/A');
+                restoreChatComposerUnlessModelManagerHidden();
 
                 // 确保 VRM 按钮和锁图标可见
                 setTimeout(() => {
@@ -2228,9 +2201,7 @@
                     window.LanLan1.currentModel = null;
                 }
 
-                const chatContainerMmd = document.getElementById('chat-container');
-                const textInputAreaMmd = document.getElementById('text-input-area');
-                restoreChatComposerUnlessModelManagerHidden(chatContainerMmd, textInputAreaMmd);
+                restoreChatComposerUnlessModelManagerHidden();
 
                 // 延时显示 MMD 浮动按钮和锁图标
                 setTimeout(() => {
@@ -2433,9 +2404,7 @@
                     clearMMDCanvasLoadingSession(mmdCanvasL2d);
                 }
 
-                const chatContainerL2d = document.getElementById('chat-container');
-                const textInputAreaL2d = document.getElementById('text-input-area');
-                restoreChatComposerUnlessModelManagerHidden(chatContainerL2d, textInputAreaL2d);
+                restoreChatComposerUnlessModelManagerHidden();
 
                 // 延时重启 Ticker 和显示按钮（双重保险）
                 setTimeout(() => {
@@ -2895,9 +2864,7 @@
                 console.warn('[猫娘切换] 前滚提交头像范围失败:', avatarErr);
             }
             clearGoodbyeStateForCharacterSwitch();
-            const chatContainerRollForward = document.getElementById('chat-container');
-            const textInputAreaRollForward = document.getElementById('text-input-area');
-            restoreChatComposerUnlessModelManagerHidden(chatContainerRollForward, textInputAreaRollForward);
+            restoreChatComposerUnlessModelManagerHidden();
             if (typeof window.resetAgentUiForCharacterSwitch === 'function') {
                 Promise.resolve(window.resetAgentUiForCharacterSwitch(newCatgirl))
                     .catch(err => console.warn('[猫娘切换] 前滚刷新喵能力状态失败:', err));
@@ -2938,10 +2905,6 @@
     window.addEventListener('neko-cloudsave-character-reloaded', function (event) {
         var character_name = (event.detail || {}).character_name || '';
 
-        var chatContainer = document.getElementById('chatContainer');
-        if (chatContainer) {
-            chatContainer.innerHTML = '';
-        }
         if (window.reactChatWindowHost && typeof window.reactChatWindowHost.clearMessages === 'function') {
             window.reactChatWindowHost.clearMessages();
         }
