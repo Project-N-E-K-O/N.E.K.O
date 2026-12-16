@@ -29,7 +29,9 @@ async def _finalize_superseded_route_if_current(
         return
     if not old_state.get("game_route_active"):
         if old_state.get(_rt._TAKEOVER_TOKEN_KEY) is not None:
-            _rt._release_route_takeover(old_state)
+            _rt._release_route_takeover(
+                old_state, _rt.get_session_manager().get(lanlan_name)
+            )
         return
     _rt.logger.warning(
         "🎮 新游戏路由启动前发现旧 active route，先结束旧局: old_game=%s old_session=%s new_game=%s new_session=%s lanlan=%s",

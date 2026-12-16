@@ -144,12 +144,20 @@ def _release_route_takeover(state: dict, mgr=None) -> bool:
     must be left alone too.
     """
     takeover_token = state.get(_TAKEOVER_TOKEN_KEY)
-    released = mgr.release_takeover(takeover_token) if mgr is not None else False
-    # Drop the token only after the release call returned (without a manager
-    # there is nothing to release it on): if the release raised, the token
-    # stays on the state so a later sweep can still release it.
-    state.pop(_TAKEOVER_TOKEN_KEY, None)
-    _release_game_route_lease(state)
+    if mgr is not None:
+        released = mgr.release_takeover(takeover_token)
+        # Drop the token only after the release call returned: if the release
+        # raised, the token stays on the state so a later sweep can still release it.
+        state.pop(_TAKEOVER_TOKEN_KEY, None)
+        _release_game_route_lease(state)
+    else:
+        released = False
+        # Release the lease before dropping the token so any lease on_release hook
+        # still sees the token as current and unmutes the bound SessionManager.
+        try:
+            _release_game_route_lease(state)
+        finally:
+            state.pop(_TAKEOVER_TOKEN_KEY, None)
     takeover_owner = getattr(mgr, "takeover_owner", None)
     handoff = released or not callable(takeover_owner) or takeover_owner() is None
     _close_takeover_callback_inbox(state, mgr, handoff=handoff)

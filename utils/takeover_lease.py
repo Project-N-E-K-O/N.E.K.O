@@ -207,6 +207,15 @@ class TakeoverLease:
         _run_release_hooks([hook])
         return False
 
+    def activate(self) -> bool:
+        """Transition this lease from RESERVED to ACTIVE."""
+        if self._registry is None:
+            if self.phase is LeasePhase.RESERVED:
+                self.phase = LeasePhase.ACTIVE
+                return True
+            return False
+        return self._registry.activate(self)
+
     def enter_draining(self) -> bool:
         """Transition this lease from RESERVED/ACTIVE to DRAINING."""
         if self._registry is None:
@@ -271,11 +280,13 @@ class TakeoverLeaseRegistry:
         self._theater_last_activity: dict[str, float] = {}
         self._theater_activity_claims: dict[str, dict[str, float]] = {}
         self._theater_released_claims: dict[str, float] = {}
+        self._theater_released_char_claims: dict[tuple[str, str], float] = {}
         self._theater_claim_sessions: dict[str, tuple[str, str, int]] = {}
         self._theater_lease_sessions: dict[tuple[str, str], tuple[str, str, int]] = {}
         self._theater_legacy_sessions: dict[str, tuple[str, str, int]] = {}
         self._theater_ended_sessions: dict[tuple[str, str], tuple[int, float]] = {}
         self._theater_released_claim_expiries: dict[str, float] = {}
+        self._theater_released_char_claim_expiries: dict[tuple[str, str], float] = {}
         self._theater_ended_session_expiries: dict[tuple[str, str], float] = {}
         self._theater_claim_leases: dict[tuple[str, str], TakeoverLease] = {}
         self._theater_legacy_leases: dict[str, TakeoverLease] = {}
@@ -315,18 +326,31 @@ class TakeoverLeaseRegistry:
     def _clear_legacy_slots_for_lease_locked(self, lease: TakeoverLease) -> None:
         """Invalidate only the legacy slot owned by ``lease``.
 
-        Explicit (non-legacy) leases never own legacy route-state dicts and
-        leave them untouched. For a legacy-managed GAME state still holding
-        ``_takeover_token``, deactivate ``game_route_active`` in place without
-        popping the dict so game_router's exit or sweep path can still release
-        the session takeover token.
+        Explicit (non-legacy) leases without a bound route-state dict leave
+        legacy slots untouched. When an explicit GAME or VISIT lease binds a
+        live route-state dict in ``payload['state']``, clean up only that exact
+        dict so abnormal termination never re-promotes it as a zombie legacy
+        lease. For a legacy-managed GAME state still holding ``_takeover_token``,
+        deactivate ``game_route_active`` in place without popping the dict so
+        game_router's exit or sweep path can still release the session takeover
+        token.
         """
-        if not lease._legacy_managed:
-            return
         bound_state = lease.payload.get("state")
         if not isinstance(bound_state, dict):
             return
         key = lease.lanlan_name
+        if not lease._legacy_managed:
+            if lease.kind is TakeoverKind.GAME:
+                if any(
+                    slot_key[0] == key and state is bound_state
+                    for slot_key, state in self._game_states.items()
+                ):
+                    bound_state["game_route_active"] = False
+            elif lease.kind is TakeoverKind.VISIT:
+                if self._visit_states.get(key) is bound_state:
+                    bound_state["visit_route_active"] = False
+                    self._visit_states.pop(key, None)
+            return
         if lease.kind is TakeoverKind.GAME:
             bound_state["game_route_active"] = False
             if bound_state.get("_takeover_token") is None:
@@ -370,7 +394,12 @@ class TakeoverLeaseRegistry:
             for (slot_lanlan, _game), state in self._game_states.items()
         )
 
-    def _promote_remaining_legacy_exclusive_locked(self, key: str) -> TakeoverLease | None:
+    def _promote_remaining_legacy_exclusive_locked(
+        self,
+        key: str,
+        *,
+        exclude_state: dict | None = None,
+    ) -> TakeoverLease | None:
         """If ``key`` holds no live EXCLUSIVE lease, promote any remaining active legacy slot."""
         existing = self._exclusive_leases.get(key)
         if existing is not None and existing.is_live:
@@ -379,7 +408,9 @@ class TakeoverLeaseRegistry:
         # 1. Active or draining GAME slot.
         matching_games = [
             state for (slot_lanlan, _game), state in self._game_states.items()
-            if slot_lanlan == key and isinstance(state, dict)
+            if slot_lanlan == key
+            and isinstance(state, dict)
+            and state is not exclude_state
         ]
         active_game = next((st for st in matching_games if st.get("game_route_active")), None)
         if active_game is not None:
@@ -426,7 +457,11 @@ class TakeoverLeaseRegistry:
 
         # 2. Active VISIT slot.
         visit_state = self._visit_states.get(key)
-        if isinstance(visit_state, dict) and visit_state.get("visit_route_active"):
+        if (
+            isinstance(visit_state, dict)
+            and visit_state is not exclude_state
+            and visit_state.get("visit_route_active")
+        ):
             lease = TakeoverLease(
                 lease_id=uuid.uuid4().hex,
                 lanlan_name=key,
@@ -462,6 +497,7 @@ class TakeoverLeaseRegistry:
                     st for slot_key, st in self._icebreaker_states.items()
                     if self._icebreaker_key(slot_key) == ice_key
                     and isinstance(st, dict)
+                    and st is not exclude_state
                     and st.get("icebreaker_active")
                 ),
                 None,
@@ -620,7 +656,10 @@ class TakeoverLeaseRegistry:
             lease.phase = LeasePhase.EXPIRED
             self._clear_legacy_slots_for_lease_locked(lease)
             hooks.extend(self._pop_hooks_locked(lease))
-            self._promote_remaining_legacy_exclusive_locked(key)
+            bound = lease.payload.get("state")
+            self._promote_remaining_legacy_exclusive_locked(
+                key, exclude_state=bound if isinstance(bound, dict) else None
+            )
             return 1
         return 0
 
@@ -635,6 +674,30 @@ class TakeoverLeaseRegistry:
         prev_expiry = self._theater_released_claim_expiries.get(claim_id)
         self._theater_released_claim_expiries[claim_id] = (
             max(prev_expiry, new_expiry) if prev_expiry is not None else new_expiry
+        )
+
+    def _record_released_char_claim_locked(
+        self,
+        char_key: str,
+        claim_id: str,
+        current: float,
+        ttl_seconds: float,
+    ) -> None:
+        if not char_key or not claim_id:
+            return
+        pair = (char_key, claim_id)
+        self._theater_released_char_claims[pair] = current
+        new_expiry = current + ttl_seconds * 5
+        prev_expiry = self._theater_released_char_claim_expiries.get(pair)
+        self._theater_released_char_claim_expiries[pair] = (
+            max(prev_expiry, new_expiry) if prev_expiry is not None else new_expiry
+        )
+
+    def _is_claim_released_locked(self, char_key: str, claim_id: str) -> bool:
+        if not claim_id:
+            return False
+        return claim_id in self._theater_released_claims or (
+            bool(char_key) and (char_key, claim_id) in self._theater_released_char_claims
         )
 
     def _record_ended_session_locked(
@@ -674,6 +737,19 @@ class TakeoverLeaseRegistry:
         for claim in list(self._theater_released_claim_expiries.keys()):
             if claim not in self._theater_released_claims:
                 self._theater_released_claim_expiries.pop(claim, None)
+        for pair, stamp in list(self._theater_released_char_claims.items()):
+            expires_at = self._theater_released_char_claim_expiries.get(pair)
+            expired = (
+                current >= expires_at
+                if expires_at is not None
+                else (current - stamp) >= retention
+            )
+            if expired:
+                self._theater_released_char_claims.pop(pair, None)
+                self._theater_released_char_claim_expiries.pop(pair, None)
+        for pair in list(self._theater_released_char_claim_expiries.keys()):
+            if pair not in self._theater_released_char_claims:
+                self._theater_released_char_claim_expiries.pop(pair, None)
         for ended_identity, (_, stamp) in list(self._theater_ended_sessions.items()):
             expires_at = self._theater_ended_session_expiries.get(ended_identity)
             expired = (
@@ -737,6 +813,56 @@ class TakeoverLeaseRegistry:
         ):
             return True
         return any(claim_id in claims for claims in self._theater_activity_claims.values())
+
+    def _evict_expired_theater_claim_locked(
+        self,
+        claim_id: str,
+        current: float,
+        ttl_seconds: float,
+        hooks: list[Callable[[], None]],
+    ) -> int:
+        """Evict any overdue theater leases/entries for ``claim_id`` across all characters."""
+        if not claim_id:
+            return 0
+        evicted = 0
+        for lease_key, lease in list(self._theater_claim_leases.items()):
+            char_key, cid = lease_key
+            if cid != claim_id:
+                continue
+            if not lease.is_live:
+                self._theater_claim_leases.pop(lease_key, None)
+                self._theater_lease_sessions.pop(lease_key, None)
+                continue
+            claims = self._theater_activity_claims.get(char_key)
+            stamp = (
+                claims.get(cid, lease.last_refreshed_at)
+                if claims is not None
+                else lease.last_refreshed_at
+            )
+            eff_ttl = lease.ttl_seconds if lease.ttl_seconds is not None else ttl_seconds
+            if current - stamp >= eff_ttl:
+                self._theater_claim_leases.pop(lease_key, None)
+                self._theater_lease_sessions.pop(lease_key, None)
+                if claims is not None:
+                    claims.pop(cid, None)
+                    if not claims:
+                        self._theater_activity_claims.pop(char_key, None)
+                lease.phase = LeasePhase.EXPIRED
+                hooks.extend(self._pop_hooks_locked(lease))
+                evicted += 1
+        for char_key, claims in list(self._theater_activity_claims.items()):
+            stamp = claims.get(claim_id)
+            if stamp is None:
+                continue
+            if (char_key, claim_id) in self._theater_claim_leases:
+                continue
+            if current - stamp >= ttl_seconds:
+                claims.pop(claim_id, None)
+                self._theater_lease_sessions.pop((char_key, claim_id), None)
+                if not claims:
+                    self._theater_activity_claims.pop(char_key, None)
+                evicted += 1
+        return evicted
 
     def _claim_tombstone_ttl_locked(
         self,
@@ -1060,7 +1186,11 @@ class TakeoverLeaseRegistry:
                     lease.phase = LeasePhase.EXPIRED
                     self._clear_legacy_slots_for_lease_locked(lease)
                     expired_hooks.extend(self._pop_hooks_locked(lease))
-                    self._promote_remaining_legacy_exclusive_locked(lease.lanlan_name)
+                    bound = lease.payload.get("state")
+                    self._promote_remaining_legacy_exclusive_locked(
+                        lease.lanlan_name,
+                        exclude_state=bound if isinstance(bound, dict) else None,
+                    )
                     expired_during_hooks = True
                 elif lease.mode is LeaseMode.SHARED_TTL:
                     eff_ttl = (
@@ -1245,7 +1375,7 @@ class TakeoverLeaseRegistry:
             hooks = []
             with self._lock:
                 self._prune_theater_tombstones_locked(current)
-                if owner_id and owner_id in self._theater_released_claims:
+                if owner_id and self._is_claim_released_locked(key, owner_id):
                     raise TakeoverConflictError(
                         f"theater claim {owner_id!r} was already released",
                         lanlan_name=key,
@@ -1395,6 +1525,16 @@ class TakeoverLeaseRegistry:
             return current is lease and current.generation == lease.generation
         return False
 
+    def activate(self, lease: TakeoverLease) -> bool:
+        """Move a current RESERVED lease into ACTIVE."""
+        with self._lock:
+            if not self._is_current_holder_locked(lease):
+                return False
+            if lease.phase is not LeasePhase.RESERVED:
+                return False
+            lease.phase = LeasePhase.ACTIVE
+            return True
+
     def enter_draining(self, lease: TakeoverLease) -> bool:
         """Move a current RESERVED/ACTIVE lease into DRAINING (is_active=False, is_locked=True)."""
         with self._lock:
@@ -1426,7 +1566,11 @@ class TakeoverLeaseRegistry:
             lease.phase = LeasePhase.EXPIRED
             self._clear_legacy_slots_for_lease_locked(lease)
             hooks.extend(self._pop_hooks_locked(lease))
-            self._promote_remaining_legacy_exclusive_locked(lease.lanlan_name)
+            bound = lease.payload.get("state")
+            self._promote_remaining_legacy_exclusive_locked(
+                lease.lanlan_name,
+                exclude_state=bound if isinstance(bound, dict) else None,
+            )
             return False
         lease.last_refreshed_at = current
         return True
@@ -1442,6 +1586,7 @@ class TakeoverLeaseRegistry:
             if lease.mode is LeaseMode.EXCLUSIVE:
                 refreshed = self._refresh_exclusive_lease_locked(lease, current, hooks)
             elif lease.mode is LeaseMode.SHARED_TTL:
+                self._prune_theater_tombstones_locked(current)
                 eff_ttl = (
                     lease.ttl_seconds
                     if lease.ttl_seconds is not None
@@ -1468,6 +1613,8 @@ class TakeoverLeaseRegistry:
                         self._drop_claim_session_if_unreferenced_locked(lease.owner_id)
                         lease.phase = LeasePhase.EXPIRED
                         hooks.extend(self._pop_hooks_locked(lease))
+                        refreshed = False
+                    elif self._is_claim_released_locked(lease.lanlan_name, lease.owner_id):
                         refreshed = False
                     else:
                         lease.last_refreshed_at = current
@@ -1518,8 +1665,10 @@ class TakeoverLeaseRegistry:
         ``scope="claim"`` (the default) terminates that shared owner claim across
         every character and records a claim tombstone matching
         ``theater_activity.clear_theater_activity()``; ``scope="character"``
-        terminates only this character's handle and records the claim tombstone
-        only when no other character still holds a live lease for that claim.
+        terminates only this character's handle, records a per-``(character,
+        claim_id)`` tombstone to block delayed replays for that character while
+        preserving peers, and records the claim-wide tombstone once no other
+        character still holds a live lease for that claim.
         """
         if scope not in ("claim", "character"):
             raise ValueError(f"unsupported release scope: {scope!r}")
@@ -1547,7 +1696,11 @@ class TakeoverLeaseRegistry:
             elif lease.mode is LeaseMode.EXCLUSIVE:
                 self._exclusive_leases.pop(lease.lanlan_name, None)
                 self._clear_legacy_slots_for_lease_locked(lease)
-                self._promote_remaining_legacy_exclusive_locked(lease.lanlan_name)
+                bound = lease.payload.get("state")
+                self._promote_remaining_legacy_exclusive_locked(
+                    lease.lanlan_name,
+                    exclude_state=bound if isinstance(bound, dict) else None,
+                )
             elif lease.mode is LeaseMode.SHARED_TTL:
                 eff_ttl = (
                     lease.ttl_seconds
@@ -1556,6 +1709,11 @@ class TakeoverLeaseRegistry:
                 )
                 self._prune_theater_tombstones_locked(current)
                 if lease.owner_id:
+                    char_claim_ttl = max(THEATER_ACTIVITY_TTL_SECONDS, eff_ttl)
+                    claim_ttl = self._claim_tombstone_ttl_locked(
+                        lease.owner_id,
+                        char_claim_ttl,
+                    )
                     if scope == "character":
                         self._theater_claim_leases.pop((lease.lanlan_name, lease.owner_id), None)
                         self._theater_lease_sessions.pop((lease.lanlan_name, lease.owner_id), None)
@@ -1564,17 +1722,21 @@ class TakeoverLeaseRegistry:
                             claims.pop(lease.owner_id, None)
                             if not claims:
                                 self._theater_activity_claims.pop(lease.lanlan_name, None)
+                        self._record_released_char_claim_locked(
+                            lease.lanlan_name, lease.owner_id, current, char_claim_ttl
+                        )
+                        self._evict_expired_theater_claim_locked(
+                            lease.owner_id, current, THEATER_ACTIVITY_TTL_SECONDS, hooks
+                        )
                         self._sync_claim_session_locked(lease.owner_id)
                         if not self._has_live_theater_claim_locked(lease.owner_id):
-                            claim_ttl = max(THEATER_ACTIVITY_TTL_SECONDS, eff_ttl)
                             self._record_released_claim_locked(lease.owner_id, current, claim_ttl)
                     else:
-                        claim_ttl = self._claim_tombstone_ttl_locked(
-                            lease.owner_id,
-                            max(THEATER_ACTIVITY_TTL_SECONDS, eff_ttl),
-                        )
                         self._theater_claim_leases.pop((lease.lanlan_name, lease.owner_id), None)
                         self._theater_lease_sessions.pop((lease.lanlan_name, lease.owner_id), None)
+                        self._evict_expired_theater_claim_locked(
+                            lease.owner_id, current, THEATER_ACTIVITY_TTL_SECONDS, hooks
+                        )
                         self._record_released_claim_locked(lease.owner_id, current, claim_ttl)
                         self._theater_claim_sessions.pop(lease.owner_id, None)
                         self._terminate_theater_claim_locked(
@@ -1827,18 +1989,23 @@ class TakeoverLeaseRegistry:
             ice_key = self._icebreaker_key(lanlan_name)
             with self._lock:
                 has_other_active_legacy = (
-                    any(
-                        slot_lanlan == exact_key
-                        and isinstance(st, dict)
-                        and bool(st.get("game_route_active"))
-                        for (slot_lanlan, _game), st in self._game_states.items()
+                    (
+                        lease.kind is not TakeoverKind.GAME
+                        and any(
+                            slot_lanlan == exact_key
+                            and isinstance(st, dict)
+                            and bool(st.get("game_route_active"))
+                            for (slot_lanlan, _game), st in self._game_states.items()
+                        )
                     )
                     or (
-                        isinstance(self._visit_states.get(exact_key), dict)
+                        lease.kind is not TakeoverKind.VISIT
+                        and isinstance(self._visit_states.get(exact_key), dict)
                         and bool(self._visit_states[exact_key].get("visit_route_active"))
                     )
                     or (
                         include_icebreaker
+                        and lease.kind is not TakeoverKind.ICEBREAKER
                         and bool(ice_key)
                         and any(
                             self._icebreaker_key(slot_key) == ice_key
@@ -1949,7 +2116,7 @@ class TakeoverLeaseRegistry:
                     lease.phase = LeasePhase.EXPIRED
                     hooks.extend(self._pop_hooks_locked(lease))
                     refreshed = False
-                elif lease.owner_id in self._theater_released_claims:
+                elif self._is_claim_released_locked(lease.lanlan_name, lease.owner_id):
                     refreshed = False
                 elif (
                     session_scope is not None
@@ -2056,12 +2223,30 @@ class TakeoverLeaseRegistry:
                                 self._theater_activity_claims.pop(target_char, None)
                             released = True
                         self._theater_lease_sessions.pop((target_char, activity_claim_id), None)
+                        self._record_released_char_claim_locked(
+                            target_char, activity_claim_id, current, claim_ttl
+                        )
+                        self._evict_expired_theater_claim_locked(
+                            activity_claim_id, current, ttl_seconds, hooks
+                        )
                         self._sync_claim_session_locked(activity_claim_id)
                         if not self._has_live_theater_claim_locked(activity_claim_id):
                             self._record_released_claim_locked(
                                 activity_claim_id, current, claim_ttl
                             )
                 else:
+                    released_char_ttls: dict[str, float] = {}
+                    for (char_key, cid), existing_lease in self._theater_claim_leases.items():
+                        if cid != activity_claim_id:
+                            continue
+                        if existing_lease.is_live and not include_isolated and existing_lease._isolated:
+                            continue
+                        eff = (
+                            existing_lease.ttl_seconds
+                            if existing_lease.ttl_seconds is not None
+                            else ttl_seconds
+                        )
+                        released_char_ttls[char_key] = max(ttl_seconds, eff)
                     if self._terminate_theater_claim_locked(
                         activity_claim_id,
                         LeasePhase.RELEASED,
@@ -2084,10 +2269,19 @@ class TakeoverLeaseRegistry:
                         self._theater_lease_sessions.pop((char_key, activity_claim_id), None)
                         if not claims:
                             self._theater_activity_claims.pop(char_key, None)
+                        released_char_ttls.setdefault(char_key, ttl_seconds)
                         released = True
+                    self._evict_expired_theater_claim_locked(
+                        activity_claim_id, current, ttl_seconds, hooks
+                    )
                     self._sync_claim_session_locked(activity_claim_id)
                     if not self._has_live_theater_claim_locked(activity_claim_id):
                         self._record_released_claim_locked(activity_claim_id, current, claim_ttl)
+                    else:
+                        for char_key, char_ttl in released_char_ttls.items():
+                            self._record_released_char_claim_locked(
+                                char_key, activity_claim_id, current, char_ttl
+                            )
             elif key:
                 legacy_lease = self._theater_legacy_leases.get(key)
                 if (
@@ -2179,6 +2373,11 @@ class TakeoverLeaseRegistry:
                     continue
                 _record_claim_ttl(cid, lease_obj)
                 affected_claims.add(cid)
+                pair_ttl = (
+                    max(ttl_seconds, lease_obj.ttl_seconds)
+                    if lease_obj is not None and lease_obj.ttl_seconds is not None
+                    else ttl_seconds
+                )
                 self._terminate_theater_claim_locked(
                     cid,
                     LeasePhase.RELEASED,
@@ -2192,6 +2391,7 @@ class TakeoverLeaseRegistry:
                     if not claims:
                         self._theater_activity_claims.pop(char_key, None)
                 self._theater_lease_sessions.pop((char_key, cid), None)
+                self._record_released_char_claim_locked(char_key, cid, current, pair_ttl)
 
             # 2. Also handle any claim in legacy _theater_claim_sessions without an active pair.
             for cid, owned in list(self._theater_claim_sessions.items()):
@@ -2202,6 +2402,7 @@ class TakeoverLeaseRegistry:
             # 3. Record tombstones only for claims that have no surviving live leases on other
             #    characters/sessions (preserving peer characters sharing claim_id).
             for cid in affected_claims:
+                self._evict_expired_theater_claim_locked(cid, current, ttl_seconds, hooks)
                 self._sync_claim_session_locked(cid)
                 if not self._has_live_theater_claim_locked(cid):
                     self._theater_claim_sessions.pop(cid, None)
@@ -2212,6 +2413,10 @@ class TakeoverLeaseRegistry:
             # 4. If the caller supplied activity_claim_id with no live remaining leases and no
             #    unrelated session bound to it, tombstone that claim as well.
             if activity_claim_id and activity_claim_id not in affected_claims:
+                self._evict_expired_theater_claim_locked(
+                    activity_claim_id, current, ttl_seconds, hooks
+                )
+                self._sync_claim_session_locked(activity_claim_id)
                 owned_caller = self._theater_claim_sessions.get(activity_claim_id)
                 if (
                     owned_caller is None
@@ -2219,6 +2424,16 @@ class TakeoverLeaseRegistry:
                 ) and not self._has_live_theater_claim_locked(activity_claim_id):
                     self._theater_claim_sessions.pop(activity_claim_id, None)
                     self._record_released_claim_locked(activity_claim_id, current, ttl_seconds)
+                elif name:
+                    char_lease = self._theater_claim_leases.get((name, activity_claim_id))
+                    char_claims = self._theater_activity_claims.get(name)
+                    if (
+                        (char_lease is None or not char_lease.is_live)
+                        and (char_claims is None or activity_claim_id not in char_claims)
+                    ):
+                        self._record_released_char_claim_locked(
+                            name, activity_claim_id, current, ttl_seconds
+                        )
 
             # 5. Terminate legacy unowned theater signals matching this session.
             for legacy_name, owned in list(self._theater_legacy_sessions.items()):
@@ -2256,6 +2471,18 @@ class TakeoverLeaseRegistry:
                 ttl_seconds,
                 include_isolated=include_isolated,
             )
+            released_char_ttls: dict[str, float] = {}
+            for (char_key, cid), existing_lease in self._theater_claim_leases.items():
+                if cid != activity_claim_id:
+                    continue
+                if existing_lease.is_live and not include_isolated and existing_lease._isolated:
+                    continue
+                eff = (
+                    existing_lease.ttl_seconds
+                    if existing_lease.ttl_seconds is not None
+                    else ttl_seconds
+                )
+                released_char_ttls[char_key] = max(ttl_seconds, eff)
             self._terminate_theater_claim_locked(
                 activity_claim_id,
                 LeasePhase.RELEASED,
@@ -2277,10 +2504,19 @@ class TakeoverLeaseRegistry:
                 self._theater_lease_sessions.pop((char_key, activity_claim_id), None)
                 if not claims:
                     self._theater_activity_claims.pop(char_key, None)
+                released_char_ttls.setdefault(char_key, ttl_seconds)
+            self._evict_expired_theater_claim_locked(
+                activity_claim_id, current, ttl_seconds, hooks
+            )
             self._sync_claim_session_locked(activity_claim_id)
             if not self._has_live_theater_claim_locked(activity_claim_id):
                 self._theater_claim_sessions.pop(activity_claim_id, None)
                 self._record_released_claim_locked(activity_claim_id, current, claim_ttl)
+            else:
+                for char_key, char_ttl in released_char_ttls.items():
+                    self._record_released_char_claim_locked(
+                        char_key, activity_claim_id, current, char_ttl
+                    )
         elif name:
             legacy_lease = self._theater_legacy_leases.get(name)
             if not (
@@ -2349,7 +2585,7 @@ class TakeoverLeaseRegistry:
         result = False
         with self._lock:
             self._prune_theater_tombstones_locked(current, ttl_seconds)
-            if activity_claim_id and activity_claim_id in self._theater_released_claims:
+            if activity_claim_id and self._is_claim_released_locked(key, activity_claim_id):
                 result = False
             elif key:
                 lease = self._upsert_theater_lease_locked(
@@ -2409,11 +2645,13 @@ class TakeoverLeaseRegistry:
             self._theater_last_activity.clear()
             self._theater_activity_claims.clear()
             self._theater_released_claims.clear()
+            self._theater_released_char_claims.clear()
             self._theater_claim_sessions.clear()
             self._theater_lease_sessions.clear()
             self._theater_legacy_sessions.clear()
             self._theater_ended_sessions.clear()
             self._theater_released_claim_expiries.clear()
+            self._theater_released_char_claim_expiries.clear()
             self._theater_ended_session_expiries.clear()
         _run_release_hooks(hooks)
         return released
@@ -2537,7 +2775,7 @@ class TakeoverLeaseRegistry:
             ended = self._theater_ended_sessions.get(identity) if session_id else None
             if ended and lifecycle <= ended[0]:
                 return False
-            if activity_claim_id and activity_claim_id in self._theater_released_claims:
+            if activity_claim_id and self._is_claim_released_locked(name, activity_claim_id):
                 return False
             lease = self._upsert_theater_lease_locked(
                 name,
@@ -2584,7 +2822,16 @@ class TakeoverLeaseRegistry:
 
         if existing is not None and existing.is_live:
             if not existing._legacy_managed:
-                if existing.kind is kind and existing.payload.get("state") is state:
+                if existing.kind is kind and (
+                    existing.payload.get("state") is state
+                    or (
+                        "state" not in existing.payload
+                        and existing.owner_id
+                        and existing.owner_id == owner_id
+                    )
+                ):
+                    if "state" not in existing.payload:
+                        existing.payload["state"] = state
                     return
                 logger.warning(
                     "legacy %s slot write skipped lease overwrite for %r: explicit %s lease held",
@@ -2924,11 +3171,13 @@ class TakeoverLeaseRegistry:
             self._theater_last_activity.clear()
             self._theater_activity_claims.clear()
             self._theater_released_claims.clear()
+            self._theater_released_char_claims.clear()
             self._theater_claim_sessions.clear()
             self._theater_lease_sessions.clear()
             self._theater_legacy_sessions.clear()
             self._theater_ended_sessions.clear()
             self._theater_released_claim_expiries.clear()
+            self._theater_released_char_claim_expiries.clear()
             self._theater_ended_session_expiries.clear()
         _run_release_hooks(hooks)
 
@@ -3179,20 +3428,20 @@ def bind_takeover_token_to_lease(
 
     When ``lease`` terminates (via release, expiry, revocation, or context-manager
     exit), ``release_token(token)`` runs outside the registry lock iff
-    ``is_token_current(token)`` still holds, followed by ``on_released()``.
-    Normal release before lease termination is a silent no-op. If ``lease`` has
-    already terminated before binding, the cleanup runs immediately outside the
-    lock and ``False`` is returned.
+    ``is_token_current(token)`` still holds; ``on_released()`` runs only if
+    ``release_token(token)`` returns without raising so callers keep the token
+    for retry on transient unmute failures. Normal release before lease
+    termination is a silent no-op. If ``lease`` has already terminated before
+    binding, the cleanup runs immediately outside the lock and ``False`` is
+    returned.
     """
 
     def _cleanup() -> None:
         if is_token_current is not None and not is_token_current(token):
             return
-        try:
-            release_token(token)
-        finally:
-            if on_released is not None:
-                on_released()
+        release_token(token)
+        if on_released is not None:
+            on_released()
 
     return lease.add_on_release_hook(_cleanup)
 

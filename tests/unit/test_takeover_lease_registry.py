@@ -2157,3 +2157,341 @@ def test_character_mutation_barrier_atomically_conflicts_with_locked_exclusive_a
     assert barrier.release() is True
 
 
+def test_shared_claim_release_and_end_evict_expired_peer_characters_before_tombstone(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Per-character release, session end, and non-isolated claim release evict overdue peer leases before tombstoning."""
+    # 1. lease.release(scope="character") evicts expired peer Yui and writes claim tombstone.
+    expired_hooks_1: list[tuple[str, bool]] = []
+    yui_1 = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-1",
+        ttl_seconds=10.0,
+        session_scope=("story-1", "sess-yui-1", 1),
+        now=10.0,
+        isolated=True,
+        on_release=lambda: expired_hooks_1.append(("yui-1", isolated_registry._lock.locked())),
+    )
+    lan_1 = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-1",
+        ttl_seconds=60.0,
+        session_scope=("story-1", "sess-lan-1", 1),
+        now=10.0,
+        isolated=True,
+    )
+    assert lan_1.release(scope="character", now=20.0) is True
+    assert yui_1.phase is LeasePhase.EXPIRED
+    assert expired_hooks_1 == [("yui-1", False)]
+    assert "shared-exp-1" in isolated_registry._theater_released_claims
+    assert "shared-exp-1" not in isolated_registry._theater_claim_sessions
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="shared-exp-1", now=21.0
+        )
+
+    # 2. release_theater_claim(scope="character") evicts expired peer Yui and tombstones claim.
+    expired_hooks_2: list[str] = []
+    yui_2 = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-2",
+        ttl_seconds=10.0,
+        session_scope=("story-2", "sess-yui-2", 1),
+        now=10.0,
+        isolated=True,
+        on_release=lambda: expired_hooks_2.append("yui-2"),
+    )
+    isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-2",
+        ttl_seconds=60.0,
+        session_scope=("story-2", "sess-lan-2", 1),
+        now=10.0,
+        isolated=True,
+    )
+    assert isolated_registry.release_theater_claim(
+        "Lan",
+        activity_claim_id="shared-exp-2",
+        scope="character",
+        include_isolated=True,
+        now=20.0,
+    ) is True
+    assert yui_2.phase is LeasePhase.EXPIRED
+    assert expired_hooks_2 == ["yui-2"]
+    assert "shared-exp-2" in isolated_registry._theater_released_claims
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="shared-exp-2", now=21.0
+        )
+
+    # 3. end_theater_session() on Lan evicts expired peer Yui (different session) and tombstones claim.
+    expired_hooks_3: list[str] = []
+    yui_3 = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-3",
+        ttl_seconds=10.0,
+        session_scope=("story-3", "sess-yui-3", 1),
+        now=10.0,
+        isolated=True,
+        on_release=lambda: expired_hooks_3.append("yui-3"),
+    )
+    isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-3",
+        ttl_seconds=60.0,
+        session_scope=("story-3", "sess-lan-3", 1),
+        now=10.0,
+        isolated=True,
+    )
+    assert isolated_registry.end_theater_session(
+        "story-3",
+        "sess-lan-3",
+        1,
+        lanlan_name="Lan",
+        activity_claim_id="shared-exp-3",
+        include_isolated=True,
+        now=20.0,
+    ) is True
+    assert yui_3.phase is LeasePhase.EXPIRED
+    assert expired_hooks_3 == ["yui-3"]
+    assert "shared-exp-3" in isolated_registry._theater_released_claims
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="shared-exp-3", now=21.0
+        )
+
+    # 4. release_theater_claim(scope="claim", include_isolated=False) evicts overdue isolated peer Yui
+    #    and writes the claim tombstone so late replays cannot revive the claim.
+    expired_hooks_4: list[str] = []
+    yui_4 = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-4",
+        ttl_seconds=10.0,
+        session_scope=("story-4", "sess-yui-4", 1),
+        now=10.0,
+        isolated=True,
+        on_release=lambda: expired_hooks_4.append("yui-4"),
+    )
+    isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-exp-4",
+        ttl_seconds=60.0,
+        session_scope=("story-4", "sess-lan-4", 1),
+        now=10.0,
+        isolated=False,
+    )
+    assert isolated_registry.release_theater_claim(
+        "",
+        activity_claim_id="shared-exp-4",
+        scope="claim",
+        include_isolated=False,
+        now=20.0,
+    ) is True
+    assert yui_4.phase is LeasePhase.EXPIRED
+    assert expired_hooks_4 == ["yui-4"]
+    assert "shared-exp-4" in isolated_registry._theater_released_claims
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="shared-exp-4", now=21.0
+        )
+
+
+def test_theater_character_scoped_release_writes_per_char_tombstone_without_affecting_peers(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Per-character release fences delayed replays for that character while keeping peers live."""
+    lan = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-w",
+        ttl_seconds=10.0,
+        session_scope=("story-w", "sess-lan", 0),
+        now=100.0,
+        isolated=True,
+    )
+    yui = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-w",
+        ttl_seconds=10.0,
+        session_scope=("story-w", "sess-yui", 0),
+        now=100.0,
+        isolated=True,
+    )
+
+    assert lan.release(scope="character", now=102.0) is True
+    assert ("Lan", "shared-w") in isolated_registry._theater_released_char_claims
+    assert "shared-w" not in isolated_registry._theater_released_claims
+
+    # Delayed acquire / mark / session response for ("Lan", "shared-w") are all rejected.
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan", TakeoverKind.THEATER, owner_id="shared-w", now=105.0, isolated=True
+        )
+    assert isolated_registry.mark_theater_activity(
+        "Lan", activity_claim_id="shared-w", now=105.0, include_isolated=True
+    ) is False
+    assert isolated_registry.note_theater_session_response(
+        {
+            "ok": True,
+            "session": {
+                "status": "active",
+                "story_package_id": "story-w",
+                "session_id": "sess-lan-late",
+                "lifecycle_revision": 0,
+            },
+            "participants": {"catgirl_name": "Lan"},
+        },
+        activity_claim_id="shared-w",
+        now=105.0,
+        include_isolated=True,
+    ) is False
+    assert isolated_registry.is_theater_active("Lan", now=105.0) is False
+
+    # Peer Yui and new peer Mika on the same claim stay unaffected.
+    assert isolated_registry.is_theater_active("Yui", now=105.0) is True
+    assert isolated_registry.refresh_theater_lease(
+        yui, session_scope=("story-w", "sess-yui", 0), now=105.0
+    ) is True
+    mika = isolated_registry.acquire(
+        "Mika",
+        TakeoverKind.THEATER,
+        owner_id="shared-w",
+        ttl_seconds=10.0,
+        session_scope=("story-w", "sess-mika", 0),
+        now=105.0,
+        isolated=True,
+    )
+    assert mika.phase is LeasePhase.ACTIVE
+
+    # Refresh also rejects a live lease whose per-character pair has been tombstoned.
+    isolated_registry._record_released_char_claim_locked("Mika", "shared-w", 106.0, 10.0)
+    assert isolated_registry.refresh_theater_lease(mika, now=106.5) is False
+    assert isolated_registry.refresh(mika, now=106.5) is False
+    isolated_registry._theater_released_char_claims.pop(("Mika", "shared-w"), None)
+    isolated_registry._theater_released_char_claim_expiries.pop(("Mika", "shared-w"), None)
+
+    # Ending Mika's session while Yui is live fences Mika even for sessionless mark calls.
+    assert isolated_registry.end_theater_session(
+        "story-w",
+        "sess-mika",
+        1,
+        lanlan_name="Mika",
+        activity_claim_id="shared-w",
+        include_isolated=True,
+        now=107.0,
+        ttl_seconds=10.0,
+    ) is True
+    assert ("Mika", "shared-w") in isolated_registry._theater_released_char_claims
+    assert isolated_registry.mark_theater_activity(
+        "Mika", activity_claim_id="shared-w", now=108.0, ttl_seconds=10.0, include_isolated=True
+    ) is False
+    assert isolated_registry.is_theater_active("Yui", now=108.0) is True
+
+    # Per-character tombstone expires after 5 * ttl (Mika used ttl=10 -> expiry at 157.0).
+    assert isolated_registry.mark_theater_activity(
+        "Mika", activity_claim_id="shared-w", now=156.5, ttl_seconds=10.0, include_isolated=True
+    ) is False
+    assert isolated_registry.mark_theater_activity(
+        "Mika", activity_claim_id="shared-w", now=157.0, ttl_seconds=10.0, include_isolated=True
+    ) is True
+    # Lan's lease.release() used max(THEATER_ACTIVITY_TTL_SECONDS, 10) -> expiry at 102 + 600 = 702.
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire("Lan", TakeoverKind.THEATER, owner_id="shared-w", now=701.5)
+    reacquired_lan = isolated_registry.acquire(
+        "Lan", TakeoverKind.THEATER, owner_id="shared-w", now=702.0
+    )
+    assert reacquired_lan.phase is LeasePhase.ACTIVE
+
+
+def test_has_blocking_activity_ignores_same_kind_legacy_slot_during_explicit_draining(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Explicit DRAINING VISIT/GAME lease does not falsely block by rescanning its own legacy slot."""
+    visit_lease = isolated_registry.acquire(
+        "Lan", TakeoverKind.VISIT, owner_id="v-drain", phase=LeasePhase.ACTIVE
+    )
+    visit_slot = {"visit_route_active": True, "visit_id": "v-drain"}
+    isolated_registry._set_visit_state("Lan", visit_slot)
+    assert visit_lease.payload.get("state") is visit_slot
+    assert isolated_registry.has_blocking_activity(
+        "Lan", include_theater=False, include_icebreaker=False
+    ) is True
+
+    assert visit_lease.enter_draining() is True
+    assert visit_slot["visit_route_active"] is True
+    assert isolated_registry.has_blocking_activity(
+        "Lan", include_theater=False, include_icebreaker=False
+    ) is False
+
+    # A different kind's active legacy slot still blocks even while VISIT is draining.
+    isolated_registry._game_states[("Lan", "soccer")] = {"game_route_active": True}
+    assert isolated_registry.has_blocking_activity(
+        "Lan", include_theater=False, include_icebreaker=False
+    ) is True
+    isolated_registry._game_states.pop(("Lan", "soccer"), None)
+    assert visit_lease.release() is True
+
+    # Same check for explicit GAME draining with its bound game_route_active slot still True.
+    game_lease = isolated_registry.acquire(
+        "Lan", TakeoverKind.GAME, owner_id="g-drain", phase=LeasePhase.ACTIVE
+    )
+    game_slot = {"game_route_active": True, "session_id": "g-drain"}
+    isolated_registry._set_game_state(("Lan", "soccer"), game_slot)
+    assert game_lease.enter_draining() is True
+    assert isolated_registry.has_blocking_activity(
+        "Lan", include_theater=False, include_icebreaker=False
+    ) is False
+    assert game_lease.release() is True
+
+
+def test_bind_takeover_token_to_lease_retains_token_on_release_error(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """When release_token raises, on_released is skipped so the token remains for retry and peer hooks still run."""
+    holder = {"token": object()}
+    cleared: list[str] = []
+    peer_hooks: list[str] = []
+    should_fail = True
+
+    def _release_token(tok):
+        if should_fail:
+            raise RuntimeError("transient_unmute_boom")
+        assert tok is holder["token"]
+
+    lease = isolated_registry.acquire("Lan", TakeoverKind.GAME, owner_id="g-err")
+    assert takeover_lease.bind_takeover_token_to_lease(
+        lease,
+        holder["token"],
+        release_token=_release_token,
+        is_token_current=lambda tok: holder["token"] is tok,
+        on_released=lambda: (cleared.append("cleared"), holder.update(token=None)),
+    ) is True
+    assert lease.add_on_release_hook(lambda: peer_hooks.append("peer_ran")) is True
+
+    assert lease.release() is True
+    assert cleared == []
+    assert holder["token"] is not None
+    assert peer_hooks == ["peer_ran"]
+
+    # When release_token succeeds, on_released runs and clears the token.
+    should_fail = False
+    lease2 = isolated_registry.acquire("Lan", TakeoverKind.GAME, owner_id="g-ok")
+    assert takeover_lease.bind_takeover_token_to_lease(
+        lease2,
+        holder["token"],
+        release_token=_release_token,
+        is_token_current=lambda tok: holder["token"] is tok,
+        on_released=lambda: (cleared.append("cleared"), holder.update(token=None)),
+    ) is True
+    assert lease2.release() is True
+    assert cleared == ["cleared"]
+    assert holder["token"] is None

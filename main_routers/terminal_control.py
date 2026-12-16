@@ -1111,7 +1111,8 @@ def _backend_busy_reason(roster: _Roster) -> str | None:
         # moving away would split the visit's input from its sound and picture.
         from utils.visit_route_state import is_visit_route_active
         if _is_unpatched_helper(is_visit_route_active, "utils.visit_route_state", "is_visit_route_active"):
-            visit_busy = registry.is_active(name, kind=TakeoverKind.VISIT)
+            visit_lease = registry.get_exclusive_lease(name, kind=TakeoverKind.VISIT)
+            visit_busy = visit_lease is not None and visit_lease.is_locked
         else:
             visit_busy = bool(is_visit_route_active(name))
         if visit_busy:

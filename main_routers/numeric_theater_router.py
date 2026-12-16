@@ -1511,8 +1511,8 @@ async def release_numeric_session_activity(request: Request):
         return _error("numeric_release_character_required", 400)
     registry = get_takeover_lease_registry()
     if claim and catgirl_name:
-        tracked = _theater_activity_leases.pop((catgirl_name, claim), None)
-        released = False
+        lease_key = (catgirl_name, claim)
+        tracked = _theater_activity_leases.get(lease_key)
         if tracked is not None:
             released = registry.release_theater_claim(
                 catgirl_name,
@@ -1521,7 +1521,16 @@ async def release_numeric_session_activity(request: Request):
                 scope="character",
                 include_isolated=True,
             )
-        if not released:
+            if _theater_activity_leases.get(lease_key) is tracked:
+                _theater_activity_leases.pop(lease_key, None)
+            if not released and registry.get_theater_lease(catgirl_name, owner_id=claim) is None:
+                registry.release_theater_claim(
+                    catgirl_name,
+                    activity_claim_id=claim,
+                    scope="character",
+                    include_isolated=True,
+                )
+        else:
             registry.release_theater_claim(
                 catgirl_name,
                 activity_claim_id=claim,
@@ -1538,12 +1547,29 @@ async def release_numeric_session_activity(request: Request):
             include_isolated=True,
         )
     else:
-        _theater_activity_leases.pop((catgirl_name, ""), None)
-        registry.release_theater_claim(
-            catgirl_name,
-            activity_claim_id="",
-            include_isolated=True,
-        )
+        lease_key = (catgirl_name, "")
+        tracked = _theater_activity_leases.get(lease_key)
+        if tracked is not None:
+            released = registry.release_theater_claim(
+                catgirl_name,
+                activity_claim_id="",
+                expected_lease=tracked,
+                include_isolated=True,
+            )
+            if _theater_activity_leases.get(lease_key) is tracked:
+                _theater_activity_leases.pop(lease_key, None)
+            if not released and registry.get_theater_lease(catgirl_name, owner_id="") is None:
+                registry.release_theater_claim(
+                    catgirl_name,
+                    activity_claim_id="",
+                    include_isolated=True,
+                )
+        else:
+            registry.release_theater_claim(
+                catgirl_name,
+                activity_claim_id="",
+                include_isolated=True,
+            )
     _prune_dead_theater_leases()
     return {"ok": True}
 
