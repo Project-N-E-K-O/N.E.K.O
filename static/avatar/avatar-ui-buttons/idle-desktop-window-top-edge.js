@@ -302,6 +302,7 @@
     function finishState(state, options) {
         if (!state || currentAction !== state || state.phase === 'idle') return false;
         stopFramesAndTimer(state);
+        if (state.walkActivity) _settleNekoDesktopCatWalk(state);
         state.phase = 'idle';
         if (window.NekoEdgePeekController) window.NekoEdgePeekController.clear(state.button);
         clearOwnClasses(state);
@@ -325,10 +326,14 @@
         return finishState(state, options || {});
     }
 
-    function finishPerch(state) {
+    function finishPerch(state, rect) {
         if (!state || currentAction !== state || state.phase !== 'walking') return;
         stopFramesAndTimer(state);
         setContainerPosition(state.container, state.target.left, state.target.top);
+        if (typeof _recordNekoDesktopCatWalkStep === 'function') {
+            _recordNekoDesktopCatWalkStep(state, rect);
+            _settleNekoDesktopCatWalk(state);
+        }
         state.phase = 'perched';
             if (window.NekoEdgePeekController) { window.NekoEdgePeekController.setPhase(state.button, 'peeking'); window.NekoEdgePeekController.applyLock(state.button, window.edgePeekLockEnabled === true); }
         setOwnClasses(state);
@@ -351,7 +356,7 @@
         const dy = target.top - rect.top;
         const distance = Math.hypot(dx, dy);
         if (distance <= WALK_FINISH_DISTANCE_PX) {
-            finishPerch(state);
+            finishPerch(state, rect);
             return;
         }
         const previousAt = state.lastStepAt || timestamp;
@@ -365,6 +370,7 @@
         const nextLeft = rect.left + dx * ratio;
         const nextTop = rect.top + dy * ratio;
         setContainerPosition(state.container, nextLeft, nextTop);
+        if (typeof _recordNekoDesktopCatWalkStep === 'function') _recordNekoDesktopCatWalkStep(state, rect);
         state.frame = window.requestAnimationFrame((nextTimestamp) => {
             state.frame = 0;
             stepWalk(state, nextTimestamp);

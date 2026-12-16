@@ -161,59 +161,6 @@ function _handleNekoIdleSleepTierScaredContextMenu(button, event) {
     return true;
 }
 
-// A CAT1 right-button press on the cat body is a poke for Cat Mind's
-// short-lived harassment counter. Returns true when that poke left the hiss
-// due, so the caller can skip the petting/acceptance presentation and let the
-// queued Cat Mind decision take the action slot.
-function _reportNekoIdleCat1BodyPoke(button, event) {
-    if (!button || !event || event.button !== 2) return false;
-    if (_isNekoIdleThoughtBubbleEventHit(button, event)) return false;
-    if (_isNekoGoodbyeIdleBallButton(button)) return false;
-    const tier = _normalizeNekoIdleReturnTier(button.getAttribute('data-neko-idle-tier'));
-    if (tier !== _NEKO_IDLE_TIER_CAT1) return false;
-    const timestamp = Date.now();
-    _dispatchNekoCatIdleObservationSource(_NEKO_CAT_IDLE_OBSERVATION_TYPES.CAT1_BODY_POKE, {
-        source: 'return-ball-contextmenu',
-        tier,
-        timestamp,
-        reason: 'cat1-body-poke'
-    });
-    try {
-        const mind = window.nekoCatMind;
-        const due = !!(mind && typeof mind.isCat1HarassHissDue === 'function' && mind.isCat1HarassHissDue(timestamp));
-        return due && _canNekoIdleCat1HissTakeSlot(button);
-    } catch (_) {
-        return false;
-    }
-}
-
-// Read-only check that the hiss can actually run once the poke stops this
-// button's current visual-only presentation. The full provider still runs
-// every other check (resources, other actions, Playground, desktop window
-// interactions, edge peek, visibility, art), so a hiss that cannot start
-// never swallows the poke or cuts the presentation short.
-function _canNekoIdleCat1HissTakeSlot(button) {
-    if (_isNekoIdleCat1VisualActionActive(button, 'hiss')) return false;
-    const providers = window.NekoCatMindActionProviders;
-    if (!providers || typeof providers.dryRun !== 'function') return false;
-    // Cat Mind's own runtime gates that the provider does not cover (chat
-    // surface drag, yarn drag / settling). The return / drag gates are left
-    // to the hiss retry, which fires as soon as they clear.
-    const gates = typeof providers.getRuntimeGateSnapshot === 'function'
-        ? providers.getRuntimeGateSnapshot()
-        : null;
-    if (!gates || !gates.validCatRuntime || gates.chatSurfaceDragging ||
-        gates.yarnDragActive || gates.yarnSettling) {
-        return false;
-    }
-    const decision = providers.dryRun('cat1_harass_hiss', {
-        source: 'cat1-body-poke-preflight',
-        button,
-        ignoreOwnVisualAction: true
-    }) || {};
-    return decision.allowed === true;
-}
-
 function _handleNekoIdleCat1VisualActionRandomContextMenu(button, event) {
     if (!button || !event || event.button !== 2) return false;
     if (_isNekoIdleThoughtBubbleEventHit(button, event)) return false;
@@ -222,11 +169,17 @@ function _handleNekoIdleCat1VisualActionRandomContextMenu(button, event) {
     if (tier !== _NEKO_IDLE_TIER_CAT1) return false;
 
     const presentation = window.NekoCatIdlePresentation;
+    if (window.nekoCatMind?.recordCatBodyPoke?.() &&
+        presentation?.requestCat1Hiss?.({ button, interaction: 'contextmenu' })) {
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+    }
     const requestName = _pickNekoIdleCat1VisualActionContextMenuRequest();
     const request = presentation && presentation[requestName];
     if (typeof request !== 'function') return false;
 
-    const started = request.call(presentation, { button, userInitiated: true }) === true;
+    const started = request.call(presentation, { button, userInitiated: true, contextMenu: true }) === true;
     if (!started) return false;
     event.preventDefault();
     event.stopPropagation();
@@ -240,7 +193,7 @@ const _NEKO_IDLE_RETURN_ART_RETRY_DELAYS_MS = Object.freeze([500, 1500, 4000]);
 // multi-MB animation) would otherwise leave Chromium's broken-image icon with
 // the alt text until some later action happens to change the source. Retry the
 // same source a few times; give up as soon as anything else changes it.
-function _installNekoIdleReturnArtLoadRetry(art) {
+function _installNekoIdleReturnArtLoadRetry(art, button) {
     if (!art || typeof art.addEventListener !== 'function' || art.__nekoIdleReturnArtRetryInstalled) return;
     art.__nekoIdleReturnArtRetryInstalled = true;
     art.__nekoIdleReturnArtRetrySrc = '';
@@ -260,6 +213,22 @@ function _installNekoIdleReturnArtLoadRetry(art) {
     art.addEventListener('error', () => {
         const failedSrc = art.getAttribute('src') || '';
         if (!failedSrc) return;
+        const basePath = window.NekoCatResourceRegistry?.getStatePoseBaseUrl?.(failedSrc);
+        // Owners compare full asset URLs, including the version query.
+        const baseSrc = basePath ? basePath + _getNekoIdleReturnAssetVersionSuffix() : '';
+        if (baseSrc) {
+            if (art.__nekoIdleHoverSrc === failedSrc) {
+                const fallback = art.__nekoIdleHoverFallback?.() || baseSrc;
+                art.__nekoIdleHoverFallback = null;
+                _setNekoIdleHoverSource(art, fallback);
+                // An early mouseleave may already have scheduled the failed image's end.
+                if (art.__nekoIdleHoverTimer) _finishNekoIdleHoverArtAfterPlayback(art, art.__nekoIdleHoverTier);
+            } else {
+                if (button) button.__nekoFailedIdleMoodSrc = failedSrc;
+                art.src = baseSrc;
+            }
+            return;
+        }
         if (art.__nekoIdleReturnArtRetrySrc !== failedSrc) {
             art.__nekoIdleReturnArtRetrySrc = failedSrc;
             art.__nekoIdleReturnArtRetryCount = 0;
@@ -326,7 +295,7 @@ Object.assign(AvatarButtonMixin.methods, {
 
             const returnArt = document.createElement('img');
             returnArt.className = 'neko-idle-return-art';
-            _installNekoIdleReturnArtLoadRetry(returnArt);
+            _installNekoIdleReturnArtLoadRetry(returnArt, returnBtn);
             const initialReturnArtUrl = _getNekoIdleReturnAssetUrl(currentTier);
             if (initialReturnArtUrl) returnArt.src = initialReturnArtUrl;
             returnArt.alt = window.t ? window.t('buttons.return') : '请她回来';
@@ -373,17 +342,6 @@ Object.assign(AvatarButtonMixin.methods, {
 
             returnBtn.addEventListener('contextmenu', (event) => {
                 if (_handleNekoIdleSleepTierScaredContextMenu(returnBtn, event)) return;
-                if (_reportNekoIdleCat1BodyPoke(returnBtn, event)) {
-                    // The hiss is due: stop the short visual presentation the
-                    // earlier pokes started (as a drag would) so the queued
-                    // Cat Mind decision can give the slot to the hiss.
-                    if (!_isNekoIdleCat1VisualActionActive(returnBtn, 'hiss')) {
-                        _cancelNekoIdleCat1VisualAction(returnBtn, { reason: 'cat1-harass-hiss-preempt' });
-                    }
-                    event.preventDefault();
-                    event.stopPropagation();
-                    return;
-                }
                 _handleNekoIdleCat1VisualActionRandomContextMenu(returnBtn, event);
             });
 
@@ -434,7 +392,6 @@ Object.assign(AvatarButtonMixin.methods, {
                     _clearNekoIdleCat1QuestionMark(returnBtn);
                     _cancelNekoIdleCat1EatAction(returnBtn, { restoreArt: false });
                     _cancelNekoIdleCat1VisualAction(returnBtn, { restoreArt: false, reason: 'return-click' });
-                    _clearNekoIdleCatAppearanceStateUnlessTier(_NEKO_IDLE_TIER_NONE);
                     _cancelNekoIdleCat1StretchAction(returnBtn, { restoreArt: false });
                     _cancelNekoIdleCat1PlayAction(returnBtn, { restoreArt: false });
                     _finishNekoIdleReturnDragAction(returnBtn, { restoreArt: false });
@@ -1023,13 +980,16 @@ Object.assign(AvatarButtonMixin.methods, {
                 if (!movedPastThreshold) return;
                 const screenPoint = getDragScreenPointFromVirtualPoint(nextVirtualLeft + w / 2, nextVirtualTop + h / 2, sourceEvent, clientX, clientY);
                 container.setAttribute('data-dragging', 'true');
+                const activityId = dragActivity.activityId;
                 if (!dragActiveDispatched) {
                     dragActiveDispatched = true;
                     _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-active', {
+                        activityId,
                         dragSessionId: dragSafetyToken
                     });
                 }
                 _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-motion', {
+                    activityId,
                     dragSessionId: dragSafetyToken,
                     clientX: point.localX,
                     clientY: point.localY,
@@ -1158,6 +1118,8 @@ Object.assign(AvatarButtonMixin.methods, {
                     sourceEvent, clientX, clientY
                 );
                 _dispatchNekoIdleReturnBallManualMove(container, 'return-ball-drag-start', {
+                    activityId: dragActivity.activityId,
+                    tier: button?.getAttribute('data-neko-idle-tier'),
                     dragSessionId: safetyToken,
                     screenX: dragScreenPoint.x,
                     screenY: dragScreenPoint.y,

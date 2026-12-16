@@ -38,7 +38,7 @@ def small_move_page(basic_interaction_page: Page):
             catBody.vx = catBody.vy = 0;
             catBody.grounded = true;
             _setNekoIdleCat1PlaygroundBodyPosition(catBody, 300,
-                rect.y + rect.height - catBody.height * (1 - catBody.visibleInsetRatios.bottom));
+                rect.y + rect.height - window.screenY - catBody.height * (1 - catBody.visibleInsetRatios.bottom));
             if (!NekoDesktopWindowGravity.requestAdmission(cat, catBody)) throw Error('window admission failed');
         };
     }""")

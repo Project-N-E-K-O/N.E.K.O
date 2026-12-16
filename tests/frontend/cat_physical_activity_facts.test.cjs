@@ -108,7 +108,8 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
     setTimeout: () => 0,
     _isNekoIdleCat1PlaygroundEntryOrDropActive: () => false,
     _dispatchNekoIdleReturnBallManualMove: (target, reason, detail) => {
-      terminalCalls.push({ target, reason, detail });
+      if (reason === 'return-ball-drag-active') rawEvents.push({ detail: { reason, ...detail } });
+      else terminalCalls.push({ target, reason, detail });
     }
   };
   const flushAnimationFrames = () => {
@@ -157,6 +158,7 @@ test('VRM return-ball drag dispatches one terminal event with aggregated physica
   assert.equal(terminalCalls[0].target, container);
   assert.equal(terminalCalls[0].reason, 'return-ball-drag-end');
   assert.match(terminalCalls[0].detail.activityId, /^return-cat-drag-vrm:1000:1$/);
+  assert.ok(rawEvents.every(({ detail }) => detail.activityId === terminalCalls[0].detail.activityId));
   assert.equal(terminalCalls[0].detail.pathDistancePx, 10);
   assert.equal(terminalCalls[0].detail.displacementPx, 10);
   assert.equal(terminalCalls[0].detail.durationMs, 450);
@@ -228,7 +230,7 @@ test('cat walk producer aggregates actual step path once', () => {
   assert.equal(context._completeNekoIdleCat1WalkActivity(state), null);
 });
 
-test('cat1 small move keeps plan facts after clearing its active plan', () => {
+test('cat1 small move keeps identity but never charges a plan without measured steps', () => {
   const finishSource = sourceBetween(journeyPath,
     'function _pauseNekoIdleCat1JourneyForGravity', 'function _getNekoIdleCurrentLanlanName'
   ) + sourceBetween(
@@ -279,8 +281,8 @@ test('cat1 small move keeps plan facts after clearing its active plan', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(reported.detail.detail)), {
     restored: true,
     activityId: 'cat1_small_move:run-4',
-    distancePx: 5,
-    pathDistancePx: 5,
+    distancePx: 0,
+    pathDistancePx: 0,
     plannedDurationMs: 700
   });
 });

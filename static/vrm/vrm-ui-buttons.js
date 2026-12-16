@@ -865,12 +865,10 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
     let dragActivitySequence = 0;
     let dragActivity = null;
 
-    const startDragActivity = (left, top) => {
-        const startedAt = Date.now();
-        dragActivitySequence += 1;
+    const startDragActivity = (left, top, activityId, startedAt) => {
         dragActivity = {
-            activityId: `return-cat-drag-vrm:${startedAt}:${dragActivitySequence}`,
-            startedAt: startedAt,
+            activityId,
+            startedAt,
             startX: left,
             startY: top,
             lastX: left,
@@ -907,7 +905,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         };
     };
 
-    const dispatchDragTerminal = (reason, extraDetail) => {
+    const dispatchDragFact = (reason, extraDetail) => {
         if (typeof _dispatchNekoIdleReturnBallManualMove === 'function') {
             _dispatchNekoIdleReturnBallManualMove(returnButtonContainer, reason, extraDetail);
             return;
@@ -926,11 +924,15 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         // including the wait for its entry to finish.
         const button = returnButtonContainer.querySelector('.neko-idle-return-btn');
         if (_isNekoIdleCat1PlaygroundEntryOrDropActive(button)) return;
+        const startedAt = Date.now();
+        const activityId = `return-cat-drag-vrm:${startedAt}:${++dragActivitySequence}`;
         window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
             detail: {
                 reason: 'return-ball-drag-start',
                 container: returnButtonContainer,
-                dragSessionId: dragActivitySequence + 1,
+                activityId,
+                tier: button?.getAttribute?.('data-neko-idle-tier'),
+                dragSessionId: dragActivitySequence,
                 screenX: clientX + (Number(window.screenX) || 0),
                 screenY: clientY + (Number(window.screenY) || 0),
                 timestamp: Date.now()
@@ -949,7 +951,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
         const rect = returnButtonContainer.getBoundingClientRect();
         containerStartX = rect.left;
         containerStartY = rect.top;
-        startDragActivity(containerStartX, containerStartY);
+        startDragActivity(containerStartX, containerStartY, activityId, startedAt);
 
         // 在拖拽开始时缓存尺寸，避免每帧读取触发 layout
         cachedContainerWidth = rect.width || 64;
@@ -982,13 +984,10 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
             returnButtonContainer.setAttribute('data-dragging', 'true');
             if (!dragActiveDispatched) {
                 dragActiveDispatched = true;
-                window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
-                    detail: {
-                        reason: 'return-ball-drag-active',
-                        container: returnButtonContainer,
-                        dragSessionId: dragActivitySequence
-                    }
-                }));
+                dispatchDragFact('return-ball-drag-active', {
+                    activityId: dragActivity.activityId,
+                    dragSessionId: dragActivitySequence
+                });
             }
         }
         const newX = Math.max(0, Math.min(containerStartX + deltaX, window.innerWidth - cachedContainerWidth));
@@ -1009,13 +1008,10 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
             returnButtonContainer.setAttribute('data-dragging', 'true');
             if (!dragActiveDispatched) {
                 dragActiveDispatched = true;
-                window.dispatchEvent(new CustomEvent('neko:return-ball-manual-move', {
-                    detail: {
-                        reason: 'return-ball-drag-active',
-                        container: returnButtonContainer,
-                        dragSessionId: dragActivitySequence
-                    }
-                }));
+                dispatchDragFact('return-ball-drag-active', {
+                    activityId: dragActivity.activityId,
+                    dragSessionId: dragActivitySequence
+                });
             }
         }
         const newX = Math.max(0, Math.min(containerStartX + deltaX, window.innerWidth - cachedContainerWidth));
@@ -1036,6 +1032,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
                 detail: {
                     reason: 'return-ball-drag-motion',
                     container: returnButtonContainer,
+                    activityId: dragActivity.activityId,
                     dragSessionId: dragActivitySequence,
                     clientX,
                     clientY,
@@ -1076,7 +1073,7 @@ VRMManager.prototype._setupReturnButtonDrag = function (returnButtonContainer) {
             returnButtonContainer.style.cursor = 'grab';
             if (dragActivityFacts) {
                 const dragCancelled = cancelled || !moved;
-                dispatchDragTerminal(
+                dispatchDragFact(
                     dragCancelled ? 'return-ball-drag-cancel' : 'return-ball-drag-end',
                     Object.assign({
                         dragSessionId: dragActivitySequence,
