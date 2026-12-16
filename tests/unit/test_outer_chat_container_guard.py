@@ -33,11 +33,11 @@ def _get_chat_html_guard_scope(chat_html: str) -> str:
     return chat_html[:marker_idx] if marker_idx >= 0 else chat_html
 
 FORBIDDEN_LEGACY_GET_BY_ID_RE = re.compile(
-    r"""getElementById\(\s*['"`](chat-container|chatContainer|chat-content-wrapper|chat-header|toggle-chat-btn)['"`]\s*\)"""
+    r"""getElementById\s*\(\s*['"`](chat-container|chatContainer|chat-content-wrapper|chat-header|toggle-chat-btn)['"`]\s*\)"""
 )
 
 GET_SIDEBAR_BY_ID_RE = re.compile(
-    r"""getElementById\(\s*['"`]sidebar['"`]\s*\)"""
+    r"""getElementById\s*\(\s*['"`]sidebar['"`]\s*\)"""
 )
 
 # Explicit shrinking allowlist for getElementById('sidebar') under static/:
@@ -56,6 +56,9 @@ ALLOWED_SIDEBAR_GET_BY_ID_FILES = frozenset(
 FORBIDDEN_WEB_PR_2B_PATTERNS = (
     re.compile(r"#chat-container\b"),
     re.compile(r"#chatContainer\b"),
+    re.compile(r"#chat-content-wrapper\b"),
+    re.compile(r"#chat-header\b"),
+    re.compile(r"#toggle-chat-btn\b"),
     re.compile(r"""['"`]chat-container['"`]"""),
     re.compile(r"""['"`]chatContainer['"`]"""),
     re.compile(r"""['"`]chat-content-wrapper['"`]"""),
@@ -103,15 +106,46 @@ def _iter_static_production_scripts() -> list[Path]:
     "sample",
     [
         "document.getElementById('chat-container')",
-        'document.getElementById("chatContainer")',
+        "document.getElementById ('chat-container')",
+        'document.getElementById\n("chatContainer")',
         "document.getElementById( `toggle-chat-btn` )",
         "document.getElementById('chat-content-wrapper')",
         "document.getElementById('chat-header')",
     ],
 )
 def test_guard_matcher_rejects_legacy_chat_get_by_id(sample: str) -> None:
-    """Verify the regex catches legacy chat DOM lookups across quote styles."""
+    """Verify the regex catches legacy chat DOM lookups across quote and whitespace styles."""
     assert FORBIDDEN_LEGACY_GET_BY_ID_RE.search(sample) is not None
+
+
+@pytest.mark.unit
+@pytest.mark.frontend_contract
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "document.getElementById('sidebar')",
+        "document.getElementById ('sidebar')",
+        'document.getElementById\n("sidebar")',
+    ],
+)
+def test_guard_matcher_rejects_sidebar_get_by_id_variants(sample: str) -> None:
+    """Verify sidebar allowlist matcher handles whitespace before opening parenthesis."""
+    assert GET_SIDEBAR_BY_ID_RE.search(sample) is not None
+
+
+@pytest.mark.unit
+@pytest.mark.frontend_contract
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "document.querySelector('#chat-content-wrapper')",
+        "document.querySelector('#chat-header')",
+        "document.querySelector('#toggle-chat-btn')",
+    ],
+)
+def test_nine_file_guard_rejects_legacy_css_selector_forms(sample: str) -> None:
+    """Verify 9-file guard rejects CSS #id selectors for removed chat elements."""
+    assert any(pattern.search(sample) is not None for pattern in FORBIDDEN_WEB_PR_2B_PATTERNS)
 
 
 @pytest.mark.unit
@@ -123,12 +157,14 @@ def test_guard_matcher_rejects_legacy_chat_get_by_id(sample: str) -> None:
         "document.getElementById('react-chat-window-shell')",
         "document.getElementById('status')",
         "this.sidebarPauseController.trackPanel(sidePanel);",
+        "document.querySelector('#react-chat-window-root .composer-input')",
     ],
 )
 def test_guard_matcher_allows_react_chat_and_non_legacy_ids(sample: str) -> None:
     """Verify the guard does not false-positive on React chat or unrelated symbols."""
     assert FORBIDDEN_LEGACY_GET_BY_ID_RE.search(sample) is None
     assert GET_SIDEBAR_BY_ID_RE.search(sample) is None
+    assert not any(pattern.search(sample) is not None for pattern in FORBIDDEN_WEB_PR_2B_PATTERNS)
 
 
 @pytest.mark.unit

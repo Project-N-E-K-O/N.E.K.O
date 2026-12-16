@@ -32,9 +32,9 @@ function getChatHtmlGuardScope(chatHtml) {
 
 // Strict zero across all production JS under static/, templates/index.html, and
 // templates/chat.html (before WEB-PR-4 marker).
-const FORBIDDEN_LEGACY_GET_BY_ID_RE = /getElementById\(\s*['"`](chat-container|chatContainer|chat-content-wrapper|chat-header|toggle-chat-btn)['"`]\s*\)/;
+const FORBIDDEN_LEGACY_GET_BY_ID_RE = /getElementById\s*\(\s*['"`](chat-container|chatContainer|chat-content-wrapper|chat-header|toggle-chat-btn)['"`]\s*\)/;
 
-const GET_SIDEBAR_BY_ID_RE = /getElementById\(\s*['"`]sidebar['"`]\s*\)/;
+const GET_SIDEBAR_BY_ID_RE = /getElementById\s*\(\s*['"`]sidebar['"`]\s*\)/;
 
 // Explicit shrinking allowlist for getElementById('sidebar') in static/:
 // - model_manager pages legitimately render <aside id="sidebar" class="mm-sidebar">
@@ -50,6 +50,9 @@ const ALLOWED_SIDEBAR_GET_BY_ID_FILES = new Set([
 const FORBIDDEN_WEB_PR_2B_PATTERNS = Object.freeze([
   /#chat-container\b/,
   /#chatContainer\b/,
+  /#chat-content-wrapper\b/,
+  /#chat-header\b/,
+  /#toggle-chat-btn\b/,
   /['"`]chat-container['"`]/,
   /['"`]chatContainer['"`]/,
   /['"`]chat-content-wrapper['"`]/,
@@ -61,7 +64,7 @@ const FORBIDDEN_WEB_PR_2B_PATTERNS = Object.freeze([
   /['"`]textInputBox['"`]/,
   /#screenshot-thumbnail-container\b/,
   /#screenshots-list\b/,
-  /getElementById\(\s*['"`]sidebar['"`]\s*\)/,
+  GET_SIDEBAR_BY_ID_RE,
   /\b_createLegacyImageBubble\b/,
 ]);
 
@@ -180,7 +183,8 @@ function extractJsMethodBlock(source, signature) {
 test('guard self-test: forbidden legacy DOM regexes catch violations and allow modern React selectors', () => {
   const shouldCatchLegacyGetById = [
     "document.getElementById('chat-container')",
-    'document.getElementById("chatContainer")',
+    "document.getElementById ('chat-container')",
+    'document.getElementById\n("chatContainer")',
     'document.getElementById( `toggle-chat-btn` )',
     "document.getElementById('chat-content-wrapper')",
     "document.getElementById('chat-header')",
@@ -194,14 +198,37 @@ test('guard self-test: forbidden legacy DOM regexes catch violations and allow m
     "document.getElementById('react-chat-window-shell')",
     "document.getElementById('status')",
     'this.sidebarPauseController.trackPanel(sidePanel);',
+    "document.querySelector('#react-chat-window-root .composer-input')",
   ];
   for (const sample of shouldAllowLegacyGetById) {
     assert.equal(FORBIDDEN_LEGACY_GET_BY_ID_RE.test(sample), false, `Unexpected match on: ${sample}`);
     assert.equal(GET_SIDEBAR_BY_ID_RE.test(sample), false, `Unexpected sidebar match on: ${sample}`);
+    assert.equal(
+      FORBIDDEN_WEB_PR_2B_PATTERNS.some((pattern) => pattern.test(sample)),
+      false,
+      `Unexpected 9-file pattern match on: ${sample}`
+    );
   }
 
-  assert.ok(GET_SIDEBAR_BY_ID_RE.test("const s = document.getElementById('sidebar');"));
-  assert.ok(GET_SIDEBAR_BY_ID_RE.test('document.getElementById( "sidebar" )'));
+  for (const sample of [
+    "const s = document.getElementById('sidebar');",
+    'document.getElementById( "sidebar" )',
+    "document.getElementById ('sidebar')",
+    "document.getElementById\n('sidebar')",
+  ]) {
+    assert.ok(GET_SIDEBAR_BY_ID_RE.test(sample), `Expected sidebar guard to catch: ${sample}`);
+  }
+
+  for (const selectorSample of [
+    "document.querySelector('#chat-content-wrapper')",
+    "document.querySelector('#chat-header')",
+    "document.querySelector('#toggle-chat-btn')",
+  ]) {
+    assert.ok(
+      FORBIDDEN_WEB_PR_2B_PATTERNS.some((pattern) => pattern.test(selectorSample)),
+      `Expected 9-file guard to catch CSS selector: ${selectorSample}`
+    );
+  }
 
   // Auto-tightening helper: slices pre-marker while WEB-PR-4 inline script exists,
   // and scans the entire file once #4908 removes the marker.
