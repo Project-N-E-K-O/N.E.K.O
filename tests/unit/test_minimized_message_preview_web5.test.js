@@ -862,10 +862,13 @@ test('B7.2 does NOT short-circuit when viewportChanged is true even if stale vis
   page.setCssViewport(roomW, roomH);
 
   // Reopen: syncBounds expands 92x92 -> roomW x roomH (viewportChanged === true).
-  // B7.2 MUST NOT short-circuit on the stale matching visualViewport!
+  // B7.2 MUST NOT short-circuit on the stale matching visualViewport, AND the initial
+  // ResizeObserver observation with unchanged dimensions must not prematurely settle it!
   await page.hoverBall();
   assert.equal(page.isOpen(), false, 'viewportChanged === true must wait for fresh resize event');
   await page.deliverViewportResizeObserver(roomW, roomH);
+  assert.equal(page.isOpen(), false, 'initial ResizeObserver callback with unchanged size must not settle viewportChanged wait');
+  await page.deliverWindowResize(roomW, roomH);
   assert.equal(page.isOpen(), true);
 });
 
@@ -959,6 +962,7 @@ test('protocol v1 creates ZERO 500ms polling timers and closes preview synchrono
   // Reopen and verify document visibilitychange (document.hidden = true) also closes preview synchronously.
   page.pushSnapshot({ visible: true });
   await page.clock.advance(500);
+  page.setCssViewport(page.state.bounds.width, page.state.bounds.height);
   await page.hoverBall();
   await page.deliverViewportResizeObserver();
   assert.equal(page.isOpen(), true);
@@ -1058,6 +1062,7 @@ test('V3-9: STATE_SNAPSHOT hostDragActive=true synchronously closes open preview
   // Once hostDragActive clears back to false, preview works again.
   page.pushSnapshot({ hostDragActive: false });
   assert.equal(page.parts.isHostDragActive(), false);
+  page.setCssViewport(page.state.bounds.width, page.state.bounds.height);
   await page.hoverBall();
   await page.deliverViewportResizeObserver();
   assert.equal(page.isOpen(), true);
@@ -1591,6 +1596,7 @@ test('PR #4945 review: reportViewportCommitted only caches lastCommittedViewport
     onDispatchCommand: ({ cmd }) => {
       if (cmd.kind !== 'report-viewport-committed') return undefined;
       if (mode === 'reject') return Promise.resolve({ accepted: false, reason: 'command-channel-unavailable' });
+      if (mode === 'empty') return Promise.resolve({});
       if (mode === 'throw') return Promise.reject(new Error('ipc lost'));
       if (mode === 'defer') return new Promise((resolve) => { deferredResolve = resolve; });
       return Promise.resolve({ accepted: true });
@@ -1607,12 +1613,23 @@ test('PR #4945 review: reportViewportCommitted only caches lastCommittedViewport
   await page.clock.advance(400);
   assert.equal(page.isOpen(), false);
 
+  // Empty object reply `{}` (missing explicit accepted:true / ok:true) must NOT cache rev 5.
+  mode = 'empty';
+  page.setMessage({ key: 'commit-1b', text: 'empty object reply without ack' });
+  await page.hoverBall();
+  assert.equal(page.isOpen(), true);
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 2, 'must retry after accepted:false');
+
+  page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await page.clock.advance(400);
+  assert.equal(page.isOpen(), false);
+
   // Second open: dispatchCommand rejects -> must retry AND still NOT cache rev 5.
   mode = 'throw';
   page.setMessage({ key: 'commit-2', text: 'second attempt throws' });
   await page.hoverBall();
   assert.equal(page.isOpen(), true);
-  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 2, 'must retry after accepted:false');
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 3, 'must retry after empty {} reply without ack');
 
   page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
   await page.clock.advance(400);
@@ -1622,16 +1639,16 @@ test('PR #4945 review: reportViewportCommitted only caches lastCommittedViewport
   page.setMessage({ key: 'commit-3', text: 'third attempt accepted' });
   await page.hoverBall();
   assert.equal(page.isOpen(), true);
-  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 3, 'must retry after rejected promise');
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 4, 'must retry after rejected promise');
 
   page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
   await page.clock.advance(400);
 
-  // Fourth open at same rev 5 -> NOW hits A5.1 fast-path (no 4th report-viewport-committed)!
+  // Fourth open at same rev 5 -> NOW hits A5.1 fast-path (no 5th report-viewport-committed)!
   page.setMessage({ key: 'commit-4', text: 'fourth hits fast-path' });
   await page.hoverBall();
   assert.equal(page.isOpen(), true);
-  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 3, 'cached after accepted reply -> fast-path');
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 4, 'cached after accepted reply -> fast-path');
 
   page.w.dispatchEvent(new page.w.KeyboardEvent('keydown', { key: 'Escape' }));
   await page.clock.advance(400);
@@ -1665,7 +1682,7 @@ test('PR #4945 review: reportViewportCommitted only caches lastCommittedViewport
   mode = 'accept';
   page.setMessage({ key: 'commit-6', text: 'must still report in session B' });
   await page.hoverBall();
-  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 5, 'stale reply from session A must not cache rev 2 for session B');
+  assert.equal(page.commands.filter((c) => c.kind === 'report-viewport-committed').length, 6, 'stale reply from session A must not cache rev 2 for session B');
 });
 
 test('PR #4945 review (Architecture): deferred preview-closed shrink works with real lanlan_frd v1 schema, dual hostDrag release order, and concurrent preview-closed rejection', async (t) => {
@@ -1957,4 +1974,234 @@ test('PR #4945 review: idle-dock position deferred by hostDragActive automatical
   page.pushSnapshot({ hostDragActive: false });
   await page.clock.advance(40);
   assert.equal(committedBounds.length, 0, 'stale deferred dock must not commit after exit');
+});
+
+test('PR #4945 review R6: visibilitychange retries deferred shrink, rejected preview-room preserves shrink, and initial ResizeObserver observation cannot bypass viewportChanged wait', async (t) => {
+  // Subtest A (CodeRabbit pc=4952505525): stopDrag() while document.hidden=true (even when host already
+  // reported visible:true) preserves pendingDragShrinkCleanup, and visibilitychange (!document.hidden) retries shrink.
+  const visPage = await createWeb5Harness(t, { text: { width: 200, height: 120 } });
+  const visInit = { ...visPage.state.bounds };
+  let docHidden = false;
+  Object.defineProperty(visPage.w.document, 'hidden', {
+    configurable: true,
+    get: () => docHidden,
+  });
+  visPage.setMessage({ key: 'r6-vis', text: 'document.hidden during stopDrag' });
+  await visPage.hoverBall();
+  await visPage.deliverViewportResizeObserver();
+  assert.equal(visPage.isOpen(), true);
+  assert.ok(visPage.state.bounds.height > visInit.height);
+
+  visPage.parts.dragState = { hostDrag: true, moved: true };
+  visPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: true,
+    hostDragActive: true,
+  });
+  await flush();
+  assert.equal(visPage.isOpen(), false);
+  // Document becomes hidden while host still reports visible:true, then drag ends.
+  docHidden = true;
+  visPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: true,
+    hostDragActive: false,
+  });
+  visPage.parts.stopDrag({});
+  assert.deepEqual(
+    visPage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open'],
+    'must not shrink while document.hidden === true',
+  );
+  // Document becomes visible again without any new host snapshot -> visibilitychange retries shrink!
+  docHidden = false;
+  visPage.w.document.dispatchEvent(new visPage.w.Event('visibilitychange'));
+  assert.deepEqual(
+    visPage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-closed'],
+    'visibilitychange (!document.hidden) must retry deferred shrink without waiting for another snapshot',
+  );
+  assert.equal(visPage.state.bounds.width, visInit.width);
+  assert.equal(visPage.state.bounds.height, visInit.height);
+
+  // Subtest B (CodeRabbit pc=4952505536): preview-closed rejected with host-drag-active -> user hovers
+  // and preview-room returns { accepted: false, reason: 'busy' } -> pendingDragShrinkCleanup MUST stay armed.
+  let rejectCloseOnce = true;
+  let rejectRoomBusyOnce = false;
+  const busyPage = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state }) => {
+      if (reason === 'preview-closed' && rejectCloseOnce) {
+        rejectCloseOnce = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'host-drag-active' };
+      }
+      if (reason === 'preview-room' && rejectRoomBusyOnce) {
+        rejectRoomBusyOnce = false;
+        return { accepted: false, reason: 'busy' };
+      }
+      return null;
+    },
+  });
+  busyPage.w._chatAdapterActive = true;
+  const busyInit = { ...busyPage.state.bounds };
+  busyPage.setMessage({ key: 'r6-busy', text: 'busy preview-room must preserve deferred shrink' });
+  await busyPage.hoverBall();
+  assert.deepEqual(busyPage.syncBoundsCalls.map((c) => c.reason), ['preview-room']);
+  busyPage.w.dispatchEvent(new busyPage.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.deepEqual(busyPage.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed']);
+  assert.equal(busyPage.state.bounds.height, 411);
+
+  // User re-hovers while preview-room is busy -> preview stays closed AND pending shrink flag survives.
+  rejectRoomBusyOnce = true;
+  await busyPage.hoverBall();
+  assert.equal(busyPage.isOpen(), false, 'busy preview-room must not open preview');
+  assert.deepEqual(busyPage.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-closed', 'preview-room']);
+  assert.equal(busyPage.state.bounds.height, 411);
+
+  // Next visible non-drag snapshot still triggers deferred preview-closed shrink!
+  busyPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: true,
+    hostDragActive: false,
+  });
+  assert.deepEqual(
+    busyPage.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-closed', 'preview-room', 'preview-closed'],
+    'pendingDragShrinkCleanup must survive rejected preview-room and shrink on next snapshot',
+  );
+  assert.equal(busyPage.state.bounds.width, busyInit.width);
+  assert.equal(busyPage.state.bounds.height, busyInit.height);
+
+  // Subtest B2 (defensive): pendingDragShrinkCleanup is armed -> preview-room succeeds with viewportChanged:false
+  // (view already expanded) AND returns snapshot { visible: false } -> must still try preview-closed, and if
+  // the host rejects preview-closed while hidden, re-arm shrink and shrink on visible:true!
+  let closeRejectB2 = true;
+  let hideOnSecondRoom = false;
+  let rejectCloseWhileHidden = false;
+  const hiddenRoomPage = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-closed' && closeRejectB2) {
+        closeRejectB2 = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'host-drag-active' };
+      }
+      if (reason === 'preview-room' && hideOnSecondRoom) {
+        hideOnSecondRoom = false;
+        rejectCloseWhileHidden = true;
+        state.visible = false;
+        const snap = buildCurrentSnapshot(reason);
+        return {
+          accepted: true,
+          viewportChanged: false,
+          bounds: { ...state.bounds },
+          viewportRevision: state.viewportRevision,
+          snapshot: snap,
+        };
+      }
+      if (reason === 'preview-closed' && rejectCloseWhileHidden) {
+        rejectCloseWhileHidden = false;
+        state.bounds = { x: 600, y: 400, width: 402, height: 411 };
+        return { accepted: false, reason: 'surface-hidden' };
+      }
+      return null;
+    },
+  });
+  hiddenRoomPage.w._chatAdapterActive = true;
+  const hiddenRoomInit = { ...hiddenRoomPage.state.bounds };
+  hiddenRoomPage.setMessage({ key: 'r6-b2', text: 'already-expanded preview-room returns visible:false' });
+  await hiddenRoomPage.hoverBall();
+  hiddenRoomPage.w.dispatchEvent(new hiddenRoomPage.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await flush();
+  assert.equal(hiddenRoomPage.state.bounds.height, 411);
+
+  hideOnSecondRoom = true;
+  await hiddenRoomPage.hoverBall();
+  assert.equal(hiddenRoomPage.isOpen(), false);
+  assert.equal(hiddenRoomPage.state.bounds.height, 411, 'rejected hidden preview-closed preserves expanded bounds until visible');
+
+  hiddenRoomPage.pushSnapshot({
+    surfaceMode: 'compact',
+    compactPresentation: 'minimized-self-ball',
+    effectiveSurfaceMode: 'minimized',
+    visible: true,
+    hostDragActive: false,
+  });
+  assert.equal(hiddenRoomPage.state.bounds.width, hiddenRoomInit.width);
+  assert.equal(hiddenRoomPage.state.bounds.height, hiddenRoomInit.height);
+
+  // Subtest C (CodeRabbit R2 Additional #1): when viewportChanged=true and CSS viewport ALREADY equals
+  // target size at observe() time (stale pre-shrink viewport), the initial ResizeObserver observation
+  // with unchanged viewport dimensions MUST NOT prematurely settle or report viewport committed.
+  const roPage = await createWeb5Harness(t, {
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room') {
+        state.bounds = { x: 500, y: 200, width: 402, height: 411 };
+        state.viewportRevision += 1;
+        const snap = buildCurrentSnapshot(reason);
+        return {
+          accepted: true,
+          viewportChanged: true,
+          bounds: { ...state.bounds },
+          viewportRevision: state.viewportRevision,
+          snapshot: snap,
+        };
+      }
+      return null;
+    },
+  });
+  // Simulate stale CSS viewport already at 402x411 when bounds expand from ball size -> 402x411.
+  roPage.setCssViewport(402, 411);
+  roPage.setMessage({ key: 'r6-ro', text: 'stale initial ResizeObserver observation' });
+  await roPage.hoverBall();
+  assert.equal(roPage.isOpen(), false, 'must skip sync shortcut when viewportChanged === true');
+  assert.equal(roPage.commands.filter((c) => c.kind === 'report-viewport-committed').length, 0);
+
+  // Initial ResizeObserver callback fires with unchanged 402x411 -> must be ignored!
+  const rootObs = roPage.observers.find((obs) => !obs.disconnected && obs.targets.includes(roPage.w.document.documentElement));
+  assert.ok(rootObs, 'expected active ResizeObserver');
+  rootObs.callback();
+  await flush();
+  assert.equal(roPage.isOpen(), false, 'initial ResizeObserver callback with unchanged size must not settle viewportChanged wait');
+  assert.equal(roPage.commands.filter((c) => c.kind === 'report-viewport-committed').length, 0, 'must not report commit on stale initial RO observation');
+
+  // Real window resize event (or 150ms fallback) settles the wait cleanly.
+  await roPage.deliverWindowResize(402, 411);
+  assert.equal(roPage.isOpen(), true, 'real resize settles viewportChanged wait');
+  assert.equal(roPage.commands.filter((c) => c.kind === 'report-viewport-committed').length, 1);
+
+  // Subtest D (CodeRabbit pc=4952574886): when preview is already open and a new message arrives,
+  // if replaceOpenPreview's reserveSameWindowPreviewRoom() fails (e.g. accepted:false busy),
+  // preview closes and the new message remains UNREAD!
+  let rejectUpdateRoom = false;
+  const updateRejectPage = await createWeb5Harness(t, {
+    text: { width: 200, height: 100 },
+    onSyncBounds: ({ reason }) => {
+      if (reason === 'preview-room' && rejectUpdateRoom) {
+        rejectUpdateRoom = false;
+        return { accepted: false, reason: 'busy' };
+      }
+      return null;
+    },
+  });
+  updateRejectPage.setMessage({ key: 'r6-upd-1', text: 'first open message' });
+  await updateRejectPage.hoverBall();
+  await updateRejectPage.deliverViewportResizeObserver();
+  assert.equal(updateRejectPage.isOpen(), true);
+  assert.equal(updateRejectPage.shell.hasAttribute('data-minimized-message-unread'), false);
+
+  rejectUpdateRoom = true;
+  updateRejectPage.setMessage({ key: 'r6-upd-2', text: 'second longer message rejected during relayout' });
+  await flush();
+  assert.equal(updateRejectPage.isOpen(), false, 'failed replaceOpenPreview room reserve must close open preview');
+  assert.equal(updateRejectPage.shell.hasAttribute('data-minimized-message-unread'), true, 'new message must remain unread when open preview relayout fails');
 });

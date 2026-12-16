@@ -373,7 +373,11 @@
         }
         pendingDragShrinkCleanup = false;
         const result = fitSameWindowView('preview-closed');
-        if (!result.applied && isHostDragRejectedResult(result) && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
+        if (!result.applied
+            && (isHostDragRejectedResult(result) || isAuthoritativeSurfaceHidden())
+            && isSameWindowHost()
+            && I.minimized
+            && !isPreviewShowing()) {
             pendingDragShrinkCleanup = true;
             return false;
         }
@@ -389,15 +393,16 @@
         if (panel && !panel.hidden) {
             return false;
         }
-        if (isHostDragActive()) {
-            return false;
-        }
-        if (isAuthoritativeSurfaceHidden()) {
+        if (isHostDragActive() || isAuthoritativeSurfaceHidden()) {
             return false;
         }
         pendingDragShrinkCleanup = false;
         const result = fitSameWindowView('preview-closed');
-        if (!result.applied && isHostDragRejectedResult(result) && isSameWindowHost() && I.minimized && !isPreviewShowing()) {
+        if (!result.applied
+            && (isHostDragRejectedResult(result) || isAuthoritativeSurfaceHidden())
+            && isSameWindowHost()
+            && I.minimized
+            && !isPreviewShowing()) {
             pendingDragShrinkCleanup = true;
             return false;
         }
@@ -741,8 +746,8 @@
         const actualCssHeight = Number.isFinite(height) && height >= 0 ? Math.round(height) : 0;
         const recordAcceptedCommit = (reply) => {
             const accepted = reply === true
-                || (reply && typeof reply === 'object'
-                    && (reply.accepted === true || (reply.accepted === undefined && reply.ok !== false)));
+                || Boolean(reply && typeof reply === 'object'
+                    && (reply.accepted === true || (reply.accepted === undefined && reply.ok === true)));
             if (!accepted) return;
             const currentSession = readCurrentHostSessionKey();
             syncCommittedHostSession(currentSession);
@@ -865,6 +870,7 @@
             return;
         }
 
+        const initialViewport = readViewportSize();
         const wait = {
             reason,
             open,
@@ -872,6 +878,7 @@
             targetZoom,
             targetRevision,
             viewportChanged: Boolean(syncResult?.viewportChanged),
+            initialViewport,
             fallbackTimer: 0,
             abortController: null,
             cleanupListeners: null,
@@ -922,7 +929,23 @@
 
         if (typeof ResizeObserver === 'function' && document.documentElement) {
             try {
-                const observer = new ResizeObserver(checkMatched);
+                let sawInitialResizeObservation = false;
+                const onResizeObserver = () => {
+                    if (pendingViewportWait !== wait) return;
+                    if (!sawInitialResizeObservation) {
+                        sawInitialResizeObservation = true;
+                        if (wait.viewportChanged) {
+                            const current = readViewportSize();
+                            const sameAsInitial = Math.abs(current.width - wait.initialViewport.width) <= 0.5
+                                && Math.abs(current.height - wait.initialViewport.height) <= 0.5;
+                            if (sameAsInitial) {
+                                return;
+                            }
+                        }
+                    }
+                    checkMatched();
+                };
+                const observer = new ResizeObserver(onResizeObserver);
                 observer.observe(document.documentElement);
                 wait.resizeObserver = observer;
             } catch (_) {}
@@ -936,28 +959,31 @@
     function replaceOpenPreview(reason) {
         if (!isSameWindowHost()) {
             placePreview();
-            return;
+            return true;
         }
         // 已经在等视口时一并等：地方已经按最大的腾好了，尺寸没变也不代表视口跟上了上一次的变化。
         if (pendingViewportWait) {
             waitForSameWindowViewport(reason, false, null);
-            return;
+            return true;
         }
         const syncResult = reserveSameWindowPreviewRoom();
         if (!canPreview() || !hasPreviewContent()) {
             hovering = false;
             closePreview();
-            return;
+            return false;
         }
         if (!syncResult.applied) {
-            return;
+            hovering = false;
+            closePreview();
+            return false;
         }
         if (canUseSyncFastPath(syncResult)) {
             placePreview();
             fitSameWindowView(reason);
-            return;
+            return true;
         }
         waitForSameWindowViewport(reason, false, syncResult);
+        return true;
     }
 
     function handleAuthoritativeSnapshot(snapshot) {
@@ -1105,19 +1131,20 @@
         view.update(webPayload);
         previewOpenGeneration += 1;
         if (sameWindow) {
-            pendingDragShrinkCleanup = false;
             if (pendingViewportWait) {
+                pendingDragShrinkCleanup = false;
                 waitForSameWindowViewport('preview-open', true, null);
                 startLegacyHiddenWatchIfNeeded();
                 return true;
             }
+            const hadPendingDragShrinkCleanup = pendingDragShrinkCleanup;
             const syncResult = reserveSameWindowPreviewRoom();
             // syncBounds 同步回包可能已携带 visible:false / hostDragActive:true 等状态，必须立即复核。
             if (!canPreview() || !hasPreviewContent()) {
                 hovering = false;
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
-                if (I.minimized && syncResult.applied && syncResult.viewportChanged) {
+                if (I.minimized && (hadPendingDragShrinkCleanup || (syncResult.applied && syncResult.viewportChanged))) {
                     requestPreviewClosedShrink();
                 }
                 return false;
@@ -1127,6 +1154,7 @@
                 if (panel) panel.hidden = true;
                 return false;
             }
+            pendingDragShrinkCleanup = false;
             if (!canUseSyncFastPath(syncResult)) {
                 // 视口尚未匹配或 revision 未提交：走事件驱动等待（ResizeObserver + resize + 150ms 安全兜底）。
                 waitForSameWindowViewport('preview-open', true, syncResult);
@@ -1246,6 +1274,8 @@
             if (document.hidden && (isPreviewShowing() || desktopRequested)) {
                 hovering = false;
                 closePreview();
+            } else if (!document.hidden) {
+                I.resumeDeferredMinimizedPreviewShrink();
             }
         });
     }
@@ -1308,9 +1338,9 @@
                 if (hasContent) {
                     const updatedPayload = buildWebPreviewPayload();
                     view.update(updatedPayload);
-                    // 还在等着打开（没显示过）时不记，打开时按当时的内容记。
-                    if (view.isOpen()) recordPreviewShownTasks(updatedPayload.tasks_preview);
-                    replaceOpenPreview('preview-update');
+                    const replaced = replaceOpenPreview('preview-update');
+                    // 还在等着打开（没显示过）或预留失败关闭时不记，打开时按当时的内容记。
+                    if (replaced && view.isOpen()) recordPreviewShownTasks(updatedPayload.tasks_preview);
                 } else {
                     closePreview();
                 }
