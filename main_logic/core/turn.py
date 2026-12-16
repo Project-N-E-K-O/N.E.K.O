@@ -3080,6 +3080,10 @@ class TurnMixin:
             # emotion-tier LLMs. Empty transcripts trigger none of these.
             if record_transcript_text:
                 self._note_user_turn(text=transcript)
+                if getattr(self, "_role_runtime", None) is not None:
+                    from main_logic.role_runtime.expression import observe_voice
+
+                    observe_voice(self, record_transcript_text)
                 # Only genuine nonempty, echo-filtered voice messages refresh true-message timestamps
                 # used for mini-game implicit dismissal, excluding echoes/noise.
                 # Use captured arrival time, not current time, so takeover-dispatch awaits

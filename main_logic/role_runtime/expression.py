@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from inspect import iscoroutine, iscoroutinefunction
@@ -113,6 +114,22 @@ def begin(owner: RoleRuntime | None, text: str, source: Literal["text", "voice"]
     if expression is None:
         return None
     return expression.prepare(Turn(owner, text, source, owner.input_revision))
+
+
+def observe_voice(manager, text: str) -> None:
+    """A final transcript invalidates prior advice. Native audio never waits for a reader."""
+    from .runtime import interrupt
+
+    owner = manager._role_runtime
+    if not owner.current():
+        return
+    interrupt(manager)
+    expression = owner.component("expression")
+    if expression is not None and expression.sources:
+        turn = Turn(owner, text, "voice", owner.input_revision)
+        # Capture the revision now. A newer input before the next loop tick
+        # makes this observation stale. No user turn or provider update is sent.
+        asyncio.get_running_loop().call_soon(expression.prepare, turn)
 
 
 def attach(kwargs: dict, read: Reader) -> None:

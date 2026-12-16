@@ -1,0 +1,230 @@
+"""Exercise the ordinary input, request-view and voice transcript paths offline."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from main_logic.role_runtime import expression, runtime
+from utils.config_manager.reserved_schema import assign_new_character_uid
+
+pytestmark = pytest.mark.unit
+
+
+def _owner(monkeypatch, manager=None):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    if manager is None:
+        manager = SimpleNamespace(lanlan_name="test")
+    profile = {}
+    assign_new_character_uid(profile)
+    manager.lanlan_basic_config = {manager.lanlan_name: profile}
+    owner = runtime.get_runtime(manager)
+    assert owner is not None
+    return owner
+
+
+def test_same_source_name_has_independent_per_role_lifetimes(monkeypatch):
+    a, b = _owner(monkeypatch), _owner(monkeypatch)
+    remove = expression.register(a, "role", lambda turn: lambda: "A")
+    expression.register(b, "role", lambda turn: lambda: "B")
+    read_a = expression.begin(a, "same", "text")
+    read_b = expression.begin(b, "same", "text")
+    assert (read_a(), read_b()) == ("A", "B")
+    remove()
+    expression.register(a, "role", lambda turn: lambda: "new")
+    remove()
+    assert read_a() is None
+    replacement = expression.begin(a, "same", "text")
+    assert replacement() == "new"
+    a.revoke()
+    assert replacement() is None and read_b() == "B"
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    assert read_b() is None and expression.begin(b, "new", "text") is None
+
+
+def test_prepare_once_and_read_only_fresh_complete_facts(monkeypatch):
+    owner = _owner(monkeypatch)
+    seen = []
+    valid = Mock(return_value="a" * 1536)
+
+    def prepare(turn):
+        seen.append(turn)
+        return valid
+
+    expression.register(owner, "broken", Mock(side_effect=ValueError), priority=5)
+    expression.register(owner, "malformed", lambda turn: lambda: "语" * 513, priority=4)
+    expression.register(owner, "plan", prepare, priority=3)
+    expression.register(owner, "fallback", lambda turn: lambda: "ready")
+    read = expression.begin(owner, "ask", "text")
+    assert valid.call_count == 0
+    assert read() == "a" * 1536
+    valid.return_value = None
+    assert read() == "ready"
+    valid.side_effect = RuntimeError
+    assert read() == "ready"
+    assert len(seen) == 1 and seen[0].current()
+    runtime.interrupt(owner.manager)
+    assert not seen[0].current() and read() is None
+
+
+def test_combined_budget_preserves_recall_and_never_truncates(monkeypatch):
+    from main_logic.omni_offline_client import TurnContext
+    from utils.llm_client import HumanMessage
+
+    owner = _owner(monkeypatch)
+    expression.register(owner, "choice", lambda turn: lambda: "合")
+    for size in (6140, 6141):
+        base = HumanMessage(content="base")
+        context = TurnContext(
+            ephemeral=base, resident=HumanMessage(content="k" * (size - 4)),
+            memory_ids=("m",), resident_ids=("r",),
+        )
+        kwargs = {"turn_context": context}
+        expression.attach(kwargs, expression.begin(owner, "ask", "text"))
+        combined = kwargs["turn_context"]
+        assert combined.request_ephemeral().content == ("合\nbase" if size == 6140 else "base")
+        assert combined.memory_ids == ("m",) and combined.resident_ids == ("r",)
+        assert context.ephemeral is base and base.content == "base"
+
+
+async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(monkeypatch):
+    from tests.unit import test_core_game_route_memory_contract as fixtures
+    from tests.unit.test_turn_context_providers import _drive_text_turn
+
+    factory = fixtures._make_callback_media_manager
+    turns = []
+
+    def prepare(turn):
+        turns.append(turn)
+        return lambda: "only-this-turn"
+
+    def manager_with_role(session):
+        manager = factory(session)
+        expression.register(_owner(monkeypatch, manager), "plan", prepare)
+        return manager
+
+    monkeypatch.setattr(fixtures, "_make_callback_media_manager", manager_with_role)
+    seen = await _drive_text_turn(monkeypatch)
+    assert len(turns) == 1 and turns[0].source == "text"
+    assert turns[0].text == "芙宁娜是谁"
+    context = seen["turn_context"]
+    assert context.resident_ids == ("pack/芙宁娜",)
+    assert context.request_ephemeral().content.startswith("only-this-turn\n")
+    assert "海底捞" in context.request_ephemeral().content
+    seen = await _drive_text_turn(monkeypatch, before_send=lambda mgr: setattr(mgr, "current_speech_id", "new"))
+    assert "turn_context" not in seen
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_shared_request_view_rechecks_advice_and_leaves_history_intact(monkeypatch, provider):
+    from main_logic.omni_offline_client import _genai_support
+    from tests.unit.test_turn_context_request_view import (
+        _client, _context, _handler, _saved, _text_step, _view,
+    )
+
+    monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    owner = _owner(monkeypatch)
+    expression.register(owner, "plan", lambda turn: lambda: "only-this-turn")
+    kwargs = {"turn_context": _context()}
+    expression.attach(kwargs, expression.begin(owner, "ask", "text"))
+    client = _client(provider, handler=_handler())
+    client.script = [_text_step(provider, "one"), _text_step(provider, "two")]
+    await client.stream_text("ask", **kwargs)
+    await client.stream_text("next")
+    first, after = (_view(r, provider) for r in client.requests)
+    assert sum("only-this-turn" in text for _, text, _ in first) == 1
+    assert not any("only-this-turn" in text for _, text, _ in after)
+    assert "only-this-turn" not in _saved(client)
+    assert "ask" in _saved(client)
+
+
+async def test_accepted_voice_expires_text_without_waiting_or_sending_an_extra_turn(monkeypatch):
+    from main_logic import core
+    from tests.unit.test_core_game_route_memory_contract import (
+        _FakeGeminiVoiceBridgeSession, _make_transcript_manager,
+    )
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    manager = _make_transcript_manager()
+    manager.session = _FakeGeminiVoiceBridgeSession()
+    manager._fire_task = lambda coro: coro.close()
+    owner = _owner(monkeypatch, manager)
+    turns = []
+    read = Mock(return_value="not for native audio")
+
+    def prepare(turn):
+        turns.append(turn)
+        return read
+
+    expression.register(owner, "observation", prepare)
+    original = expression.begin(owner, "earlier", "text")
+    await core.LLMSessionManager.handle_input_transcript(manager, "  声音里的下一句  ")
+    assert original() is None
+    await asyncio.sleep(0)
+    assert [(t.source, t.text, t.revision) for t in turns] == [
+        ("text", "earlier", 0), ("voice", "声音里的下一句", 1),
+    ]
+    assert manager.session.primed == []
+    assert manager._session_turn_count == 1
+    assert manager.sync_message_queue.messages == [{
+        "type": "user",
+        "data": {"input_type": "transcript", "data": "声音里的下一句"},
+    }]
+    await core.LLMSessionManager.handle_input_transcript(manager, "typed echo", is_voice_source=False)
+    await asyncio.sleep(0)
+    assert owner.input_revision == 1 and len(turns) == 2
+    read.assert_not_called()
+
+
+async def test_voice_observation_waits_for_no_reader_and_expires_before_next_tick(monkeypatch):
+    owner = _owner(monkeypatch)
+    prepare = Mock()
+    expression.register(owner, "observation", prepare)
+    expression.observe_voice(owner.manager, "one")
+    assert owner.input_revision == 1
+    prepare.assert_not_called()
+    runtime.interrupt(owner.manager)
+    await asyncio.sleep(0)
+    prepare.assert_not_called()
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+async def test_user_correction_during_a_tool_call_keeps_only_the_original_context(monkeypatch, provider):
+    from main_logic.omni_offline_client import _genai_support
+    from tests.unit.test_turn_context_request_view import (
+        _client, _context, _handler, _round_step, _saved, _text_step, _view,
+    )
+
+    monkeypatch.setattr(_genai_support, "_GENAI_AVAILABLE", True)
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    owner = _owner(monkeypatch)
+
+    async def correct(call):
+        runtime.interrupt(owner.manager)
+        return await _handler()(call)
+
+    expression.register(owner, "choice", lambda turn: lambda: "previous-choice")
+    base = _context()
+    kwargs = {"turn_context": base}
+    expression.attach(kwargs, expression.begin(owner, "ask", "text"))
+    client = _client(provider, handler=correct)
+    client.script = [_round_step(provider, "c1"), _text_step(provider, "done")]
+    await client.stream_text("ask", **kwargs)
+    first, follow_up = [[text for _, text, _ in _view(req, provider)] for req in client.requests]
+    assert any("previous-choice" in text for text in first)
+    assert not any("previous-choice" in text for text in follow_up)
+    assert base.ephemeral.content in follow_up
+    assert "previous-choice" not in _saved(client)
+
+
+async def test_default_off_typed_turn_is_unchanged(monkeypatch):
+    from tests.unit.test_turn_context_providers import _drive_text_turn
+
+    monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    monkeypatch.setattr(expression, "begin", lambda *_: pytest.fail("unexpected role input"))
+    context = (await _drive_text_turn(monkeypatch))["turn_context"]
+    assert context.read_advice is None
+    assert context.request_ephemeral() is context.ephemeral
