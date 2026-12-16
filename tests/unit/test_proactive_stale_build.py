@@ -99,8 +99,13 @@ async def test_rewrite_rechecks_work_before_scoring_and_recording(monkeypatch, e
     monkeypatch.setattr(resources, "inference_budget", pool)
     mgr = SimpleNamespace(state=SimpleNamespace(is_proactive_preempted=lambda *_: False))
     work = SimpleNamespace(revision=1)
-    owner = SimpleNamespace(manager=mgr, current=lambda: True, input_revision=0, component=lambda key: work)
-    opening = Opportunity(owner, owner.input_revision, work, work.revision, None)
+    owner = SimpleNamespace(
+        manager=mgr, current=lambda: True, input_revision=0, component=lambda key: work, reload_generation=2,
+    )
+    opening = Opportunity(
+        owner=owner, turn=owner.input_revision, work=work, revision=work.revision,
+        engagement=None, reload_generation=owner.reload_generation,
+    )
     closed = AsyncMock()
 
     async def rewrite(messages):

@@ -38,12 +38,15 @@ async def _claimed_turn():
 @pytest.mark.parametrize("case", [
     "messenger", "stream", "format_retry", "bm25", "user",
     "work_messenger", "work_stream", "work_format_retry", "work_bm25",
+    "reload_messenger", "reload_stream", "reload_format_retry", "reload_bm25",
 ])
 async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
     mgr = await _claimed_turn()
     lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="old-round")
     switch_to_work = case.startswith("work_")
-    case = case.removeprefix("work_")
+    reloading = case.startswith("reload_")
+    expires = switch_to_work or reloading
+    case = case.removeprefix("work_").removeprefix("reload_")
     if switch_to_work:
         view = {"mode": "leisure", "initiative": "steady", "quiet": False}
         work = runtime.get_runtime(mgr).attach("work", SimpleNamespace(revision=0, read=lambda: view))
@@ -59,6 +62,10 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
         if switch_to_work:
             view["mode"] = "work"
             work.revision += 1
+        elif reloading:
+            mgr._reload_pending = True
+            mgr._reload_generation = getattr(mgr, "_reload_generation", 0) + 1
+            mgr._reload_pending = False
         else:
             withdraw = budget.contend("now", "B")
 
@@ -67,7 +74,7 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
             return self
 
         async def __aexit__(self, *_):
-            if case == "format_retry" or (case == "bm25" and not switch_to_work):
+            if case == "format_retry" or (case == "bm25" and not expires):
                 interrupt()
 
         async def astream(self, messages, **kwargs):
@@ -89,7 +96,7 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
         corpus.score_unanswered_proactive_draft.return_value = SimpleNamespace(triggered=False)
 
         def high_score(*_args, **_kwargs):
-            if switch_to_work:
+            if expires:
                 interrupt()
             return 100.0, {"topic": 100.0}
 
@@ -129,7 +136,7 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
             assert mgr.state.user_sid == mgr.current_speech_id == "new"
             mgr._clear_tts_pipeline.assert_not_awaited()
         else:
-            if switch_to_work:
+            if expires:
                 assert reason == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
                 assert not opening.current()
             else:
@@ -150,9 +157,10 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
         await lifecycle.finalize(output.result)
         assert mgr.state.phase is ProactivePhase.PHASE1
         assert mgr.state.proactive_round_id == "next-round"
-        if switch_to_work:
+        if expires:
             fresh = Opportunity.capture(mgr)
-            assert fresh.owner is opening.owner and fresh.current() and not fresh.allowed()
+            assert fresh.owner is opening.owner and fresh.current()
+            assert fresh.allowed() is reloading
             assert not opening.current()
         await mgr.state.fire(SessionEvent.PROACTIVE_DONE, round_id="next-round")
     finally:

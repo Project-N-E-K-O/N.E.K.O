@@ -23,20 +23,24 @@ class Opportunity:
     work: object | None
     revision: int | None
     engagement: float | None
+    reload_generation: int
 
     @classmethod
     def capture(cls, manager) -> Opportunity | None:
         if not settings.enabled():
             return None
-        from main_logic.role_runtime.runtime import get_runtime
+        from main_logic.role_runtime.runtime import get_runtime, unavailable
 
         owner = get_runtime(manager)
         if owner is None:
+            if unavailable(manager):
+                raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
             return None
         work = owner.component("work")
         return cls(
             owner, owner.input_revision, work, work.revision if work is not None else None,
             getattr(manager, "last_user_engagement_time", None),
+            owner.reload_generation,
         )
 
     def current(self) -> bool:
@@ -44,6 +48,7 @@ class Opportunity:
         return (
             owner.current()
             and owner.input_revision == self.turn
+            and owner.reload_generation == self.reload_generation
             and getattr(owner.manager, "last_user_engagement_time", None) == self.engagement
             and owner.component("work") is self.work
             and (self.work is None or self.work.revision == self.revision)

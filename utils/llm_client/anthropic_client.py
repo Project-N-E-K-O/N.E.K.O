@@ -44,7 +44,7 @@ from .lifecycle import (
     _active_character, _dialog_slop_lang, _close_async_openai_client_from_sync_best_effort,
     _close_chat_clients_best_effort, _substitute_character_placeholders,
 )
-from .messages import LLMResponse, LLMStreamChunk, _normalize_messages
+from .messages import LLMResponse, LLMStreamChunk, _normalize_messages, _usage_with_openai_aliases
 from .thinking import strip_thinking_segments
 
 Anthropic: Any = None
@@ -344,20 +344,7 @@ def _merge_anthropic_usage(target: dict[str, Any], usage: Any) -> None:
 
 def _anthropic_usage_with_openai_aliases(usage: dict[str, Any]) -> dict[str, Any]:
     """Expose Anthropic usage under both native and shared token field names."""
-    result = dict(usage)
-    prompt_tokens = sum(
-        int(result.get(key) or 0)
-        for key in (
-            "input_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        )
-    )
-    completion_tokens = int(result.get("output_tokens") or 0)
-    result.setdefault("prompt_tokens", prompt_tokens)
-    result.setdefault("completion_tokens", completion_tokens)
-    result.setdefault("total_tokens", prompt_tokens + completion_tokens)
-    return result
+    return _usage_with_openai_aliases(usage, add_cache=True)
 
 def _record_anthropic_token_usage(model: str, usage_dict: dict[str, Any]) -> None:
     if not usage_dict:
