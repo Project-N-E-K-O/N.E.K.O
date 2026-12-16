@@ -1521,61 +1521,84 @@ async def test_periodic_no_vad_does_not_restart_strict_wait() -> None:
 async def test_no_vad_audio_refreshes_strict_deadline_and_keeps_retry_asleep(
     no_vad_activity: bool | None,
 ) -> None:
+    continuation_timeout = 0.5
+    max_endpoint_wait = 60.0
     adapter = _VoiceTurnAdapter(
         vad=_UnavailableVad(),
         gate=_FakeGate(),
         coordinator=_FakeCoordinator([_incomplete()]),
         on_commit=_noop_commit,
-        continuation_timeout_seconds=0.5,
+        continuation_timeout_seconds=continuation_timeout,
         smart_turn_required=True,
-        max_endpoint_wait_seconds=1.0,
+        max_endpoint_wait_seconds=max_endpoint_wait,
         fallback_evaluation_interval_ms=1_000,
     )
     await adapter.start()
-    identity = (39, 40, 41)
-    adapter._identity = identity
-    adapter._strict_endpoint_deadline = asyncio.get_running_loop().time() + 0.001
+    retry: asyncio.Task[None] | None = None
+    try:
+        identity = (39, 40, 41)
+        adapter._identity = identity
+        loop = asyncio.get_running_loop()
+        # Leave generous headroom between the initial deadline and the bounded
+        # no-VAD cap (`initial_deadline + max_endpoint_wait`): with only +0.001s,
+        # a single 15.625ms Windows clock tick before the first call already
+        # clamped `first_deadline` to the cap, making the second refresh a no-op.
+        initial_deadline = loop.time() + max_endpoint_wait / 2
+        adapter._strict_endpoint_deadline = initial_deadline
 
-    await adapter._process_without_vad(
-        _AudioItem(
-            identity=identity,
-            pcm16=b"\x40\x00",
-            duration_us=1_000,
-            no_vad_activity=no_vad_activity,
+        await adapter._process_without_vad(
+            _AudioItem(
+                identity=identity,
+                pcm16=b"\x40\x00",
+                duration_us=1_000,
+                no_vad_activity=no_vad_activity,
+            )
         )
-    )
-    first_deadline = adapter._strict_endpoint_deadline
-    assert first_deadline is not None
-    loop = asyncio.get_running_loop()
-    first_now = loop.time()
-    adapter._coordinator.state = CoordinatorState.WAIT_CONTINUATION
-    retry = asyncio.create_task(adapter._strict_incomplete_wait(identity))
-    # Advance past at least one Windows 15.6ms clock tick while staying well
-    # inside the 0.5s continuation_timeout_seconds window.
-    while loop.time() <= first_now:
-        await asyncio.sleep(0.02)
-    await adapter._process_without_vad(
-        _AudioItem(
-            identity=identity,
-            pcm16=b"\x40\x00",
-            duration_us=1_000,
-            no_vad_activity=no_vad_activity,
+        first_deadline = adapter._strict_endpoint_deadline
+        assert first_deadline is not None
+        assert first_deadline > initial_deadline
+        first_audio_at = adapter._last_no_vad_audio_at
+        assert first_audio_at is not None
+        adapter._coordinator.state = CoordinatorState.WAIT_CONTINUATION
+        retry = asyncio.create_task(adapter._strict_incomplete_wait(identity))
+        # Let `_strict_incomplete_wait` record `wait_started_at` and enter its
+        # first sleep before advancing the clock and feeding follow-up audio.
+        await asyncio.sleep(0)
+        wait_anchor = loop.time()
+        # Advance past at least one Windows 15.6ms clock tick while staying well
+        # inside `continuation_timeout` so the follow-up audio lands before the
+        # first wakeup and strictly advances `loop.time()`.
+        while loop.time() <= max(first_audio_at, wait_anchor):
+            await asyncio.sleep(0.02)
+        await adapter._process_without_vad(
+            _AudioItem(
+                identity=identity,
+                pcm16=b"\x40\x00",
+                duration_us=1_000,
+                no_vad_activity=no_vad_activity,
+            )
         )
-    )
-    refreshed_deadline = adapter._strict_endpoint_deadline
-    assert refreshed_deadline is not None
-    assert refreshed_deadline >= first_deadline
-    assert refreshed_deadline > first_deadline
-    if no_vad_activity is True:
-        assert adapter._no_vad_deadline_cap is None
-    else:
-        assert adapter._no_vad_deadline_cap is not None
-        assert refreshed_deadline <= adapter._no_vad_deadline_cap
-    await asyncio.sleep(0.04)
-    assert not retry.done()
-    retry.cancel()
-    await asyncio.gather(retry, return_exceptions=True)
-    await adapter.close()
+        refreshed_deadline = adapter._strict_endpoint_deadline
+        assert refreshed_deadline is not None
+        assert refreshed_deadline > first_deadline
+        if no_vad_activity is True:
+            assert adapter._no_vad_deadline_cap is None
+        else:
+            assert adapter._no_vad_deadline_cap is not None
+            assert refreshed_deadline <= adapter._no_vad_deadline_cap
+        # Sleep past the first `continuation_timeout` wakeup so the test actually
+        # exercises the `continue` loop in `_strict_incomplete_wait`, while
+        # scheduling this wakeup strictly ahead of the second retry wakeup.
+        remaining = (wait_anchor + continuation_timeout + 0.05) - loop.time()
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+        assert not retry.done()
+        assert adapter._coordinator.evaluate_calls == 0
+    finally:
+        if retry is not None:
+            retry.cancel()
+            await asyncio.gather(retry, return_exceptions=True)
+        await adapter.close()
 
 
 async def test_strict_wait_exits_after_deadline_during_continuous_no_vad_activity() -> None:
