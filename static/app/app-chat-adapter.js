@@ -2527,14 +2527,12 @@
         _tryFlushPendingHostMessages();
     }, 0);
 
-    // ======================== 隐藏旧 chat container ========================
+    // ======================== 标记 React chat adapter 已激活 ========================
 
     function hideOldChat() {
-        // CSS 规则：body.react-chat-adapter-active #chat-container { display:none!important }
-        document.body.classList.add('react-chat-adapter-active');
-        // 双保险：inline style
-        var el = document.getElementById('chat-container');
-        if (el) el.style.cssText += 'display:none!important;visibility:hidden!important;';
+        if (document.body) {
+            document.body.classList.add('react-chat-adapter-active');
+        }
     }
 
     // 立即执行 + DOMContentLoaded + load 三重兜底

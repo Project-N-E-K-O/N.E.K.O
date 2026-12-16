@@ -41,12 +41,6 @@ html #vrm-canvas {
   transition: opacity 1s ease-in-out, transform 1s ease-in-out, height 0ms 1s, width 0ms 1s, visibility 0ms 1s;
 }
 
-html #chat-container {
-  transition: width 0.3s ease, height 0.3s ease, max-height 0.3s ease,
-    padding 0.3s ease, box-shadow 0.2s ease,
-    background-color 250ms ease, border-color 250ms ease;
-}
-
 /* ===== 弹出框 & 按钮主题变量（供 JS 内联样式引用） ===== */
 :root {
   /* 50% 映射到原有观感；设置模块将 0–100% 转成 0–2 系数。 */
@@ -127,21 +121,6 @@ html #chat-container {
 /* ===== 暗色模式：全局基础 ===== */
 [data-theme="dark"] body {
   color: #e0e0e0;
-}
-
-/* ===== 暗色模式：聊天容器 ===== */
-[data-theme="dark"] #chat-container {
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow:
-    0 2px 4px rgba(0, 0, 0, 0.12),
-    0 8px 16px rgba(0, 0, 0, 0.2),
-    0 16px 32px rgba(0, 0, 0, 0.12);
-}
-
-[data-theme="dark"] #chat-container::before {
-  background: rgba(30, 30, 30, 0.75);
-  backdrop-filter: saturate(180%) blur(20px);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
 }
 
 /* ===== 暗色模式：聊天内容区 ===== */
@@ -281,27 +260,6 @@ html #chat-container {
   border-color: rgba(255, 255, 255, 0.25);
   box-shadow: 0 8px 32px rgba(6, 12, 24, 0.5),
     0 0 0 1px rgba(255, 255, 255, 0.2) inset;
-}
-
-/* ===== 暗色模式：最小化状态 ===== */
-[data-theme="dark"] #chat-container.minimized {
-  background: rgba(42, 123, 196, 0.2);
-}
-
-@keyframes breathing-glow-dark {
-
-  0%,
-  100% {
-    box-shadow: 0 0 8px rgba(42, 123, 196, 0.7);
-  }
-
-  50% {
-    box-shadow: 0 0 16px rgba(42, 123, 196, 1);
-  }
-}
-
-[data-theme="dark"] #chat-container.minimized {
-  animation: breathing-glow-dark 2s ease-in-out infinite;
 }
 
 /* ===== 暗色模式：通用按钮 ===== */
@@ -757,23 +715,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
   opacity: 1 !important;
 }
 
-/* Sidebar 滚动条（外层按钮容器）调整为暗色基调 */
-[data-theme="dark"] #sidebar {
-  scrollbar-color: rgba(74, 163, 223, 0.55) rgba(30, 30, 30, 0.4);
-}
-
-[data-theme="dark"] #sidebar::-webkit-scrollbar-track {
-  background: rgba(30, 30, 30, 0.4);
-}
-
-[data-theme="dark"] #sidebar::-webkit-scrollbar-thumb {
-  background: rgba(74, 163, 223, 0.55);
-}
-
-[data-theme="dark"] #sidebar::-webkit-scrollbar-thumb:hover {
-  background: rgba(74, 163, 223, 0.8);
-}
-
 /* ===== Touch Anim Config 对话框 =====
    背景从 #fff 切换到 #2d2d2d；分组卡片从浅蓝 #e3f4ff 切换到 #1d3a4d 风格。
    文字 #cfdce6 在 #2d2d2d 上 ≈10:1（AAA），#5cb8f0 在 #1d3a4d 上 ≈6:1（AA）。 */
@@ -1162,7 +1103,6 @@ html[data-theme="dark"].subtitle-window-host body.subtitle-window-host {
 }
 
 [data-theme="dark"] #subtitle-scroll,
-[data-theme="dark"] #sidebar,
 [data-theme="dark"] #screenshots-list,
 [data-theme="dark"] #chat-content-wrapper {
   scrollbar-color: rgba(255, 255, 255, 0.22) rgba(0, 0, 0, 0.25);

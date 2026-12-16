@@ -38,9 +38,14 @@ function installMic(ctx) {{
   const toasts = [];
   ctx.S = {{ isRecording: false, isTextSessionActive: true, voiceStartPending: false }};
   ctx.mod = {{}};
-  ctx.micButton = {{
-    disabled: false,
-    classList: {{ contains: () => false, add() {{ throw Error('ordinary voice start reached'); }} }},
+  let micDisabled = false;
+  ctx.nekoSessionControl = {{
+    isMicDisabled: () => micDisabled,
+    isMicActive: () => false,
+    setMicState(patch) {{
+      if (patch && typeof patch.disabled === 'boolean') micDisabled = patch.disabled;
+      if (patch && patch.active) throw Error('ordinary voice start reached');
+    }},
   }};
   ctx.showStatusToast = text => toasts.push(text);
   ctx.t = key => key;
@@ -74,7 +79,7 @@ def test_single_window_invitation_blocks_click_and_capture_until_input_is_return
           }}
         }}
         const intact = ctx.S.isTextSessionActive && !ctx.S.voiceStartPending && !ctx.isMicStarting
-          && !ctx.micButton.disabled && chat.sent.length === 0;
+          && !ctx.nekoSessionControl.isMicDisabled() && chat.sent.length === 0;
         chat.state('ending');
         const ending = await clickMic(ctx);
         chat.state('ended');

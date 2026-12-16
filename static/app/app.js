@@ -79,29 +79,13 @@ function init_app() {
     const S = window.appState;
 
     // --- 缓存 DOM 引用 ---
-    S.dom.micButton = document.getElementById('micButton');
-    S.dom.muteButton = document.getElementById('muteButton');
-    S.dom.screenButton = document.getElementById('screenButton');
-    S.dom.stopButton = document.getElementById('stopButton');
-    S.dom.resetSessionButton = document.getElementById('resetSessionButton');
-    S.dom.returnSessionButton = document.getElementById('returnSessionButton');
     S.dom.statusElement = document.getElementById('status');
     S.dom.statusToast = document.getElementById('status-toast');
-    S.dom.chatContainer = document.getElementById('chatContainer');
-    S.dom.textInputBox = document.getElementById('textInputBox');
-    S.dom.textInputArea = document.getElementById('text-input-area');
-    S.dom.textSendButton = document.getElementById('textSendButton');
-    S.dom.screenshotButton = document.getElementById('screenshotButton');
-    S.dom.avatarPreviewButton = document.getElementById('avatarPreviewButton');
-    S.dom.screenshotThumbnailContainer = document.getElementById('screenshot-thumbnail-container');
-    S.dom.screenshotsList = document.getElementById('screenshots-list');
-    S.dom.screenshotCount = document.getElementById('screenshot-count');
-    S.dom.clearAllScreenshots = document.getElementById('clear-all-screenshots');
 
     // --- 初始化音乐消息提示词模块 ---
     if (typeof window.MusicPrompt !== 'undefined') {
         try {
-            window.MusicPrompt.initMusicPromptModule(S.dom.textInputBox, S.dom.textInputArea);
+            window.MusicPrompt.initMusicPromptModule(null, null);
             console.log('[MusicPrompt] 模块已初始化');
         } catch (e) {
             console.error('[MusicPrompt] 初始化失败:', e);

@@ -229,23 +229,13 @@
     };
 
     function initFloatingButtonListeners() {
-        // DOM refs from orchestrator
-        const micButton = I.S.dom.micButton;
-        const screenButton = I.S.dom.screenButton;
-        const resetSessionButton = I.S.dom.resetSessionButton;
-        const muteButton = I.S.dom.muteButton;
-        const stopButton = I.S.dom.stopButton;
-        const textSendButton = I.S.dom.textSendButton;
-        const textInputBox = I.S.dom.textInputBox;
-        const screenshotButton = I.S.dom.screenshotButton;
-
         // 麦克风按钮（toggle模式） — Live2D / VRM 浮动按钮共用
         function isScreenSharingActive() {
             const sessionControl = window.nekoSessionControl;
             if (sessionControl && typeof sessionControl.isScreenSharing === 'function') {
                 return sessionControl.isScreenSharing();
             }
-            return !!(screenButton && screenButton.classList && screenButton.classList.contains('active'));
+            return false;
         }
 
         let screenSharingStartedByVoice = false;
@@ -1693,8 +1683,8 @@
                 console.log('[App] 已禁用 live2d-canvas 交互（pointer-events: none），等待过渡动画完成后再隐藏');
             }
 
-            // 语音启动中 resetSessionButton 会短暂 disabled；先在 goodbye 事件内让 Live2D
-            // 立即进入退出态，避免旧 reset click 被浏览器吞掉时模型停在原位。
+            // 语音启动中 reset 控件会短暂 disabled；先在 goodbye 事件内让 Live2D
+            // 立即进入退出态，避免 reset 触发被拦截时模型停在原位。
             const live2dContainerForGoodbye = document.getElementById('live2d-container');
             if (live2dContainerForGoodbye) {
                 I.playModelGoodbyeExit(live2dContainerForGoodbye, savedGoodbyeRect);
@@ -2037,69 +2027,6 @@
                     source: goodbyeDetail.source || 'goodbye-appearance',
                     reason: 'return-container-unavailable'
                 });
-            }
-
-            // 隐藏 side-btn 按钮和侧边栏
-            const sidebar = document.getElementById('sidebar');
-            const sidebarbox = document.getElementById('sidebarbox');
-
-            if (sidebar) {
-                sidebar.style.setProperty('display', 'none', 'important');
-                sidebar.style.setProperty('visibility', 'hidden', 'important');
-                sidebar.style.setProperty('opacity', '0', 'important');
-            }
-
-            if (sidebarbox) {
-                sidebarbox.style.setProperty('display', 'none', 'important');
-                sidebarbox.style.setProperty('visibility', 'hidden', 'important');
-                sidebarbox.style.setProperty('opacity', '0', 'important');
-            }
-
-            const sideButtons = document.querySelectorAll('.side-btn');
-            sideButtons.forEach(btn => {
-                btn.style.setProperty('display', 'none', 'important');
-                btn.style.setProperty('visibility', 'hidden', 'important');
-                btn.style.setProperty('opacity', '0', 'important');
-            });
-
-            // 自动折叠对话区
-            const chatContainerEl = document.getElementById('chat-container');
-            const isMobile = typeof window.isMobileWidth === 'function' ? window.isMobileWidth() : (window.innerWidth <= 768);
-            const collapseClass = isMobile ? 'mobile-collapsed' : 'minimized';
-
-            console.log('[App] 请他离开 - 检查对话区状态 - 存在:', !!chatContainerEl, '当前类列表:', chatContainerEl ? chatContainerEl.className : 'N/A', '将添加类:', collapseClass);
-
-            if (chatContainerEl && !chatContainerEl.classList.contains(collapseClass)) {
-                console.log('[App] 自动折叠对话区');
-                chatContainerEl.classList.add(collapseClass);
-                console.log('[App] 折叠后类列表:', chatContainerEl.className);
-
-                if (isMobile) {
-                    const chatContentWrapper = document.getElementById('chat-content-wrapper');
-                    const chatHeader = document.getElementById('chat-header');
-                    const textInputArea = document.getElementById('text-input-area');
-                    if (chatContentWrapper) chatContentWrapper.style.display = 'none';
-                    if (chatHeader) chatHeader.style.display = 'none';
-                    if (textInputArea) textInputArea.style.display = 'none';
-                }
-
-                const toggleChatBtn = document.getElementById('toggle-chat-btn');
-                if (toggleChatBtn) {
-                    const iconImg = toggleChatBtn.querySelector('img');
-                    if (iconImg) {
-                        iconImg.src = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png';
-                        iconImg.srcset = '/static/assets/neko-idle/chat-minimized-yarn-ball-116.png 1x, /static/assets/neko-idle/chat-minimized-yarn-ball-232.png 2x';
-                        iconImg.style.imageRendering = 'auto';
-                        iconImg.alt = window.t ? window.t('common.expand') : '展开';
-                    }
-                    toggleChatBtn.title = window.t ? window.t('common.expand') : '展开';
-
-                    if (isMobile) {
-                        toggleChatBtn.style.display = 'block';
-                        toggleChatBtn.style.visibility = 'visible';
-                        toggleChatBtn.style.opacity = '1';
-                    }
-                }
             }
 
             // 触发原有的离开逻辑（经 SessionControlStore 显式动作）
@@ -2532,8 +2459,7 @@
                 console.log('[App] 已恢复所有MMD弹窗的交互能力，数量:', allMmdPopups.length);
             }
 
-            // 恢复对话区
-            const chatContainerEl = document.getElementById('chat-container');
+            // 恢复 PNGTuber 浮动按钮
             const pngtuberFloatingButtons = document.getElementById('pngtuber-floating-buttons');
             if (isReturningToPngtuber && pngtuberFloatingButtons) {
                 pngtuberFloatingButtons.style.removeProperty('display');
@@ -2551,51 +2477,6 @@
                 });
             }
 
-            const isMobile = isMobileViewport;
-            const collapseClass = isMobile ? 'mobile-collapsed' : 'minimized';
-
-            console.log('[App] 检查对话区状态 - 存在:', !!chatContainerEl, '类列表:', chatContainerEl ? chatContainerEl.className : 'N/A', '目标类:', collapseClass);
-
-            if (chatContainerEl && (chatContainerEl.classList.contains('minimized') || chatContainerEl.classList.contains('mobile-collapsed'))) {
-                console.log('[App] 自动恢复对话区');
-                chatContainerEl.classList.remove('minimized');
-                chatContainerEl.classList.remove('mobile-collapsed');
-                console.log('[App] 恢复后类列表:', chatContainerEl.className);
-
-                if (isMobile) {
-                    const chatContentWrapper = document.getElementById('chat-content-wrapper');
-                    const chatHeader = document.getElementById('chat-header');
-                    const textInputArea = document.getElementById('text-input-area');
-                    if (chatContentWrapper) chatContentWrapper.style.removeProperty('display');
-                    if (chatHeader) chatHeader.style.removeProperty('display');
-                    if (textInputArea) textInputArea.style.removeProperty('display');
-                }
-
-                const toggleChatBtn = document.getElementById('toggle-chat-btn');
-                if (toggleChatBtn) {
-                    const iconImg = toggleChatBtn.querySelector('img');
-                    if (iconImg) {
-                        iconImg.src = '/static/icons/expand_icon_off.png';
-                        iconImg.removeAttribute('srcset');
-                        iconImg.style.imageRendering = '';
-                        iconImg.alt = window.t ? window.t('common.minimize') : '最小化';
-                    }
-                    toggleChatBtn.title = window.t ? window.t('common.minimize') : '最小化';
-
-                    if (typeof scrollToBottom === 'function') {
-                        setTimeout(scrollToBottom, 300);
-                    }
-
-                    if (isMobile) {
-                        toggleChatBtn.style.removeProperty('display');
-                        toggleChatBtn.style.removeProperty('visibility');
-                        toggleChatBtn.style.removeProperty('opacity');
-                    }
-                }
-            } else {
-                console.log('[App] 对话区未恢复 - 条件不满足');
-            }
-
             // 恢复基本的按钮状态
             I.S.isSwitchingMode = true;
 
@@ -2606,14 +2487,6 @@
                     mic: { recording: false, active: false },
                     screen: { active: false }
                 }, 'return-click-clear-voice-classes');
-            } else {
-                if (micButton && micButton.classList) {
-                    micButton.classList.remove('recording');
-                    micButton.classList.remove('active');
-                }
-                if (screenButton && screenButton.classList) {
-                    screenButton.classList.remove('active');
-                }
             }
 
             // 确保停止录音状态
@@ -2690,23 +2563,10 @@
                     screen: { disabled: true },
                     stop: { disabled: true }
                 }, 'return-click-restore-controls');
-            } else {
-                if (micButton) micButton.disabled = false;
-                if (resetSessionButton) resetSessionButton.disabled = false;
-                if (muteButton) muteButton.disabled = true;
-                if (screenButton) screenButton.disabled = true;
-                if (stopButton) stopButton.disabled = true;
             }
-            if (textSendButton) textSendButton.disabled = false;
-            if (textInputBox) textInputBox.disabled = false;
-            if (screenshotButton) screenshotButton.disabled = false;
 
             // 显示文本输入区
             I.S.voiceChatActive = false;
-            const textInputArea = document.getElementById('text-input-area');
-            if (textInputArea) {
-                textInputArea.classList.remove('hidden');
-            }
             if (typeof window.syncVoiceChatComposerHidden === 'function') {
                 window.syncVoiceChatComposerHidden(false);
             }
@@ -2799,10 +2659,8 @@
     I.mod.returnFromGoodbye = I.returnFromGoodbye;
 
     // ================================================================
-    //  5. ensureHiddenElements & final UI init  (app.js lines 11354-11420)
+    //  5. ensureHiddenElements & final UI init  (wrapup-final-guards.js)
     // ================================================================
-
-    /** Force sidebar/sidebarbox/status to stay hidden. */
 
     Object.assign(window.appUi, I.mod || {});
 })();

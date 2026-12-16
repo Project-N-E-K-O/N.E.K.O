@@ -55,6 +55,8 @@ class _KnowledgeJobsMixin:
                 "broken": record.pack_id in self._broken_packs,
                 "entries": record.entries,
                 "installed_at": record.installed_at,
+                "install_id": record.import_job_id or record.installed_at,
+                "notified_release": record.notified_release,
                 "updated_at": record.updated_at,
             }
             for record in sorted(self._registry.packs.values(), key=lambda item: item.pack_id)
@@ -67,6 +69,43 @@ class _KnowledgeJobsMixin:
         ]
         jobs = [job.to_json() for job in reversed(self._jobs.values()) if job.subscription is not None]
         return {"installed": installed, "imports": admitting + jobs}
+
+    async def update_notices(self, action: str, owner: str, items: list[dict]) -> dict:
+        """Reserve briefly across windows. Only an opened dialog changes the registry."""
+        from . import service as _svc
+
+        async def apply():
+            registry = self._registry
+            now = asyncio.get_running_loop().time()
+            self._notice_claims = {k: v for k, v in self._notice_claims.items() if v[3] > now}
+            accepted = []
+            for item in items:
+                key, release, installation = item["pack_id"], item["release_number"], item["install_id"]
+                record = registry.packs.get(key)
+                if (not record or not record.subscription or record.notified_release >= release
+                        or installation != (record.import_job_id or record.installed_at)
+                        or record.subscription.artifact_sha256 != item["installed_sha256"]):
+                    continue
+                claim = self._notice_claims.get(key)
+                identity = (owner, release, installation)
+                if action == "claim":
+                    if claim and claim[2] == installation and claim[:3] != identity:
+                        continue
+                    self._notice_claims[key] = (*identity, now + 30)
+                elif action == "manual" or (claim and claim[:3] == identity):
+                    self._notice_claims.pop(key, None)
+                    if action != "release":
+                        registry = registry.with_pack(replace(record, notified_release=release))
+                else:
+                    continue
+                accepted.append(key)
+            if registry is not self._registry:
+                # Do not change pack timestamps, enabled flags or index contents.
+                await self._thread(_svc.save_registry, self.root, registry)
+                self._publish_registry(registry)
+            return {"pack_ids": accepted}
+
+        return await self._locked(apply)
 
     def _staged_subscription_job(self, subscription: KnowledgeSubscription) -> ImportJob | None:
         """The queued or building import of exactly this subscription, unless a removal overrides it."""
@@ -177,6 +216,27 @@ class _KnowledgeJobsMixin:
     def _release_parse_slot(self) -> None:
         self._parsing -= 1
 
+    @staticmethod
+    def _update_matches(previous, subscription, frozen):
+        if not subscription:
+            return True
+        if "update_base" not in frozen:
+            # An earlier unsubscribe can finish while a fresh subscribe parses.
+            # Only the removal ordering rules may cancel that fresh request.
+            if previous is None and not frozen.get("subscription_retry"):
+                return True
+            # Legacy jobs cannot prove a replacement baseline. Allow a first install only.
+            return frozen.get("subscription_base") == (
+                (previous.import_job_id or previous.installed_at) if previous else None
+            )
+        # An explicit update can never become a fresh install. Recheck under
+        # the commit lock, including retries restored from the job journal.
+        return bool(previous and previous.subscription and subscription
+                    and previous.subscription.material_type == subscription.material_type
+                    and previous.subscription.channel == subscription.channel
+                    and frozen["update_base"] == [previous.import_job_id or previous.installed_at,
+                                                  previous.subscription.artifact_sha256])
+
     async def _import_parsed(
         self,
         raw: bytes,
@@ -238,6 +298,9 @@ class _KnowledgeJobsMixin:
             return {"ok": True, "pack_id": pack.pack_id, "unchanged": True, "state": "active"}
         # After the awaits above and with none before the reservation below;
         # the commit checks once more under the lock.
+        if not self._update_matches(self._registry.packs.get(pack.pack_id), subscription,
+                                    (options or {}).get("frozen_input", {})):
+            return {"ok": False, "reason": "pack_changed"}
         if self._identity_conflict(pack.pack_id, subscription):
             return {"ok": False, "reason": "subscription_identity_mismatch"}
         # Admission is checked and reserved without an await in between, so
@@ -702,6 +765,10 @@ class _KnowledgeJobsMixin:
         # a later pack removal can supersede both JSON and ZIP retries.
         arrived_at = self._reserve_arrival()
         options = {"kind": job.kind, "origin": job.origin, "enabled": job.initial_enabled, "frozen_input": job.frozen_input}
+        if job.subscription:
+            options["frozen_input"] = {**job.frozen_input, "subscription_retry": True}
+            if not self._update_matches(self._registry.packs.get(job.pack_id), job.subscription, options["frozen_input"]):
+                return {"ok": False, "reason": "pack_changed"}
         if job.archive_sha256:
             path = await self._thread(self.artifact_path, job.archive_sha256)
             from utils.knowledge_package import DEFAULT_LIMITS, hash_file
@@ -900,6 +967,8 @@ class _KnowledgeJobsMixin:
                 # and chunk count were for other bytes.
                 raise _svc.KnowledgeUnavailable("knowledge_error")
             pack = decode_pack_bytes(raw)
+            if not self._update_matches(previous, job.subscription, job.frozen_input):
+                raise KnowledgePackError("pack_changed")
             self._check_commit_sources(pack, sha, previous, job)
             # Assets may become available between admission and commit. Use
             # this single fit for capacity, registry metadata and SQLite.

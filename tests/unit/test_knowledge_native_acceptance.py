@@ -53,7 +53,7 @@ def _run_stage(root: Path, model_root: Path, stage: str) -> dict:
         # of importing a test function or weakening its streaming assertions.
         env["NEKO_UNIFIED_PACKAGE_FIXTURES"] = str(root / "market-fixture")
         arguments = ["-m", "pytest", "plugin/tests/unit/server/test_unified_knowledge_native_roundtrip.py"
-                     "::test_real_builder_native_worker_installs_seeded_market_pack",
+                     "::test_real_builder_native_worker_installs_seeded_market_pack[external-builder]",
                      "-v", "-rfE", "-o", "junit_family=xunit1",
                      "--basetemp", str(root / "plugin-tmp"), "--junitxml", str(root / "market.xml")]
     else:

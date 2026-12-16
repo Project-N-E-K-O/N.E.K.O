@@ -15,7 +15,7 @@ from uuid import UUID
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from plugin.server.routes import market_bridge as account
@@ -101,8 +101,15 @@ async def _payload(request: Request) -> dict:
     async for block in capped_body(request, 32 * 1024):
         raw.extend(block)
     value = json.loads(raw)
-    if not isinstance(value, dict) or set(value) != {"pack_id", "artifact_id", "publish_confirmed", "client_request_id", "title", "description"}:
+    if not isinstance(value, dict) or set(value) - {"update"} != {"pack_id", "artifact_id", "publish_confirmed", "client_request_id", "title", "description"}:
         raise ValueError("invalid_request")
+    if "update" in value:
+        target = value["update"]
+        if (not isinstance(target, dict) or set(target) - {"submission_revision"} != {"id", "revision", "release_notes"}
+                or type(target.get("submission_revision", 0)) is not int or target.get("submission_revision", 0) < 0
+                or any(type(target[k]) is not int or target[k] <= 0 for k in ("id", "revision"))
+                or not isinstance(target["release_notes"], str) or len(target["release_notes"]) > 500):
+            raise ValueError("invalid_request")
     if value["publish_confirmed"] is not True:
         raise ValueError("market_publication_not_confirmed")
     if not isinstance(value["artifact_id"], str) or not _HASH.fullmatch(value["artifact_id"]):
@@ -152,6 +159,67 @@ async def _download(client: httpx.AsyncClient, target: Path, artifact_id: str):
     return await _thread(validate_package, target, expected_sha256=artifact_id)
 
 
+def _market_client(base: str, *, timeout: float) -> httpx.AsyncClient:
+    """Market requests use OAuth only. Instance proof belongs to the local artifact client."""
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=False, **account.market_client_options(base))
+
+
+@router.get("/publication-targets")
+async def publication_targets(request: Request, token: str, pack_id: str, artifact_id: str,
+                              material_type: str | None = None, created_id: int | None = Query(None, gt=0, le=2**31 - 1)):
+    account._require_local_bridge_token_access(request)
+    account._verify_token(token)
+    base = get_market_api_url().rstrip("/")
+    if not _safe_market_base(base) or not _HASH.fullmatch(artifact_id):
+        return _failure("market_not_connected", 503)
+    try:
+        credentials = await account._authenticated_market_token()
+        headers = {"Authorization": "Bearer " + credentials["access_token"]}
+        can_resubmit = False
+        async with _market_client(base, timeout=12) as client:
+            async with client.stream("GET", base + "/api/v1/me/knowledge-packages", params={"pack_id": pack_id},
+                                     headers=headers) as response:
+                if response.status_code == 401:
+                    await _thread(_expire_rejected_market_user, credentials)
+                    return _failure("market_auth_required", 401)
+                response.raise_for_status()
+                items = (await _json(response))["items"]
+            # The list only includes published works. Verify the previous submission
+            # with the author's credentials before allowing another creation.
+            if created_id is not None and not any(item["id"] == created_id for item in items):
+                async with client.stream("GET", f"{base}/api/v1/shares/{created_id}", headers=headers) as response:
+                    if response.status_code == 401:
+                        await _thread(_expire_rejected_market_user, credentials)
+                        return _failure("market_auth_required", 401)
+                    if response.status_code == 404:
+                        detail = (await _json(response)).get("detail")
+                        if not isinstance(detail, dict) or detail.get("code") != "share_not_found":
+                            response.raise_for_status()
+                        can_resubmit = True
+                    else:
+                        response.raise_for_status()
+                        work = await _json(response)
+                        if work["id"] != created_id or work["kind"] != "knowledge":
+                            raise ValueError("invalid_response")
+                        can_resubmit = work["status"] in ("rejected", "withdrawn")
+        if items and not material_type:
+            # Older export jobs have no material type. Read the actual artifact,
+            # never the current local pack which may have changed or been removed.
+            with tempfile.TemporaryDirectory(prefix="neko-publication-") as directory:
+                async with httpx.AsyncClient(timeout=180, trust_env=False,
+                                             event_hooks=internal_service_event_hooks()) as local:
+                    checked = await _download(local, Path(directory) / "artifact.zip", artifact_id)
+                if checked.manifest["package_id"] != pack_id:
+                    return _failure("market_identity_mismatch", 409)
+                material_type = checked.pack["material_type"]
+        return {"ok": True, "can_resubmit": can_resubmit,
+                "items": [item for item in items if item["material_type"] == material_type]}
+    except HTTPException:
+        return _failure("market_auth_required", 401)
+    except (httpx.HTTPError, KeyError, TypeError, ValueError, OSError):
+        return _failure("market_publication_failed", 503)
+
+
 @router.post("/publish")
 async def publish_knowledge(request: Request, token: str = Query(...)):
     """Expose one explicit, idempotent public action inside the account process."""
@@ -184,8 +252,6 @@ async def _publish_owned(data: dict):
     """One task owns all scratch files until every native operation has ended."""
     directory = None
     try:
-        from fastapi import HTTPException
-
         base = get_market_api_url().rstrip("/")
         if not _safe_market_base(base):
             return _failure("market_not_connected", 503)
@@ -206,6 +272,13 @@ async def _publish_owned(data: dict):
             boundary = "neko-knowledge-" + secrets.token_hex(16)
             fields = {"kind": "knowledge", "title": data["title"], "description": data["description"],
                       "client_request_id": data["client_request_id"]}
+            update = data.get("update")
+            url = base + "/api/v1/shares"
+            if update:
+                fields = {"revision": str(update["revision"]), "release_notes": update["release_notes"],
+                          "submission_revision": str(update.get("submission_revision", 0)),
+                          "client_request_id": data["client_request_id"]}
+                url += f"/{update['id']}/file"
             prefix = b"".join((f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode()
                               for key, value in fields.items())
             prefix += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{data["artifact_id"]}.neko-knowledge.zip"\r\nContent-Type: application/zip\r\n\r\n').encode()
@@ -233,19 +306,30 @@ async def _publish_owned(data: dict):
             # downloads, but keep the user's configured CA trust.
             async with (
                 aclosing(body()) as upload,
-                httpx.AsyncClient(timeout=180.0, follow_redirects=False,
-                                  **account.market_client_options(base)) as market_client,
+                _market_client(base, timeout=180.0) as market_client,
             ):
-                async with market_client.stream("POST", base + "/api/v1/shares", content=upload, headers=headers) as response:
+                async with market_client.stream("PUT" if update else "POST", url, content=upload, headers=headers) as response:
                     if response.status_code == 401:
                         await _thread(_expire_rejected_market_user, credentials)
                         return _failure("market_auth_required", 401)
+                    if update and response.status_code == 409:
+                        try:
+                            detail = (await _json(response)).get("detail")
+                        except ValueError:
+                            detail = None
+                        if isinstance(detail, dict) and detail.get("code") == "share_knowledge_unchanged":
+                            return _failure("share_knowledge_unchanged", 409)
+                        return _failure("market_update_conflict", 409)
                     if not response.is_success:
                         return _failure("market_publication_failed", response.status_code)
                     result = await _json(response)
+            submitted = result.get("knowledge_update") if update else result
             if (result.get("kind") != "knowledge" or type(result.get("id")) is not int
-                    or result.get("file_sha256") != data["artifact_id"]):
+                    or (update and result["id"] != update["id"])
+                    or not isinstance(submitted, dict) or submitted.get("file_sha256") != data["artifact_id"]):
                 return _failure("market_publication_failed", 502)
+            if update:
+                return {"ok": True, "share": {"id": result["id"], "status": "pending_review"}}
             return {"ok": True, "share": {key: result.get(key) for key in ("id", "status", "revision", "file_sha256")}}
     except PackageError as error:
         return _failure(error.reason, 422)

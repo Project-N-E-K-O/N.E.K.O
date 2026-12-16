@@ -87,6 +87,7 @@ class ImportJob:
             "updated_at": self.updated_at,
             "subscription": self.subscription.to_json() if self.subscription else None,
             "kind": self.kind,
+            **({"is_update": True} if self.subscription and self.frozen_input and "update_base" in self.frozen_input else {}),
             "result": self.result,
         }
 

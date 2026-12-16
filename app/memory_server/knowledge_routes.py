@@ -121,7 +121,11 @@ class _SharedEmbedder:
         if service.is_available():
             return "ready"
         if service.is_disabled():
-            return "disabled"
+            # Only a user opt-out is "off". A failed load won't retry on its own.
+            reason = service.disable_reason()
+            if reason == "model_file_missing":
+                return "model_missing"
+            return "disabled" if reason == "user_disabled_via_config" else "unavailable"
         return "loading"
 
     def model_id(self) -> str | None:
@@ -574,6 +578,12 @@ async def _streamed_pack_import(request: Request, service: KnowledgeService, *, 
             # source documents. Only verified market subscriptions retain the
             # existing opt-in policy of the subscription transport.
             options = None if subscribed else {"origin": "imported", "enabled": False}
+            if subscribed and ("install_id" in form or "installed_sha256" in form):
+                installation, digest = form.get("install_id"), form.get("installed_sha256")
+                if (not isinstance(installation, str) or not 1 <= len(installation) <= 100
+                        or not isinstance(digest, str) or len(digest) != 64):
+                    return _failure("invalid_request", 400)
+                options = {"frozen_input": {"update_base": [installation, digest]}}
             return await _call(lambda svc: svc.import_pack(path, subscription=subscription, _options=options))
         except BodyTooLarge:
             return _failure("pack_too_large", 413)
@@ -891,6 +901,23 @@ async def knowledge_subscriptions():
         return svc.subscription_state()
 
     return await _call(run)
+
+
+@router.post("/subscriptions/notices")
+async def knowledge_notices(request: Request):
+    data = await _json_object(request)
+    if not data or data.get("action") not in ("claim", "release", "shown", "manual"):
+        return _failure("invalid_request", 400)
+    owner, items = data.get("owner"), data.get("items")
+    if (not isinstance(owner, str) or not 1 <= len(owner) <= 64
+            or not isinstance(items, list) or not 1 <= len(items) <= 500):
+        return _failure("invalid_request", 400)
+    for item in items:
+        if (not isinstance(item, dict) or not _pack_id(item) or type(item.get("release_number")) is not int
+                or not 0 < item["release_number"] <= 2**31 - 1 or not isinstance(item.get("install_id"), str)
+                or not isinstance(item.get("installed_sha256"), str)):
+            return _failure("invalid_request", 400)
+    return await _call(lambda svc: svc.update_notices(data["action"], owner, items))
 
 
 @router.post("/subscriptions/remove")

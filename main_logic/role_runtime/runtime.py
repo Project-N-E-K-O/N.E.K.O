@@ -16,11 +16,21 @@ _log = logging.getLogger(__name__)
 _T = TypeVar("_T")
 
 
+def _retired(manager) -> bool:
+    return any(getattr(manager, flag, False) is True for flag in ("_manager_shutdown", "_role_runtime_retired"))
+
+
+def _reloading(manager) -> bool:
+    return getattr(manager, "_reload_pending", False) is True
+
+
+def unavailable(manager) -> bool:
+    """An interrupted role must not fall back to an unscoped proactive turn."""
+    return _retired(manager) or _reloading(manager)
+
+
 def _identity(manager) -> str | None:
-    if not settings.enabled() or any(
-        getattr(manager, flag, False) is True
-        for flag in ("_manager_shutdown", "_role_runtime_retired", "_reload_pending")
-    ):
+    if not settings.enabled() or _retired(manager):
         return None
     profiles = getattr(manager, "lanlan_basic_config", None)
     name = getattr(manager, "lanlan_name", None)
@@ -54,9 +64,17 @@ class RoleRuntime:
     def input_revision(self) -> int:
         return self._input_revision
 
-    def current(self) -> bool:
+    @property
+    def reload_generation(self) -> int:
+        """Identify a reload even if it finished between two checks of this role."""
+        return getattr(self.manager, "_reload_generation", 0)
+
+    def _attached(self) -> bool:
         return (not self.closed and getattr(self.manager, "_role_runtime", None) is self
                 and _identity(self.manager) == self.kernel.role_id)
+
+    def current(self) -> bool:
+        return self._attached() and not _reloading(self.manager)
 
     def attach(self, key: str, component: _T) -> _T:
         if not self.current():
@@ -142,12 +160,13 @@ def get_runtime(manager) -> RoleRuntime | None:
     _resume_closes(manager)
     owner = getattr(manager, "_role_runtime", None)
     if isinstance(owner, RoleRuntime):
-        if owner.current():
-            return owner
-        retire(manager)
-        return None
+        if not owner._attached():
+            retire(manager)
+            return None
+        # A temporary reload pauses access without tearing down the role.
+        return None if _reloading(manager) else owner
     uid = _identity(manager)
-    if uid is None:
+    if uid is None or _reloading(manager):
         return None
     manager._role_runtime = owner = RoleRuntime(manager, uid)
     try:

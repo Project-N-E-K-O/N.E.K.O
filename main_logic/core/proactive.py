@@ -21,7 +21,7 @@ Method-only mixin: every instance attribute is assigned in
 
 import asyncio
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from main_logic.omni_realtime_client import (
     MultimodalTurnDelivery,
     OmniRealtimeClient,
@@ -1283,6 +1283,7 @@ class ProactiveMixin:
         language: str | None = None,
         allow_vision: bool = True,
         vision_consent_epoch: int | None = None,
+        still_allowed: Callable[[], bool] | None = None,
     ) -> bool:
         """Inject a text prompt to nudge the voice model into speaking.
 
@@ -1315,6 +1316,9 @@ class ProactiveMixin:
         # Share the callback-inject lock so a scheduled nudge cannot register a
         # second no-id fallback while an agent callback inject is unresolved.
         async with self._voice_proactive_inject_lock:
+            # A user turn can start and finish while this opening waits.
+            if still_allowed is not None and not still_allowed():
+                return False
             session = self.session
             if not self.is_active or not isinstance(session, OmniRealtimeClient):
                 return False
@@ -1734,6 +1738,8 @@ class ProactiveMixin:
         expected_speech_id: str | None = None,
         expected_user_engagement_time: Any = Ellipsis,
         expected_round_id: str | None = None,
+        *,
+        first_output_allowed: Callable[[], bool] | None = None,
     ) -> bool:
         """Feed text to the TTS pipeline only, without sending it to the frontend display.
 
@@ -1783,6 +1789,9 @@ class ProactiveMixin:
                     len(text),
                 )
                 return False
+            # The caller supplies this guard only before its first output.
+            if first_output_allowed is not None and not first_output_allowed():
+                return False
             if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                 try:
                     self._enqueue_tts_text_chunk(self.current_speech_id, text)
@@ -1806,6 +1815,8 @@ class ProactiveMixin:
         expected_user_engagement_time: Any = Ellipsis,
         expected_round_id: str | None = None,
         vision_consent_epoch: int | None = None,
+        *,
+        text_still_allowed: Callable[[], bool] | None = None,
     ) -> bool:
         """Wrap-up after streaming completes: deliver the full text in one shot + record history + TTS/turn end signals.
 
@@ -1918,6 +1929,16 @@ class ProactiveMixin:
                 "closed": False,
                 "lifecycle": "proactive_direct",
             }
+
+            def may_publish() -> bool:
+                if not ProactiveMixin._proactive_round_owned(self, expected_round_id):
+                    return False
+                # Only the caller knows whether text is the first output:
+                # enabling TTS does not mean it accepted the first chunk.
+                if text_still_allowed is not None and not observation["started"]:
+                    return text_still_allowed()
+                return True
+
             token = conversation_reply_observation.set(observation)
             try:
                 published = await self.send_lanlan_response(
@@ -1928,8 +1949,9 @@ class ProactiveMixin:
                     expected_user_engagement_time=expected_user_engagement_time,
                     on_published=publication_times.append,
                     publish_if=(
-                        None if expected_round_id is None
-                        else lambda: ProactiveMixin._proactive_round_owned(self, expected_round_id)
+                        may_publish
+                        if expected_round_id is not None or text_still_allowed is not None
+                        else None
                     ),
                 )
             except (asyncio.CancelledError, Exception) as exc:

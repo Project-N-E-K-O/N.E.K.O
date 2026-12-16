@@ -15,7 +15,7 @@
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
     <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
-    <!-- 会话控制单一状态源（与 index.html 同序加载，无 #sidebar DOM 时也可独立运行） -->
+    <!-- 会话控制单一状态源（与 index.html 同序加载，独立运行） -->
     <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
@@ -215,22 +215,16 @@
            仍不注入任何 full 形态样式/动画/mask。玻璃流光只在上方带门槛的 Electron full
            独立窗口（neko-electron-runtime + attr=full）复活，两者互不影响。
            ────────────────────────────────────────────────────────────────────── */
-        body.yui-guide-chat-buttons-disabled #react-chat-window-shell button,
-        body.yui-guide-chat-buttons-disabled #toggle-chat-btn {
+        body.yui-guide-chat-buttons-disabled #react-chat-window-shell button {
             pointer-events: none !important;
         }
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-panel,
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input-shell,
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input,
-        body.yui-guide-chat-buttons-disabled #text-input-area,
-        body.yui-guide-chat-buttons-disabled #textInputBox,
-        body.yui-guide-chat-buttons-disabled #neko-resize-handle,
         body.yui-guide-chat-buttons-disabled #react-chat-window-shell .react-chat-resize-edge {
             pointer-events: none !important;
         }
-        body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input,
-        body.yui-guide-chat-buttons-disabled #textInputBox,
-        body.yui-guide-chat-buttons-disabled #toggle-chat-btn {
+        body.yui-guide-chat-buttons-disabled #react-chat-window-shell .composer-input {
             caret-color: transparent !important;
             user-select: none !important;
         }
@@ -329,66 +323,6 @@
         #react-chat-window-shell .composer-bottom-tools > .composer-tool-divider:nth-last-child(2) {
             display: inline !important;
         }
-        /* 隐藏旧版 chat */
-        #chat-container { display: none !important; }
-        /* 旧版 chat 样式保留但不激活（app-*.js 的 getElementById 依赖 DOM 存在）*/
-        /*chat-container 填满窗口（窗口大小由 JS 控制）*/
-        .legacy-chat-style #chat-container {
-            position: fixed !important;
-            left: 0 !important; top: 0 !important;
-            width: 100% !important; height: 100% !important;
-            max-height: 100% !important;
-            border: none !important; margin: 0 !important;
-            bottom: auto !important; right: auto !important;
-            /* 独立窗口容器始终 100%，禁用 index.css 的 width/height 过渡
-               —— 否则 setBounds 缩窗时容器会动画延迟跟随，导致跳变 */
-            transition: box-shadow 0.2s ease, transform 0.32s ease !important;
-        }
-        #chat-container::before { border-radius: 8px !important; }
-        #chat-header { cursor: grab; user-select: none; }
-
-        /* 折叠态毛线球 */
-        #chat-container.minimized {
-            width: 51px !important; height: 51px !important;
-            max-height: 51px !important; min-width: 0 !important; min-height: 0 !important;
-            border-radius: 50% !important;
-            background: transparent image-set(url('/static/assets/neko-idle/chat-minimized-yarn-ball-116.png?v={{ static_asset_version }}') 1x, url('/static/assets/neko-idle/chat-minimized-yarn-ball-232.png?v={{ static_asset_version }}') 2x) center / contain no-repeat !important;
-            box-shadow: none !important;
-            animation: none !important;
-            cursor: pointer !important;
-            image-rendering: auto !important;
-            left: 50% !important; top: 50% !important;
-            transform: translate(-50%, -50%) !important;
-            overflow: visible !important;
-        }
-        /* 折叠态禁用原生拖拽，改用 JS 手动拖拽 + 点击展开 */
-        #chat-container.minimized,
-        #chat-container.minimized * {
-            -webkit-app-region: no-drag !important;
-        }
-        /* 折叠球拖拽中：禁用呼吸动画和 box-shadow，减少透明窗口 setBounds 重绘开销 */
-        #chat-container.minimized.dragging {
-            animation: none !important;
-            box-shadow: none !important;
-            transition: none !important;
-        }
-        #chat-container.minimized::before {
-            border-radius: 50% !important;
-            background: transparent !important;
-        }
-
-        /* resize 手柄 */
-        #neko-resize-handle {
-            position: absolute; right: 2px; bottom: 2px;
-            width: 16px; height: 16px; z-index: 100;
-            cursor: nwse-resize; opacity: 0.7; pointer-events: auto;
-            background-image: linear-gradient(135deg,
-                transparent 0 35%, rgba(68,183,254,.42) 35% 43%,
-                transparent 43% 52%, rgba(68,183,254,.58) 52% 60%,
-                transparent 60% 70%, rgba(68,183,254,.78) 70% 78%,
-                transparent 78% 100%);
-        }
-        #neko-resize-handle:hover { opacity: 1; }
 
         /* 暗色模式透明背景覆盖 —— dark-mode.css / index.css 的 max-width:768px
            媒体查询会将 html/body 背景设为 #000，但 chat 窗口宽度 400px 始终命中。
@@ -400,88 +334,6 @@
         html[data-theme="dark"]:not(.lanlan-pet-mode),
         html[data-theme="dark"]:not(.lanlan-pet-mode) body {
             background: transparent !important;
-        }
-
-        /* resize 期间：CSS 变量即时跟随鼠标，min() 确保不超过 viewport 防止裁切
-           —— 缩小时 CSS 变量 < viewport → 即时生效；放大时 CSS 变量 > viewport → 钳位到 100vw/vh，等 setBounds 追上 */
-        html.neko-resizing #chat-container {
-            width: min(var(--neko-resize-w, 100%), 100vw) !important;
-            height: min(var(--neko-resize-h, 100%), 100vh) !important;
-            max-height: min(var(--neko-resize-h, 100%), 100vh) !important;
-            transition: none !important;
-        }
-        html.neko-resizing #chat-container::before {
-            /* 禁用 backdrop-filter 大幅减少 resize 期间 GPU 重绘压力 */
-            backdrop-filter: none !important;
-            -webkit-backdrop-filter: none !important;
-            transition: none !important;
-        }
-        html.neko-resizing #chat-content-wrapper {
-            scroll-behavior: auto !important;
-        }
-
-        /* 折叠动画：缩小 + 淡出 */
-        #chat-container.neko-collapsing {
-            transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1),
-                        opacity 0.28s ease !important;
-            transform-origin: left bottom !important;
-            transform: scale(0.12) !important;
-            opacity: 0 !important;
-            pointer-events: none !important;
-            overflow: hidden !important;
-        }
-        /* 展开动画起始态 */
-        #chat-container.neko-expand-start {
-            transform: scale(0.12) !important;
-            opacity: 0 !important;
-            transition: none !important;
-            pointer-events: none !important;
-        }
-        /* 展开动画目标态 */
-        #chat-container.neko-expanding {
-            transform: scale(1) !important;
-            opacity: 1 !important;
-            transition: transform 0.28s cubic-bezier(0.25, 0.46, 0.45, 0.94),
-                        opacity 0.28s ease !important;
-            transform-origin: left bottom !important;
-            pointer-events: none !important;
-        }
-
-        /* 独立窗口始终使用桌面样式，屏蔽 index.css / dark-mode.css 768px 移动端媒体查询
-           —— 300px 缓冲扩展策略会使 viewport 跨越 768px 断点，导致布局跳变 */
-        #chat-header {
-            height: 48px !important;
-            font-size: inherit !important;
-        }
-        #chat-content-wrapper {
-            padding: 16px !important;
-            padding-top: 48px !important;
-            background: rgba(249, 249, 249, 0.7) !important;
-        }
-        #text-input-area {
-            padding: 12px !important;
-            background: rgba(255, 255, 255, 0.5) !important;
-            /* 禁用 index.css 的 transition: all 0.3s，避免 resize 时布局动画 */
-            transition: none !important;
-        }
-        #textInputBox {
-            height: 102px !important;
-        }
-        #button-group {
-            gap: 6px !important;
-        }
-        #textSendButton,
-        #screenshotButton {
-            padding: 8px 16px !important;
-            font-size: inherit !important;
-            min-width: auto !important;
-        }
-        /* 暗色模式同理（桌面默认值：dark-mode.css line 146, 172）*/
-        [data-theme="dark"] #chat-content-wrapper {
-            background: rgba(25, 25, 25, 0.8) !important;
-        }
-        [data-theme="dark"] #text-input-area {
-            background: rgba(40, 40, 40, 0.65) !important;
         }
     </style>
 </head>
@@ -512,62 +364,6 @@
     <div id="live2d-container" style="display:none;"><canvas id="live2d-canvas"></canvas></div>
     <div id="vrm-container" style="display:none;"><canvas id="vrm-canvas"></canvas></div>
     <div id="subtitle-display" class="hidden" style="display:none;"><span id="subtitle-text"></span></div>
-
-    <!-- 与 index.html 完全相同的 chat DOM -->
-    <div id="chat-container">
-        <div id="chat-header">
-            <img src="/static/icons/chat_icon.png" data-i18n-alt="chat.title" alt="对话"
-                style="width:28px;height:28px;object-fit:contain;margin-right:6px;vertical-align:middle;image-rendering:-webkit-optimize-contrast;image-rendering:crisp-edges;">
-            <span id="chat-title" data-i18n="chat.title">対話</span>
-        </div>
-        <button id="toggle-chat-btn" data-i18n-title="common.minimize" title="最小化"><img
-                src='/static/icons/expand_icon_off.png' alt="最小化" data-i18n-alt="common.minimize"
-                width="32" height="32" style="object-fit:cover;pointer-events:none;"></button>
-        <div id="chat-tooltip" data-i18n="chat.tooltip">✨ 対話区</div>
-        <div id="chat-content-wrapper">
-            <div id="chatContainer"></div>
-        </div>
-        <div id="text-input-area">
-            <div id="screenshot-thumbnail-container">
-                <div id="screenshots-header">
-                    <span id="screenshots-title" data-i18n="chat.screenshotsTitle">📸 待发送截图</span><span
-                        id="screenshot-count-wrapper"> (<span id="screenshot-count">0</span>)</span>
-                    <button id="clear-all-screenshots" data-i18n="chat.clearAll">清空全部</button>
-                </div>
-                <div id="screenshots-list"></div>
-            </div>
-            <div id="text-input-row">
-                <textarea id="textInputBox" data-i18n-placeholder="chat.textInputPlaceholder"
-                    placeholder="文字聊天模式...回车发送，Shift+回车换行" tabindex="0"></textarea>
-                <div id="button-group">
-                    <button id="textSendButton"><img src="/static/icons/send_icon.png" alt=""><span
-                            data-i18n="chat.send">发送</span></button>
-                    <button id="screenshotButton"><img src="/static/icons/chat_shot.png" alt=""><span
-                            class="desktop-text" data-i18n="chat.screenshot">截图</span><span class="mobile-text"
-                            data-i18n="chat.takePhoto">拍照</span></button>
-                </div>
-            </div>
-        </div>
-        <div id="neko-resize-handle"></div>
-    </div>
-
-    <!--
-        ⚠️ 以下按钮永远不会显示，但绝对不能删除！
-        JS 层（app-buttons.js / app-websocket.js / app-screen.js 等）通过
-        getElementById 获取这些元素的引用，用来：
-          1. 绑定 click 事件 → 触发 WebSocket 后端调用（start_session / end_session / stream_data）
-          2. 读写 disabled / active / recording 等状态 → 判断当前会话模式
-        删除这些元素会导致 getElementById 返回 null，所有语音、屏幕共享、会话管理功能静默失败。
-        因为用户永远看不到这些按钮，所以也不需要做 i18n 翻译。
-    -->
-    <div id="sidebar" style="display:none;">
-        <button id="micButton">开始语音</button>
-        <button id="muteButton" disabled>暂停</button>
-        <button id="screenButton" disabled>屏幕</button>
-        <button id="stopButton" disabled>停止</button>
-        <button id="resetSessionButton">重置</button>
-        <button id="returnSessionButton">返回</button>
-    </div>
 
     <!-- React Chat（与 index.html 完全相同的 DOM 结构）-->
     <!-- overlay 默认 hidden（与 index.html 一致）：在 React 挂载完成、shell 已带

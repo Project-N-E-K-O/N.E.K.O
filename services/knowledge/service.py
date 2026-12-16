@@ -149,7 +149,7 @@ class Embedder(Protocol):
     """
 
     def state(self) -> str:
-        """``ready`` / ``loading`` / ``disabled`` / ``unavailable``."""
+        """``ready`` / ``loading`` / ``model_missing`` / ``disabled`` / ``unavailable``."""
 
     def model_id(self) -> str | None:
         """Id of the loaded model; vectors are only comparable within one id."""
@@ -312,6 +312,7 @@ class KnowledgeService(
         # their refusal), by arrival number: the market page must be able to
         # see an import that has not become a job yet.
         self._incoming: dict[int, KnowledgeSubscription] = {}
+        self._notice_claims: dict[str, tuple[str, int, str, float]] = {}
         # Arrival numbers whose admission runs on its own (shielded), which
         # then owns removing the ``_incoming`` entry.
         self._admission_owned: set[int] = set()

@@ -39,7 +39,7 @@
          未收到"只读"前两者都不拦任何操作（单终端行为不变）。 -->
     <script src="/static/app/app-readonly-lock.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
-    <!-- 会话控制单一状态源（替代 #sidebar 隐藏 DOM 按钮读写与合成 .click()；过渡期单向镜像同步到 #sidebar） -->
+    <!-- 会话控制单一状态源（管理语音/屏幕共享/静音/重置/返回状态与显式动作） -->
     <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
@@ -53,8 +53,6 @@
     <link rel="stylesheet" href="/static/css/subtitle.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/social-hub.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/visit-cat-world.css?v={{ static_asset_version }}">
-    <style>/* React chat adapter: hide old chat */
-    #chat-container { display: none !important; visibility: hidden !important; }</style>
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
     <link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css?v={{ react_chat_asset_version }}">
     <link rel="stylesheet" href="/static/css/minimized-chat-message.css?v={{ react_chat_asset_version }}">
@@ -89,87 +87,18 @@
 <body class="subtitle-web-host nk-dialogs"{% if initial_chat_surface_mode is defined and initial_chat_surface_mode %}
       data-initial-chat-surface-mode="{{ initial_chat_surface_mode }}"{% endif %}>
     <!-- 同步把 Electron Pet 标记补到 body（head 脚本执行时 body 尚不存在）；
-         在 chat-container 等内容解析之前执行，避免窄窗口下手机布局闪一帧。 -->
+         在主体内容解析之前执行，避免窄窗口下手机布局闪一帧。 -->
     <script>(function () {
         if (window.__LANLAN_IS_ELECTRON_PET__) {
             document.body.classList.add('lanlan-pet-mode');
         }
     })();</script>
 
-    <!-- 旧的按钮面板已迁移到浮动按钮系统（live2d.js），保留隐藏的旧按钮元素供功能触发使用 -->
-    <div id="sidebar" style="display: none;">
-        <div id="sidebarbox">
-            <button id="micButton" class="side-btn" data-i18n="voiceControl.startVoice">🎤 开始语音</button>
-            <button id="muteButton" class="side-btn" disabled data-i18n="voiceControl.rest">⏸️ 休息一下</button>
-            <button id="screenButton" class="side-btn" disabled data-i18n="voiceControl.screenShare">🖥️ 屏幕共享</button>
-            <button id="stopButton" class="side-btn" disabled data-i18n="voiceControl.stopShare">🛑 停止共享</button>
-            <button id="resetSessionButton" class="side-btn" data-i18n="voiceControl.leave">👋 休息一下</button>
-            <button id="returnSessionButton" class="side-btn" data-i18n="voiceControl.return">🫴 请她回来</button>
-            <div id="status"></div>
-        </div>
-    </div>
+    <!-- 状态文本宿主（供 app-audio-capture / app-ui 写入读取；保持隐藏，不占视口） -->
+    <div id="status" style="display: none;"></div>
 
     <!-- Status 气泡框 -->
     <div id="status-toast"></div>
-    <div id="chat-container">
-        <div id="chat-header">
-            <img src="/static/icons/chat_icon.png" data-i18n-alt="chat.title" alt="对话" style="width: 28px; height: 28px; object-fit: contain; margin-right: 6px; vertical-align: middle; image-rendering: -webkit-optimize-contrast; image-rendering: crisp-edges;">
-            <span id="chat-title" data-i18n="chat.title">对话</span>
-        </div>
-        <button id="toggle-chat-btn" data-i18n-title="common.minimize" title="最小化"><img
-                src='/static/icons/expand_icon_off.png' alt="最小化" data-i18n-alt="common.minimize"
-                width="32" height="32"
-                style="object-fit: cover; pointer-events: none;"></button>
-        <div id="chat-tooltip" data-i18n="chat.tooltip">✨ 对话区</div>
-        <div id="chat-content-wrapper">
-            <div id="chat-content-actions">
-                <button id="avatarPreviewButton" class="chat-header-action-btn chat-header-action-btn-avatar" type="button"
-                    data-i18n-title="chat.avatarPreview"
-                    data-i18n-aria="chat.avatarPreview">
-                    <svg class="chat-header-action-icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 12a3.75 3.75 0 1 0 0-7.5 3.75 3.75 0 0 0 0 7.5Z" />
-                        <path d="M5.5 19.25a6.5 6.5 0 0 1 13 0" />
-                    </svg>
-                    <span class="chat-header-btn-label" data-i18n="chat.avatarPreviewLabel"></span>
-                </button>
-                <button id="reactChatWindowButton" class="chat-header-action-btn chat-header-action-btn-react-window" type="button"
-                    data-i18n-title="chat.reactWindowOpen"
-                    data-i18n-aria="chat.reactWindowOpen">
-                    <svg class="chat-header-action-icon" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M4.75 6.75h14.5a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5H4.75a1.5 1.5 0 0 1-1.5-1.5v-7.5a1.5 1.5 0 0 1 1.5-1.5Z" />
-                        <path d="M8 17.25v1.5h8v-1.5" />
-                        <path d="M3.25 10.25h17.5" />
-                    </svg>
-                    <span class="chat-header-btn-label" data-i18n="chat.reactWindowLabel">聊天框</span>
-                </button>
-            </div>
-            <div id="chatContainer"></div>
-        </div>
-        <div id="text-input-area">
-            <div id="screenshot-thumbnail-container">
-                <div id="screenshots-header">
-                    <span id="screenshots-title" data-i18n="chat.screenshotsTitle">📸 待发送截图</span><span
-                        id="screenshot-count-wrapper"> (<span id="screenshot-count">0</span>)</span>
-                    <button id="clear-all-screenshots" data-i18n="chat.clearAll">清空全部</button>
-                </div>
-                <div id="screenshots-list">
-                    <!-- 截图项将动态添加到这里 -->
-                </div>
-            </div>
-            <div id="text-input-row">
-                <textarea id="textInputBox" data-i18n-placeholder="chat.textInputPlaceholder"
-                    placeholder="文字聊天模式...回车发送，Shift+回车换行" tabindex="0"></textarea>
-                <div id="button-group">
-                    <button id="textSendButton"><img src="/static/icons/send_icon.png" alt=""><span
-                            data-i18n="chat.send">发送</span></button>
-                    <button id="screenshotButton"><img src="/static/icons/chat_shot.png" alt=""><span
-                            class="desktop-text" data-i18n="chat.screenshot">截图</span><span class="mobile-text"
-                            data-i18n="chat.takePhoto">拍照</span></button>
-                </div>
-            </div>
-        </div>
-        <!-- 字幕提示框现在通过JavaScript动态创建为系统消息，不再需要静态HTML -->
-    </div>
     <!-- 字幕显示区域 -->
     <div id="subtitle-display" class="hidden">
         <div id="subtitle-scroll">

@@ -2,6 +2,15 @@
   <!-- The knowledge base: three tabs of its entry (the head and the row of tabs are the console's,
        KnowledgeHeadActions the head's buttons), and what opens over them. -->
   <div class="knowledge-manager">
+    <div v-if="updates.available.length || updates.incomplete || Object.keys(updates.running).length" class="knowledge-update-actions">
+      <span v-if="Object.keys(updates.running).length" role="status">
+        {{ t('knowledge.updatingPack') }} ({{ Object.keys(updates.running).length }})
+      </span>
+      <el-button v-if="updates.available.length" text type="primary" @click="updates.manual()">
+        {{ t('knowledge.availableUpdates') }} ({{ updates.available.length }})
+      </el-button>
+      <el-button v-if="updates.incomplete" text @click="updates.check()">{{ t('knowledge.checkIncomplete') }} · {{ t('common.retry') }}</el-button>
+    </div>
     <MotionTransition preset="page" :side="side" @before-leave="rememberFrame" @leave="backToTopKeepingFrame">
       <div :key="activeTab" class="knowledge-tab" :data-tab-panel="activeTab">
         <KnowledgeOverview
@@ -37,6 +46,7 @@
       @auto-context="setPackAuto" @remove-pack="removePack"
     />
     <KnowledgePublishDialog />
+    <KnowledgeUpdateDialog />
     <KnowledgeSourceImport v-model="sourceDialogOpen" :file="sourceFile" :packs="packs" @committed="sourceCommitted" />
   </div>
 </template>
@@ -78,6 +88,8 @@ import { getMarketUrl } from '@/api/market'
 import KnowledgePackDrawer from '@/components/knowledge/KnowledgePackDrawer.vue'
 import KnowledgeSourceImport from '@/components/knowledge/KnowledgeSourceImport.vue'
 import KnowledgeEntryDrawer from '@/components/knowledge/KnowledgeEntryDrawer.vue'
+import KnowledgeUpdateDialog from '@/components/knowledge/KnowledgeUpdateDialog.vue'
+import { provideKnowledgeUpdates } from '@/composables/useKnowledgeUpdates'
 import KnowledgePublishDialog from '@/components/knowledge/KnowledgePublishDialog.vue'
 import KnowledgePacks from '@/components/knowledge/KnowledgePacks.vue'
 import KnowledgeEntries from '@/components/knowledge/KnowledgeEntries.vue'
@@ -143,11 +155,21 @@ const selectedPackId = ref('')
 const selectedPack = computed(() => packs.value.find(row => row.pack_id === selectedPackId.value) ?? null)
 
 // One instance of the exported files and their publication, for the packs tab and a pack's drawer.
-provideKnowledgeExports({
+const exports = provideKnowledgeExports({
   jobs: () => packJobs.value,
   packName: (packId) => packs.value.find(row => row.pack_id === packId)?.source?.name,
   updated: () => { if (!disposed) refreshAfterMutation() },
 })
+
+const updates = provideKnowledgeUpdates(() => packs.value,
+  () => drawerOpen.value || sourceDialogOpen.value || packDrawerOpen.value || importing.value || exports.publicationOpen
+    || pendingPacks.size > 0 || pendingJobs.size > 0 || Boolean(exports.deleting),
+  activated => {
+    refreshAfterMutation()
+    // A fast update can finish before the jobs list ever observes it in progress.
+    if (activated && activeTab.value === 'entries') void loadEntries()
+  })
+watch(packsLoaded, loaded => { if (loaded) void updates.check() }, { once: true })
 
 const overviewGate = createOverviewRequestGate()
 const jobsGate = createLatestRequestGate()
@@ -254,6 +276,8 @@ function applyJobs(jobs: KnowledgePackJob[]) {
   jobs = [...unconfirmedJobs.values(), ...jobs]
   const transitions = finishedJobTransitions(lastJobStates, jobs)
   for (const { job, outcome } of transitions) {
+    // The update dialog reports the installed digest, independently of staging.
+    if (job.is_update) continue
     const name = job.pack_id || job.job_id
     if (outcome === 'active') {
       ElMessage.success(t(job.kind === 'pack_export' ? 'knowledge.exportReady' : 'knowledge.importDone', { name }))
@@ -294,6 +318,7 @@ async function refreshOverview(options: { silent?: boolean } = {}) {
 
 async function refreshAll() {
   await refreshOverview()
+  void updates.check()
   if (activeTab.value === 'entries') await loadEntries()
 }
 
@@ -446,6 +471,7 @@ async function cancelJob(job: KnowledgePackJob) {
   if (pendingJobs.has(job.job_id)) return
   const name = job.pack_id || job.job_id
   const exporting = job.kind === 'pack_export'
+  pendingJobs.add(job.job_id)
   try {
     await ElMessageBox.confirm(
       exporting ? w('packs.cancelExportConfirm', { name }) : t('knowledge.cancelJobConfirm', { name }),
@@ -453,9 +479,9 @@ async function cancelJob(job: KnowledgePackJob) {
       { type: 'warning', confirmButtonText: exporting ? w('packs.cancelExport') : t('knowledge.cancelJob'), cancelButtonText: t('common.cancel') },
     )
   } catch {
+    pendingJobs.delete(job.job_id)
     return
   }
-  pendingJobs.add(job.job_id)
   try {
     await knowledgeApi.cancelPackJob({ job_id: job.job_id })
     refreshAfterMutation()
@@ -486,6 +512,10 @@ async function discardJob(job: KnowledgePackJob) {
 }
 
 async function retryJob(job: KnowledgePackJob) {
+  if (job.is_update) {
+    await updates.retry(job.pack_id)
+    return
+  }
   if (pendingJobs.has(job.job_id) || retriedJobs.has(job.job_id) || !['failed', 'cancelled'].includes(job.state)) return
   pendingJobs.add(job.job_id)
   try {
@@ -660,5 +690,6 @@ onUnmounted(() => {
 <style scoped>
 /* The stage sets the width and the margins; one tab's page fades out over the next one's here. */
 .knowledge-manager { position: relative; width: 100%; min-width: 0; box-sizing: border-box; padding-bottom: 72px; }
+.knowledge-update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nk-s-2); margin-bottom: var(--nk-s-3); }
 .knowledge-tab { min-width: 0; }
 </style>

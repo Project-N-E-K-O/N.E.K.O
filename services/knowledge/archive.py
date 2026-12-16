@@ -123,10 +123,11 @@ def _descriptor(raw: bytes) -> dict:
     return {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
-def _export_result(manifest: dict, digest: str, size: int, created_at: str | None) -> dict:
+def _export_result(manifest: dict, digest: str, size: int, created_at: str | None, material_type: str) -> dict:
     name = manifest["name"]
     return {
         "artifact_id": digest,
+        "material_type": material_type,
         "sha256": digest,
         "bytes": size,
         "filename": export_filename(name, created_at=created_at),
@@ -142,7 +143,7 @@ def recover_export_result(path: Path, *, artifact_id: str, pack_id: str,
     """Rebuild the download result from the exact export published for a task."""
     package = validate_package(path, expected_sha256=artifact_id, expected_package_id=pack_id,
                                expected_version=version)
-    return _export_result(package.manifest, package.artifact_sha256, package.size, created_at)
+    return _export_result(package.manifest, package.artifact_sha256, package.size, created_at, package.pack["material_type"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,7 +257,7 @@ def prepare_export_archive(output_dir: Path, pack_payload: dict, *, version: str
         if check_cancelled:
             check_cancelled()
         _sync(stage)
-        return StagedExport(stage, _export_result(manifest, digest, size, created_at))
+        return StagedExport(stage, _export_result(manifest, digest, size, created_at, pack.material_type))
     except BaseException as error:
         with suppress(OSError):
             stage.unlink(missing_ok=True)

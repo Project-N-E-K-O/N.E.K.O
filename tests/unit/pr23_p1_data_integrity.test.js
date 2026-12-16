@@ -803,14 +803,8 @@ test('F0353: removeScreenshotFromList immediately excludes item from count, sync
     assert.equal(doc.getElementById('screenshot-thumbnail-container').classList.contains('show'), false);
 });
 
-test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, title, and turn globals on rollback', async () => {
+test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn globals on rollback', async () => {
     const { doc } = createMiniDom();
-    const chatContainer = doc.createElement('div');
-    chatContainer.id = 'chatContainer';
-    const oldNode = doc.createElement('div');
-    oldNode.textContent = 'Old Legacy Bubble';
-    chatContainer.appendChild(oldNode);
-    doc.body.appendChild(chatContainer);
     doc.title = 'CatA Terminal - Project N.E.K.O.';
 
     let reactMessages = [
@@ -939,8 +933,6 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     await win.handleCatgirlSwitch('CatB', 'CatA');
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
     assert.equal(doc.title, 'CatA Terminal - Project N.E.K.O.');
-    assert.equal(chatContainer.children.length, 1);
-    assert.equal(chatContainer.children[0].textContent, 'Old Legacy Bubble');
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
     assert.equal(win._geminiTurnFullText, 'partial reply');
     assert.deepEqual(win.currentTurnGeminiBubbles, ['b1']);
@@ -955,7 +947,6 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     watchdogCallback();
     assert.equal(appState.isSwitchingCatgirl, false, 'watchdog must clear isSwitchingCatgirl itself');
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
-    assert.equal(chatContainer.children.length, 1);
     assert.deepEqual(reactMessages.map(m => m.id), ['m1', 'm2']);
 
     // Case 3: failure in loadModel AFTER connectWebSocket -> rolls forward to CatB and marks recovery
@@ -965,8 +956,7 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     assert.equal(postWsResult, false, 'incomplete model load must still return false');
     assert.equal(win.lanlan_config.lanlan_name, 'CatB', 'must stay on CatB to match switched WebSocket');
     assert.equal(doc.title, 'CatB Terminal - Project N.E.K.O.');
-    assert.equal(chatContainer.children.length, 0, 'must not restore CatA bubbles onto CatB session');
-    assert.equal(reactMessages.length, 0);
+    assert.equal(reactMessages.length, 0, 'must not restore CatA bubbles onto CatB session');
     assert.equal(win.appCharacter.needsCurrentCharacterRecovery('CatB'), true);
     assert.equal(win.appCharacter.needsModelRecovery('CatB'), true);
 
@@ -999,7 +989,6 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     assert.equal(win.lanlan_config.lanlan_name, 'CatB');
     assert.equal(win.appCharacter.needsModelRecovery('CatB'), false);
     assert.equal(reactMessages.length, 0);
-    assert.equal(chatContainer.children.length, 0);
 });
 
 test('PR3976 #7 & #8: optimistic React message reconciles removed screenshots on send and deletes message when nothing was sent', async () => {
@@ -1162,12 +1151,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
     const docEl = doc.createElement('html');
     doc.documentElement = docEl;
 
-    const chatContainer = doc.createElement('div');
-    chatContainer.id = 'chatContainer';
-    const oldNode = doc.createElement('div');
-    oldNode.textContent = 'PreSwitch Legacy';
-    chatContainer.appendChild(oldNode);
-    doc.body.appendChild(chatContainer);
     doc.title = 'CatA Terminal - Project N.E.K.O.';
 
     const scheduledTimeouts = [];
@@ -1205,9 +1188,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         clearAudioQueue: async () => {
             // Simulate post-clear activity arriving BEFORE connectWebSocket replaces the socket,
             // then aborting pre-connection so rollback restores CatA's state without split-brain.
-            const postClearDom = doc.createElement('div');
-            postClearDom.textContent = 'PostClear Legacy';
-            chatContainer.appendChild(postClearDom);
             win.reactChatWindowHost.appendMessage({
                 id: 'post-clear-m1',
                 role: 'assistant',
@@ -1333,11 +1313,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
 
     // Rollback occurred before connectWebSocket (clearAudioQueue threw)
     assert.equal(win.lanlan_config.lanlan_name, 'CatA');
-    assert.deepEqual(
-        Array.from(chatContainer.children, n => n.textContent),
-        ['PreSwitch Legacy', 'PostClear Legacy'],
-        '#9b: post-clear DOM nodes must be preserved after pre-switch nodes'
-    );
     const finalMsgs = win.reactChatWindowHost.getState().messages;
     assert.deepEqual(
         finalMsgs.map(m => m.id),

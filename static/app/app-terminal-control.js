@@ -24,15 +24,15 @@
     var ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
     // Input-area buttons: "get control" while read-only. Keep in sync with
     // ALLOW_SELECTOR in app-readonly-lock.js.
-    var INPUT_SELECTOR = '#micButton, #textSendButton, [id$="-btn-mic"], .send-button-circle, '
+    var INPUT_SELECTOR = '#textSendButton, [id$="-btn-mic"], .send-button-circle, '
         + '[data-compact-hit-region-id="input:tool-toggle"]';
     var SEND_SELECTOR = '#textSendButton, .send-button-circle';
-    var MIC_SELECTOR = '#micButton, [id$="-btn-mic"]';
+    var MIC_SELECTOR = '[id$="-btn-mic"]';
     var COMPOSER_SELECTOR = '#textInputBox, .composer-input';
-    // Goodbye mode's side "come back" button: its click starts a text session.
+    // Goodbye return-session starts are gated programmatically via
+    // canExecuteSessionAction('returnSession') on SessionControlStore.
     // (The return ball on the model only clears the goodbye state, which the
     // backend still accepts while handing over, so it is left alone.)
-    var RETURN_SELECTOR = '#returnSessionButton';
     var MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
     // The model manager's save button (templates/model_manager.html).
     var MODEL_SAVE_BUTTON_ID = 'save-position-btn';
@@ -273,7 +273,7 @@
             // The backend drops a new session start until the handover is
             // done: say why here instead of letting it time out.
             var button = closest(event.target, INPUT_SELECTOR);
-            if (button ? !startsNewTurn(button) : !closest(event.target, RETURN_SELECTOR)) return;
+            if (!button || !startsNewTurn(button)) return;
         } else if (event.type === 'keydown') {
             if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
             if (!closest(event.target, COMPOSER_SELECTOR)) return;
@@ -981,26 +981,7 @@
                 demotePatch.returnSession = { disabled: true };
             }
             sessionControl.patch(demotePatch, 'terminal-control-demote');
-        } else {
-            var mic = document.getElementById('micButton');
-            if (mic) {
-                mic.classList.remove('active');
-                mic.classList.remove('recording');
-                if (!goodbye) mic.disabled = false;
-            }
-            var screen = document.getElementById('screenButton');
-            if (screen) screen.classList.remove('active');
-            if (!goodbye) {
-                // Disabled as session_ended_by_server leaves them, the session
-                // buttons (goodbye / return) included: there is no session now.
-                ['muteButton', 'screenButton', 'stopButton', 'resetSessionButton', 'returnSessionButton'].forEach(function (id) {
-                    var button = document.getElementById(id);
-                    if (button) button.disabled = true;
-                });
-            }
         }
-        var inputArea = document.getElementById('text-input-area');
-        if (inputArea) inputArea.classList.remove('hidden');
         try {
             if (typeof window.syncVoiceChatComposerHidden === 'function') window.syncVoiceChatComposerHidden(false);
             if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(false);
