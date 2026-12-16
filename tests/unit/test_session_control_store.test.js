@@ -433,7 +433,6 @@ test('pure-JS mode without #sidebar DOM runs app-buttons, app-game-voice-control
     store.registerAction(ACTIONS.START_VOICE, () => { reconnectCalls += 1; });
     S.isRecording = true;
     const {
-        readMigratedPartSource,
         runMigratedPartInContext,
     } = require(path.join(REPO_ROOT, 'static', 'app-part-test-utils.cjs'));
     const bootstrapMod = runMigratedPartInContext(

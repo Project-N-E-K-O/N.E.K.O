@@ -592,6 +592,151 @@ describe('interpage app-shell domain contract', () => {
     expect(openWindowCalls).toEqual([{ source: 'tutorial' }]);
   });
 
+  it('yui_guide_click_avatar_tool_button deduplicates across BroadcastChannel and native relay in both arrival orders', () => {
+    for (const bcFirst of [true, false]) {
+      let buttonClicks = 0;
+      const openWindowCalls: unknown[] = [];
+      const fakeButton = {
+        disabled: false,
+        getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+        click() {
+          buttonClicks += 1;
+        },
+      };
+      const env = createInterpageSandbox({
+        pathname: '/chat',
+        reactChatWindowHost: {
+          openWindow(opts?: unknown) {
+            openWindowCalls.push(opts);
+          },
+        },
+        querySelector(selector) {
+          if (selector === '.compact-input-tool-item-avatar button') return fakeButton;
+          return null;
+        },
+        querySelectorAll(selector) {
+          if (selector === '.compact-input-tool-item-avatar button') return [fakeButton];
+          return [];
+        },
+      });
+      vm.runInContext(chatCode, env.context);
+      env.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+      vm.runInContext(initCode, env.context);
+
+      const cmd = {
+        action: 'yui_guide_click_avatar_tool_button',
+        reason: 'tutorial-step',
+        tutorialRunId: 'run-dedup-1',
+        timestamp: 777001,
+      };
+      const sendViaBc = () => env.bus.emitIncoming('interpage', { ...cmd });
+      const sendViaRelay = () => (env.win.dispatchEvent as (evt: unknown) => boolean)({
+        type: 'neko:tutorial-overlay-relay',
+        detail: { ...cmd },
+      });
+
+      if (bcFirst) {
+        sendViaBc();
+        sendViaRelay();
+      } else {
+        sendViaRelay();
+        sendViaBc();
+      }
+
+      expect(buttonClicks).toBe(1);
+      expect(openWindowCalls).toEqual([{ source: 'tutorial' }]);
+    }
+  });
+
+  it('yui_guide_click_avatar_tool_button rejects stale tutorialRunId and post-lifecycle-ended commands on both transports', () => {
+    let buttonClicks = 0;
+    const openWindowCalls: unknown[] = [];
+    const fakeButton = {
+      disabled: false,
+      getBoundingClientRect: () => ({ left: 10, top: 10, right: 42, bottom: 42, width: 32, height: 32 }),
+      click() {
+        buttonClicks += 1;
+      },
+    };
+    const env = createInterpageSandbox({
+      pathname: '/chat',
+      reactChatWindowHost: {
+        openWindow(opts?: unknown) {
+          openWindowCalls.push(opts);
+        },
+      },
+      querySelector(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return fakeButton;
+        return null;
+      },
+      querySelectorAll(selector) {
+        if (selector === '.compact-input-tool-item-avatar button') return [fakeButton];
+        return [];
+      },
+    });
+    vm.runInContext(chatCode, env.context);
+    env.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, env.context);
+
+    // Start then end tutorial run-ended-1.
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-ended-1',
+      timestamp: 888001,
+    });
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_ended',
+      tutorialRunId: 'run-ended-1',
+      reason: 'skip',
+      timestamp: 888002,
+    });
+
+    // Late clicks for the ended run via both native relay and BroadcastChannel must be ignored.
+    (env.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: {
+        action: 'yui_guide_click_avatar_tool_button',
+        tutorialRunId: 'run-ended-1',
+        reason: 'late-relay',
+        timestamp: 888003,
+      },
+    });
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-ended-1',
+      reason: 'late-bc',
+      timestamp: 888004,
+    });
+    expect(buttonClicks).toBe(0);
+    expect(openWindowCalls).toEqual([]);
+
+    // Start a fresh run-active-2: ended run-ended-1 is still blocked, while run-active-2 executes.
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_tutorial_lifecycle_started',
+      tutorialRunId: 'run-active-2',
+      timestamp: 888005,
+    });
+    (env.win.dispatchEvent as (evt: unknown) => boolean)({
+      type: 'neko:tutorial-overlay-relay',
+      detail: {
+        action: 'yui_guide_click_avatar_tool_button',
+        tutorialRunId: 'run-ended-1',
+        reason: 'stale-run-during-new-run',
+        timestamp: 888006,
+      },
+    });
+    expect(buttonClicks).toBe(0);
+
+    env.bus.emitIncoming('interpage', {
+      action: 'yui_guide_click_avatar_tool_button',
+      tutorialRunId: 'run-active-2',
+      reason: 'active-run-bc',
+      timestamp: 888007,
+    });
+    expect(buttonClicks).toBe(1);
+    expect(openWindowCalls).toEqual([{ source: 'tutorial' }]);
+  });
+
   it('replays buffered tutorial chat messages to late-opened /chat_full on yui_guide_chat_ready with zero localStorage writes', () => {
     const env = createInterpageSandbox({ pathname: '/' });
     vm.runInContext(petCode, env.context);

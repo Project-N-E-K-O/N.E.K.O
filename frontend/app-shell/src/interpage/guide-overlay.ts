@@ -254,6 +254,7 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
             case 'yui_guide_set_chat_cursor':
             case 'yui_guide_drag_chat_cursor':
             case 'yui_guide_set_avatar_tool_menu_open':
+            case 'yui_guide_click_avatar_tool_button':
             case 'yui_guide_set_compact_history_open':
             case 'yui_guide_set_compact_tool_fan_open':
             case 'yui_guide_rotate_compact_tool_wheel':
@@ -370,14 +371,14 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
     }
 
     function handleYuiGuidePcOverlayStaleResult(
-        result: Record<string, any> | null | undefined,
+        result: Record<string, any>,
         patch: Record<string, any> | null | undefined,
         attemptedRunId: string,
         retried: number,
         attemptedLifecycleEpoch: number,
         attemptedSequence: number,
     ): void {
-        const isStaleResponse = !!(result && result.stale === true);
+        const isStaleResponse = result.stale === true;
         const retryCount = Math.max(0, Math.floor(Number(retried) || 0));
         if (
             rt.yuiGuidePcOverlayLifecycleClosed
@@ -386,11 +387,11 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         ) {
             return;
         }
-        const activeSequence = Math.max(0, Math.floor(Number(result && result.activeSequence) || 0));
+        const activeSequence = Math.max(0, Math.floor(Number(result.activeSequence) || 0));
         if (
             isStaleResponse
-            && result!.reason === 'stale-sequence'
-            && result!.activeTutorialRunId === attemptedRunId
+            && result.reason === 'stale-sequence'
+            && result.activeTutorialRunId === attemptedRunId
             && activeSequence > attemptedSequence
         ) {
             return;
@@ -406,8 +407,8 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         );
         const isSameRunSequenceStale = !!(
             isStaleResponse
-            && result!.reason === 'stale-sequence'
-            && result!.activeTutorialRunId === attemptedRunId
+            && result.reason === 'stale-sequence'
+            && result.activeTutorialRunId === attemptedRunId
             && activeSequence === attemptedSequence
             && (
                 attemptedCanonicalRun
@@ -417,7 +418,7 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
 
         if (isSameRunSequenceStale) {
             if (retryCount < YUI_GUIDE_PC_OVERLAY_MAX_SAME_RUN_STALE_RETRIES) {
-                yuiGuidePcOverlaySequence = nextYuiGuidePcOverlaySequence(result!.activeSequence);
+                yuiGuidePcOverlaySequence = nextYuiGuidePcOverlaySequence(result.activeSequence);
                 sendYuiGuidePcOverlayPatch(patch || {}, retryCount + 1, {
                     tutorialRunId: attemptedRunId
                 });
@@ -438,8 +439,8 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         );
         const isDifferentRunStale = !!(
             isStaleResponse
-            && result!.activeTutorialRunId
-            && result!.activeTutorialRunId !== attemptedRunId
+            && result.activeTutorialRunId
+            && result.activeTutorialRunId !== attemptedRunId
         );
         if (isDifferentRunStale && retryCount > 0) {
             if (attemptedOwnedRun && retryCount < YUI_GUIDE_PC_OVERLAY_MAX_TOTAL_STALE_RETRIES) {

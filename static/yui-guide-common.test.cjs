@@ -22,7 +22,11 @@ function readInterpageContractSource() {
                 { repoRoot, format: 'esm' }
             ))
             .join('\n')
-            .replace(/\brt\./g, '');
+            .replace(/\brt\./g, '')
+            .replace(
+                /(\bfunction\s+[A-Za-z_$][\w$]*\s*)\(([^()]*\n[^()]*)\)/g,
+                (_match, head, params) => `${head}(${params.replace(/\s+/g, ' ').trim().replace(/,\s*$/, '')})`
+            );
     }
     return cachedInterpageContractSource;
 }
@@ -2991,9 +2995,11 @@ test('PC global overlay cleanup notifies external chat windows to stop overlay r
     assert.match(externalCleanupBlock, /yuiGuidePcOverlayCursor = null;/);
     assert.match(externalCleanupBlock, /clearYuiGuideChatPcSpotlightRects\(\);/);
     assert.match(externalCleanupBlock, /window\.localStorage\.removeItem\(['"]yuiGuidePcOverlayRunId['"]\)/);
+    const removeRunIdMatch = /window\.localStorage\.removeItem\(['"]yuiGuidePcOverlayRunId['"]\);/.exec(externalCleanupBlock);
+    const clearSpotlightMatch = /applyYuiGuideChatSpotlight\(['"]['"],/.exec(externalCleanupBlock);
+    assert.ok(removeRunIdMatch && clearSpotlightMatch, 'expected runId removal and spotlight clear calls');
     assert.ok(
-        externalCleanupBlock.indexOf('window.localStorage.removeItem("yuiGuidePcOverlayRunId");')
-            < externalCleanupBlock.indexOf('applyYuiGuideChatSpotlight("",'),
+        removeRunIdMatch.index < clearSpotlightMatch.index,
         'external chat cleanup should forget the ended run before clearing through the bridge'
     );
     assert.match(externalCleanupBlock, /yuiGuideChatCursorRequestToken \+= 1;/);
@@ -3216,7 +3222,7 @@ test('PC overlay bridges rotate stale run ids and replay current state', () => {
         externalBridgeBlock,
         /function handleYuiGuidePcOverlayStaleResult\(\s*result,\s*patch,\s*attemptedRunId,\s*retried,\s*attemptedLifecycleEpoch,\s*attemptedSequence\s*\)/
     );
-    assert.match(externalBridgeBlock, /(?:var|const) isStaleResponse = !!\(result && result\.stale === true\);/);
+    assert.match(externalBridgeBlock, /(?:var|const) isStaleResponse = result\.stale === true;/);
     assert.match(externalBridgeBlock, /(?:var|const) attemptedCurrentRun = !!\(attemptedRunId && attemptedRunId === yuiGuidePcOverlayRunIdOverride\);/);
     assert.match(externalBridgeBlock, /(?:var|const) attemptedChatOwnedRun = isYuiGuideChatOwnedPcOverlayRunId\(attemptedRunId\);/);
     assert.match(externalBridgeBlock, /(?:var|const) storedCanonicalRunId = readStoredYuiGuidePcOverlayRunId\(\);/);

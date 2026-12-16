@@ -1724,6 +1724,7 @@ def test_home_yui_guide_avatar_override_does_not_persist_tutorial_model():
     assert "live2dContainer2.style.removeProperty('opacity');" in interpage_source
     assert "live2dCanvas2.style.removeProperty('opacity');" in interpage_source
     assert "typeof window.showLive2d === 'function'" in interpage_source
+    assert "if (!deferRevealPrepared && typeof window.showLive2d === 'function')" in interpage_source
     live2d_show_block = interpage_source.split("if (!deferRevealPrepared && typeof window.showLive2d === 'function')", 1)[0].rsplit(
         "await window.live2dManager.loadModel(newModelPath,",
         1,

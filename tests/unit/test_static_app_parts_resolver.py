@@ -928,3 +928,209 @@ assert.throws(() => utils.runJsPartsInNewContext(legacyDir, { window: {} }, badO
     )
     node_result = run_node_script(node_path, node_script, rerun_safe=True)
     assert node_result.returncode == 0, node_result.stderr or node_result.stdout
+
+
+def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: Path) -> None:
+    """Verify Tier 4 Node built-in fallback works with zero node_modules / no esbuild."""
+    node_path = shutil.which("node")
+    assert node_path, "node binary must be available for app-part-test-utils tests"
+
+    sample_dir = tmp_path / "frontend" / "app-shell" / "src" / "tier4"
+    sample_dir.mkdir(parents=True)
+
+    (sample_dir / "types.ts").write_text(
+        "export interface Box<T> { value: T }\nexport type Tag = 'ok' | 'err';\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "cjs-dep.cjs").write_text(
+        "module.exports = { answer: 40, tag: 'cjs' };\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "side-effect.ts").write_text(
+        "declare const window: Record<string, unknown>;\nwindow.__sideEffectRan = true;\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "helper.ts").write_text(
+        "\n".join(
+            [
+                "import type { Box } from './types';",
+                "export const SCALE = 3 as const;",
+                "export let counter: number = 1;",
+                "export function bump<T extends number>(x: T): number {",
+                "  counter += x;",
+                "  return counter * SCALE;",
+                "}",
+                "export default function wrap<T>(value: T): Box<T> {",
+                "  return { value };",
+                "}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "reexport.ts").write_text(
+        "\n".join(
+            [
+                "export * from './helper';",
+                "export * as helperNs from './helper';",
+                "export { default as wrapBox, SCALE as SCALE_ALIAS } from './helper.js';",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "non-erasable.ts").write_text(
+        "\n".join(
+            [
+                "export enum Mode { Off = 0, On = 2 }",
+                "export namespace Meta { export const version = 7; }",
+                "export class Holder { constructor(public readonly mode: Mode) {} }",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "main.ts").write_text(
+        "\n".join(
+            [
+                "import './side-effect';",
+                "import cjsDep from './cjs-dep.cjs';",
+                "import { type Tag } from './types';",
+                "import { bump, SCALE_ALIAS, wrapBox, helperNs } from './reexport';",
+                "import { Mode, Meta, Holder } from './non-erasable';",
+                "declare const window: Record<string, unknown>;",
+                "export const { a: [firstVal, secondVal = 5], ...restObj } = { a: [10], z: 9 };",
+                "export const payloadText = 'import fake from \"nope\"; export default 1';",
+                "export const tplText = `head ${`inner ${'export const fake = 1'}`} tail`;",
+                "export const regexHit = (() => { const ok = true; if (ok) return /import\\s+x/.test('import x'); return false; })();",
+                "export const metaFallback = import.meta ? 'ok' : 'bad';",
+                "export const inlineObj = { action: 'icebreaker_page_ready' };",
+                "export const tagValue: Tag = 'ok';",
+                "const holder = new Holder(Mode.On);",
+                "window.__tier4Result = {",
+                "  cjs: cjsDep.answer + holder.mode,",
+                "  bumped: bump(2),",
+                "  scaleAlias: SCALE_ALIAS,",
+                "  wrapped: wrapBox(Meta.version).value,",
+                "  nsScale: helperNs.SCALE,",
+                "  destructured: [firstVal, secondVal, restObj.z],",
+                "  regexHit,",
+                "  metaFallback,",
+                "  tagValue,",
+                "};",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "iso-a.ts").write_text(
+        "declare const window: Record<string, unknown>;\nconst shared = 'A';\nwindow.__iso = [shared];\n",
+        encoding="utf-8",
+    )
+    (sample_dir / "iso-b.ts").write_text(
+        "declare const window: Record<string, unknown>;\nconst shared = 'B';\n(window.__iso as string[]).push(shared);\n",
+        encoding="utf-8",
+    )
+
+    manifest_path = tmp_path / "frontend" / "app-shell" / "domain-sources.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "domains": {},
+                "directories": {
+                    "static/app/tier4-domain": {
+                        "domain": "tier4-domain",
+                        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+                        "sources": [
+                            "frontend/app-shell/src/tier4/main.ts",
+                            "frontend/app-shell/src/tier4/iso-a.ts",
+                            "frontend/app-shell/src/tier4/iso-b.ts",
+                        ],
+                    }
+                },
+                "files": {
+                    "static/app/tier4-domain/main.js": "frontend/app-shell/src/tier4/main.ts",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    node_script = (
+        """
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const utils = require(__UTILS__);
+
+const tmpRoot = __TMP_ROOT__;
+const manifestPath = __MANIFEST__;
+const repoRoot = __REPO_ROOT__;
+const missingPkg = path.join(tmpRoot, 'does-not-exist', 'package.json');
+const noEsbuildOpts = {
+  repoRoot: tmpRoot,
+  manifestPath,
+  appShellPackageJson: missingPkg,
+  reactChatPackageJson: missingPkg,
+  nodePath: '',
+};
+
+// 1. resolveEsbuild itself keeps its strict 3-tier diagnostic contract.
+assert.throws(() => utils.resolveEsbuild(noEsbuildOpts), /Unable to resolve "esbuild"/);
+
+// 2. .tsx still fails loudly without esbuild (Node stripTypeScriptTypes does not compile JSX).
+assert.throws(
+  () => utils.transpileTsSource('export const el = <div />;', 'view.tsx', noEsbuildOpts),
+  /Unable to resolve "esbuild"/
+);
+
+// 3. ESM format preserves single-line object formatting while stripping annotations.
+const esmSource = utils.readMigratedPartSource('static/app/tier4-domain/main.js', {
+  ...noEsbuildOpts,
+  transpile: true,
+  format: 'esm',
+});
+assert.ok(esmSource.includes("{ action: 'icebreaker_page_ready' }"));
+assert.ok(!esmSource.includes(': Tag'));
+
+// 4. Full directory execution without esbuild covers ESM->CJS, non-erasable TS, and module isolation.
+const ctx = { window: {} };
+utils.runJsPartsInNewContext(path.join(tmpRoot, 'static', 'app', 'tier4-domain'), ctx, noEsbuildOpts);
+assert.equal(ctx.window.__sideEffectRan, true);
+assert.deepEqual(JSON.parse(JSON.stringify(ctx.window.__tier4Result)), {
+  cjs: 42,
+  bumped: 9,
+  scaleAlias: 3,
+  wrapped: 7,
+  nsScale: 3,
+  destructured: [10, 5, 9],
+  regexHit: true,
+  metaFallback: 'ok',
+  tagValue: 'ok',
+});
+assert.deepEqual(Array.from(ctx.window.__iso), ['A', 'B']);
+assert.equal(ctx.shared, undefined);
+
+// 5. Real migrated static/app/app-interpage executes cleanly without esbuild.
+const interpageCtx = { window: {} };
+const interpageExports = utils.runMigratedPartInContext(
+  'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+  interpageCtx,
+  {
+    repoRoot,
+    appShellPackageJson: missingPkg,
+    reactChatPackageJson: missingPkg,
+    nodePath: '',
+  }
+);
+assert.equal(typeof interpageExports.createInterpageRuntime, 'function');
+assert.equal(typeof interpageExports.initBootstrapResourcesAndModelReload, 'function');
+assert.deepEqual(interpageCtx.window, {});
+"""
+        .replace("__UTILS__", json.dumps(str(REPO_ROOT / "static" / "app-part-test-utils.cjs")))
+        .replace("__TMP_ROOT__", json.dumps(str(tmp_path)))
+        .replace("__MANIFEST__", json.dumps(str(manifest_path)))
+        .replace("__REPO_ROOT__", json.dumps(str(REPO_ROOT)))
+    )
+    result = run_node_script(node_path, node_script, rerun_safe=True)
+    assert result.returncode == 0, result.stderr or result.stdout

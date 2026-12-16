@@ -636,6 +636,12 @@ export function initGuideMessageRelay(rt: InterpageRuntime): void {
                         applyYuiGuideAvatarToolMenuOpen(event.data.open === true, event.data.reason || '');
                         break;
                     }
+                    case 'yui_guide_click_avatar_tool_button': {
+                        if (!isStandaloneChatPage()) break;
+                        ensureYuiGuideExternalChatExpanded();
+                        rt.clickYuiGuideAvatarToolButton(event.data.reason || '');
+                        break;
+                    }
                     case 'yui_guide_set_compact_tool_fan_open': {
                         if (!isStandaloneChatPage() || !document.body) break;
                         applyYuiGuideCompactToolFanOpen(event.data.open === true, event.data.reason || '');

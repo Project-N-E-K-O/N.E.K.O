@@ -506,12 +506,8 @@ export function initGuideTargets(rt: InterpageRuntime): void {
     }
 
     function preserveYuiGuideChatSpotlightDuringResistance(kind: string, pcOverlayRunId: string): boolean {
-        const preservedKind = typeof kind === 'string' && kind ? kind : rt.yuiGuideChatSpotlightKind;
-        if (!preservedKind) {
-            return false;
-        }
         if (
-            rt.yuiGuideChatSpotlightLastPcKind === preservedKind
+            rt.yuiGuideChatSpotlightLastPcKind === kind
             && rt.yuiGuideChatSpotlightLastPcVariant === rt.yuiGuideChatSpotlightVariant
             && rt.yuiGuideChatSpotlightLastPcRects.length > 0
         ) {
@@ -522,7 +518,7 @@ export function initGuideTargets(rt: InterpageRuntime): void {
             });
             return true;
         }
-        updateYuiGuideChatSpotlight(preservedKind, pcOverlayRunId || rt.yuiGuideChatSpotlightPcOverlayRunId);
+        updateYuiGuideChatSpotlight(kind, pcOverlayRunId || rt.yuiGuideChatSpotlightPcOverlayRunId);
         return true;
     }
 
