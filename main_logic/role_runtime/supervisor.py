@@ -27,6 +27,7 @@ class Policy:
     project: Callable[[Issue, dict[str, str]], dict | None] | None = None
     prepare: Callable | None = None
     observe: Callable | None = None
+    allow_drift: Callable[[str, str, object, dict], bool] | None = None
 
 
 _DEFAULT = Policy()
@@ -117,6 +118,11 @@ class Reviews:
                 return None, None
             cached = handoff.match
             issue = cached.issue if isinstance(cached, Question) else cached
+            if issue is not None and handoff.binding is None:
+                # A generic follow-up borrows the original review, never a new job.
+                last = self.last
+                if last is None or last.issue is not issue or not self.valid(last):
+                    return None, None
             if issue is None or _current(issue):
                 return cached, handoff.binding
         # The clock may tick between a queued job's check and voice preparation.
@@ -445,7 +451,7 @@ class Reviews:
         def read():
             if not turn.current() or not self.valid(item):
                 return None
-            return render(item.issue, self.read(item), item.policy.project)
+            return render(item.issue, self.read(item), item.policy.project, allow_drift=item.policy.allow_drift)
 
         return read
 

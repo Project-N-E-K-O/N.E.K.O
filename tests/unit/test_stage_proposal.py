@@ -158,6 +158,9 @@ async def test_focus_cap_refreshes_without_another_automatic_review(funded_stage
     initial = read()
     assert "800秒" in initial and "还差100秒" in initial
 
+    interval.remaining_s = 799.75
+    unposted = 0.25
+    assert read() == initial
     interval.remaining_s = 780
     unposted = 20
     assert host.observe("stage_time", source="specialist") is review

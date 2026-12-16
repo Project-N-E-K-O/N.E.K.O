@@ -182,6 +182,16 @@ def _project(issue, facts):
     return estimate_view(issue, facts, left)
 
 
+def _allow_countdown_drift(key, original, live, advice):
+    # Allow a short model delay for qualitative advice only. Never carry a
+    # precise duration into a shorter window or relax another evidence field.
+    if key != "appointment_in_s" or not isinstance(live, str) or not live.isdecimal() or not original.isdecimal():
+        return False
+    return 0 < int(original) - int(live) <= 5 and not any(
+        char.isnumeric() for text in advice.values() for char in text
+    )
+
+
 def install(host):
     from .review_input import _phrase
     from .supervisor import Policy, register
@@ -191,7 +201,9 @@ def install(host):
         return active.issue if active and _phrase(turn.text) in _TIME else None
 
     register(host.owner, "game_time", current_round)
-    register(host.owner, "appointment", _question, policy=Policy(project=_project))
+    register(host.owner, "appointment", _question, policy=Policy(
+        project=_project, allow_drift=_allow_countdown_drift,
+    ))
 
 
 def withdraw_game_time(owner, scene_id: str) -> None:

@@ -36,8 +36,10 @@ def _same_fact(original: str, projected: object) -> bool:
         return False
 
 
-def render(issue, advice, project=None):
+def render(issue, advice, project=None, *, allow_drift=None):
     facts = {key: value for key, _, value in issue.facts}
+    if advice:
+        advice = {k: advice[k] for k in ("suggestion", "conditions", "uncertainty", "ask_user")}
     if project:
         facts = project(issue, facts)
         if not facts:
@@ -46,12 +48,13 @@ def render(issue, advice, project=None):
         # don't pair them with a suggestion made against different evidence.
         if advice and any(
             key in facts and not _same_fact(value, facts[key])
+            and not (allow_drift and allow_drift(key, value, facts[key], advice))
             for key, _, value in issue.facts
         ):
             advice = None
     payload = {"role_observation": facts, "authority": "advice only; no actions, no promises"}
     if advice:
-        payload["advice"] = {k: advice[k] for k in ("suggestion", "conditions", "uncertainty", "ask_user")}
+        payload["advice"] = advice
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     if len(text) > 480 or len(text.encode()) > 1536:
         payload.pop("advice", None)

@@ -267,6 +267,35 @@ async def test_work_timer_uses_one_settlement_through_read_and_correction(create
     assert reason.await_count == 1
 
 
+@pytest.mark.parametrize("delay,suggestion,usable", [
+    (3, "Wait for your appointment", True),
+    (3, "Take a 299-second break", False),
+    (20, "Wait for your appointment", False),
+])
+async def test_delayed_appointment_advice_uses_live_seconds(create, monkeypatch, delay, suggestion, usable):
+    elapsed = 0.0
+    monkeypatch.setattr(game_issue, "time", SimpleNamespace(monotonic=lambda: elapsed))
+
+    async def delayed(question, facts):
+        nonlocal elapsed
+        assert facts["appointment_in_s"] == "300"
+        elapsed = delay
+        result = json.loads(reply(question, facts))
+        result["suggestion"] = suggestion
+        return json.dumps(result)
+
+    owner, host, reason = create(reasoner=delayed)
+    read = say(owner, "我还有5分钟就得走，一局要12分钟，还来得及吗？")
+    await collect(host)
+    initial = json.loads(read())
+    follow_up = json.loads(say(owner, "刚才的建议呢？")())
+    for value in (initial, follow_up):
+        assert value["role_observation"]["appointment_in_s"] == str(300 - delay)
+        assert value["role_observation"]["estimated_overrun_s"] == str(420 + delay)
+        assert value.get("advice", {}).get("suggestion") == (suggestion if usable else None)
+    reason.assert_awaited_once()
+
+
 async def test_game_countdown_never_pairs_fresh_seconds_with_an_old_suggestion(create, monkeypatch):
     elapsed = 0.0
     monkeypatch.setattr(game_issue, "time", SimpleNamespace(monotonic=lambda: elapsed))

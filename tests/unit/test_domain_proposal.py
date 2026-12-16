@@ -83,6 +83,22 @@ async def test_transcript_claims_matching_domain_review_once(create, ready):
     reason.assert_awaited_once()
 
 
+async def test_voice_follow_up_cannot_reopen_a_removed_review(create):
+    owner, host, reason = create(domains=())
+    issue = _choice()
+    remove = supervisor.register(owner, issue.purpose, lambda turn: issue if turn.text == QUESTION else None)
+    assert say(owner, QUESTION)
+    item = host.last
+    readers = []
+    expression.observe_voice(owner.manager, FOLLOW, on_role_advice=readers.append)
+    assert host._valid_request(SimpleNamespace(purpose=issue.purpose, intent_revision=item.serial))
+    remove()
+    await asyncio.sleep(0)
+    await collect(host)
+    assert readers[0]() is None and host.last is None
+    reason.assert_not_called()
+
+
 @pytest.mark.parametrize("input_kind", ["bare", "native", "unrelated"])
 async def test_unclaimed_domain_review_never_starts_after_other_input(create, input_kind):
     owner, host, reason = create()
