@@ -3068,6 +3068,7 @@ async def handle_proactive_chat(
                 body=_proactive_preempted_json("phase2_before_delivery"),
             ))
         delivery_commit = await _commit_proactive_delivery(
+            **({"dispatch": dispatch} if dispatch is not None else {}),
             mgr=mgr,
             proactive_sid=proactive_sid,
             lanlan_name=lanlan_name,

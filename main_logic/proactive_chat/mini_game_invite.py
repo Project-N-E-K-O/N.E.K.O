@@ -43,7 +43,7 @@ from config.prompts.prompts_proactive import (
 from config.prompts.prompts_sys import _loc
 from utils.logger_config import get_module_logger
 
-from .attention import DispatchSkipped, ProactiveDispatch
+from .attention import DispatchSkipped, ProactiveDispatch, TextCommitGuard
 from .contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
@@ -664,6 +664,7 @@ async def _attempt_mini_game_invite_delivery(
         )
     if preempted():
         return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+    text_guard = TextCommitGuard.for_turn(mgr, dispatch)
     expected_user_engagement_time = getattr(
         mgr,
         "last_user_engagement_time",
@@ -702,9 +703,11 @@ async def _attempt_mini_game_invite_delivery(
         expected_speech_id=proactive_sid,
         expected_user_engagement_time=expected_user_engagement_time,
         **delivery_round,
+        **({"text_still_allowed": text_guard} if text_guard is not None else {}),
     )
     if not committed:
-        await _release_proactive_turn(mgr, proactive_sid)
+        if text_guard is None or not text_guard.rejected:
+            await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
             message="mini-game invite skipped: user took over before delivery",

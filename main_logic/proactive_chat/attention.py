@@ -6,7 +6,7 @@ import asyncio
 import logging
 from collections.abc import Callable
 from contextlib import aclosing, asynccontextmanager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from main_logic.role_runtime import settings
@@ -56,6 +56,24 @@ class Opportunity:
             return True
         view = self.work.read()
         return view["mode"] in (None, "leisure") and view["initiative"] != "quiet" and not view["quiet"]
+
+
+@dataclass(slots=True)
+class TextCommitGuard:
+    """Remember only a veto at this text commit, not changes after it returns."""
+
+    current: Callable[[], bool]
+    rejected: bool = field(default=False, init=False)
+
+    @classmethod
+    def for_turn(cls, mgr, dispatch: ProactiveDispatch | None) -> TextCommitGuard | None:
+        if dispatch is None or getattr(mgr, "use_tts", None) is not False:
+            return None
+        return cls(dispatch.current)
+
+    def __call__(self) -> bool:
+        self.rejected = not self.current()
+        return not self.rejected
 
 
 class DispatchSkipped(Exception):

@@ -128,3 +128,91 @@ async def test_phase_two_busy_never_fakes_user_activity(monkeypatch, case):
         if withdraw is not None:
             withdraw()
         await runtime.close_all([mgr])
+
+
+@pytest.mark.parametrize("case", ["expired", "current", "no-dispatch"])
+async def test_plain_delivery_rechecks_opening_after_last_wait(case):
+    from main_logic.proactive_chat.delivery import _commit_proactive_delivery
+    from tests.unit.test_proactive_sid_guard import _make_mgr as text_manager
+
+    mgr = text_manager()
+    mgr.lanlan_name = "Yui"
+    mgr.lanlan_basic_config = _manager().lanlan_basic_config
+    mgr.current_speech_id = "s"
+    mgr.use_tts = False
+    mgr.session = SimpleNamespace(_conversation_history=[])
+    mgr.feed_tts_chunk = AsyncMock(return_value=True)
+    mgr.send_user_activity = AsyncMock()
+    mgr.finish_proactive_delivery = AsyncMock(wraps=mgr.finish_proactive_delivery)
+    mgr._proactive_screenshot_request_id = "old-round"
+    assert await mgr.state.try_start_proactive(round_id="old-round")
+    await mgr.state.fire(SessionEvent.PROACTIVE_CLAIM, sid="s")
+    await mgr.state.fire(SessionEvent.PROACTIVE_PHASE2)
+    lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="old-round")
+    previous_activity = mgr.state.last_user_activity
+    owner = runtime.get_runtime(mgr)
+    view = {"mode": "leisure", "initiative": "steady", "quiet": False}
+    work = owner.attach("work", SimpleNamespace(revision=0, read=lambda: view))
+    opening = Opportunity.capture(mgr)
+    assert opening.allowed()
+    waiting, resume = asyncio.Event(), asyncio.Event()
+    decisions, published = [], []
+    dispatch = None if case == "no-dispatch" else ProactiveDispatch(owner.kernel.role_id, opening.current)
+
+    async def before_first_output(_text, *, publish_if, **_kwargs):
+        waiting.set()
+        await resume.wait()
+        decisions.append(publish_if())
+        if not decisions[-1]:
+            return None
+        published.append(_text)
+        return True
+
+    mgr.send_lanlan_response = before_first_output
+    task = asyncio.create_task(_commit_proactive_delivery(
+        dispatch=dispatch,
+        mgr=mgr, proactive_sid="s", lanlan_name="Yui", response_text="A synthetic thought.",
+        source_tag="CHAT", active_channels=[], selected_web_link=None, selected_music_link=None,
+        selected_meme_link=None, music_content=None, is_music_used=False, is_playing_music=False,
+        music_cooldown=False, vision_content=None, phase2_use_vision=False, screenshot_b64=None,
+        proactive_lang="en", master_name="Local", round_id="old-round",
+    ))
+    try:
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            assert mgr.state.phase is ProactivePhase.COMMITTING
+            assert opening.current()
+            if case != "current":
+                view["mode"] = "work"
+                work.revision += 1
+                assert not opening.current() and lifecycle.owns_round()
+        finally:
+            resume.set()
+            outcome = await task
+        mgr.finish_proactive_delivery.assert_awaited_once()
+        kwargs = mgr.finish_proactive_delivery.await_args.kwargs
+        assert ("text_still_allowed" in kwargs) == (dispatch is not None)
+        assert decisions == [case != "expired"]
+        assert mgr.state.owner is TurnOwner.PROACTIVE
+        if case == "expired":
+            assert not published
+            assert outcome.delivery is None
+            assert outcome.result.body["action"] == "pass"
+            assert outcome.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert not mgr.session._conversation_history
+        else:
+            assert published == ["A synthetic thought."]
+            assert outcome.result is None and outcome.delivery.turn_id == "s"
+        assert not mgr.state.is_proactive_preempted()
+        assert mgr.state.last_user_activity == previous_activity
+        assert mgr.state.user_sid is None
+        mgr.send_user_activity.assert_not_awaited()
+        if outcome.result is None:
+            await lifecycle.safe_done()
+        else:
+            await lifecycle.finalize(outcome.result)
+        assert lifecycle.done_emitted
+        assert mgr.state.phase is ProactivePhase.IDLE
+        assert mgr.state.owner is TurnOwner.NONE
+    finally:
+        await runtime.close_all([mgr])

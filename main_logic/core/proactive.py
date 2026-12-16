@@ -1810,6 +1810,8 @@ class ProactiveMixin:
         expected_user_engagement_time: Any = Ellipsis,
         expected_round_id: str | None = None,
         vision_consent_epoch: int | None = None,
+        *,
+        text_still_allowed: Callable[[], bool] | None = None,
     ) -> bool:
         """Wrap-up after streaming completes: deliver the full text in one shot + record history + TTS/turn end signals.
 
@@ -1922,6 +1924,20 @@ class ProactiveMixin:
                 "closed": False,
                 "lifecycle": "proactive_direct",
             }
+
+            def may_publish() -> bool:
+                if not ProactiveMixin._proactive_round_owned(self, expected_round_id):
+                    return False
+                # Recheck the opening only before the first text-only publication.
+                if (
+                    text_still_allowed is not None
+                    and not observation["started"]
+                    and not observation["audio_expected"]
+                    and self.use_tts is False
+                ):
+                    return text_still_allowed()
+                return True
+
             token = conversation_reply_observation.set(observation)
             try:
                 published = await self.send_lanlan_response(
@@ -1932,8 +1948,9 @@ class ProactiveMixin:
                     expected_user_engagement_time=expected_user_engagement_time,
                     on_published=publication_times.append,
                     publish_if=(
-                        None if expected_round_id is None
-                        else lambda: ProactiveMixin._proactive_round_owned(self, expected_round_id)
+                        may_publish
+                        if expected_round_id is not None or text_still_allowed is not None
+                        else None
                     ),
                 )
             except (asyncio.CancelledError, Exception) as exc:

@@ -203,3 +203,95 @@ async def test_expired_unsent_invite_only_finalizes_its_own_round(monkeypatch, c
     assert state.proactive_round_id == mgr._proactive_screenshot_request_id == "next"
     assert state.proactive_sid == mgr.current_speech_id == "next"
     await state.fire(SessionEvent.PROACTIVE_DONE, round_id="next")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["live", "expired", "other-refusal", "no-dispatch"])
+async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
+    import asyncio
+
+    from main_logic.proactive_chat.attention import Opportunity
+    from main_logic.proactive_chat.delivery import ProactiveLifecycle
+    from main_logic.role_runtime import composition, runtime
+    from main_logic.session_state import SessionEvent, TurnOwner
+    from tests.unit.test_proactive_sid_guard import _make_mgr as text_manager
+
+    changed = case in {"expired", "other-refusal"}
+    mgr = text_manager()
+    mgr.use_tts = False
+    mgr.feed_tts_chunk = None
+    mgr.handle_new_message = AsyncMock()
+    mgr.lanlan_basic_config = {mgr.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    owner = runtime.get_runtime(mgr)
+    work = owner.attach("work", SimpleNamespace(revision=1))
+    opening = Opportunity.capture(mgr)
+    dispatch = None if case == "no-dispatch" else ProactiveDispatch(owner.kernel.role_id, opening.current)
+    mgr.finish_proactive_delivery = AsyncMock(wraps=mgr.finish_proactive_delivery)
+    mgr._proactive_screenshot_request_id = "invite"
+    assert await mgr.state.try_start_proactive(round_id="invite")
+    lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, mgr.lanlan_name, screenshot_request_id="invite")
+    waiting, release = asyncio.Event(), asyncio.Event()
+    published = []
+
+    async def prepare(*, round_id, min_idle_secs):
+        mgr.current_speech_id = "s"
+        await mgr.state.fire(SessionEvent.PROACTIVE_CLAIM, round_id=round_id, sid="s")
+        return True
+
+    async def publish(text, *, publish_if, **kwargs):
+        assert mgr.use_tts is False and opening.current()
+        waiting.set()
+        await release.wait()
+        if case == "other-refusal":
+            return None
+        if not publish_if():
+            return None
+        published.append(text)
+        return True
+
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_ENABLED", True)
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_FORCE_GAME_TYPE", None)
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_TRIGGER_PROBABILITY", 1.0)
+    monkeypatch.setattr(invites, "_pick_mini_game_type", lambda *args, **kwargs: "soccer")
+    monkeypatch.setattr(invites, "_ensure_proactive_chat_totals_loaded", AsyncMock(return_value=False))
+    monkeypatch.setattr(invites, "_mini_game_invite_state", {})
+    monkeypatch.setattr(invites, "_record_proactive_chat", Mock())
+    monkeypatch.setattr(invites, "_record_invite_delivery_persistent", AsyncMock())
+    if case == "other-refusal":
+        monkeypatch.setattr(invites, "_release_proactive_turn", AsyncMock(return_value=True))
+    mgr.prepare_proactive_delivery = prepare
+    mgr.send_lanlan_response = publish
+    try:
+        task = asyncio.create_task(invites._run_mini_game_invite_short_circuit(
+            lanlan_name=mgr.lanlan_name, mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh",
+            master_name="阿八", round_id="invite", dispatch=dispatch,
+        ))
+        try:
+            await asyncio.wait_for(waiting.wait(), 1)
+            if changed:
+                work.revision += 1
+                assert not opening.current() and lifecycle.owns_round()
+        finally:
+            release.set()
+            result = await task
+        finished = await lifecycle.finalize(result.result)
+        assert mgr.use_tts is False
+        assert len(published) == int(not changed)
+        assert ("text_still_allowed" in mgr.finish_proactive_delivery.await_args.kwargs) == (dispatch is not None)
+        if case == "other-refusal":
+            invites._release_proactive_turn.assert_awaited_once_with(mgr, "s")
+        mgr.handle_new_message.assert_not_awaited()
+        assert mgr.state.owner is TurnOwner.NONE and mgr.state.user_sid is None
+        if changed:
+            assert finished.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert result.options_payload is None and not invites._mini_game_invite_state
+            invites._record_proactive_chat.assert_not_called()
+            invites._record_invite_delivery_persistent.assert_not_awaited()
+        else:
+            assert finished.body["action"] == "chat" and result.options_payload
+            invites._record_proactive_chat.assert_called_once()
+            invites._record_invite_delivery_persistent.assert_awaited_once()
+    finally:
+        await owner.aclose()

@@ -24,6 +24,7 @@ from config import MEMORY_SERVER_PORT
 from config.prompts.prompts_proactive import build_proactive_action_note
 from utils.logger_config import get_module_logger
 
+from .attention import ProactiveDispatch, TextCommitGuard
 from .contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_FAILED,
@@ -205,6 +206,7 @@ def _is_link_selected(
 
 async def _commit_proactive_delivery(
     *,
+    dispatch: ProactiveDispatch | None = None,
     mgr: Any,
     proactive_sid: Any,
     lanlan_name: str,
@@ -302,6 +304,7 @@ async def _commit_proactive_delivery(
         "last_user_engagement_time",
         None,
     )
+    text_guard = TextCommitGuard.for_turn(mgr, dispatch)
     try:
         tts_accepted = await mgr.feed_tts_chunk(
             response_text,
@@ -344,6 +347,7 @@ async def _commit_proactive_delivery(
             vision_screenshot_b64=staged_screenshot,
             vision_consent_epoch=vision_consent_epoch,
             **delivery_round,
+            **({"text_still_allowed": text_guard} if text_guard is not None else {}),
         )
     except Exception as exc:
         active_logger.warning(
@@ -367,18 +371,23 @@ async def _commit_proactive_delivery(
         )
 
     if not committed:
-        active_logger.info(
-            "[%s] 主动搭话被用户接管，短路下游写入（topic/memory/response）",
-            lanlan_name,
-        )
-        # The TTS chunk was accepted before the final engagement check.
-        # Retract it when UI-only engagement invalidates the commit.
-        await _release_proactive_turn(mgr, proactive_sid)
+        if text_guard is not None and text_guard.rejected:
+            # No text was published. The owning lifecycle ends this round.
+            message = "proactive delivery skipped: opportunity expired"
+        else:
+            active_logger.info(
+                "[%s] 主动搭话被用户接管，短路下游写入（topic/memory/response）",
+                lanlan_name,
+            )
+            # The TTS chunk was accepted before the final engagement check.
+            # Retract it when UI-only engagement invalidates the commit.
+            await _release_proactive_turn(mgr, proactive_sid)
+            message = "proactive delivery skipped: user took over turn"
         return DeliveryCommit(
             result=ProactiveChatResult(
                 body=_proactive_pass_body(
                     PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                    message="proactive delivery skipped: user took over turn",
+                    message=message,
                     lanlan_name=lanlan_name,
                     turn_id=mgr.current_speech_id,
                 )
