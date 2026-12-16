@@ -28,6 +28,11 @@ def configure_reasoner_factory(factory) -> None:
     _reasoner_factory = factory
 
 
+def has_reasoner_factory() -> bool:
+    """An installed host may intentionally decline a role or be temporarily unavailable."""
+    return _reasoner_factory is not None
+
+
 def configured_reasoner():
     factory = _reasoner_factory
     if not deliberation_enabled() or factory is None or os.getenv("NEKO_OFFLINE_REVIEW") == "1":
