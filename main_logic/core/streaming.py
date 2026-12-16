@@ -1193,6 +1193,16 @@ class StreamingMixin:
                     _turn_context_job = self._start_turn_context(
                         record_data, ingress_time=self._user_input_ingress_time(message),
                     )
+                    role_reader = None
+                    role_session = self.session
+                    if (
+                        not is_sticker_msg and is_chat_input_source(message_source)
+                        and isinstance(role_session, OmniOfflineClient)
+                        and getattr(self, "_role_runtime", None) is not None
+                    ):
+                        from main_logic.role_runtime import expression
+
+                        role_reader = expression.begin(self._role_runtime, record_data, "text")
                     # Update user activity timestamp (symmetric with handle_input_transcript / _record_external_user_input).
                     # The idle-reset loop uses this field for silence duration; omitting it for text
                     # would make text-only sessions always appear silent ≥ 30 min and reset incorrectly.
@@ -1658,6 +1668,11 @@ class StreamingMixin:
                                 and self.current_speech_id == new_user_sid
                             ):
                                 stream_text_kwargs.pop("turn_context")
+                            if (
+                                role_reader is not None and self.session is role_session
+                                and self.current_speech_id == new_user_sid
+                            ):
+                                expression.attach(stream_text_kwargs, role_reader)
                             # No await before the following call: this captures the actual client receiving this turn.
                             reply_turn.session = self.session
                             if is_chat_input_source(message_source):

@@ -25,7 +25,7 @@ from main_logic.proactive_delivery import (
     fit_images_to_turn_budget,
 )
 
-from ._turn_context import _mark as _mark_turn_context
+from ._turn_context import TurnContext, _mark as _mark_turn_context
 from ._shared import (
     _cancelled_turn_end,
     _chat_route_config,
@@ -1605,6 +1605,8 @@ class _StreamingMixin:
             if _ephemeral_context is not None:
                 # Internal marker (not sent to provider): request views must not treat this as the user's turn.
                 _mark_turn_context(_ephemeral_context, "ephemeral")
+            if isinstance(turn_context, TurnContext) and turn_context.read_advice is not None:
+                _ephemeral_context = turn_context
         except BaseException:
             _active_user_message_refs.pop(id(user_message_ref), None)
             if _in_flight_user_messages_owner is not None:

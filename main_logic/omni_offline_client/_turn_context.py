@@ -49,7 +49,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS,
 )
 
-from ._shared import SystemMessage, logger
+from ._shared import HumanMessage, SystemMessage, logger
 
 
 # Internal metadata key marking a turn-context message. ``metadata`` never
@@ -100,9 +100,31 @@ class TurnContext:
     memory_ids: tuple[str, ...] = ()
     resident_valid: Callable[[], bool] | None = None
 
+    # Local projection, revalidated for each request and never committed to history.
+    read_advice: Callable[[], str | None] | None = field(default=None, kw_only=True, repr=False)
+
     @property
     def empty(self) -> bool:
-        return self.resident is None and self.ephemeral is None
+        return self.resident is None and self.ephemeral is None and self.read_advice is None
+
+    def request_ephemeral(self):
+        """Preserve the original recall block and its receipts if advice no longer fits."""
+        if self.read_advice is None:
+            return self.ephemeral
+        base = getattr(self.ephemeral, "content", "")
+        resident = getattr(self.resident, "content", "")
+        if not isinstance(base, str) or not isinstance(resident, str):
+            return self.ephemeral
+        try:
+            advice = self.read_advice()
+            if not advice:
+                return self.ephemeral
+            text = f"{advice}\n{base}" if base else advice
+            if len(text.encode("utf-8")) + len(resident.encode("utf-8")) > 6144:
+                return self.ephemeral
+            return HumanMessage(content=text, metadata={TURN_CONTEXT_MARK: "ephemeral"})
+        except Exception:
+            return self.ephemeral
 
 
 @dataclass(eq=False)

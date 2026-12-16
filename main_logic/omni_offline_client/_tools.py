@@ -18,7 +18,7 @@ import json
 from utils.llm_client.messages import message_metadata
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
-from ._turn_context import _TurnContextMixin, is_turn_context_message
+from ._turn_context import TurnContext, _TurnContextMixin, is_turn_context_message
 from ._shared import (
     _chat_route_config,
     _clean_safety_reason_token,
@@ -174,6 +174,8 @@ class _ToolingMixin(_TurnContextMixin):
         user messages it answered, so every request of the session carries it
         at the same place.
         """
+        if isinstance(instruction, TurnContext):
+            instruction = instruction.request_ephemeral()
         context_ids = self._turn_context_message_ids(instruction)
         messages = self._with_resident_context(messages)
         if instruction is not None:
