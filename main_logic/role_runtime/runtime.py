@@ -64,6 +64,11 @@ class RoleRuntime:
     def input_revision(self) -> int:
         return self._input_revision
 
+    @property
+    def reload_generation(self) -> int:
+        """Identify a reload even if it finished between two checks of this role."""
+        return getattr(self.manager, "_reload_generation", 0)
+
     def _attached(self) -> bool:
         return (not self.closed and getattr(self.manager, "_role_runtime", None) is self
                 and _identity(self.manager) == self.kernel.role_id)

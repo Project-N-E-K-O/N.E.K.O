@@ -40,7 +40,7 @@ class Opportunity:
         return cls(
             owner, owner.input_revision, work, work.revision if work is not None else None,
             getattr(manager, "last_user_engagement_time", None),
-            getattr(manager, "_reload_generation", 0),
+            owner.reload_generation,
         )
 
     def current(self) -> bool:
@@ -48,7 +48,7 @@ class Opportunity:
         return (
             owner.current()
             and owner.input_revision == self.turn
-            and getattr(owner.manager, "_reload_generation", 0) == self.reload_generation
+            and owner.reload_generation == self.reload_generation
             and getattr(owner.manager, "last_user_engagement_time", None) == self.engagement
             and owner.component("work") is self.work
             and (self.work is None or self.work.revision == self.revision)
