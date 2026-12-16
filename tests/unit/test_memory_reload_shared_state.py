@@ -1,0 +1,532 @@
+# -*- coding: utf-8 -*-
+"""Unit tests for MemoryStoreStateContainer reload sharing and TimeIndexedMemory generation eviction."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+from app.memory_server import runtime
+from memory._store_state import (
+    FactStoreSharedState,
+    MemoryStoreStateContainer,
+    PersonaSharedState,
+    ReflectionSharedState,
+    SubjectForgetFenceState,
+)
+from memory.facts import FactStore
+from memory.persona import PersonaManager
+from memory.reflection import ReflectionEngine
+from memory.scopes import MemorySubject
+from memory.timeindex import TimeIndexedMemory
+
+
+def _patch_reload_surroundings(monkeypatch):
+    """Isolate reload_memory_components side effects while keeping real store construction."""
+    fake_cm = MagicMock()
+    fake_cm.load_characters.return_value = {"猫娘": {"Neko": {}}}
+    monkeypatch.setattr(runtime, "_config_manager", fake_cm)
+    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "ImportantSettingsManager", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "CursorStore", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "Outbox", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "EventLog", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "Reconciler", lambda _ev: SimpleNamespace())
+    monkeypatch.setattr(runtime, "_register_evidence_handlers", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runtime, "recent_history_manager", None)
+    monkeypatch.setattr(runtime, "settings_manager", None)
+    monkeypatch.setattr(runtime, "time_manager", None)
+    monkeypatch.setattr(runtime, "fact_store", None)
+    monkeypatch.setattr(runtime, "persona_manager", None)
+    monkeypatch.setattr(runtime, "reflection_engine", None)
+    monkeypatch.setattr(runtime, "cursor_store", None)
+    monkeypatch.setattr(runtime, "outbox", None)
+    monkeypatch.setattr(runtime, "reconciler", None)
+    monkeypatch.setattr(runtime, "experience_store", SimpleNamespace())
+    monkeypatch.setattr(runtime, "fact_dedup_resolver", None)
+    monkeypatch.setattr(runtime, "pinned_fact_store", None)
+    monkeypatch.setattr(runtime, "user_profile_store", SimpleNamespace())
+    monkeypatch.setattr(runtime, "event_log", SimpleNamespace())
+    monkeypatch.setattr(runtime, "_deferred_time_managers", [])
+    monkeypatch.setattr(
+        "app.memory_server.long_term_sync.register_replay",
+        lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(
+        "app.memory_server.long_term_sync.resume_captures",
+        lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(
+        "memory.analytics.snapshots.register_snapshot_restore_replay",
+        lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(
+        "app.memory_server.review.reconcile_character_derived_task_admission",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "utils.memory_summary_alerts.areconcile_memory_config_signature",
+        AsyncMock(return_value=("", False, "", 0, 0)),
+    )
+
+
+@pytest.mark.unit
+def test_legacy_share_private_attribute_copiers_removed():
+    """The 4 ad-hoc _share_* attribute copiers must be eliminated."""
+    for name in (
+        "_share_subject_forget_state",
+        "_share_fact_store_write_state",
+        "_share_reflection_write_locks",
+        "_share_persona_write_state",
+    ):
+        assert not hasattr(runtime, name), f"{name} should be removed"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_container_keeps_facts_and_reflection_forget_fences_independent():
+    """Facts and reflection stores must own separate SubjectForgetFenceState instances."""
+    container = MemoryStoreStateContainer()
+    assert container.facts.external_daily_call_gate is None
+    assert container.facts.forget_fence is not container.reflection.forget_fence
+    assert isinstance(container.facts.forget_fence, SubjectForgetFenceState)
+    assert isinstance(container.reflection.forget_fence, SubjectForgetFenceState)
+
+    fact_store = FactStore(time_indexed_memory=None, shared_state=container.facts)
+    persona_manager = PersonaManager(shared_state=container.persona)
+    reflection_engine = ReflectionEngine(
+        fact_store, persona_manager, shared_state=container.reflection,
+    )
+    subject = MemorySubject.participant("qq", "42")
+
+    # Scoped forget opens tombstones on both stores concurrently for the same subject.
+    await fact_store.abegin_subject_forget("Neko", subject)
+    await reflection_engine.abegin_subject_forget("Neko", subject)
+
+    assert fact_store._subject_forget_is_active("Neko", subject)
+    assert reflection_engine._subject_forget_is_active("Neko", subject)
+
+    await fact_store.aend_subject_forget("Neko", subject)
+    assert not fact_store._subject_forget_is_active("Neko", subject)
+    assert reflection_engine._subject_forget_is_active("Neko", subject)
+
+    await reflection_engine.aend_subject_forget("Neko", subject)
+    assert not reflection_engine._subject_forget_is_active("Neko", subject)
+
+
+@pytest.mark.unit
+def test_fact_store_writes_back_external_daily_call_gate_via_facade_lock(monkeypatch):
+    """FactStore.__init__ must create the gate via _facts_facade.asyncio.Lock and write it back."""
+    import memory.facts as facts_facade
+
+    created_gates = []
+
+    class _SentinelLock(asyncio.Lock):
+        def __init__(self):
+            super().__init__()
+            created_gates.append(self)
+
+    fake_asyncio = SimpleNamespace(Lock=_SentinelLock)
+    monkeypatch.setattr(facts_facade, "asyncio", fake_asyncio)
+
+    shared = FactStoreSharedState()
+    assert shared.external_daily_call_gate is None
+
+    first = FactStore(time_indexed_memory=None, shared_state=shared)
+    assert shared.external_daily_call_gate is first._external_daily_call_gate
+    assert isinstance(shared.external_daily_call_gate, _SentinelLock)
+    assert shared.external_daily_call_gate.last_call_at == 0.0
+    assert len(created_gates) == 1
+
+    # Simulate an import updating the pacing timestamp, then construct a replacement store.
+    first._external_daily_call_gate.last_call_at = 987.65
+    second = FactStore(time_indexed_memory=None, shared_state=shared)
+
+    assert second._external_daily_call_gate is first._external_daily_call_gate
+    assert second._external_daily_call_gate.last_call_at == 987.65
+    assert len(created_gates) == 1
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_preserves_gate_locks_caches_and_prefers_test_replaced_shared_state(
+    monkeypatch,
+):
+    """reload_memory_components prefers old._shared_state when tests replace store instances."""
+    _patch_reload_surroundings(monkeypatch)
+    isolated_container = MemoryStoreStateContainer()
+    monkeypatch.setattr(runtime, "_store_state_container", isolated_container)
+
+    # Simulate a test replacing module singletons with fresh standalone instances
+    # that are NOT backed by runtime._store_state_container.
+    old_facts = FactStore(time_indexed_memory=None)
+    old_persona = PersonaManager()
+    old_reflection = ReflectionEngine(old_facts, old_persona)
+
+    old_facts._facts["Neko"] = [{"id": "f1", "text": "cached"}]
+    old_facts._external_daily_call_gate.last_call_at = 4321.5
+    old_fact_lock = old_facts._get_lock("Neko")
+    old_persist_lock = old_facts._get_persist_alock("Neko")
+    old_persona._personas["Neko"] = {"master": {"facts": ["tea"]}}
+    old_persona_lock = old_persona._get_alock("Neko")
+    old_resolve_lock = old_persona._get_resolve_alock("Neko")
+    old_reflection_lock = old_reflection._get_alock("Neko")
+
+    subject = MemorySubject.participant("qq", "1001")
+    await old_facts.abegin_subject_forget("Neko", subject)
+    await old_reflection.abegin_subject_forget("Neko", subject)
+    old_tx_lock = old_facts._get_subject_forget_transaction_lock("Neko", subject)
+
+    monkeypatch.setattr(runtime, "fact_store", old_facts)
+    monkeypatch.setattr(runtime, "persona_manager", old_persona)
+    monkeypatch.setattr(runtime, "reflection_engine", old_reflection)
+
+    ok = await runtime.reload_memory_components()
+    assert ok is True
+
+    new_facts = runtime.fact_store
+    new_persona = runtime.persona_manager
+    new_reflection = runtime.reflection_engine
+    assert new_facts is not old_facts
+    assert new_persona is not old_persona
+    assert new_reflection is not old_reflection
+
+    # Must have reused the test-replaced old instances' shared states, not the unused root container.
+    assert new_facts._shared_state is old_facts._shared_state
+    assert new_facts._shared_state is not isolated_container.facts
+    assert new_facts._external_daily_call_gate is old_facts._external_daily_call_gate
+    assert new_facts._external_daily_call_gate.last_call_at == 4321.5
+    assert new_facts._get_lock("Neko") is old_fact_lock
+    assert new_facts._get_persist_alock("Neko") is old_persist_lock
+    assert new_facts._locks_guard is old_facts._locks_guard
+    assert new_facts._facts is old_facts._facts
+    assert new_facts._subject_forget_is_active("Neko", subject)
+    assert new_facts._get_subject_forget_transaction_lock("Neko", subject) is old_tx_lock
+
+    assert new_persona._shared_state is old_persona._shared_state
+    assert new_persona._shared_state is not isolated_container.persona
+    assert new_persona._get_alock("Neko") is old_persona_lock
+    assert new_persona._get_resolve_alock("Neko") is old_resolve_lock
+    assert new_persona._alocks_guard is old_persona._alocks_guard
+    assert new_persona._personas is old_persona._personas
+
+    assert new_reflection._shared_state is old_reflection._shared_state
+    assert new_reflection._shared_state is not isolated_container.reflection
+    assert new_reflection._get_alock("Neko") is old_reflection_lock
+    assert new_reflection._alocks_guard is old_reflection._alocks_guard
+    assert new_reflection._subject_forget_is_active("Neko", subject)
+
+    # A second reload continues carrying the exact same gate & state forward.
+    new_facts._external_daily_call_gate.last_call_at = 5555.25
+    assert await runtime.reload_memory_components() is True
+    assert runtime.fact_store._external_daily_call_gate is old_facts._external_daily_call_gate
+    assert runtime.fact_store._external_daily_call_gate.last_call_at == 5555.25
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_falls_back_to_container_when_old_is_none_or_mock_or_bare(monkeypatch):
+    """None, MagicMock, or __new__-constructed old components fall back to _store_state_container."""
+    _patch_reload_surroundings(monkeypatch)
+    fresh_container = MemoryStoreStateContainer()
+    monkeypatch.setattr(runtime, "_store_state_container", fresh_container)
+    monkeypatch.setattr(runtime, "fact_store", MagicMock())
+    monkeypatch.setattr(runtime, "persona_manager", PersonaManager.__new__(PersonaManager))
+    monkeypatch.setattr(runtime, "reflection_engine", None)
+
+    assert await runtime.reload_memory_components() is True
+
+    assert runtime.fact_store._shared_state is fresh_container.facts
+    assert fresh_container.facts.external_daily_call_gate is runtime.fact_store._external_daily_call_gate
+    assert runtime.persona_manager._shared_state is fresh_container.persona
+    assert runtime.reflection_engine._shared_state is fresh_container.reflection
+
+    # Subsequent reload shares the container's gate & locks automatically.
+    runtime.fact_store._external_daily_call_gate.last_call_at = 77.5
+    prev_facts = runtime.fact_store
+    assert await runtime.reload_memory_components() is True
+    assert runtime.fact_store is not prev_facts
+    assert runtime.fact_store._shared_state is fresh_container.facts
+    assert runtime.fact_store._external_daily_call_gate is prev_facts._external_daily_call_gate
+    assert runtime.fact_store._external_daily_call_gate.last_call_at == 77.5
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_startup_init_wires_stores_to_store_state_container(monkeypatch):
+    """ensure_memory_server_runtime_initialized binds all three stores to _store_state_container."""
+    fresh_container = MemoryStoreStateContainer()
+    fake_cm = MagicMock()
+    fake_cm.memory_dir = "."
+    fake_cm.ensure_memory_directory = MagicMock()
+    fake_cm.aload_characters = AsyncMock(return_value={"猫娘": {}})
+    fake_cm.awarmup_region_check = AsyncMock(return_value=True)
+
+    monkeypatch.setattr(runtime, "_store_state_container", fresh_container)
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", False)
+    monkeypatch.setattr(runtime, "_memory_background_tasks_started", True)
+    monkeypatch.setattr(runtime, "recent_history_manager", None)
+    monkeypatch.setattr(runtime, "settings_manager", None)
+    monkeypatch.setattr(runtime, "time_manager", None)
+    monkeypatch.setattr(runtime, "fact_store", None)
+    monkeypatch.setattr(runtime, "persona_manager", None)
+    monkeypatch.setattr(runtime, "reflection_engine", None)
+    monkeypatch.setattr(runtime, "cursor_store", None)
+    monkeypatch.setattr(runtime, "outbox", None)
+    monkeypatch.setattr(runtime, "event_log", None)
+    monkeypatch.setattr(runtime, "reconciler", None)
+    monkeypatch.setattr(runtime, "fact_dedup_resolver", None)
+    monkeypatch.setattr(runtime, "pinned_fact_store", None)
+    monkeypatch.setattr(runtime, "experience_store", None)
+    monkeypatch.setattr(runtime, "user_profile_store", None)
+    monkeypatch.setattr(runtime, "_config_manager", fake_cm)
+    monkeypatch.setattr(runtime, "is_cloudsave_disabled", lambda: True)
+    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "ImportantSettingsManager", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "CursorStore", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "Outbox", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "EventLog", lambda: SimpleNamespace())
+    monkeypatch.setattr(runtime, "Reconciler", lambda _ev: SimpleNamespace())
+    monkeypatch.setattr(runtime, "_register_evidence_handlers", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runtime, "_spawn_background_task", lambda coro: coro.close())
+    monkeypatch.setattr("memory.migrate_to_character_dirs", lambda *_a, **_kw: None)
+    monkeypatch.setattr("memory.experiences.ExperienceStore", lambda _cm: SimpleNamespace())
+    monkeypatch.setattr("memory.user_profile.UserProfileStore", lambda **_kw: SimpleNamespace())
+    monkeypatch.setattr("memory.trust_store.aload_pool", AsyncMock(return_value=None))
+    monkeypatch.setattr("app.memory_server.gates._aload_maint_state", AsyncMock(return_value=None))
+    monkeypatch.setattr("app.memory_server.long_term_sync.register_replay", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        "memory.analytics.snapshots.register_snapshot_restore_replay",
+        lambda *_a, **_kw: None,
+    )
+    monkeypatch.setattr(
+        "utils.token_tracker.TokenTracker.get_instance",
+        lambda: SimpleNamespace(
+            start_periodic_save=lambda: None,
+            record_app_start=lambda **_kw: None,
+        ),
+    )
+    monkeypatch.setattr("utils.token_tracker.install_hooks", lambda: None)
+
+    initialized = await runtime.ensure_memory_server_runtime_initialized(reason="unit-test")
+    assert initialized is True
+    assert runtime.fact_store._shared_state is fresh_container.facts
+    assert fresh_container.facts.external_daily_call_gate is runtime.fact_store._external_daily_call_gate
+    assert runtime.persona_manager._shared_state is fresh_container.persona
+    assert runtime.reflection_engine._shared_state is fresh_container.reflection
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_reload_degrades_when_store_constructors_are_patched_to_custom_stubs(
+    monkeypatch,
+):
+    """Monkeypatched store factories without a shared_state parameter must not raise TypeError."""
+    _patch_reload_surroundings(monkeypatch)
+    seen_calls: list[str] = []
+
+    class _StubFactStore:
+        def __init__(self, *, time_indexed_memory=None):
+            seen_calls.append("facts")
+            self.time_indexed_memory = time_indexed_memory
+
+        def attach_dedup_resolver(self, _resolver):
+            pass
+
+        def attach_pinned_fact_store(self, _store):
+            pass
+
+    class _StubPersonaManager:
+        def __init__(self, event_log=None):
+            seen_calls.append("persona")
+            self.event_log = event_log
+
+    class _StubReflectionEngine:
+        def __init__(self, fact_store, persona_manager, event_log=None):
+            seen_calls.append("reflection")
+            self.fact_store = fact_store
+            self.persona_manager = persona_manager
+            self.event_log = event_log
+
+    monkeypatch.setattr(runtime, "FactStore", _StubFactStore)
+    monkeypatch.setattr(runtime, "PersonaManager", _StubPersonaManager)
+    monkeypatch.setattr(runtime, "ReflectionEngine", _StubReflectionEngine)
+    monkeypatch.setattr(runtime, "fact_store", None)
+    monkeypatch.setattr(runtime, "persona_manager", None)
+    monkeypatch.setattr(runtime, "reflection_engine", None)
+
+    assert await runtime.reload_memory_components() is True
+    assert seen_calls == ["facts", "persona", "reflection"]
+    assert isinstance(runtime.fact_store, _StubFactStore)
+    assert isinstance(runtime.persona_manager, _StubPersonaManager)
+    assert isinstance(runtime.reflection_engine, _StubReflectionEngine)
+
+
+@pytest.mark.unit
+def test_time_indexed_memory_has_active_engines_tracks_all_structures():
+    """has_active_engines reflects engines, db_paths, _undisposed_pools, and __new__ instances."""
+    bare = TimeIndexedMemory.__new__(TimeIndexedMemory)
+    assert bare.has_active_engines() is False
+
+    mgr = TimeIndexedMemory(recent_history_manager=None)
+    assert mgr.has_active_engines() is False
+
+    mgr.engines["Neko"] = MagicMock()
+    assert mgr.has_active_engines() is True
+    mgr.engines.clear()
+    assert mgr.has_active_engines() is False
+
+    mgr.db_paths["Neko"] = "/tmp/neko.db"
+    assert mgr.has_active_engines() is True
+    mgr.db_paths.clear()
+    assert mgr.has_active_engines() is False
+
+    mgr._undisposed_pools["Neko"] = set()
+    assert mgr.has_active_engines() is False
+    mgr._undisposed_pools["Neko"].add("sqlite:///tmp/neko.db")
+    assert mgr.has_active_engines() is True
+    mgr._undisposed_pools.clear()
+    assert mgr.has_active_engines() is False
+
+
+@pytest.mark.unit
+def test_dispose_character_engines_evicts_empty_deferred_generations_in_place(tmp_path):
+    """Empty deferred generations are evicted via late-bound in-place mutation of _deferred_time_managers."""
+    from sqlalchemy import create_engine, text
+
+    db_a = tmp_path / "a.db"
+    db_b = tmp_path / "b.db"
+    engine_a = create_engine(f"sqlite:///{db_a.as_posix()}")
+    engine_b = create_engine(f"sqlite:///{db_b.as_posix()}")
+    with engine_a.begin() as conn:
+        conn.execute(text("CREATE TABLE probe (id INTEGER PRIMARY KEY)"))
+    with engine_b.begin() as conn:
+        conn.execute(text("CREATE TABLE probe (id INTEGER PRIMARY KEY)"))
+
+    current = TimeIndexedMemory(recent_history_manager=None)
+    single_char_gen = TimeIndexedMemory(recent_history_manager=None)
+    single_char_gen.engines["Alpha"] = engine_a
+    single_char_gen.db_paths["Alpha"] = str(db_a)
+
+    multi_char_gen = TimeIndexedMemory(recent_history_manager=None)
+    multi_char_gen.engines["Alpha"] = MagicMock()
+    multi_char_gen.db_paths["Alpha"] = str(tmp_path / "alpha_old.db")
+    multi_char_gen.engines["Beta"] = engine_b
+    multi_char_gen.db_paths["Beta"] = str(db_b)
+
+    already_empty_gen = TimeIndexedMemory(recent_history_manager=None)
+    mock_gen = MagicMock()
+    mock_gen.dispose_engine.return_value = False
+
+    deferred = [single_char_gen, multi_char_gen, already_empty_gen, mock_gen]
+
+    with patch.object(runtime, "time_manager", current), patch.object(
+        runtime, "_deferred_time_managers", deferred,
+    ):
+        scanned, released = runtime._dispose_character_engines_across_generations("Alpha")
+        assert scanned == 5
+        assert released == 2
+        # In-place mutation preserves list identity for facade & patch holders.
+        assert runtime._deferred_time_managers is deferred
+        assert single_char_gen not in deferred
+        assert already_empty_gen not in deferred
+        # multi_char_gen still owns Beta; mock_gen does not explicitly report False.
+        assert deferred == [multi_char_gen, mock_gen]
+
+        # Disposing Beta empties multi_char_gen and evicts it as well.
+        scanned_b, released_b = runtime._dispose_character_engines_across_generations("Beta")
+        assert scanned_b == 3
+        assert released_b == 1
+        assert runtime._deferred_time_managers is deferred
+        assert deferred == [mock_gen]
+
+    db_a.unlink()
+    db_b.unlink()
+
+
+@pytest.mark.unit
+def test_dispose_retains_failed_generation_while_evicting_empty_sibling():
+    """A generation whose disposal failed stays deferred for retries; empty siblings are evicted."""
+    current = TimeIndexedMemory(recent_history_manager=None)
+
+    failing_engine = MagicMock()
+    failing_engine.dispose.side_effect = OSError("busy handle")
+    failing_gen = TimeIndexedMemory(recent_history_manager=None)
+    failing_gen.engines["Alpha"] = failing_engine
+    failing_gen.db_paths["Alpha"] = "/tmp/failing_alpha.db"
+
+    succeeding_engine = MagicMock()
+    succeeding_gen = TimeIndexedMemory(recent_history_manager=None)
+    succeeding_gen.engines["Alpha"] = succeeding_engine
+    succeeding_gen.db_paths["Alpha"] = "/tmp/ok_alpha.db"
+
+    deferred = [failing_gen, succeeding_gen]
+
+    with patch.object(runtime, "time_manager", current), patch.object(
+        runtime, "_deferred_time_managers", deferred,
+    ):
+        with pytest.raises(RuntimeError, match="failed to dispose character engines"):
+            runtime._dispose_character_engines_across_generations("Alpha")
+
+        assert runtime._deferred_time_managers is deferred
+        assert failing_gen.has_active_engines() is True
+        assert succeeding_gen.has_active_engines() is False
+        assert deferred == [failing_gen]
+
+
+@pytest.mark.unit
+def test_prune_never_evicts_current_time_manager():
+    """Even if current time_manager appears in _deferred_time_managers while empty, keep it."""
+    current = TimeIndexedMemory(recent_history_manager=None)
+    old_empty = TimeIndexedMemory(recent_history_manager=None)
+    deferred = [current, old_empty]
+
+    with patch.object(runtime, "time_manager", current), patch.object(
+        runtime, "_deferred_time_managers", deferred,
+    ):
+        evicted = runtime._prune_empty_deferred_time_managers()
+
+    assert evicted == 1
+    assert deferred == [current]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_shutdown_skips_cleanup_for_empty_deferred_generations(monkeypatch):
+    """shutdown_event_handler prunes already-empty deferred generations before dispatching cleanup."""
+    empty_gen = TimeIndexedMemory(recent_history_manager=None)
+    empty_cleanup = MagicMock()
+    monkeypatch.setattr(empty_gen, "cleanup", empty_cleanup)
+
+    active_gen = TimeIndexedMemory(recent_history_manager=None)
+    active_gen.engines["Neko"] = MagicMock()
+    active_cleanup = MagicMock()
+    monkeypatch.setattr(active_gen, "cleanup", active_cleanup)
+
+    current_gen = TimeIndexedMemory(recent_history_manager=None)
+    current_cleanup = MagicMock()
+    monkeypatch.setattr(current_gen, "cleanup", current_cleanup)
+
+    monkeypatch.setattr(runtime, "_recent_sync_wake_task", None)
+    monkeypatch.setattr(runtime, "embedding_warmup_worker", None)
+    monkeypatch.setattr(runtime, "time_manager", current_gen)
+    monkeypatch.setattr(runtime, "_deferred_time_managers", [empty_gen, active_gen])
+    monkeypatch.setattr("app.memory_server.long_term_sync.close", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "app.memory_server.knowledge_routes.stop_knowledge_runtime",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "utils.token_tracker.TokenTracker.get_instance",
+        lambda: SimpleNamespace(submit_save=lambda **_kw: None),
+    )
+
+    await runtime.shutdown_event_handler()
+
+    empty_cleanup.assert_not_called()
+    active_cleanup.assert_called_once_with()
+    current_cleanup.assert_called_once_with()
+    assert runtime._deferred_time_managers == []

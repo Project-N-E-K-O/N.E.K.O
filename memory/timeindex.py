@@ -961,6 +961,24 @@ class TimeIndexedMemory:
         for name in list(self.engines.keys()):
             self.dispose_engine(name)
 
+    def has_active_engines(self) -> bool:
+        """Return whether this generation still holds or tracks any SQLite engine state.
+
+        Checks active engines, recorded DB paths, and undisposed pools whose
+        prior disposal failed so an old generation is never evicted while a
+        retryable handle remains tracked.
+        """
+        engines = getattr(self, "engines", None)
+        if engines:
+            return True
+        db_paths = getattr(self, "db_paths", None)
+        if db_paths:
+            return True
+        undisposed = getattr(self, "_undisposed_pools", None)
+        if undisposed:
+            return any(bool(pools) for pools in list(undisposed.values()))
+        return False
+
     def _ensure_tables_exist_with(self, engine, connection_string: str, lanlan_name: str) -> None:
         """
         Ensure the raw and compressed tables exist, meow~
