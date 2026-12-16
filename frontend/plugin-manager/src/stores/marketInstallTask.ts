@@ -28,6 +28,7 @@ const LOG_PREFIX = '[market-install]'
 const POLL_INTERVAL_MS = 800
 /** Consecutive 404s before we accept that the backend task is gone. */
 const TASK_MISSING_TOLERANCE = 15
+const HANDOFF_POLL_FAILURE_LIMIT = 5
 /** Past this only the copy changes — the task is still running server-side. */
 const OVERTIME_MS = 3 * 60 * 1000
 /** Sliding window for the speed estimate. */
@@ -104,6 +105,8 @@ export interface InstallStep {
 
 export interface TrackOutcome {
   ok: boolean
+  /** The host may still finish the installation after tracking stops. */
+  unconfirmed?: boolean
   errorKey?: string
   errorCode?: string | null
   canceled?: boolean
@@ -595,6 +598,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     }
 
     const myGeneration = beginTracking(id, ctx, requester)
+    let missedUpdates = 0
 
     for (;;) {
       await sleep(POLL_INTERVAL_MS)
@@ -602,10 +606,18 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         return { ok: false, aborted: true }
       }
 
+      // Limit only consecutive missed updates. A slow but responsive install
+      // keeps its slot, and the host remains responsible for conflicting writes.
+      if (requester === 'handoff' && missedUpdates >= HANDOFF_POLL_FAILURE_LIMIT) {
+        dismiss(requester)
+        return { ok: false, unconfirmed: true }
+      }
+      missedUpdates++
       let res: Response | null = null
       let unreachable = false
       try {
-        res = await fetchBridge(`/market/tasks/${id}`, undefined, { throwOnTransportError: true })
+        const init = requester === 'handoff' ? { signal: AbortSignal.timeout(8000) } : undefined
+        res = await fetchBridge(`/market/tasks/${id}`, init, { throwOnTransportError: true })
       } catch (err) {
         unreachable = true
         log.warn('task poll threw', { taskId: id, err })
@@ -654,6 +666,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         continue
       }
 
+      missedUpdates = 0
       const wasAwaitingConfirmation = task.value?.status === 'awaiting_confirmation'
       task.value = current
       if (current.status === 'awaiting_confirmation') {

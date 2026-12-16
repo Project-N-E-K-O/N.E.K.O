@@ -45,7 +45,7 @@ describe('shared installed market projection', () => {
         init!.signal!.addEventListener('abort', () => reject(new Error('deadline')))
       }))
       const store = useMarketInstalledStore()
-      const waiting = store.ensureFresh({ signal: AbortSignal.timeout(8000) })
+      const waiting = store.ensureFresh()
       deadline.abort()
       await expect(waiting).resolves.toBeNull()
       expect(store.loading).toBe(false)
@@ -55,6 +55,23 @@ describe('shared installed market projection', () => {
     } finally {
       timeout.mockRestore()
     }
+  })
+
+  it.each([true, false])('isolates callers when the handoff starts first: %s', async (handoffFirst) => {
+    const request = deferred<Response>()
+    vi.mocked(fetchBridge).mockReturnValueOnce(request.promise)
+    const store = useMarketInstalledStore()
+    const deadline = new AbortController()
+    const handoff = () => store.ensureFresh({ signal: deadline.signal })
+    const firstWait = handoffFirst ? handoff() : store.ensureFresh()
+    const secondWait = handoffFirst ? store.ensureFresh() : handoff()
+    deadline.abort()
+    await expect(handoffFirst ? firstWait : secondWait).resolves.toBeNull()
+    expect(store.loading).toBe(true)
+    expect(vi.mocked(fetchBridge).mock.calls[0]![1]?.signal?.aborted).toBe(false)
+    request.resolve(response([first]))
+    await expect(handoffFirst ? secondWait : firstWait).resolves.toHaveLength(1)
+    expect(fetchBridge).toHaveBeenCalledTimes(1)
   })
 
   it('deduplicates a snapshot request and indexes market and runtime identities separately', async () => {

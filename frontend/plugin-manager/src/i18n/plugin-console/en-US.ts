@@ -78,6 +78,7 @@ const messages = {
       manualReplaceHint: 'A manual installation (v{current}) exists; confirming will let Market take over and overwrite it with v{version}',
       importedBlockedHint: 'An imported copy of this plugin already exists locally. Uninstall the imported version first to install from the Market.',
       installBusyHint: 'Another plugin installation is already in progress. Please wait for it to finish.',
+      resultUnknown: 'The installation of {name} may still be running. Check the Installed list before retrying.',
     },
     search: 'Search the market',
     count: '{count} plugin | {count} plugins',

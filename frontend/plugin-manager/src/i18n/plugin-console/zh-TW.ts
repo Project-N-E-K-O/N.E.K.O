@@ -75,6 +75,7 @@ const messages: PluginConsoleMessages = {
       manualReplaceHint: '目前已透過手動方式安裝 v{current}，確認後將由市集接管並覆蓋為 v{version}',
       importedBlockedHint: '本機已存在透過「匯入」安裝的同名外掛，請先於外掛清單移除舊匯入版本再從市集安裝。',
       installBusyHint: '目前已有另一個外掛安裝任務正在進行，請稍候完成後再試。',
+      resultUnknown: '暫時無法確認「{name}」的安裝結果。安裝可能仍在進行，請先查看已安裝清單再重試。',
     },
     search: '搜尋市集',
     count: '{count} 個外掛',

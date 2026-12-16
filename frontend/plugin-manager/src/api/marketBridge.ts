@@ -8,6 +8,8 @@
  * Extracted from three near-identical copies (MarketPanel, the update store,
  * and now the install-task store) — keep this the only implementation.
  */
+import { waitForSharedRequest } from '@/utils/waitForSharedRequest'
+
 const LOG_PREFIX = '[market-bridge]'
 const LEGACY_TOKEN_STORAGE_KEY = 'neko_bridge_token'
 export const MARKET_AUTH_CHANGED_EVENT = 'neko-market-auth-changed'
@@ -26,18 +28,6 @@ export function clearLegacyBridgeTokenStorage(): void {
   }
 }
 
-// Each caller owns its deadline. A short-lived lookup must not cancel the
-// shared token request while another caller can still use its result.
-function waitForToken(promise: Promise<string>, signal?: AbortSignal | null): Promise<string> {
-  if (!signal) return promise
-  if (signal.aborted) return Promise.reject(signal.reason)
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason)
-    signal.addEventListener('abort', abort, { once: true })
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
-  })
-}
-
 export async function ensureBridgeToken(forceRefresh = false, signal?: AbortSignal | null): Promise<string> {
   signal?.throwIfAborted()
   clearLegacyBridgeTokenStorage()
@@ -45,11 +35,11 @@ export async function ensureBridgeToken(forceRefresh = false, signal?: AbortSign
     cachedToken = ''
   }
   if (cachedToken) return cachedToken
-  if (inflightToken) return waitForToken(inflightToken, signal)
+  if (inflightToken) return waitForSharedRequest(inflightToken, signal)
 
   inflightToken = (async () => {
     try {
-      const res = await fetch('/market/bridge-token', signal ? { signal: AbortSignal.timeout(8000) } : undefined)
+      const res = await fetch('/market/bridge-token', { signal: AbortSignal.timeout(8000) })
       if (res.ok) {
         const data = await res.json().catch(() => null)
         const token = String(data?.bridge_token || '')
@@ -64,7 +54,7 @@ export async function ensureBridgeToken(forceRefresh = false, signal?: AbortSign
   })().finally(() => {
     inflightToken = null
   })
-  return waitForToken(inflightToken, signal)
+  return waitForSharedRequest(inflightToken, signal)
 }
 
 /**

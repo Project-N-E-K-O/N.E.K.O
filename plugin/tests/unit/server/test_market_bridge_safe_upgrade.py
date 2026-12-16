@@ -67,7 +67,7 @@ async def test_concurrent_install_shares_one_worker_and_rejects_conflicting_inte
     await asyncio.gather(*workers.values())
     assert retry.task_id == first.task_id
     execute.assert_awaited_once()
-    for changes in ({"version": "2.0"}, {"package_sha256": "b" * 64}):
+    for changes in ({"version": "2.0"}, {"package_sha256": "b" * 64}, {"channel": "stable"}):
         with pytest.raises(HTTPException) as conflict:
             await market_bridge._queue_market_install(payload.model_copy(update=changes))
         assert conflict.value.status_code == 409
@@ -76,6 +76,33 @@ async def test_concurrent_install_shares_one_worker_and_rejects_conflicting_inte
     new = await market_bridge._queue_market_install(payload)
     await asyncio.gather(*workers.values())
     assert new.task_id != first.task_id
+
+
+@pytest.mark.asyncio
+async def test_concurrent_upgrade_previews_cannot_share_a_confirmation(tmp_path, monkeypatch):
+    entry = _entry(version="1.0.0")
+    _configure_paths(monkeypatch, plugins_root=tmp_path / "plugins", profiles_root=tmp_path / "profiles", entry=entry)
+    monkeypatch.setattr(market_bridge, "_tasks", {})
+    monkeypatch.setattr(market_bridge, "_task_workers", {})
+    execute = AsyncMock()
+    monkeypatch.setattr(market_bridge, "_execute_install", execute)
+    payload = market_bridge.MarketUpgradePreviewRequest(
+        expected_current_version="1.0.0", expected_plugin_toml_id="demo", plugin_id="41",
+        mode="upgrade", version="2.0.0", package_url="https://market.test/demo.neko-plugin",
+        package_sha256="a" * 64, channel="stable",
+    )
+    token = market_bridge.get_bridge_token()
+    first = await market_bridge.market_upgrade_preview(payload, token=token)
+    await market_bridge._task_workers[first.task_id]
+    task = market_bridge._tasks[first.task_id]
+    task["status"] = "awaiting_confirmation"
+    with pytest.raises(HTTPException) as conflict:
+        await market_bridge.market_upgrade_preview(payload, token=token)
+    assert conflict.value.status_code == 409
+    assert conflict.value.detail["code"] == "market_install_conflict"
+    assert task["status"] == "awaiting_confirmation"
+    assert not task["cancel_requested"]
+    execute.assert_awaited_once()
 
 
 @pytest.mark.parametrize("mode", ["install", "upgrade", "reinstall", "override_builtin"])

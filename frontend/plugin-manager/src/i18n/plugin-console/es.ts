@@ -75,6 +75,7 @@ const messages: PluginConsoleMessages = {
       manualReplaceHint: 'Hay una instalación manual (v{current}); confirmar cederá el control al Market e instalará v{version}',
       importedBlockedHint: 'Ya existe una copia importada localmente. Desinstala la versión importada primero para instalar desde el Market.',
       installBusyHint: 'Hay otra instalación de plugin en curso. Espera a que finalice.',
+      resultUnknown: 'No se pudo confirmar la instalación de {name}. Puede que siga en curso. Revisa la lista de plugins instalados antes de volver a intentarlo.',
     },
     search: 'Buscar en el mercado',
     count: '{count} plugin | {count} plugins',

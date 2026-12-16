@@ -343,6 +343,31 @@ appearanceTest('an invalid version cannot open the latest release or block the n
   expect(installs).toEqual([])
 })
 
+for (const interrupted of ['submission', 'tracking']) {
+  appearanceTest(`lost ${interrupted} does not report failure, resubmit or block the next link`, async ({ page }) => {
+    const { open, expectPrompt, confirm, installs } = await desktopHandoffs(page)
+    if (interrupted === 'submission') {
+      await page.route('**/market/install', route => {
+        const data = route.request().postDataJSON()
+        installs.push(`${data.plugin_id}@${data.version}`)
+        return route.abort('failed')
+      }, { times: 1 })
+    } else {
+      await page.route('**/market/tasks/task-101', route => route.fulfill({ status: 503 }))
+    }
+    await open([101], [102, '0.9.0'])
+    await expectPrompt('Quick translate')
+    await confirm.click()
+    await expect(page.getByText(/Quick translate may still be running/)).toBeVisible({ timeout: 12000 })
+    await expect(page.getByText(/Install failed/)).toHaveCount(0)
+    await expectPrompt('Tea timer', '0.9.0')
+    expect(installs).toEqual(['101@1.0.0'])
+    await confirm.click()
+    await expect(card(page, 'tea_timer')).toBeVisible({ timeout: 10000 })
+    expect(installs).toEqual(['101@1.0.0', '102@0.9.0'])
+  })
+}
+
 appearanceTest('an upgrade overtaken by another window needs fresh downgrade consent', async ({ page, context }) => {
   const other = await context.newPage()
   const unexpected = await isolateAppearanceApis(other)

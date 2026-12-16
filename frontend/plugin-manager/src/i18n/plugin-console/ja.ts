@@ -75,6 +75,7 @@ const messages: PluginConsoleMessages = {
       manualReplaceHint: '手動インストール版 v{current} があります。確定するとマーケット管理へ切り替え v{version} で上書きします',
       importedBlockedHint: 'インポートで導入された同名プラグインが存在します。先にインポート版を削除してからマーケットからインストールしてください。',
       installBusyHint: '別のプラグインをインストール中です。完了してから再度お試しください。',
+      resultUnknown: '「{name}」のインストール結果を確認できません。まだ処理中の可能性があります。再試行する前にインストール済み一覧を確認してください。',
     },
     search: 'マーケットを検索',
     count: '{count} 個のプラグイン',

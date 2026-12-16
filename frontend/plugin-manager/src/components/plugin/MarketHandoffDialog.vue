@@ -42,6 +42,9 @@
           <el-tag size="small" type="primary">
             {{ w('market.handoff.versionLabel') }}: v{{ handoffRelease.version }}
           </el-tag>
+          <el-tag size="small" type="info">
+            {{ t('plugins.installSource.channel.market') }} · {{ t(`plugins.installSource.channelLabels.${handoffChannel}`) }}
+          </el-tag>
           <el-tag v-if="handoffAction?.currentVersion" size="small" type="info">
             {{ w('market.handoff.installedVersionLabel') }}: v{{ handoffAction.currentVersion }}
           </el-tag>
@@ -101,6 +104,7 @@
     :lock-scroll="true"
     :close-on-click-modal="false"
     :show-close="installTask.done"
+    @open="installTaskDialogShown = true"
     @closed="onInstallTaskDialogClosed"
   >
     <MarketInstallProgress />
@@ -162,6 +166,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ElMessage } from 'element-plus'
 import { usePluginConsoleWords } from './console/words'
 import { Loading } from '@element-plus/icons-vue'
 import MarketInstallProgress from '@/components/plugin/MarketInstallProgress.vue'
@@ -255,6 +260,9 @@ const {
   closeInstallTaskDialog,
   onInstallTaskDialogClosed,
 } = useMarketInstallFlow({
+  onUnconfirmed: ({ name }) => {
+    ElMessage.warning(w('market.handoff.resultUnknown', { name }))
+  },
   onPlanChanged: (context) => {
     changedPlan = { pluginId: context.pluginId.replace(/^market-/, ''), version: context.toVersion || '' }
   },
@@ -277,6 +285,10 @@ watch(
 )
 
 const handoffDialogVisible = ref(false)
+const handoffChannel = computed(() => {
+  const channel = handoffRelease.value?.channel
+  return channel === 'stable' || channel === 'beta' ? channel : 'unknown'
+})
 // Keep polling during the leave animation, but expose just one modal to the user.
 const handoffClosing = ref(false)
 watch(handoffDialogVisible, (visible) => { handoffClosing.value = !visible }, { flush: 'sync' })

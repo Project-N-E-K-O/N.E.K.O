@@ -22,6 +22,7 @@ import { notifyPluginInstallOutcome } from '@/utils/pluginInstallResult'
 interface UseMarketInstallFlowOptions {
   onInstalled: (hadWarnings: boolean) => void
   onPlanChanged: (context: MarketInstallContext) => void
+  onUnconfirmed: (context: MarketInstallContext) => void
 }
 
 const TRANSPORT_THROWS = { throwOnTransportError: true } as const
@@ -54,14 +55,12 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
     if (ownerNow && ownerNow !== owner) installTaskDialogVisible.value = false
   })
 
-  watch(installTaskDialogVisible, (visible) => {
-    if (visible) installTaskDialogShown.value = true
-  })
-
+  // The confirmation may still be closing when the task completes. Only a
+  // progress dialog that actually opened can send a matching closed event.
   watch(
-    () => [installTaskDialogShown.value, installTask.reservation, installTask.done] as const,
-    ([shown, reservation, done]) => {
-      if (!shown && done && reservation !== owner && typeof installTask.dismiss === 'function') {
+    () => [installTaskDialogShown.value || installTaskDialogVisible.value, installTask.reservation, installTask.done] as const,
+    ([active, reservation, done]) => {
+      if (!active && done && reservation !== owner && typeof installTask.dismiss === 'function') {
         installTask.dismiss(owner)
       }
     },
@@ -219,6 +218,10 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         ElMessage.warning(t('market.pairRequired'))
         return
       }
+      if (res.status >= 500) {
+        options.onUnconfirmed(context)
+        return
+      }
       const data = await res.json()
       if (!res.ok) {
         const code = readErrorCode(data)
@@ -232,7 +235,7 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         return
       }
       if (typeof data?.task_id !== 'string' || !/^[\w-]+$/.test(data.task_id)) {
-        ElMessage.error(t('market.installFailed'))
+        options.onUnconfirmed(context)
         return
       }
       submitting.value = null
@@ -246,6 +249,9 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         await pluginStore.syncRegistryAndFetchSummaries({ invalidateInstalled: true }).catch(() => undefined)
         await Promise.allSettled([pluginStore.fetchPluginStatus(undefined, true), marketInstalled.ensureFresh({ force: true, signal: AbortSignal.timeout(8000) })])
         options.onInstalled(outcome.level !== 'success' || outcome.warnings.length > 0)
+      } else if (result.unconfirmed) {
+        installTaskDialogVisible.value = false
+        options.onUnconfirmed(context)
       } else if (result.refused) {
         installTaskDialogVisible.value = false
         ElMessage.warning(t('market.installAlreadyRunning'))
@@ -254,7 +260,9 @@ export function useMarketInstallFlow(options: UseMarketInstallFlowOptions) {
         installTaskDialogVisible.value = true
       }
     } catch {
-      ElMessage.error(t('market.installFailed'))
+      // Once submitted, a lost response says nothing about the host's result.
+      if (submitting.value) options.onUnconfirmed(context)
+      else ElMessage.error(t('market.installFailed'))
     } finally {
       submitting.value = null
       marketInstallBusy.value = false

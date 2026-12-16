@@ -369,7 +369,7 @@ class MarketInstallRequest(BaseModel):
     # v2 passes stable/beta channels to clients so lock entries retain complete evidence.
     channel: str | None = Field(
         default=None,
-        description="Market 上 latest_version.channel；None 时按 'stable' 处理",
+        description="Market 上 latest_version.channel；省略时按版本和摘要匹配发布记录",
     )
     published_at: str | None = Field(
         default=None,
@@ -1214,7 +1214,7 @@ async def _queue_market_install(
     # Recheck immediately before insertion, with no intervening await.
     _cleanup_tasks()
     intent = (
-        str(payload.plugin_id).strip(), payload.version, payload.channel or "stable", payload.mode,
+        str(payload.plugin_id).strip(), payload.version, (payload.channel or "").strip(), payload.mode,
         payload.package_sha256, payload.payload_hash, payload.expected_plugin_toml_id,
         expected_current_version, preview,
     )
@@ -1222,7 +1222,8 @@ async def _queue_market_install(
         previous = existing.get("_install_intent")
         if not previous or previous[0] != intent[0] or existing["status"] in {"completed", "failed", "canceled"}:
             continue
-        if previous == intent:
+        # An upgrade preview owns an independent confirm/cancel decision.
+        if not preview and previous == intent:
             return MarketInstallResponse(task_id=existing["task_id"], status=existing["status"])
         raise HTTPException(
             status_code=409,

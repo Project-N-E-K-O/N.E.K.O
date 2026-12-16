@@ -75,6 +75,7 @@ const messages: PluginConsoleMessages = {
       manualReplaceHint: '수동으로 설치된 버전(v{current})이 있습니다. 확인 시 마켓 관리로 전환하고 v{version}(으)로 덮어씁니다',
       importedBlockedHint: '가져오기로 설치된 동일 플러그인이 이미 있습니다. 마켓에서 설치하려면 기존 가져온 버전을 먼저 제거하세요.',
       installBusyHint: '다른 플러그인 설치 작업이 진행 중입니다. 완료된 후 다시 시도하세요.',
+      resultUnknown: '{name} 설치 결과를 확인할 수 없습니다. 아직 설치 중일 수 있으니 다시 시도하기 전에 설치 목록을 확인하세요.',
     },
     search: '마켓 검색',
     count: '플러그인 {count}개',

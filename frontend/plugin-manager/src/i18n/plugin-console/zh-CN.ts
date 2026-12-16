@@ -75,6 +75,7 @@ const messages: PluginConsoleMessages = {
       manualReplaceHint: '当前通过手动方式安装了 v{current}，确认后将由市场接管并覆盖为 v{version}',
       importedBlockedHint: '本地已存在通过“导入”安装的同名插件，需先在插件列表中卸载旧导入版本后再从市场安装。',
       installBusyHint: '当前已有另一个插件安装任务正在进行中，请等待完成后再试。',
+      resultUnknown: '暂时无法确认「{name}」的安装结果。安装可能仍在进行，请先查看已安装列表再重试。',
     },
     search: '搜索市场',
     count: '{count} 个插件',

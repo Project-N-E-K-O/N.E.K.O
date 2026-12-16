@@ -18,6 +18,24 @@ afterEach(() => {
 })
 
 describe('fetchBridge transport failures', () => {
+  it('bounds the shared token fetch even without a caller deadline and retries after expiry', async () => {
+    const deadline = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(deadline.signal)
+    try {
+      const network = vi.fn().mockImplementationOnce((_, init) => new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('timeout')))
+      })).mockResolvedValueOnce(Response.json({ bridge_token: 'fresh' }))
+      vi.stubGlobal('fetch', network)
+      const first = ensureBridgeToken(true)
+      expect(timeout).toHaveBeenCalledWith(8000)
+      deadline.abort()
+      await expect(first).resolves.toBe('')
+      await expect(ensureBridgeToken()).resolves.toBe('fresh')
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
   it('aborts one token waiter without poisoning other requests', async () => {
     let finish!: (response: Response) => void
     const token = new Promise<Response>(resolve => { finish = resolve })

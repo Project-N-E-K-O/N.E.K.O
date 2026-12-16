@@ -92,14 +92,16 @@ async function flush() {
   }
 }
 
-function mountDialog(handoffRequest: MarketHandoffRequest | null) {
+function mountDialog(handoffRequest: MarketHandoffRequest | null, closeDelay = 0) {
   const handoff = ref<MarketHandoffRequest | null>(handoffRequest)
+  const finished = vi.fn()
   const root = document.createElement('div')
   document.body.append(root)
 
   const app = createApp(defineComponent({
     setup: () => () => h(MarketHandoffDialog, {
       handoff: handoff.value,
+      onFinished: finished,
     }),
   }))
   const pinia = createPinia()
@@ -108,10 +110,14 @@ function mountDialog(handoffRequest: MarketHandoffRequest | null) {
   app.config.warnHandler = () => {}
   app.component('ElDialog', defineComponent({
     props: ['modelValue', 'title'],
-    emits: ['update:modelValue', 'closed'],
+    emits: ['update:modelValue', 'open', 'closed'],
     setup(props, { slots, emit }) {
       watch(() => props.modelValue, (now, prev) => {
-        if (prev && !now) emit('closed')
+        if (now) emit('open')
+        if (prev && !now) {
+          if (closeDelay) setTimeout(() => emit('closed'), closeDelay)
+          else emit('closed')
+        }
       })
       return () => {
         if (!props.modelValue) return null
@@ -150,7 +156,7 @@ function mountDialog(handoffRequest: MarketHandoffRequest | null) {
     app.unmount()
     root.remove()
   }
-  return { root, handoff }
+  return { root, handoff, finished }
 }
 
 const samplePlugin = {
@@ -257,6 +263,8 @@ describe('MarketHandoffDialog', () => {
     await flush()
     expect(fetchMarketPluginVersions).toHaveBeenCalledWith('58', { channel: 'beta', version: '' })
     expect(root.textContent).toContain('0.1.0-beta')
+    expect(root.textContent).toContain('plugins.installSource.channelLabels.beta')
+    expect(root.textContent).toContain('plugins.installSource.channel.market')
     const submissions = () => vi.mocked(fetchBridge).mock.calls.filter(([url]) => url === '/market/install')
     expect(submissions()).toHaveLength(0)
     primary(root).click()
@@ -363,6 +371,19 @@ describe('MarketHandoffDialog', () => {
     await flush()
     expect(primary(root).textContent).toContain('market.handoff.confirmDowngrade')
     expect(vi.mocked(fetchBridge).mock.calls.some(([url]) => url === '/market/install')).toBe(false)
+  })
+
+  it('releases the queue if progress finishes before the confirmation finishes closing', async () => {
+    const { root, finished } = mountDialog(request, 1200)
+    await flush()
+    primary(root).click()
+    await flush()
+    await vi.advanceTimersByTimeAsync(700)
+    expect(finished).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="progress-body"]')).toBeNull()
+    await vi.advanceTimersByTimeAsync(500)
+    await flush()
+    expect(finished).toHaveBeenCalledExactlyOnceWith(request.nonce)
   })
 
   it('refreshes the installed list and closes progress after a successful handoff', async () => {
