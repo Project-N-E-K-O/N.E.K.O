@@ -1129,6 +1129,8 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 "export const keyWithClass = { class: 1, val: { valueOf() { return 16; } } / 2 }.val;",
                 "export const fnExprDiv = Number.isNaN(function() { return 1; } / 2), afterFnExprDiv = 10 / 2;",
                 "export const nestedClassDiv = class extends class {} {} / 2, afterNestedClassDiv = 8 / 2;",
+                "export const classExtendsFnDiv = class extends function() {} {} / 2, afterClassExtendsFnDiv = 8 / 2;",
+                "export const classExtendsObjDiv = class extends { Base: class {} }.Base {} / 2, afterClassExtendsObjDiv = 8 / 2;",
                 "export class ClassFieldDemo { class = { valueOf() { return 12; } } / 2; }; export const afterClassFieldDiv = 8 / 2;",
                 "let blockHit = false;",
                 "if (flag) { void 0; } /; export const fake = 1/.test('; export const fake = 1') && (blockHit = true);",
@@ -1395,6 +1397,10 @@ assert.equal(objDivExports.fnExprDiv, true);
 assert.equal(objDivExports.afterFnExprDiv, 5);
 assert.equal(Number.isNaN(objDivExports.nestedClassDiv), true);
 assert.equal(objDivExports.afterNestedClassDiv, 4);
+assert.equal(Number.isNaN(objDivExports.classExtendsFnDiv), true);
+assert.equal(objDivExports.afterClassExtendsFnDiv, 4);
+assert.equal(Number.isNaN(objDivExports.classExtendsObjDiv), true);
+assert.equal(objDivExports.afterClassExtendsObjDiv, 4);
 assert.equal(new objDivExports.ClassFieldDemo().class, 6);
 assert.equal(objDivExports.afterClassFieldDiv, 4);
 assert.deepEqual(Array.from(objDivExports.regexChecks), [true, true, true, true, true, true]);

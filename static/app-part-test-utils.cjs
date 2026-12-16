@@ -733,16 +733,16 @@ function tokenizeJsForEsm(source) {
         } else if (punct === '{') {
             let kind = 'block';
             let isExpr = false;
-            if (
-                pendingClassExprStack.length > 0
-                && pendingClassExprStack[pendingClassExprStack.length - 1].depth === frameStack.length
-            ) {
-                isExpr = pendingClassExprStack.pop().isExpr;
-            } else if (prevTok && prevTok.type === 'punct' && prevTok.value === ')' && prevTok.afterFunctionExprParen) {
+            if (prevTok && prevTok.type === 'punct' && prevTok.value === ')' && prevTok.afterFunctionExprParen) {
                 isExpr = true;
             } else if (isExprStartBefore(prevTok, startLine, false)) {
                 kind = 'object';
                 isExpr = true;
+            } else if (
+                pendingClassExprStack.length > 0
+                && pendingClassExprStack[pendingClassExprStack.length - 1].depth === frameStack.length
+            ) {
+                isExpr = pendingClassExprStack.pop().isExpr;
             }
             if (pendingFunctionExpr && frameStack.length <= pendingFunctionExpr.depth) {
                 pendingFunctionExpr = null;
