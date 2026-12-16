@@ -916,11 +916,13 @@ async def _finalize_messenger_phase2_output(
     )
 
 
-async def _messenger_candidate(mgr, payload, *, lanlan_name, log, preempted):
+async def _messenger_candidate(mgr, payload, *, lanlan_name, log, preempted, dispatch=None):
     from main_logic.role_runtime.settings import enabled
 
-    def request():
-        return request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
+    async def request():
+        # A partition can expire before its callback starts. Charge only the actual attempt.
+        with dispatch.attempt() if dispatch is not None else nullcontext():
+            return await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
 
     if not enabled():
         return await request()
@@ -1219,12 +1221,11 @@ async def _run_phase2_generation(
             for_owner_block=clean_for_owner,
             log=active_logger,
         )
-        # Return the shared slot before any fallback starts its own call.
         try:
-            with dispatch.attempt() if dispatch is not None else nullcontext():
-                messenger_outcome = await _messenger_candidate(
-                    mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger, preempted=_messenger_preempted,
-                )
+            messenger_outcome = await _messenger_candidate(
+                mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger,
+                preempted=_messenger_preempted, dispatch=dispatch,
+            )
         except DispatchSkipped as skipped:
             return Phase2GuardedOutput(result=_dispatch_pass(skipped))
         if messenger_outcome is not None and messenger_outcome.succeeded and on_model_reply is not None:

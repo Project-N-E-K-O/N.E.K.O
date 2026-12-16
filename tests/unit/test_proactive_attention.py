@@ -215,12 +215,19 @@ async def test_stream_skips_busy_or_stale_opening_without_user_preemption(pool, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["busy", "disabled", "success", "fallback", "cancelled", "error"])
+@pytest.mark.parametrize("case", ["busy", "disabled", "success", "fallback", "cancelled", "error", "stale"])
 async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, case):
     if case == "disabled":
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = _manager()
-    mgr.state = SimpleNamespace(is_proactive_preempted=lambda sid: False)
+
+    def preempted(sid):
+        # The stale case loses its turn only after partition admission, before the actual request.
+        return case == "stale" and any(
+            session.kind == "messenger" for session in opening.owner.kernel.list_sessions()
+        )
+
+    mgr.state = SimpleNamespace(is_proactive_preempted=preempted)
     opening = Opportunity.capture(mgr)
     dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current) if opening else None
 
@@ -266,12 +273,17 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         elif case in {"cancelled", "error"}:
             with pytest.raises(asyncio.CancelledError if case == "cancelled" else RuntimeError):
                 await phase
+        elif case == "stale":
+            assert (await phase).result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            release.assert_awaited_once_with(mgr, "s")
         else:
             assert (await phase).result.body == {"done": True}
-        assert messenger.await_count == int(case != "busy")
+        assert messenger.await_count == int(case not in {"busy", "stale"})
         assert finish.await_count == int(case == "success")
         assert fallback.await_count == int(case in {"fallback", "disabled"})
-        assert pool.snapshot()["proactive"]["attempts"] == int(case not in {"busy", "disabled"})
+        counts = pool.snapshot()["proactive"]
+        assert counts["attempts"] == int(case not in {"busy", "disabled", "stale"})
+        assert counts["usage_reports"] == 0
         assert pool.diagnostics()["active"] == 0
     finally:
         await runtime.close_all([mgr])
