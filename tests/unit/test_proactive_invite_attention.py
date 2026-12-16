@@ -295,3 +295,91 @@ async def test_invite_rechecks_role_before_text_publication(monkeypatch, case):
             invites._record_invite_delivery_persistent.assert_awaited_once()
     finally:
         await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True], ids=["live", "expired"])
+async def test_invite_validates_work_after_waiting_for_first_audio_lock(monkeypatch, changed):
+    import asyncio
+
+    from main_logic.proactive_chat.attention import Opportunity
+    from main_logic.proactive_chat.delivery import ProactiveLifecycle
+    from main_logic.role_runtime import composition, runtime
+    from main_logic.session_state import ProactivePhase, SessionEvent, TurnOwner
+    from tests.unit.test_proactive_sid_guard import _make_mgr as local_manager
+
+    class FirstHandoff(BaseException):
+        """End the positive control before any audio work can begin."""
+
+    mgr = local_manager()
+    mgr.use_tts = mgr.tts_ready = True
+    mgr.tts_thread = SimpleNamespace(is_alive=lambda: True)
+    mgr._enqueue_tts_text_chunk = Mock(side_effect=FirstHandoff)
+    mgr.handle_new_message = AsyncMock()
+    mgr.finish_proactive_delivery = AsyncMock(side_effect=pytest.fail)
+    mgr.lanlan_basic_config = {mgr.lanlan_name: {"_reserved": {"character_uid": "a" * 32}}}
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(composition, "install", lambda owner: None)
+    owner = runtime.get_runtime(mgr)
+    work = owner.attach("work", SimpleNamespace(revision=1))
+    opening = Opportunity.capture(mgr)
+    dispatch = ProactiveDispatch(owner.kernel.role_id, opening.current)
+    mgr._proactive_screenshot_request_id = "invite"
+    assert await mgr.state.try_start_proactive(round_id="invite")
+    lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, mgr.lanlan_name, screenshot_request_id="invite")
+    activity = mgr.state.last_user_activity
+
+    async def prepare(*, round_id, min_idle_secs):
+        mgr.current_speech_id = "s"
+        await mgr.state.fire(SessionEvent.PROACTIVE_CLAIM, round_id=round_id, sid="s")
+        return True
+
+    waiting = asyncio.Event()
+    lock = mgr.tts_cache_lock
+    acquire = lock.acquire
+
+    async def observe_acquire():
+        waiting.set()
+        return await acquire()
+
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_ENABLED", True)
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_FORCE_GAME_TYPE", None)
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_TRIGGER_PROBABILITY", 1.0)
+    monkeypatch.setattr(invites, "_pick_mini_game_type", lambda *args, **kwargs: "soccer")
+    monkeypatch.setattr(invites, "_ensure_proactive_chat_totals_loaded", AsyncMock(return_value=False))
+    monkeypatch.setattr(invites, "_mini_game_invite_state", {})
+    monkeypatch.setattr(invites, "_record_proactive_chat", Mock())
+    monkeypatch.setattr(invites, "_record_invite_delivery_persistent", AsyncMock())
+    mgr.prepare_proactive_delivery = prepare
+    try:
+        async with lock:
+            monkeypatch.setattr(lock, "acquire", observe_acquire)
+            task = asyncio.create_task(invites._run_mini_game_invite_short_circuit(
+                lanlan_name=mgr.lanlan_name, mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh",
+                master_name="阿八", round_id="invite", dispatch=dispatch,
+            ))
+            await asyncio.wait_for(waiting.wait(), 1)
+            assert not task.done() and opening.current() and lifecycle.owns_round()
+            if changed:
+                work.revision += 1
+                assert not opening.current() and lifecycle.owns_round()
+
+        if changed:
+            result = await task
+            mgr._enqueue_tts_text_chunk.assert_not_called()
+            assert result.options_payload is None
+            finished = await lifecycle.finalize(result.result)
+            assert finished.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            assert mgr.state.phase is ProactivePhase.IDLE and mgr.state.owner is TurnOwner.NONE
+            assert mgr.state.last_user_activity == activity and mgr.state.user_sid is None
+        else:
+            with pytest.raises(FirstHandoff):
+                await task
+            mgr._enqueue_tts_text_chunk.assert_called_once()
+        mgr.handle_new_message.assert_not_awaited()
+        mgr.finish_proactive_delivery.assert_not_awaited()
+        invites._record_proactive_chat.assert_not_called()
+        invites._record_invite_delivery_persistent.assert_not_awaited()
+    finally:
+        await lifecycle.safe_done()
+        await owner.aclose()

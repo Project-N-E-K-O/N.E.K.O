@@ -216,3 +216,79 @@ async def test_plain_delivery_rechecks_opening_after_last_wait(case):
         assert mgr.state.owner is TurnOwner.NONE
     finally:
         await runtime.close_all([mgr])
+
+
+@pytest.mark.parametrize("case", ["expired", "current", "disabled"])
+async def test_first_output_rechecks_opening_inside_lock(monkeypatch, case):
+    from main_logic.core.proactive import ProactiveMixin
+    from main_logic.proactive_chat.delivery import _commit_proactive_delivery
+
+    class FirstAttempt(BaseException):
+        """Stop before any output, including the normal error fallback."""
+
+    if case == "disabled":
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME", raising=False)
+    mgr = await _claimed_turn()
+    lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="old-round")
+    previous_activity = mgr.state.last_user_activity
+    view = {"mode": "leisure", "initiative": "steady", "quiet": False}
+    work = SimpleNamespace(revision=0, read=lambda: view)
+    owner = runtime.get_runtime(mgr)
+    if owner is not None:
+        owner.attach("work", work)
+    opening = Opportunity.capture(mgr)
+    assert (opening is None) == (case == "disabled")
+    dispatch = ProactiveDispatch(owner.kernel.role_id, opening.current) if opening else None
+    waiting = asyncio.Event()
+
+    async def first_chunk(*args, **kwargs):
+        waiting.set()
+        return await ProactiveMixin.feed_tts_chunk(mgr, *args, **kwargs)
+
+    mgr.use_tts = mgr.tts_ready = True
+    mgr.tts_cache_lock = asyncio.Lock()
+    mgr.tts_thread = SimpleNamespace(is_alive=lambda: True)
+    mgr._enqueue_tts_text_chunk = Mock(side_effect=FirstAttempt)
+    mgr.feed_tts_chunk = first_chunk
+    mgr.finish_proactive_delivery = AsyncMock()
+    try:
+        async with mgr.tts_cache_lock:
+            task = asyncio.create_task(_commit_proactive_delivery(
+                dispatch=dispatch,
+                mgr=mgr, proactive_sid="s", lanlan_name="Yui", response_text="A synthetic thought.",
+                source_tag="CHAT", active_channels=[], selected_web_link=None, selected_music_link=None,
+                selected_meme_link=None, music_content=None, is_music_used=False, is_playing_music=False,
+                music_cooldown=False, vision_content=None, phase2_use_vision=False, screenshot_b64=None,
+                proactive_lang="en", master_name="Local", round_id="old-round",
+            ))
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            assert not task.done()
+            if opening:
+                assert opening.allowed()
+            if case != "current":
+                view["mode"] = "work"
+                work.revision += 1
+                assert opening is None or not opening.current()
+        if case != "expired":
+            with pytest.raises(FirstAttempt):
+                await task
+            mgr._enqueue_tts_text_chunk.assert_called_once_with("s", "A synthetic thought.")
+            return
+
+        outcome = await task
+        mgr._enqueue_tts_text_chunk.assert_not_called()
+        mgr.finish_proactive_delivery.assert_not_awaited()
+        assert outcome.delivery is None
+        assert outcome.result.body["action"] == "pass"
+        assert outcome.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+        assert lifecycle.owns_round() and not mgr.state.is_proactive_preempted()
+        assert mgr.state.owner is TurnOwner.PROACTIVE
+        assert mgr.state.last_user_activity == previous_activity
+        assert mgr.state.user_sid is None
+        mgr.send_user_activity.assert_not_awaited()
+        await lifecycle.finalize(outcome.result)
+        assert lifecycle.done_emitted
+        assert mgr.state.phase is ProactivePhase.IDLE
+        assert mgr.state.owner is TurnOwner.NONE
+    finally:
+        await runtime.close_all([mgr])

@@ -1738,6 +1738,8 @@ class ProactiveMixin:
         expected_speech_id: str | None = None,
         expected_user_engagement_time: Any = Ellipsis,
         expected_round_id: str | None = None,
+        *,
+        first_output_allowed: Callable[[], bool] | None = None,
     ) -> bool:
         """Feed text to the TTS pipeline only, without sending it to the frontend display.
 
@@ -1786,6 +1788,9 @@ class ProactiveMixin:
                     self.last_user_engagement_time,
                     len(text),
                 )
+                return False
+            # The caller supplies this guard only before its first output.
+            if first_output_allowed is not None and not first_output_allowed():
                 return False
             if self.tts_ready and self.tts_thread and self.tts_thread.is_alive():
                 try:

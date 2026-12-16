@@ -59,17 +59,19 @@ class Opportunity:
 
 
 @dataclass(slots=True)
-class TextCommitGuard:
-    """Remember only a veto at this text commit, not changes after it returns."""
+class FirstOutputGuard:
+    """Keep the original opportunity and any veto at its first delivery point."""
 
     current: Callable[[], bool]
+    voice: bool
     rejected: bool = field(default=False, init=False)
 
     @classmethod
-    def for_turn(cls, mgr, dispatch: ProactiveDispatch | None) -> TextCommitGuard | None:
-        if dispatch is None or getattr(mgr, "use_tts", None) is not False:
+    def for_turn(cls, mgr, dispatch: ProactiveDispatch | None) -> FirstOutputGuard | None:
+        if dispatch is None:
             return None
-        return cls(dispatch.current)
+        voice = getattr(mgr, "use_tts", None)
+        return cls(dispatch.current, voice) if isinstance(voice, bool) else None
 
     def __call__(self) -> bool:
         self.rejected = not self.current()

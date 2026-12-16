@@ -24,7 +24,7 @@ from config import MEMORY_SERVER_PORT
 from config.prompts.prompts_proactive import build_proactive_action_note
 from utils.logger_config import get_module_logger
 
-from .attention import ProactiveDispatch, TextCommitGuard
+from .attention import FirstOutputGuard, ProactiveDispatch
 from .contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_FAILED,
@@ -304,14 +304,32 @@ async def _commit_proactive_delivery(
         "last_user_engagement_time",
         None,
     )
-    text_guard = TextCommitGuard.for_turn(mgr, dispatch)
+
+    def preempted(message: str) -> DeliveryCommit:
+        return DeliveryCommit(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_DELIVERY_PREEMPTED,
+                    message=message,
+                    lanlan_name=lanlan_name,
+                    turn_id=mgr.current_speech_id,
+                )
+            ),
+            delivery=None,
+        )
+
+    guard = FirstOutputGuard.for_turn(mgr, dispatch)
     try:
         tts_accepted = await mgr.feed_tts_chunk(
             response_text,
             expected_speech_id=proactive_sid,
             expected_user_engagement_time=expected_user_engagement_time,
             **delivery_round,
+            **({"first_output_allowed": guard} if guard is not None and guard.voice else {}),
         )
+        if tts_accepted is False and guard is not None and guard.rejected:
+            # Nothing was handed off. End the original round without a text fallback.
+            return preempted("proactive delivery skipped: opportunity expired")
         if tts_accepted is False and _proactive_feed_rejected_for_takeover(
             mgr,
             proactive_sid,
@@ -322,17 +340,7 @@ async def _commit_proactive_delivery(
                 lanlan_name,
             )
             await _release_proactive_turn(mgr, proactive_sid)
-            return DeliveryCommit(
-                result=ProactiveChatResult(
-                    body=_proactive_pass_body(
-                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                        message="proactive TTS skipped: user became active",
-                        lanlan_name=lanlan_name,
-                        turn_id=mgr.current_speech_id,
-                    )
-                ),
-                delivery=None,
-            )
+            return preempted("proactive TTS skipped: user became active")
         if tts_accepted is False:
             active_logger.warning(
                 "[%s] proactive TTS enqueue failed; committing text without audio",
@@ -347,7 +355,7 @@ async def _commit_proactive_delivery(
             vision_screenshot_b64=staged_screenshot,
             vision_consent_epoch=vision_consent_epoch,
             **delivery_round,
-            **({"text_still_allowed": text_guard} if text_guard is not None else {}),
+            **({"text_still_allowed": guard} if guard is not None and not guard.voice else {}),
         )
     except Exception as exc:
         active_logger.warning(
@@ -371,7 +379,7 @@ async def _commit_proactive_delivery(
         )
 
     if not committed:
-        if text_guard is not None and text_guard.rejected:
+        if guard is not None and guard.rejected:
             # No text was published. The owning lifecycle ends this round.
             message = "proactive delivery skipped: opportunity expired"
         else:
@@ -383,17 +391,7 @@ async def _commit_proactive_delivery(
             # Retract it when UI-only engagement invalidates the commit.
             await _release_proactive_turn(mgr, proactive_sid)
             message = "proactive delivery skipped: user took over turn"
-        return DeliveryCommit(
-            result=ProactiveChatResult(
-                body=_proactive_pass_body(
-                    PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                    message=message,
-                    lanlan_name=lanlan_name,
-                    turn_id=mgr.current_speech_id,
-                )
-            ),
-            delivery=None,
-        )
+        return preempted(message)
 
     return DeliveryCommit(
         result=None,

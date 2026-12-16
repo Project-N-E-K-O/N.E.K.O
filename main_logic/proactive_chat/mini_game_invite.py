@@ -43,7 +43,7 @@ from config.prompts.prompts_proactive import (
 from config.prompts.prompts_sys import _loc
 from utils.logger_config import get_module_logger
 
-from .attention import DispatchSkipped, ProactiveDispatch, TextCommitGuard
+from .attention import DispatchSkipped, FirstOutputGuard, ProactiveDispatch
 from .contracts import (
     PROACTIVE_REASON_CHAT_DELIVERED,
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
@@ -664,7 +664,7 @@ async def _attempt_mini_game_invite_delivery(
         )
     if preempted():
         return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
-    text_guard = TextCommitGuard.for_turn(mgr, dispatch)
+    guard = FirstOutputGuard.for_turn(mgr, dispatch)
     expected_user_engagement_time = getattr(
         mgr,
         "last_user_engagement_time",
@@ -679,11 +679,14 @@ async def _attempt_mini_game_invite_delivery(
                 expected_speech_id=proactive_sid,
                 expected_user_engagement_time=expected_user_engagement_time,
                 **delivery_round,
+                **({"first_output_allowed": guard} if guard is not None and guard.voice else {}),
             )
     except Exception as exc:
         logger.warning(
             "[%s] mini-game invite feed_tts_chunk failed: %s", lanlan_name, exc,
         )
+    if guard is not None and guard.rejected:
+        return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if preempted() or (
         tts_accepted is False
         and _proactive_feed_rejected_for_takeover(mgr, proactive_sid, expected_user_engagement_time)
@@ -703,10 +706,10 @@ async def _attempt_mini_game_invite_delivery(
         expected_speech_id=proactive_sid,
         expected_user_engagement_time=expected_user_engagement_time,
         **delivery_round,
-        **({"text_still_allowed": text_guard} if text_guard is not None else {}),
+        **({"text_still_allowed": guard} if guard is not None and not guard.voice else {}),
     )
     if not committed:
-        if text_guard is None or not text_guard.rejected:
+        if guard is None or not guard.rejected:
             await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(
             PROACTIVE_REASON_DELIVERY_PREEMPTED,
