@@ -602,3 +602,33 @@ def test_checkpoint_conflicts_never_replace_another_role(tmp_path, collision):
         session_store.save(path, "lin", 1, {"page": 9})
     assert session_store.load(path, "lan") == (2, {"page": 7})
     assert session_store.load(path, "lin") == (1, {"page": 8})
+
+
+@pytest.mark.parametrize("extra_schema", [
+    "CREATE TRIGGER on_new AFTER INSERT ON role_sessions BEGIN SELECT 1; END",
+    "CREATE TRIGGER on_change AFTER UPDATE ON role_sessions BEGIN SELECT 1; END",
+    "CREATE TABLE notes (note TEXT)",
+    "CREATE INDEX by_generation ON role_sessions(generation)",
+    "CREATE VIEW all_roles AS SELECT role FROM role_sessions",
+], ids=["insert-trigger", "update-trigger", "table", "index", "view"])
+def test_compatible_shared_checkpoints_are_readable_but_not_writable(tmp_path, extra_schema):
+    import sqlite3
+    from contextlib import closing
+
+    from main_logic.role_runtime import session_store
+
+    path = tmp_path / "shared.sqlite"
+    assert session_store.save(path, "lan", 0, {"page": 1}) == 1
+    assert session_store.save(path, "lin", 0, {"page": 2}) == 1
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(extra_schema)
+        db.commit()
+    before = path.read_bytes()
+
+    for role, expected in [("lan", 1), ("third", 0)]:
+        with pytest.raises(CheckpointError, match="dedicated"):
+            session_store.save(path, role, expected, {"page": 3})
+        assert path.read_bytes() == before
+    assert session_store.load(path, "lan") == (1, {"page": 1})
+    assert session_store.load(path, "lin") == (1, {"page": 2})
+    assert session_store.load(path, "third") == (0, None)

@@ -50,6 +50,13 @@ def _checkpoint(path: Path, *, write: bool):
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='role_sessions' COLLATE NOCASE"
             ).fetchone()
             if table:
+                # Read compatible existing snapshots, but only write to a
+                # dedicated store. Check under the same lock as the write.
+                if write and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' "
+                    "AND NOT (type='table' AND name='role_sessions' COLLATE NOCASE) LIMIT 1"
+                ).fetchone():
+                    raise CheckpointError("checkpoint requires a dedicated database")
                 # Writes use positional VALUES. Require the original order and
                 # role as the sole primary key, even when the table is empty.
                 layout = [

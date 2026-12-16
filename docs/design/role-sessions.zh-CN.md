@@ -28,6 +28,8 @@ finally:
 
 仅对长期工作调用 `record_progress()`。显式 `await kernel.save(path)` 保存带代次的 SQLite 检查点，旧代次写入会失败。用 `await SessionKernel.load(path, role_id=...)` 按角色恢复。可延续的活动先暂停，临时活动标为已过期，已发布的短期结果不会恢复。宿主明确继续工作后再取回进度。
 
+请给会话内核单独的 SQLite 文件。多个角色可以共用这个文件。除 `role_sessions` 和 SQLite 内建对象外，如果文件里还有其他表、自定义索引、视图或触发器，内核仍可读回兼容记录，但会在写入前抛出 `CheckpointError`。它不会移除这些对象或自动迁移数据。
+
 完整检查点保留状态记录，和只恢复成果引用的上层策略分开。不要在实时对话发送前等待保存。
 
 ## 本地验证
