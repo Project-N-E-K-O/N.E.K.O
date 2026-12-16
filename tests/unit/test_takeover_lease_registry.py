@@ -2495,3 +2495,88 @@ def test_bind_takeover_token_to_lease_retains_token_on_release_error(
     assert lease2.release() is True
     assert cleared == ["cleared"]
     assert holder["token"] is None
+
+
+def test_explicit_exclusive_supersede_and_icebreaker_release_prevent_zombie_legacy_promotion(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Superseding bound explicit VISIT/GAME/ICEBREAKER leases and releasing bound ICEBREAKER never re-promote zombie legacy leases."""
+    # 1. Explicit bound VISIT superseded by same-kind acquire clears slot1 and never re-promotes after L2.release().
+    v1 = isolated_registry.acquire("Lan", TakeoverKind.VISIT, owner_id="v1", phase=LeasePhase.ACTIVE)
+    v_slot1 = {"visit_route_active": True, "visit_id": "v1"}
+    isolated_registry._set_visit_state("Lan", v_slot1)
+    assert v1.payload.get("state") is v_slot1
+
+    v2 = isolated_registry.acquire(
+        "Lan", TakeoverKind.VISIT, owner_id="v2", allow_same_kind_supersede=True
+    )
+    assert v1.phase is LeasePhase.REVOKED
+    assert v_slot1["visit_route_active"] is False
+    assert "Lan" not in isolated_registry._visit_states
+    assert v2.release() is True
+    assert isolated_registry.get_exclusive_lease("Lan") is None
+    assert isolated_registry.is_locked("Lan") is False
+
+    # 2. Explicit bound GAME superseded by same-kind acquire clears state1 and never re-promotes after L2.release().
+    g1 = isolated_registry.acquire("Lan", TakeoverKind.GAME, owner_id="g1", phase=LeasePhase.ACTIVE)
+    g_slot1 = {"game_route_active": True, "session_id": "g1"}
+    isolated_registry._set_game_state(("Lan", "soccer"), g_slot1)
+    assert g1.payload.get("state") is g_slot1
+
+    g2 = isolated_registry.acquire(
+        "Lan", TakeoverKind.GAME, owner_id="g2", allow_same_kind_supersede=True
+    )
+    assert g1.phase is LeasePhase.REVOKED
+    assert g_slot1["game_route_active"] is False
+    assert g2.release() is True
+    assert isolated_registry.get_exclusive_lease("Lan") is None
+    assert isolated_registry.is_locked("Lan") is False
+
+    # 3a. Explicit bound ICEBREAKER abnormal release clears its exact slot and never re-promotes on later queries.
+    i1 = isolated_registry.acquire(
+        "Lan", TakeoverKind.ICEBREAKER, owner_id="i1", phase=LeasePhase.ACTIVE
+    )
+    i_slot1 = {"icebreaker_active": True, "session_id": "i1"}
+    isolated_registry._set_icebreaker_state("Lan", i_slot1)
+    assert i1.payload.get("state") is i_slot1
+    assert i1.release() is True
+    assert i_slot1["icebreaker_active"] is False
+    assert "Lan" not in isolated_registry._icebreaker_states
+    assert isolated_registry.get_exclusive_lease("Lan") is None
+    assert isolated_registry.is_locked("Lan") is False
+
+    # 3b. Explicit bound ICEBREAKER superseded by same-kind acquire clears slot and never re-promotes.
+    i2 = isolated_registry.acquire(
+        "Lan", TakeoverKind.ICEBREAKER, owner_id="i2", phase=LeasePhase.ACTIVE
+    )
+    i_slot2 = {"icebreaker_active": True, "session_id": "i2"}
+    isolated_registry._set_icebreaker_state("Lan", i_slot2)
+    i3 = isolated_registry.acquire(
+        "Lan", TakeoverKind.ICEBREAKER, owner_id="i3", allow_same_kind_supersede=True
+    )
+    assert i2.phase is LeasePhase.REVOKED
+    assert i_slot2["icebreaker_active"] is False
+    assert "Lan" not in isolated_registry._icebreaker_states
+    assert i3.release() is True
+    assert isolated_registry.get_exclusive_lease("Lan") is None
+    assert isolated_registry.is_locked("Lan") is False
+
+    # 4. Handing over the exact same state dict to a superseding lease keeps its active flag intact.
+    shared_visit = {"visit_route_active": True, "visit_id": "v-shared"}
+    vs1 = isolated_registry.acquire(
+        "Lan", TakeoverKind.VISIT, owner_id="v-shared", payload={"state": shared_visit}
+    )
+    isolated_registry._set_visit_state("Lan", shared_visit)
+    vs2 = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.VISIT,
+        owner_id="v-shared-2",
+        payload={"state": shared_visit},
+        allow_same_kind_supersede=True,
+    )
+    assert vs1.phase is LeasePhase.REVOKED
+    assert shared_visit["visit_route_active"] is True
+    assert isolated_registry._visit_states.get("Lan") is shared_visit
+    assert vs2.release() is True
+    assert shared_visit["visit_route_active"] is False
+    assert isolated_registry.get_exclusive_lease("Lan") is None

@@ -327,13 +327,13 @@ class TakeoverLeaseRegistry:
         """Invalidate only the legacy slot owned by ``lease``.
 
         Explicit (non-legacy) leases without a bound route-state dict leave
-        legacy slots untouched. When an explicit GAME or VISIT lease binds a
-        live route-state dict in ``payload['state']``, clean up only that exact
-        dict so abnormal termination never re-promotes it as a zombie legacy
-        lease. For a legacy-managed GAME state still holding ``_takeover_token``,
-        deactivate ``game_route_active`` in place without popping the dict so
-        game_router's exit or sweep path can still release the session takeover
-        token.
+        legacy slots untouched. When an explicit GAME, VISIT, or ICEBREAKER
+        lease binds a live route-state dict in ``payload['state']``, clean up
+        only that exact dict so abnormal termination never re-promotes it as a
+        zombie legacy lease. For a legacy-managed GAME state still holding
+        ``_takeover_token``, deactivate ``game_route_active`` in place without
+        popping the dict so game_router's exit or sweep path can still release
+        the session takeover token.
         """
         bound_state = lease.payload.get("state")
         if not isinstance(bound_state, dict):
@@ -350,6 +350,17 @@ class TakeoverLeaseRegistry:
                 if self._visit_states.get(key) is bound_state:
                     bound_state["visit_route_active"] = False
                     self._visit_states.pop(key, None)
+            elif lease.kind is TakeoverKind.ICEBREAKER:
+                ice_key = self._icebreaker_key(key)
+                matched_keys = [
+                    slot_key
+                    for slot_key, state in self._icebreaker_states.items()
+                    if self._icebreaker_key(slot_key) == ice_key and state is bound_state
+                ]
+                if matched_keys:
+                    bound_state["icebreaker_active"] = False
+                    for slot_key in matched_keys:
+                        self._icebreaker_states.pop(slot_key, None)
             return
         if lease.kind is TakeoverKind.GAME:
             bound_state["game_route_active"] = False
@@ -1463,7 +1474,9 @@ class TakeoverLeaseRegistry:
                         )
                     else:
                         existing.phase = LeasePhase.REVOKED
-                        if existing._legacy_managed:
+                        existing_state = existing.payload.get("state")
+                        next_state = lease_payload.get("state")
+                        if existing_state is None or existing_state is not next_state:
                             self._clear_legacy_slots_for_lease_locked(existing)
                         hooks.extend(self._pop_hooks_locked(existing))
 
