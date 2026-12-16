@@ -56,6 +56,7 @@ class Reviews:
         )
         self.resolvers: dict[str, Callable[[expression.Turn], Issue | None]] = {}
         self.last: Review | None = None
+        self._pending_timer = None
         self._closed = False
         self._interrupt_marker = None
 
@@ -213,8 +214,26 @@ class Reviews:
         desk = self.owner.component("work")
         if source not in ("specialist", "brainstem") or desk is None or desk.quiet:
             return None
+        interval = desk.timer.interval()
+        life = self.owner.component("life")
+        if interval is None or life is None:
+            self._pending_timer = None
+            return None
+        if life.writing:
+            # The change of interval may itself settle the last work slice.
+            # Retain only the originating clock revision, never the old totals.
+            if source == "brainstem":
+                self._pending_timer = (interval.revision, self.owner.input_revision)
+            return None
+        pending, self._pending_timer = self._pending_timer, None
+        if pending and pending != (interval.revision, self.owner.input_revision):
+            return None
         candidate = stage_time.issue(self.owner)
-        return self.offer(candidate, source=source) if candidate else None
+        if candidate is None:
+            return None
+        if pending and source == "specialist":
+            self.offer(candidate, source="brainstem")
+        return self.offer(candidate, source=source)
 
     def prepare(self, turn: expression.Turn):
         """Resolve the new input synchronously. Never await a ticket here."""
