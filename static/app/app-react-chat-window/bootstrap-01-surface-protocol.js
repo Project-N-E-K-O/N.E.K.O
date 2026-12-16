@@ -357,10 +357,29 @@
             recordSnapshotCache(Object.freeze(cloneSnapshot(snap)), incomingEpoch, snapSeq, true);
         }
 
+        function flushPendingBufferedSnapshot(machine) {
+            if (!pendingBufferedSnapshot || !machine || typeof machine.applyAuthoritativeSnapshot !== 'function') {
+                return false;
+            }
+            var buffered = pendingBufferedSnapshot;
+            pendingBufferedSnapshot = null;
+            syncingFromIngest = true;
+            try {
+                machine.applyAuthoritativeSnapshot(buffered);
+            } finally {
+                syncingFromIngest = false;
+            }
+            return true;
+        }
+
         function syncFromMachineIfNewer(shouldNotify) {
             if (destroyed || isElectronPetHost()) return null;
             var machine = getMachine();
-            if (!machine || typeof machine.getLastSnapshot !== 'function') return null;
+            if (!machine) return null;
+            // Always let the state machine judge any pre-bootstrap buffered snapshot
+            // BEFORE aligning local cache to what the machine actually retained.
+            flushPendingBufferedSnapshot(machine);
+            if (typeof machine.getLastSnapshot !== 'function') return null;
             var machineSnap = null;
             try {
                 machineSnap = machine.getLastSnapshot();
@@ -373,9 +392,7 @@
             if (latestSnapshot && mSeq === lastSeenSeq && mEpoch === lastSeenEpochKey) {
                 return latestSnapshot;
             }
-            if (!latestSnapshot || mEpoch !== lastSeenEpochKey || mSeq > lastSeenSeq) {
-                recordSnapshotCache(Object.freeze(cloneSnapshot(machineSnap)), mEpoch, mSeq, !!shouldNotify);
-            }
+            recordSnapshotCache(Object.freeze(cloneSnapshot(machineSnap)), mEpoch, mSeq, !!shouldNotify);
             return latestSnapshot;
         }
 
@@ -384,7 +401,7 @@
             var machine = getMachine();
             if (!machine || typeof machine.subscribe !== 'function') return false;
             machineUnsubscribe = machine.subscribe(handleMachineEvent);
-            syncFromMachineIfNewer(false);
+            syncFromMachineIfNewer(true);
             return true;
         }
 
@@ -406,7 +423,9 @@
             var machine = getMachine();
             var machineResult = null;
             if (machine && typeof machine.applyAuthoritativeSnapshot === 'function') {
-                pendingBufferedSnapshot = null;
+                if (pendingBufferedSnapshot) {
+                    syncFromMachineIfNewer(true);
+                }
                 syncingFromIngest = true;
                 try {
                     machineResult = machine.applyAuthoritativeSnapshot(frozen);
@@ -567,7 +586,7 @@
             if (latestSnapshot) {
                 return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
             }
-            if (syncFromMachineIfNewer(false)) {
+            if (syncFromMachineIfNewer(true)) {
                 return Promise.resolve({ accepted: true, cached: true, snapshot: latestSnapshot });
             }
             if (!isSnapshotDriven()) {
@@ -630,16 +649,7 @@
             attachListener();
             ensureMachineSubscription();
             var machine = getMachine();
-            if (pendingBufferedSnapshot && machine && typeof machine.applyAuthoritativeSnapshot === 'function') {
-                var buffered = pendingBufferedSnapshot;
-                pendingBufferedSnapshot = null;
-                syncingFromIngest = true;
-                try {
-                    machine.applyAuthoritativeSnapshot(buffered);
-                } finally {
-                    syncingFromIngest = false;
-                }
-            }
+            syncFromMachineIfNewer(true);
             if (isSnapshotDriven()) {
                 hydrateLatestSnapshotSync();
             }

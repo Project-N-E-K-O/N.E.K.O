@@ -127,20 +127,20 @@
                 if (typeof surface.supportsSurfaceSnapshot === 'boolean') {
                     return surface.supportsSurfaceSnapshot === true;
                 }
-                if (typeof surface.getLatestSnapshot === 'function') {
-                    return true;
-                }
             }
             try {
                 if (targetWindow && targetWindow.nekoChatWindow) {
                     if (targetWindow.nekoChatWindow.capabilities && typeof targetWindow.nekoChatWindow.capabilities.supportsSurfaceSnapshot === 'boolean') {
                         return targetWindow.nekoChatWindow.capabilities.supportsSurfaceSnapshot === true;
                     }
-                    if (targetWindow.nekoChatWindow.supportsSurfaceSnapshot === true) {
-                        return true;
+                    if (typeof targetWindow.nekoChatWindow.supportsSurfaceSnapshot === 'boolean') {
+                        return targetWindow.nekoChatWindow.supportsSurfaceSnapshot === true;
                     }
                 }
             } catch (_) {}
+            if (surface && typeof surface.getLatestSnapshot === 'function') {
+                return true;
+            }
             return false;
         }
 
@@ -275,12 +275,40 @@
             return appliedSharedGen > 0;
         }
 
+        function readSharedQueryGenerationLanlanName() {
+            try {
+                if (
+                    targetWindow
+                    && targetWindow.appState
+                    && typeof targetWindow.appState.gameRouteQueryGenerationLanlanName === 'string'
+                ) {
+                    return targetWindow.appState.gameRouteQueryGenerationLanlanName.trim();
+                }
+            } catch (_) {}
+            return '';
+        }
+
+        function setSharedQueryGenerationLanlanName(lan) {
+            try {
+                if (targetWindow && targetWindow.appState) {
+                    targetWindow.appState.gameRouteQueryGenerationLanlanName = typeof lan === 'string' ? lan.trim() : '';
+                }
+            } catch (_) {}
+        }
+
         function hasNewerSharedQueryStarted(generationAtRequest) {
             var currentSharedGen = readSharedQueryGeneration();
             if (generationAtRequest >= 0) {
                 return currentSharedGen > generationAtRequest;
             }
             return currentSharedGen > 0;
+        }
+
+        function hasNewerSharedQueryStartedForLan(generationAtRequest, targetLan) {
+            var normalizedTarget = typeof targetLan === 'string' ? targetLan.trim() : '';
+            if (!normalizedTarget) return false;
+            if (!hasNewerSharedQueryStarted(generationAtRequest)) return false;
+            return readSharedQueryGenerationLanlanName() === normalizedTarget;
         }
 
         function repairAppStateFromSnapshot(data, lan, queryGenAtRequest) {
@@ -541,6 +569,7 @@
             activeReconcileGeneration = (activeReconcileGeneration + 1) >>> 0;
             var generationAtRequest = activeReconcileGeneration;
             var sharedQueryGenerationAtRequest = advanceSharedQueryGeneration();
+            setSharedQueryGenerationLanlanName(lan);
             activeReconcileQueryGen = sharedQueryGenerationAtRequest;
             var routeRevisionAtBootstrap = readGameRouteStateRevision();
 
@@ -556,7 +585,7 @@
                     }
                     var currentLan = readLanlanName();
                     if (currentLan !== lan) {
-                        if (currentLan && !hasNewerSharedQueryStarted(sharedQueryGenerationAtRequest)) {
+                        if (currentLan && !hasNewerSharedQueryStartedForLan(sharedQueryGenerationAtRequest, currentLan)) {
                             reconcileNow('character-switch');
                         }
                         return null;

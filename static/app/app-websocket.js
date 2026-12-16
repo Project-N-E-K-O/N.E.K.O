@@ -7734,6 +7734,7 @@
         ) >>> 0;
         var reconciliationGeneration = _gameRouteReconciliationGeneration;
         var sharedQueryGeneration = advanceSharedGameRouteQueryGeneration();
+        S.gameRouteQueryGenerationLanlanName = lan;
         var routeRevisionAtRequest = gameRouteStateRevision();
         fetch('/api/game/route/active?lanlan_name=' + encodeURIComponent(lan))
             .then(function (resp) { return resp && resp.ok ? resp.json() : null; })

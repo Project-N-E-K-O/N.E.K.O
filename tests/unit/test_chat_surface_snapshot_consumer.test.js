@@ -2629,3 +2629,304 @@ test('app-theater-runtime keeps theater lease on beforeunload, releases on pageh
     'pageshow(persisted) must reacquire theater lease while theater remains active'
   );
 });
+
+test('bootstrap-01-surface-protocol replays pre-bootstrap buffered snapshot before aligning cache to machine state and notifies pre-load subscribers once', async (t) => {
+  // Subcase A: buffered epoch '2' beats machine's direct epoch '1' — connect() must keep protocol cache on '2'.
+  {
+    const dom = new JSDOM('<!doctype html><body class="electron-chat-window neko-electron-runtime"></body>', {
+      url: 'http://127.0.0.1:48911/chat',
+      runScripts: 'outside-only',
+    });
+    t.after(() => dom.window.close());
+
+    const w = dom.window;
+    w.nekoDesktopHost = {
+      chatSurface: {
+        capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+        getLatestSnapshot: () => null,
+        dispatchCommand: async () => ({ accepted: true }),
+      },
+    };
+    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+    const parts = w.__appReactChatWindowParts;
+    const proto = parts.createChatSurfaceProtocol({ window: w });
+
+    const buffered2 = makeSnapshot({
+      hostSession: '2',
+      seq: 1,
+      surfaceMode: 'full',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    });
+    const bufRes = proto.ingestSnapshot(buffered2);
+    assert.equal(bufRes.applied, true);
+
+    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    const lazyMachine = parts.shellStateMachine;
+    const direct1 = makeSnapshot({
+      hostSession: '1',
+      seq: 50,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    });
+    assert.equal(lazyMachine.applyAuthoritativeSnapshot(direct1).applied, true);
+
+    await proto.connect();
+    assert.equal(lazyMachine.getLastSnapshot().hostSession, '2', 'machine must accept buffered epoch 2');
+    assert.equal(lazyMachine.getLastSnapshot().seq, 1);
+    assert.equal(proto.getLatestSnapshot().hostSession, '2', 'protocol cache must NOT stay overwritten with stale epoch 1');
+    assert.equal(proto.getLatestSnapshot().seq, 1);
+    assert.equal(proto.getStatus().lastSeenEpoch, '2');
+
+    // Destroyed instance must still block subsequent snapshot ingestion.
+    proto.destroy();
+    const afterDestroy = proto.ingestSnapshot(makeSnapshot({
+      hostSession: '2',
+      seq: 2,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    }));
+    assert.equal(afterDestroy.applied, false);
+    assert.equal(afterDestroy.reason, 'destroyed');
+  }
+
+  // Subcase B: buffered epoch '1' is rejected by machine holding epoch '2' — protocol cache must align to machine's '2'.
+  {
+    const dom = new JSDOM('<!doctype html><body class="electron-chat-window neko-electron-runtime"></body>', {
+      url: 'http://127.0.0.1:48911/chat',
+      runScripts: 'outside-only',
+    });
+    t.after(() => dom.window.close());
+
+    const w = dom.window;
+    w.nekoDesktopHost = {
+      chatSurface: {
+        capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+        getLatestSnapshot: () => null,
+        dispatchCommand: async () => ({ accepted: true }),
+      },
+    };
+    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+    const parts = w.__appReactChatWindowParts;
+    const proto = parts.createChatSurfaceProtocol({ window: w });
+    const seen = [];
+    proto.subscribe((snap) => seen.push(`${snap.hostSession}:${snap.seq}`));
+
+    proto.ingestSnapshot(makeSnapshot({
+      hostSession: '1',
+      seq: 50,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    }));
+
+    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    const lazyMachine = parts.shellStateMachine;
+    lazyMachine.applyAuthoritativeSnapshot(makeSnapshot({
+      hostSession: '2',
+      seq: 1,
+      surfaceMode: 'full',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    }));
+
+    await proto.connect();
+    assert.equal(lazyMachine.getLastSnapshot().hostSession, '2');
+    assert.equal(proto.getLatestSnapshot().hostSession, '2', 'protocol cache must sync to machine-retained epoch 2 when buffered epoch 1 is rejected');
+    assert.equal(proto.getLatestSnapshot().seq, 1);
+    assert.deepEqual(seen, ['1:50', '2:1']);
+  }
+
+  // Subcase C: pre-load subscriber is notified ONCE when first machine sync advances cache, and duplicate versions stay suppressed.
+  {
+    const dom = new JSDOM('<!doctype html><body class="electron-chat-window neko-electron-runtime"></body>', {
+      url: 'http://127.0.0.1:48911/chat',
+      runScripts: 'outside-only',
+    });
+    t.after(() => dom.window.close());
+
+    const w = dom.window;
+    w.nekoDesktopHost = {
+      chatSurface: {
+        capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+        getLatestSnapshot: () => null,
+        dispatchCommand: async () => ({ accepted: true }),
+      },
+    };
+    w.eval(read('static/app/app-react-chat-window/bootstrap-01-surface-protocol.js'));
+    const parts = w.__appReactChatWindowParts;
+    const proto = parts.createChatSurfaceProtocol({ window: w });
+    const received = [];
+    proto.subscribe((snap) => received.push(`${snap.hostSession}:${snap.seq}`));
+
+    w.eval(read('static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js'));
+    const lazyMachine = parts.shellStateMachine;
+    const snap1 = makeSnapshot({
+      hostSession: '1',
+      seq: 1,
+      surfaceMode: 'full',
+      minimizedImplementation: 'external-ball-opacity-carrier',
+      hostKind: 'standalone',
+    });
+    assert.equal(lazyMachine.applyAuthoritativeSnapshot(snap1).applied, true);
+
+    const dupIngest = proto.ingestSnapshot(snap1);
+    assert.equal(dupIngest.applied, false);
+    assert.equal(proto.getLatestSnapshot().seq, 1);
+    assert.deepEqual(received, ['1:1'], 'pre-load subscriber must receive seq:1 when first machine sync advances cache');
+
+    // Re-ingesting the same version must NOT emit duplicate notifications.
+    proto.ingestSnapshot(snap1);
+    assert.deepEqual(received, ['1:1'], 'duplicate snapshot version must remain suppressed');
+  }
+});
+
+test('game-route-sync gives explicit nekoChatWindow supportsSurfaceSnapshot:false precedence over chatSurface.getLatestSnapshot', async (t) => {
+  for (const nekoChatWindow of [
+    { capabilities: { supportsSurfaceSnapshot: false } },
+    { supportsSurfaceSnapshot: false },
+  ]) {
+    const dom = new JSDOM('<!doctype html><body class="electron-chat-window neko-electron-runtime"></body>', {
+      url: 'http://127.0.0.1:48911/chat',
+      runScripts: 'outside-only',
+    });
+    t.after(() => dom.window.close());
+
+    const w = dom.window;
+    w.appState = { lanlan_name: 'xiao8', gameRouteStateRevision: 0 };
+    w.nekoChatWindow = nekoChatWindow;
+    w.nekoDesktopHost = {
+      chatSurface: {
+        getLatestSnapshot: () => null,
+      },
+    };
+    const fetchUrls = [];
+    w.fetch = async (url) => {
+      fetchUrls.push(String(url));
+      return {
+        ok: true,
+        json: async () => ({
+          active: true,
+          lanlan_name: 'xiao8',
+          game_type: 'drawing-guess',
+          session_id: 's-opt-out',
+          sdk_route_instance_id: 'r-opt-out',
+        }),
+      };
+    };
+
+    w.eval(read('static/app/game-route-sync.js'));
+    await flush();
+
+    assert.equal(w.nekoGameRouteSync.getRole(), 'electron-chat');
+    assert.equal(
+      w.nekoGameRouteSync.shouldRunBootstrapFetch(),
+      true,
+      'explicit nekoChatWindow supportsSurfaceSnapshot:false must override chatSurface.getLatestSnapshot'
+    );
+    assert.equal(fetchUrls.length, 1, 'legacy chat follower with explicit false must run bootstrap route fetch');
+    assert.ok(fetchUrls[0].includes('lanlan_name=xiao8'));
+    assert.equal(w.nekoGameRouteSync.getActiveRouteDetail().sessionId, 's-opt-out');
+  }
+});
+
+test('GameRouteSync character-switch fallback is suppressed only by a newer shared query for the new character', async (t) => {
+  const dom = new JSDOM('<!doctype html><html class="lanlan-pet-mode"><body class="lanlan-pet-mode"></body></html>', {
+    url: 'http://127.0.0.1:48911/',
+    runScripts: 'outside-only',
+  });
+  t.after(() => dom.window.close());
+
+  const w = dom.window;
+  w.__LANLAN_IS_ELECTRON_PET__ = true;
+  w.appState = {
+    lanlan_name: 'charA',
+    gameRouteStateRevision: 0,
+    gameRouteActive: false,
+    proactiveChatEnabled: false,
+  };
+  const fetchCalls = [];
+  w.fetch = (url) => new Promise((resolve) => {
+    fetchCalls.push({ url: String(url), resolve });
+  });
+  const localEvents = [];
+  w.addEventListener('neko-game-window-state-change', (ev) => localEvents.push(ev.detail));
+  w.nekoDesktopHost = {
+    chatSurface: {
+      capabilities: { protocolVersion: 1, supportsSurfaceSnapshot: true },
+      dispatchCommand: async () => ({ accepted: true }),
+    },
+  };
+
+  mountRealWsGameRouteReconcileHelpers(w);
+  w.eval(read('static/app/game-route-sync.js'));
+  await flush();
+  assert.equal(fetchCalls.length, 1, 'initial Pet startup query for charA');
+  assert.ok(fetchCalls[0].url.includes('lanlan_name=charA'));
+
+  // 1) WS connects for charA and advances shared query generation (still for charA!).
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(fetchCalls.length, 2, 'WS connect query for charA');
+  assert.ok(fetchCalls[1].url.includes('lanlan_name=charA'));
+  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charA');
+
+  // 2) User switches from charA to charB (100ms before charB WS reconnect).
+  w.appState.lanlan_name = 'charB';
+
+  // 3) charA startup query resolves during the wait window -> MUST drop charA AND trigger charB fallback!
+  fetchCalls[0].resolve({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'soccer', session_id: 's-a', sdk_route_instance_id: 'r-a' }),
+  });
+  await flush();
+  assert.equal(localEvents.length, 0, 'charA startup reply must be dropped after switching to charB');
+  assert.equal(fetchCalls.length, 3, 'in-flight charA WS query must NOT suppress charB character-switch fallback');
+  assert.ok(fetchCalls[2].url.includes('lanlan_name=charB'));
+  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charB');
+
+  // 4) charB's subsequent WS reconnect starts and fails with HTTP 503; charB's fallback still applies charB's route!
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(fetchCalls.length, 4);
+  assert.ok(fetchCalls[3].url.includes('lanlan_name=charB'));
+  fetchCalls[3].resolve({ ok: false, status: 503 });
+  await flush();
+
+  // Late charA WS reply resolves and must be dropped.
+  fetchCalls[1].resolve({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charA', game_type: 'soccer', session_id: 's-a2', sdk_route_instance_id: 'r-a2' }),
+  });
+  await flush();
+  assert.equal(localEvents.length, 0);
+
+  // charB fallback resolves and applies cleanly.
+  fetchCalls[2].resolve({
+    ok: true,
+    json: async () => ({ active: true, lanlan_name: 'charB', game_type: 'drawing-guess', session_id: 's-b', sdk_route_instance_id: 'r-b' }),
+  });
+  await flush();
+  assert.equal(localEvents.length, 1);
+  assert.equal(localEvents[0].lanlanName, 'charB');
+  assert.equal(w.appState.gameRouteActive, true);
+  assert.equal(w.appState.gameRouteLanlanName, 'charB');
+
+  // 5) Conversely, if a newer query for charC has ALREADY started before charB's query resolves, do NOT spawn a duplicate fetch.
+  const pCharB = w.nekoGameRouteSync.reconcileNow('check-b');
+  assert.equal(fetchCalls.length, 5);
+  assert.ok(fetchCalls[4].url.includes('lanlan_name=charB'));
+  w.appState.lanlan_name = 'charC';
+  w.__testSyncGameWindowStateOnWsConnect();
+  assert.equal(fetchCalls.length, 6);
+  assert.ok(fetchCalls[5].url.includes('lanlan_name=charC'));
+  assert.equal(w.appState.gameRouteQueryGenerationLanlanName, 'charC');
+
+  fetchCalls[4].resolve({
+    ok: true,
+    json: async () => ({ active: false, lanlan_name: 'charB' }),
+  });
+  await pCharB;
+  await flush();
+  assert.equal(fetchCalls.length, 6, 'newer query already started for charC must suppress duplicate character-switch fetch');
+});
