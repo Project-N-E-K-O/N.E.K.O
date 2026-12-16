@@ -27,11 +27,11 @@ def manager(monkeypatch):
     return mgr
 
 
-def query(mgr, handler):
+def query(mgr, handler, **details):
     mgr.tool_registry.register(ToolDefinition(
         name=QUERY_TOOL_NAME, description="Local lookup", handler=handler, metadata={"source": "builtin"},
     ))
-    return mgr._make_tool_call_handler(mgr.session)(ToolCall(QUERY_TOOL_NAME, {"question": "status"}, "q1"))
+    return mgr._make_tool_call_handler(mgr.session)(ToolCall(QUERY_TOOL_NAME, {"question": "status", **details}, "q1"))
 
 
 def draft(mgr, monkeypatch, request, *, preempted=lambda: False):
@@ -71,14 +71,16 @@ async def test_same_role_query_and_draft_have_separate_receipts(manager, monkeyp
         assert edges == {"task_query", "messenger"}
         return MessengerTurnOutcome(True, text="draft", tools_called=("fixture",))
 
+    manager.finish_proactive_delivery = AsyncMock()
     lookup_task = asyncio.create_task(query(manager, lookup))
     await asyncio.wait_for(running.wait(), 1)
     outcome = await draft(manager, monkeypatch, prepare)
     assert outcome.text == "draft" and outcome.tools_called == ("fixture",)
+    manager.finish_proactive_delivery.assert_not_called()
     result = await lookup_task
     assert result.output == "10 min" and not result.is_error
     assert {"text": "draft"} in projected and {"text": "10 min"} in projected
-    assert len(projected) == 2 and not branches(host)
+    assert len(projected) == 3 and projected[0] == {"detail": False} and not branches(host)
 
 
 async def test_long_query_projects_length_only_and_returns_intact(manager, monkeypatch):
@@ -93,7 +95,7 @@ async def test_long_query_projects_length_only_and_returns_intact(manager, monke
     monkeypatch.setattr(host.kernel, "publish", inspect)
     text = "a" * 2048
     result = await query(manager, lambda _: text)
-    assert result.output == text and contents == [{"length": len(text)}]
+    assert result.output == text and contents == [{"detail": False}, {"length": len(text)}]
     assert not branches(host)
 
 
@@ -130,3 +132,98 @@ async def test_disabled_runtime_runs_each_original_once(manager, monkeypatch):
     lookup.assert_awaited_once()
     candidate.assert_awaited_once()
     assert getattr(manager, "_role_runtime", None) is None
+
+
+async def test_progress_and_final_read_follow_the_querying_role(manager, monkeypatch):
+    peer = ToolCallingMixin()
+    peer.lanlan_name = "Other"
+    peer.lanlan_basic_config = {"Other": {"_reserved": {"character_uid": "c" * 32}}}
+    peer.session = object()
+    peer.tool_registry = ToolRegistry()
+    first, second = get_runtime(manager), get_runtime(peer)
+    seen = []
+    ready = asyncio.Event()
+    resume = asyncio.Event()
+
+    def observe(host):
+        publish = host.kernel.publish
+
+        def record(branch, data, **kwargs):
+            revision = publish(branch, data, **kwargs)
+            view = host.kernel.read(host.root, branch, revision=revision)
+            seen.append((host.manager.lanlan_name, revision, view))
+            return revision
+
+        monkeypatch.setattr(host.kernel, "publish", record)
+
+    async def lookup(args):
+        assert args == {"question": "status", "id": "local-task"}
+        ready.set()
+        await resume.wait()
+        return "in progress"
+
+    for host in first, second:
+        observe(host)
+    pending = asyncio.create_task(query(manager, lookup, id="local-task"))
+    try:
+        await asyncio.wait_for(ready.wait(), 1)
+        assert seen == [("Test", 1, {"detail": True})]
+        assert branches(first) == {"task_query"} and not branches(second)
+        other = await query(peer, lambda _: "finished")
+        assert other.output == "finished" and not other.is_error
+    finally:
+        resume.set()
+        original = await pending
+    assert original.output == "in progress" and not original.is_error
+    assert seen[1:] == [
+        ("Other", 1, {"detail": False}),
+        ("Other", 2, {"text": "finished"}),
+        ("Test", 2, {"text": "in progress"}),
+    ]
+    assert not branches(first) and not branches(second)
+
+
+@pytest.mark.parametrize("kind", ["task_query", "messenger"])
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+async def test_pending_read_stops_once_without_a_second_attempt(manager, monkeypatch, kind, stop):
+    from main_logic.role_runtime.runtime import close_all
+
+    host = get_runtime(manager)
+    started = asyncio.Event()
+    finished = asyncio.Event()
+    calls = []
+
+    async def blocked(*args, **kwargs):
+        calls.append(kind)
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            if stop == "cancel":
+                raise
+            # Even a late successful answer cannot revive an expired branch.
+            return "obsolete" if kind == "task_query" else MessengerTurnOutcome(True, text="obsolete")
+        finally:
+            finished.set()
+
+    request = query(manager, blocked) if kind == "task_query" else draft(manager, monkeypatch, blocked)
+    pending = asyncio.create_task(request)
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        assert branches(host) == {kind}
+        if stop == "cancel":
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        else:
+            await close_all([manager])
+            await close_all([manager])
+            result = await asyncio.wait_for(pending, 1)
+            if kind == "task_query":
+                assert result.is_error and result.output == {"error": "task_query_unavailable", "retry": False}
+            else:
+                assert result is None
+        assert finished.is_set() and calls == [kind] and not branches(host)
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)

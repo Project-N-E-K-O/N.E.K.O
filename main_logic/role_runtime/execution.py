@@ -14,7 +14,7 @@ _QUERY = Partition("task_query", priority=75, ttl=TASK_TOOL_TIMEOUT_SECONDS, max
 _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 
 
-async def _read_turn(host, slot, request, project, *, version, current, preemptible=False):
+async def _read_turn(host, slot, request, project, *, version, current, pending=None, preemptible=False):
     """Keep the original result local. Only the bounded view crosses the fork."""
     parent = host.root
 
@@ -23,11 +23,16 @@ async def _read_turn(host, slot, request, project, *, version, current, preempti
 
     try:
         with slot.work(host, preemptible=preemptible) as branch:
-            result = await slot.wait_read(host, branch, lambda _: request(), current=live)
+            if not live():
+                return None
+            revision = 0
+            if pending is not None:
+                revision = host.kernel.publish(branch, pending, ttl=slot.ttl, expected_revision=0)
+            result = await slot.wait_read(host, branch, lambda _: request(), current=live, revision=revision)
             if result is None or not live():
                 return None
             view = project(result)
-            receipt = host.kernel.publish(branch, view, ttl=slot.ttl, expected_revision=0)
+            receipt = host.kernel.publish(branch, view, ttl=slot.ttl, expected_revision=revision)
             if host.kernel.read(parent, branch, revision=receipt, max_bytes=slot.max_bytes) != view or not live():
                 return None
             return result
@@ -60,7 +65,9 @@ def capture_query(manager, session, call):
 
     async def invoke():
         result = await _read_turn(
-            host, _QUERY, lambda: manager.tool_registry.execute(call), _query_view, version=version, current=current,
+            host, _QUERY, lambda: manager.tool_registry.execute(call), _query_view,
+            version=version, current=current,
+            pending={"detail": isinstance(call.arguments, dict) and "id" in call.arguments},
         )
         if result is None:
             return ToolResult(
