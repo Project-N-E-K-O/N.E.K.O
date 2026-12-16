@@ -2875,6 +2875,54 @@
         if (opts && opts.forceReconcile === true) {
             cancelActiveAnimation();
             I.isMinimizeTransitioning = false;
+        } else if (!nextMinimized && I.isMinimizeTransitioning && pendingMinimizedSurfaceCommit) {
+            var shell = I.getShell();
+            cancelActiveAnimation();
+            I.isMinimizeTransitioning = false;
+            I.pendingChatSurfaceMode = null;
+            if (shell && !shell.classList.contains('is-minimized')) {
+                if (I.getCurrentChatSurfaceMode() === 'compact') {
+                    shell.style.removeProperty('width');
+                    shell.style.removeProperty('height');
+                    shell.style.removeProperty('left');
+                    shell.style.removeProperty('top');
+                    shell.style.removeProperty('right');
+                    shell.style.removeProperty('bottom');
+                    shell.classList.remove('is-mobile-content-capped');
+                    I.savedShellSize = null;
+                    I.savedShellPosition = null;
+                    I.syncCompactSurfaceAnchor();
+                    I.scheduleCompactMinimizeBallTracking();
+                } else {
+                    if (I.isMobileWidth()) {
+                        shell.style.removeProperty('width');
+                        var mobileMaxH = I.getMobileMaxHeight();
+                        var savedHeightPx = I.savedShellSize ? parseFloat(I.savedShellSize.height) : NaN;
+                        var restoreHeight;
+                        if (I.mobileUserHeight > 0) {
+                            restoreHeight = Math.min(I.mobileUserHeight, mobileMaxH);
+                        } else if (isFinite(savedHeightPx) && savedHeightPx > 0) {
+                            restoreHeight = Math.min(savedHeightPx, mobileMaxH);
+                        } else {
+                            restoreHeight = mobileMaxH;
+                        }
+                        if (restoreHeight > 0) shell.style.height = restoreHeight + 'px';
+                    } else if (I.savedShellSize) {
+                        if (I.savedShellSize.width) shell.style.width = I.savedShellSize.width;
+                        if (I.savedShellSize.height) shell.style.height = I.savedShellSize.height;
+                    }
+                    if (I.savedShellPosition) {
+                        shell.style.left = I.savedShellPosition.left + 'px';
+                        shell.style.top = I.savedShellPosition.top + 'px';
+                    }
+                    shell.style.removeProperty('right');
+                    shell.style.removeProperty('bottom');
+                    I.savedShellSize = null;
+                    I.savedShellPosition = null;
+                }
+                I.syncChatSurfaceModeUI();
+                return;
+            }
         }
         setMinimized(nextMinimized, opts);
     };
@@ -2986,8 +3034,20 @@
             ? arguments[0]
             : null;
         var closeReason = closeOptions && closeOptions.reason === 'programmatic' ? 'programmatic' : 'user';
+        var authoritative = !!(
+            I.shellStateMachine
+            && typeof I.shellStateMachine.isAuthoritativeSnapshotDriven === 'function'
+            && I.shellStateMachine.isAuthoritativeSnapshotDriven()
+        );
         if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
             I.launchCoordinator.notifyClosed(closeReason);
+        }
+        // Under Electron authoritative snapshots, wait for host confirmation
+        // (`visible: false` snapshot) before hiding overlay or dispatching
+        // irreversible `react-chat-window:closed` teardown (e.g. AudioMessageComposer
+        // recording cancellation).
+        if (authoritative) {
+            return;
         }
         // Closing the overlay should also abort any in-flight GalGame fetch
         // (parity with setGalgameModeEnabled(false) / setMessages /
@@ -3065,7 +3125,9 @@
     I.authoritativeDomReady = false;
 
     function performAuthoritativeHideTeardown(overlay) {
-        if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
+        if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeHideTeardown === 'function') {
+            I.launchCoordinator.notifyAuthoritativeHideTeardown();
+        } else if (I.launchCoordinator && typeof I.launchCoordinator.notifyClosed === 'function') {
             I.launchCoordinator.notifyClosed('programmatic', { skipHostCommand: true });
         }
         if (typeof I.invalidatePendingGalgameRequest === 'function') {

@@ -15,13 +15,24 @@ APP_REACT_CHAT_WINDOW_DIR = PROJECT_ROOT / "static" / "app" / "app-react-chat-wi
 MANIFEST_PATH = APP_REACT_CHAT_WINDOW_DIR / "parts-manifest.json"
 INDEX_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "index.html"
 CHAT_TEMPLATE_PATH = PROJECT_ROOT / "templates" / "chat.html"
-PART_SCRIPT_RE = re.compile(
-    r"""<script\s+src="/static/app/app-react-chat-window/([^"?]+)\?v=\{\{\s*react_chat_asset_version\s*\}\}"\s*></script>"""
+PART_SCRIPT_SRC_RE = re.compile(
+    r"""<script\b[^>]*\bsrc="(/static/app/app-react-chat-window/[^"]+)"[^>]*></script>"""
+)
+VERSIONED_PART_SRC_RE = re.compile(
+    r"""^/static/app/app-react-chat-window/([^"?]+)\?v=\{\{\s*react_chat_asset_version\s*\}\}$"""
 )
 
 
 def _extract_template_part_names(template_path: Path) -> list[str]:
-    return PART_SCRIPT_RE.findall(template_path.read_text(encoding="utf-8"))
+    srcs = PART_SCRIPT_SRC_RE.findall(template_path.read_text(encoding="utf-8"))
+    names: list[str] = []
+    for src in srcs:
+        match = VERSIONED_PART_SRC_RE.match(src)
+        assert match, (
+            f"{template_path.name} has unversioned or malformed app-react-chat-window script src: {src}"
+        )
+        names.append(match.group(1))
+    return names
 
 
 def test_parts_manifest_matches_disk_and_template_script_order():
@@ -48,12 +59,7 @@ def test_parts_manifest_matches_disk_and_template_script_order():
     assert manifest_parts.index("visit-chat.js") < manifest_parts.index("resize-drag-and-api.js")
 
 
-def test_python_and_node_part_loaders_follow_manifest_order_and_reject_drift(tmp_path: Path):
-    manifest_parts = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["parts"]
-    py_names = [path.name for path in js_part_paths(APP_REACT_CHAT_WINDOW_DIR)]
-    assert py_names == manifest_parts
-    assert py_names != sorted(py_names), "manifest order must govern over alphabetical order"
-
+def _setup_manifest_fixture_dirs(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     custom_dir = tmp_path / "with-manifest"
     custom_dir.mkdir()
     (custom_dir / "z-first.js").write_text("// first\n", encoding="utf-8")
@@ -62,13 +68,11 @@ def test_python_and_node_part_loaders_follow_manifest_order_and_reject_drift(tmp
         json.dumps({"version": 1, "parts": ["z-first.js", "a-second.js"]}),
         encoding="utf-8",
     )
-    assert [path.name for path in js_part_paths(custom_dir)] == ["z-first.js", "a-second.js"]
 
     fallback_dir = tmp_path / "without-manifest"
     fallback_dir.mkdir()
     (fallback_dir / "z-part.js").write_text("// z\n", encoding="utf-8")
     (fallback_dir / "a-part.js").write_text("// a\n", encoding="utf-8")
-    assert [path.name for path in js_part_paths(fallback_dir)] == ["a-part.js", "z-part.js"]
 
     unlisted_dir = tmp_path / "unlisted-part"
     unlisted_dir.mkdir()
@@ -78,8 +82,6 @@ def test_python_and_node_part_loaders_follow_manifest_order_and_reject_drift(tmp
         json.dumps({"version": 1, "parts": ["a.js"]}),
         encoding="utf-8",
     )
-    with pytest.raises(AssertionError, match="unlisted JavaScript parts"):
-        js_part_paths(unlisted_dir)
 
     missing_dir = tmp_path / "missing-part"
     missing_dir.mkdir()
@@ -88,8 +90,32 @@ def test_python_and_node_part_loaders_follow_manifest_order_and_reject_drift(tmp
         json.dumps({"version": 1, "parts": ["a.js", "ghost.js"]}),
         encoding="utf-8",
     )
+
+    return custom_dir, fallback_dir, unlisted_dir, missing_dir
+
+
+def test_python_part_loader_follows_manifest_order_and_rejects_drift(tmp_path: Path):
+    manifest_parts = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["parts"]
+    py_names = [path.name for path in js_part_paths(APP_REACT_CHAT_WINDOW_DIR)]
+    assert py_names == manifest_parts
+    assert py_names != sorted(py_names), "manifest order must govern over alphabetical order"
+
+    custom_dir, fallback_dir, unlisted_dir, missing_dir = _setup_manifest_fixture_dirs(tmp_path)
+    assert [path.name for path in js_part_paths(custom_dir)] == ["z-first.js", "a-second.js"]
+    assert [path.name for path in js_part_paths(fallback_dir)] == ["a-part.js", "z-part.js"]
+    with pytest.raises(AssertionError, match="unlisted JavaScript parts"):
+        js_part_paths(unlisted_dir)
     with pytest.raises(AssertionError, match="manifest part missing on disk"):
         js_part_paths(missing_dir)
+
+
+def test_node_part_loader_follows_manifest_order_and_rejects_drift(tmp_path: Path):
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("Node.js is required")
+
+    manifest_parts = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["parts"]
+    custom_dir, fallback_dir, unlisted_dir, missing_dir = _setup_manifest_fixture_dirs(tmp_path)
 
     node_script = (
         """
@@ -120,8 +146,6 @@ assert.throws(() => jsPartPaths(__MISSING_DIR__), /manifest part missing on disk
         .replace("__UNLISTED_DIR__", json.dumps(str(unlisted_dir)))
         .replace("__MISSING_DIR__", json.dumps(str(missing_dir)))
     )
-    node_path = shutil.which("node")
-    assert node_path, "node is required to verify static/app-part-test-utils.cjs"
     result = run_node_script(node_path, node_script, rerun_safe=True)
     assert result.returncode == 0, result.stderr or result.stdout
 

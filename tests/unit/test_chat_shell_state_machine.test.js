@@ -614,7 +614,7 @@ test('authoritative snapshot mode: eager pre-open listener, zero optimistic reve
   assert.equal(page.w.document.body.classList.contains('react-chat-window-open'), false);
   assert.equal(page.openedCount, 0);
   assert.equal(page.galgameFetches, 0);
-  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'idle', 'rejected initial open must not mark bootPhase ready before host ever shows window');
   assert.ok(!dispatchedCommands.some((cmd) => cmd.kind === 'get-snapshot'), 'pre-open eager snapshot satisfies B3 without redundant get-snapshot');
 
   // 4) Subsequent authoritative visible:true snapshot reconciles DOM, compactChatState, leases, and emits opened once.
@@ -647,6 +647,7 @@ test('authoritative snapshot mode: eager pre-open listener, zero optimistic reve
   assert.equal(machine.hasLease('theater'), true);
   assert.equal(page.openedCount, 1);
   assert.equal(page.galgameFetches, 1);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready', 'authoritative visible:true advances bootPhase to ready');
 
   // 5) Rapid consecutive snapshots (compact -> minimized -> compact -> hidden) while transitioning are never swallowed.
   page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
@@ -982,6 +983,59 @@ test('authoritative visible:true snapshot before React bundle loads defers DOM r
   assert.equal(page.props.chatSurfaceMode, 'compact');
 });
 
+test('proactive authoritative visible:true superseded by hide-all before bundle loads stays hidden with zero opened/galgame side effects', async (t) => {
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => null,
+      dispatchCommand: async () => ({ accepted: true }),
+    },
+  };
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const realNekoChatWindow = page.w.NekoChatWindow;
+  page.w.NekoChatWindow = null;
+  const bundleGate = deferred();
+  page.parts.ensureBundleLoaded = () => bundleGate.promise;
+
+  // seq=30 visible:true arrives while bundle is loading.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 30,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(page.openedCount, 0);
+
+  // Higher-seq hide-all arrives BEFORE bundleGate resolves.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 31,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['hide-all'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+
+  page.w.NekoChatWindow = realNekoChatWindow;
+  bundleGate.resolve();
+  await flush();
+  assert.equal(page.overlay.hidden, true, 'must read latest hidden state instead of replaying stale visible snapshot');
+  assert.equal(page.openedCount, 0);
+  assert.equal(page.galgameFetches, 0);
+});
+
 test('separate Electron chat window starting with cached minimized snapshot initializes cleanly with openWindow/closeWindow bound', async (t) => {
   const cachedSnapshot = {
     protocolVersion: 1,
@@ -1072,7 +1126,10 @@ test('authoritative closeWindow while request-open is in flight dispatches order
       hostKind: 'pet',
     },
   });
-  await openPromise;
+  const openResult = await openPromise;
+  assert.equal(openResult.opened, false, 'superseded request-open must not report opened:true after closeWindow');
+  assert.equal(openResult.cancelled, true);
+  assert.equal(openResult.reason, 'stale-generation');
   closeGate.resolve({
     accepted: true,
     snapshot: {
@@ -1458,4 +1515,631 @@ test('cached authoritative visible:true snapshot waits for storage startup barri
   assert.equal(lateEpochless.reason, 'stale-epoch');
   assert.equal(host.getShellState().lastSnapshotSeq, 1);
   assert.equal(host.getChatSurfaceMode(), 'minimized');
+});
+
+test('authoritative openWindow reads applied visibility for flat hidden replies, stale wrapped replies, and non-auto requireExpanded:false', async (t) => {
+  let replyMode = 'flat-hidden';
+  let pageRef = null;
+  const dispatchedCommands = [];
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 5,
+        visible: false,
+        renderActive: false,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: async (command) => {
+        dispatchedCommands.push(command);
+        if (command.kind !== 'request-open') return { accepted: true };
+        if (replyMode === 'flat-hidden') {
+          return {
+            protocolVersion: 1,
+            seq: 7,
+            visible: false,
+            renderActive: false,
+            surfaceMode: 'compact',
+            effectiveSurfaceMode: 'compact',
+            suppressions: ['hide-all'],
+            ownerLease: null,
+            hostKind: 'pet',
+          };
+        }
+        if (replyMode === 'stale-wrapped-after-hide') {
+          pageRef.w.dispatchEvent(new pageRef.w.CustomEvent('neko:chat-surface-state-snapshot', {
+            detail: {
+              protocolVersion: 1,
+              seq: 12,
+              visible: false,
+              renderActive: false,
+              surfaceMode: 'compact',
+              effectiveSurfaceMode: 'compact',
+              suppressions: ['hide-all'],
+              ownerLease: null,
+              hostKind: 'pet',
+            },
+          }));
+          return {
+            accepted: true,
+            snapshot: {
+              protocolVersion: 1,
+              seq: 11,
+              visible: true,
+              renderActive: true,
+              surfaceMode: 'compact',
+              effectiveSurfaceMode: 'compact',
+              suppressions: [],
+              ownerLease: null,
+              hostKind: 'pet',
+            },
+          };
+        }
+        return {
+          accepted: true,
+          snapshot: {
+            protocolVersion: 1,
+            seq: 20,
+            visible: true,
+            renderActive: true,
+            surfaceMode: 'compact',
+            effectiveSurfaceMode: 'compact',
+            suppressions: [],
+            ownerLease: null,
+            hostKind: 'pet',
+          },
+        };
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  pageRef = page;
+  const host = page.w.reactChatWindowHost;
+
+  // 1) Flat hidden reply: opened must be false and bootPhase must remain idle so a subsequent auto retry is not blocked.
+  const flatRes = await host.openWindow({ source: 'auto' });
+  assert.equal(flatRes.opened, false);
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'idle');
+
+  // 2) Stale wrapped visible reply after newer seq=12 hidden push: opened must still be false.
+  replyMode = 'stale-wrapped-after-hide';
+  const staleRes = await host.openWindow({ source: 'auto' });
+  assert.equal(staleRes.opened, false);
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'idle');
+
+  // 3) Host confirms visible:true -> opened:true and bootPhase advances to ready.
+  replyMode = 'visible';
+  const okRes = await host.openWindow({ source: 'user' });
+  assert.equal(okRes.opened, true);
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+
+  // 4) Once ready, late source:'auto' is ignored, but non-auto source with requireExpanded:false still dispatches!
+  const lateAuto = await host.openWindow({ source: 'auto' });
+  assert.equal(lateAuto.ignored, true);
+  assert.equal(lateAuto.reason, 'already-ready-auto');
+
+  const openCountBefore = dispatchedCommands.filter((c) => c.kind === 'request-open').length;
+  const theaterPassive = await host.openWindow({ source: 'theater', requireExpanded: false });
+  assert.equal(theaterPassive.ignored, undefined);
+  assert.equal(theaterPassive.opened, true);
+  assert.equal(dispatchedCommands.filter((c) => c.kind === 'request-open').length, openCountBefore + 1);
+  assert.equal(dispatchedCommands.at(-1).source, 'theater');
+  assert.equal(dispatchedCommands.at(-1).requireExpanded, false);
+});
+
+test('authoritative closeWindow waits for host visible:false confirmation before hiding or dispatching closed event', async (t) => {
+  let closeReject = true;
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 1,
+        visible: true,
+        renderActive: true,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: async (command) => {
+        if (command.kind === 'request-close') {
+          if (closeReject) {
+            return {
+              accepted: false,
+              reason: 'audio-recording',
+              snapshot: {
+                protocolVersion: 1,
+                seq: 2,
+                visible: true,
+                renderActive: true,
+                surfaceMode: 'compact',
+                effectiveSurfaceMode: 'compact',
+                suppressions: [],
+                ownerLease: null,
+                hostKind: 'pet',
+              },
+            };
+          }
+          return {
+            accepted: true,
+            snapshot: {
+              protocolVersion: 1,
+              seq: 3,
+              visible: false,
+              renderActive: false,
+              surfaceMode: 'compact',
+              effectiveSurfaceMode: 'compact',
+              suppressions: ['user-closed'],
+              ownerLease: null,
+              hostKind: 'pet',
+            },
+          };
+        }
+        return { accepted: true };
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+  let closedEvents = 0;
+  page.w.addEventListener('react-chat-window:closed', () => { closedEvents += 1; });
+
+  assert.equal(page.overlay.hidden, false);
+  // 1) Rejected request-close must NOT hide overlay or fire irreversible react-chat-window:closed.
+  host.closeWindow();
+  assert.equal(page.overlay.hidden, false, 'must not optimistically hide before host confirms');
+  assert.equal(closedEvents, 0, 'must not optimistically dispatch closed before host confirms');
+  await flush();
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(closedEvents, 0);
+
+  // 2) Confirmed request-close (visible:false + user-closed) runs teardown once.
+  closeReject = false;
+  host.closeWindow();
+  assert.equal(page.overlay.hidden, false, 'still waits for host response');
+  assert.equal(closedEvents, 0);
+  await flush();
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(closedEvents, 1);
+});
+
+test('Web full collapse mid-flight interrupted by theater setViewProps + openWindow cancels stale timer and keeps compact/input', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'full' });
+  const host = page.w.reactChatWindowHost;
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+
+  // Begin full -> minimized collapse animation (420ms fallback timer pending).
+  host.setChatSurfaceMode('minimized');
+  assert.equal(page.parts.isMinimizeTransitioning, true);
+  assert.equal(page.shell.classList.contains('is-collapsing'), true);
+  assert.equal(page.shell.classList.contains('is-minimized'), false);
+
+  // Within 420ms, theater switches to compact/input and calls openWindow().
+  host.setViewProps({
+    theaterPresentation: { active: true, phase: 'performing', history: [], suggestedInputs: [] },
+    chatSurfaceMode: 'compact',
+    compactChatState: 'input',
+  });
+  const openRes = await host.openWindow();
+  assert.equal(openRes.opened, true);
+  assert.equal(page.parts.isMinimizeTransitioning, false);
+  assert.equal(page.shell.classList.contains('is-collapsing'), false);
+  assert.equal(page.shell.classList.contains('is-minimized'), false);
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(page.props.compactChatState, 'input');
+
+  // Advance past the old 420ms collapse timer -> must NOT re-collapse or wipe theater input state.
+  await page.clock.advance(1000);
+  assert.equal(page.shell.classList.contains('is-minimized'), false, 'cancelled collapse timer must not fire');
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(host.getState().minimized, false);
+  assert.equal(page.props.compactChatState, 'input');
+});
+
+test('ensureBundleLoaded marks script dataset.error when onload runs without NekoChatWindow API so retry recreates script', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false });
+  const realNekoChatWindow = page.w.NekoChatWindow;
+  page.w.NekoChatWindow = null;
+
+  // First load fires onload with missing API -> must reject AND set dataset.error = 'true'.
+  const firstPromise = page.parts.ensureBundleLoaded();
+  const firstScript = page.w.document.querySelector('script[data-react-chat-window-bundle="true"]');
+  assert.ok(firstScript);
+  firstScript.onload();
+  await assert.rejects(firstPromise, /API is missing/);
+  assert.equal(firstScript.dataset.error, 'true');
+
+  // Second call removes stale error script, appends fresh script, and resolves once API exists.
+  const secondPromise = page.parts.ensureBundleLoaded();
+  const secondScript = page.w.document.querySelector('script[data-react-chat-window-bundle="true"]');
+  assert.ok(secondScript);
+  assert.notEqual(secondScript, firstScript, 'stale broken script must be replaced on retry');
+  page.w.NekoChatWindow = realNekoChatWindow;
+  secondScript.onload();
+  const loadedApi = await secondPromise;
+  assert.equal(loadedApi, realNekoChatWindow);
+});
+
+test('authoritative closeWindow immediately followed by openWindow is not killed by close confirmation teardown (1A-i & 1A-ii)', async (t) => {
+  const dispatchedCommands = [];
+  const closeGate1 = deferred();
+  const closeGate2 = deferred();
+  const openGate2 = deferred();
+  let closeCalls = 0;
+  let openCalls = 0;
+
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 1,
+        visible: true,
+        renderActive: true,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: (command) => {
+        dispatchedCommands.push(command);
+        if (command.kind === 'request-close') {
+          closeCalls += 1;
+          return closeCalls === 1 ? closeGate1.promise : closeGate2.promise;
+        }
+        if (command.kind === 'request-open') {
+          openCalls += 1;
+          if (openCalls === 1) {
+            return Promise.resolve({
+              accepted: true,
+              snapshot: {
+                protocolVersion: 1,
+                seq: 3,
+                visible: true,
+                renderActive: true,
+                surfaceMode: 'compact',
+                effectiveSurfaceMode: 'compact',
+                suppressions: [],
+                ownerLease: null,
+                hostKind: 'pet',
+              },
+            });
+          }
+          return openGate2.promise;
+        }
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+
+  // 1A-i: closeWindow() immediately followed by openWindow(), with request-close confirmation arriving
+  // BEFORE openWindow's ensureBundleLoaded().then microtask runs.
+  const bundleGate = deferred();
+  const origEnsureBundle = page.parts.ensureBundleLoaded;
+  page.parts.ensureBundleLoaded = () => bundleGate.promise;
+
+  host.closeWindow();
+  const reopenPromise1 = host.openWindow({ source: 'user' });
+
+  // Close confirmation arrives while reopen #1 is still before request-open dispatch.
+  closeGate1.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 2,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['user-closed'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  await flush();
+  assert.equal(page.overlay.hidden, true);
+
+  // Release reopen #1 -> MUST still dispatch request-open and open cleanly (not cancelled by close teardown!).
+  bundleGate.resolve();
+  const reopenRes1 = await reopenPromise1;
+  assert.equal(reopenRes1.opened, true, '1A-i: reopen after closeWindow must not be swallowed');
+  assert.equal(reopenRes1.cancelled, undefined);
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(openCalls, 1);
+
+  // 1A-ii: closeWindow() -> openWindow() dispatches request-open #2 -> host confirms close #2 (visible:false)
+  // THEN confirms open #2 (visible:true). Open #2 MUST resolve opened:true (not stale-generation).
+  page.parts.ensureBundleLoaded = origEnsureBundle;
+  host.closeWindow();
+  const reopenPromise2 = host.openWindow({ source: 'user' });
+  await flush();
+  assert.equal(openCalls, 2);
+
+  closeGate2.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 4,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['user-closed'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  await flush();
+  assert.equal(page.overlay.hidden, true);
+
+  openGate2.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 5,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  const reopenRes2 = await reopenPromise2;
+  assert.equal(reopenRes2.opened, true, '1A-ii: open #2 after close #2 must resolve opened:true');
+  assert.equal(reopenRes2.cancelled, undefined);
+  assert.equal(page.overlay.hidden, false);
+});
+
+test('rejected local request-close clears pending close token so a later unsolicited host hide still cancels in-flight open', async (t) => {
+  const openGate = deferred();
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 1,
+        visible: true,
+        renderActive: true,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: (command) => {
+        if (command.kind === 'request-close') {
+          return Promise.resolve({
+            accepted: false,
+            reason: 'audio-recording',
+            snapshot: {
+              protocolVersion: 1,
+              seq: 2,
+              visible: true,
+              renderActive: true,
+              surfaceMode: 'compact',
+              effectiveSurfaceMode: 'compact',
+              suppressions: [],
+              ownerLease: null,
+              hostKind: 'pet',
+            },
+          });
+        }
+        if (command.kind === 'request-open') return openGate.promise;
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+
+  // Local close rejected -> token MUST be cleaned up.
+  host.closeWindow();
+  await flush();
+  assert.equal(page.overlay.hidden, false);
+
+  // Later openWindow is in flight when an UNSOLICITED host close arrives -> must cancel in-flight open!
+  const pendingOpen = host.openWindow({ source: 'user' });
+  await flush();
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 3,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['user-closed'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  openGate.resolve({ accepted: true });
+  const res = await pendingOpen;
+  assert.equal(res.opened, false);
+  assert.equal(res.cancelled, true);
+  assert.equal(res.reason, 'stale-generation');
+});
+
+test('authoritative initial boot keeps bootPromise active during request-open: dedupes duplicate auto and upgrades explicit intent without clobbering bootPhase (2A & 2B)', async (t) => {
+  const dispatchedOpenSources = [];
+  const autoGate = deferred();
+  const userGate = deferred();
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 1,
+        visible: false,
+        renderActive: false,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: (command) => {
+        if (command.kind === 'request-open') {
+          dispatchedOpenSources.push(command.source);
+          if (command.source === 'auto') return autoGate.promise;
+          return userGate.promise;
+        }
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+
+  // 2A: First auto open passes readyGate and dispatches request-open:auto; second auto while in flight MUST coalesce (only 1 auto dispatched).
+  const autoPromise1 = host.openWindow({ source: 'auto' });
+  await flush();
+  assert.deepEqual(dispatchedOpenSources, ['auto']);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'booting');
+
+  const autoPromise2 = host.openWindow({ source: 'auto' });
+  await flush();
+  assert.deepEqual(dispatchedOpenSources, ['auto'], '2A: duplicate auto while request-open:auto is in flight must not send second request-open');
+
+  // 2B: Explicit user open arrives while request-open:auto is still in flight; auto is rejected -> must NOT drop bootPhase to idle, must dispatch upgraded user open!
+  const userPromise = host.openWindow({ source: 'user' });
+  await flush();
+  autoGate.resolve({
+    accepted: false,
+    reason: 'auto-suppressed',
+    snapshot: {
+      protocolVersion: 1,
+      seq: 2,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['auto-show-suppressed'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  await flush();
+  assert.deepEqual(dispatchedOpenSources, ['auto', 'user'], '2B: queued explicit upgrade dispatches after auto settles');
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'booting', '2B: rejected auto must NOT clobber bootPhase to idle while upgraded user open is in flight');
+
+  userGate.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 3,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  const [res1, res2, res3] = await Promise.all([autoPromise1, autoPromise2, userPromise]);
+  assert.equal(res1.opened, true);
+  assert.equal(res2.opened, true);
+  assert.equal(res3.opened, true);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+  assert.equal(page.overlay.hidden, false);
+});
+
+test('stale rejected boot attempt cancelled by closeWindow cannot clobber a newer boot attempt bootPhase', async (t) => {
+  const attempt1Gate = deferred();
+  const attempt2Gate = deferred();
+  let openCalls = 0;
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 1,
+        visible: false,
+        renderActive: false,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: (command) => {
+        if (command.kind === 'request-open') {
+          openCalls += 1;
+          return openCalls === 1 ? attempt1Gate.promise : attempt2Gate.promise;
+        }
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+
+  const p1 = host.openWindow({ source: 'auto' });
+  await flush();
+  assert.equal(openCalls, 1);
+
+  // Close cancels attempt #1, then attempt #2 immediately starts booting.
+  host.closeWindow();
+  const p2 = host.openWindow({ source: 'user' });
+  await flush();
+  assert.equal(openCalls, 2);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'booting');
+
+  // Attempt #1 rejects AFTER attempt #2 is already booting -> must NOT clobber attempt #2's bootPhase!
+  attempt1Gate.resolve({
+    accepted: false,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 2,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['hide-all'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  const r1 = await p1;
+  assert.equal(r1.opened, false);
+  assert.equal(r1.cancelled, true);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'booting', 'stale attempt #1 must not reset attempt #2 bootPhase to idle');
+
+  attempt2Gate.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 3,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  const r2 = await p2;
+  assert.equal(r2.opened, true);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
 });

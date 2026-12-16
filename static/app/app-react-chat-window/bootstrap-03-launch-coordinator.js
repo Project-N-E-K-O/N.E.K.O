@@ -123,7 +123,10 @@
         var opts = config && typeof config === 'object' ? config : {};
         var bootPhase = 'idle'; // 'idle' | 'booting' | 'ready'
         var bootPromise = null;
+        var bootAttemptId = 0;
         var pendingIntent = null;
+        var inFlightBootIntent = null;
+        var pendingLocalCloseTokens = [];
         var launchGeneration = 0;
         var initialMinimizedHandled = false;
         var pendingDeferredIntent = null;
@@ -635,6 +638,50 @@
             return { opened: true, wasHidden: wasHidden, intent: intent };
         }
 
+        function intentNeedsUpgrade(inFlight, incoming) {
+            if (!inFlight || !incoming) return false;
+            if (incoming.source === 'auto') return false;
+            if (incoming.priority > inFlight.priority) return true;
+            if (incoming.requireExpanded && !inFlight.requireExpanded) return true;
+            if (incoming.desiredCompactState && incoming.desiredCompactState !== inFlight.desiredCompactState) return true;
+            return false;
+        }
+
+        function removeLocalCloseToken(token) {
+            var idx = pendingLocalCloseTokens.indexOf(token);
+            if (idx >= 0) {
+                pendingLocalCloseTokens.splice(idx, 1);
+            }
+        }
+
+        function resolveAuthoritativeOpenOutcome(result, response, expectedGeneration, machine) {
+            if (expectedGeneration !== launchGeneration) {
+                return {
+                    opened: false,
+                    cancelled: true,
+                    reason: 'stale-generation',
+                    delegatedToHost: true,
+                    intent: result.intent,
+                    command: result.command,
+                    response: response
+                };
+            }
+            var accepted = !(response && response.accepted === false);
+            var machineState = machine && typeof machine.getState === 'function' ? machine.getState() : null;
+            var appliedVisible = !!(
+                machineState
+                && machineState.authoritativeSnapshotActive
+                && machineState.lastSnapshotSeq >= 0
+                && machineState.visible === true
+            );
+            var opened = accepted && appliedVisible;
+            return Object.assign({}, result, {
+                opened: opened,
+                accepted: accepted,
+                response: response
+            });
+        }
+
         function openWindow(options) {
             var intent = normalizeLaunchIntent(options);
 
@@ -654,7 +701,11 @@
             }
 
             if (bootPhase === 'booting' && bootPromise) {
-                pendingIntent = mergeLaunchIntents(pendingIntent, intent);
+                if (!inFlightBootIntent) {
+                    pendingIntent = mergeLaunchIntents(pendingIntent, intent);
+                } else if (intentNeedsUpgrade(inFlightBootIntent, intent)) {
+                    pendingIntent = mergeLaunchIntents(pendingIntent || inFlightBootIntent, intent);
+                }
                 return bootPromise;
             }
 
@@ -671,7 +722,7 @@
                 // `auto` is strictly a one-shot page-startup trigger (app-chat-adapter.js on load
                 // + Electron preload _tryAutoOpen on DOMContentLoaded). Once `bootPhase === 'ready'`,
                 // any late `auto` is an idempotent no-op and must not reopen a chat the user already closed.
-                if (intent.auto && !legacySeparateWindowMinimized) {
+                if (intent.source === 'auto' && intent.auto && !legacySeparateWindowMinimized) {
                     return Promise.resolve({
                         opened: false,
                         ignored: true,
@@ -690,15 +741,7 @@
                         var result = applyOpenWithIntent(intent, readyGen);
                         if (result.delegatedToHost && result.promise) {
                             return result.promise.then(function (response) {
-                                var accepted = !(response && response.accepted === false);
-                                var snapshotVisible = response && response.snapshot
-                                    ? response.snapshot.visible === true
-                                    : true;
-                                return Object.assign({}, result, {
-                                    opened: accepted && snapshotVisible,
-                                    accepted: accepted,
-                                    response: response
-                                });
+                                return resolveAuthoritativeOpenOutcome(result, response, readyGen, getMachine());
                             });
                         }
                         return result;
@@ -716,7 +759,10 @@
             }
 
             bootPhase = 'booting';
+            bootAttemptId += 1;
+            var thisAttemptId = bootAttemptId;
             pendingIntent = intent;
+            inFlightBootIntent = null;
             var bootGen = launchGeneration;
             prewarmUserDisplayName();
 
@@ -725,40 +771,70 @@
                 ? Promise.all([ensureBundleLoaded(), snapshotSyncPromise])
                 : ensureBundleLoaded();
 
+            function finalizeBootAttempt(outcome) {
+                if (thisAttemptId === bootAttemptId) {
+                    inFlightBootIntent = null;
+                    bootPromise = null;
+                    if (outcome && outcome.opened) {
+                        bootPhase = 'ready';
+                    } else if (openTransitionsCount > 0) {
+                        bootPhase = 'ready';
+                    } else if (bootPhase === 'booting') {
+                        bootPhase = 'idle';
+                    }
+                }
+                return outcome;
+            }
+
+            function runAuthoritativeBootIntent(nextIntent) {
+                if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
+                    return Promise.resolve({ opened: false, cancelled: true, reason: 'stale-generation', intent: nextIntent });
+                }
+                inFlightBootIntent = nextIntent;
+                var result = applyOpenWithIntent(nextIntent, bootGen);
+                if (!result.opened) {
+                    return Promise.resolve(finalizeBootAttempt(result));
+                }
+                if (result.delegatedToHost && result.promise) {
+                    return result.promise.then(function (response) {
+                        if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
+                            return {
+                                opened: false,
+                                cancelled: true,
+                                reason: 'stale-generation',
+                                delegatedToHost: true,
+                                intent: result.intent,
+                                command: result.command,
+                                response: response
+                            };
+                        }
+                        if (pendingIntent) {
+                            var upgradedIntent = pendingIntent;
+                            pendingIntent = null;
+                            return runAuthoritativeBootIntent(upgradedIntent);
+                        }
+                        var outcome = resolveAuthoritativeOpenOutcome(result, response, bootGen, getMachine());
+                        return finalizeBootAttempt(outcome);
+                    });
+                }
+                return Promise.resolve(finalizeBootAttempt(result));
+            }
+
             bootPromise = readyGate
                 .then(function () {
-                    if (bootGen !== launchGeneration) {
+                    if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
                         return { opened: false, cancelled: true, reason: 'stale-generation' };
                     }
                     var resolvedIntent = pendingIntent || intent;
                     pendingIntent = null;
-                    bootPromise = null;
-                    var result = applyOpenWithIntent(resolvedIntent, bootGen);
-                    if (result.opened) {
-                        bootPhase = 'ready';
-                        if (result.delegatedToHost && result.promise) {
-                            return result.promise.then(function (response) {
-                                var accepted = !(response && response.accepted === false);
-                                var snapshotVisible = response && response.snapshot
-                                    ? response.snapshot.visible === true
-                                    : true;
-                                return Object.assign({}, result, {
-                                    opened: accepted && snapshotVisible,
-                                    accepted: accepted,
-                                    response: response
-                                });
-                            });
-                        }
-                    } else {
-                        bootPhase = 'idle';
-                    }
-                    return result;
+                    return runAuthoritativeBootIntent(resolvedIntent);
                 })
                 .catch(function (error) {
-                    if (bootGen !== launchGeneration) {
+                    if (bootGen !== launchGeneration || thisAttemptId !== bootAttemptId) {
                         return { opened: false, cancelled: true, reason: 'stale-generation' };
                     }
                     pendingIntent = null;
+                    inFlightBootIntent = null;
                     bootPromise = null;
                     bootPhase = 'idle';
                     if (typeof console !== 'undefined' && typeof console.error === 'function') {
@@ -774,8 +850,10 @@
         function notifyClosed(reason, notifyOptions) {
             var closeOpts = notifyOptions && typeof notifyOptions === 'object' ? notifyOptions : {};
             launchGeneration += 1;
+            bootAttemptId += 1;
             pendingDeferredIntent = null;
             pendingIntent = null;
+            inFlightBootIntent = null;
             bootPromise = null;
             if (bootPhase === 'booting') {
                 bootPhase = 'idle';
@@ -788,18 +866,43 @@
                 && machine.isAuthoritativeSnapshotDriven()
                 && typeof machine.dispatchAuthoritativeCommand === 'function'
             ) {
-                machine.dispatchAuthoritativeCommand({
+                var closeToken = { consumed: false };
+                pendingLocalCloseTokens.push(closeToken);
+                Promise.resolve(machine.dispatchAuthoritativeCommand({
                     protocolVersion: 1,
                     clientSeq: machine.nextClientSeq(),
                     rendererSession: machine.getRendererSession(),
                     kind: 'request-close',
                     reason: reason === 'programmatic' ? 'programmatic' : 'user'
+                })).then(function (response) {
+                    var rejected = !!(response && response.accepted === false);
+                    var hasSnapshot = !!(
+                        response && typeof response === 'object'
+                        && ((response.snapshot && typeof response.snapshot === 'object')
+                            || (typeof response.seq === 'number' && response.protocolVersion === 1))
+                    );
+                    var overlayNow = getOverlay();
+                    var overlayHidden = !overlayNow || !!overlayNow.hidden;
+                    if (rejected || hasSnapshot || overlayHidden) {
+                        removeLocalCloseToken(closeToken);
+                    }
+                }).catch(function () {
+                    removeLocalCloseToken(closeToken);
                 });
                 return;
             }
             if (typeof machine.setVisible === 'function') {
                 machine.setVisible(false);
             }
+        }
+
+        function notifyAuthoritativeHideTeardown() {
+            if (pendingLocalCloseTokens.length > 0) {
+                var token = pendingLocalCloseTokens.shift();
+                token.consumed = true;
+                return;
+            }
+            notifyClosed('programmatic', { skipHostCommand: true });
         }
 
         function notifyDeferredModelReveal() {
@@ -810,6 +913,9 @@
         }
 
         function notifyAuthoritativeVisibleOpened(wasHidden) {
+            if (wasHidden && bootPhase !== 'ready') {
+                bootPhase = 'ready';
+            }
             emitOpenedTransitionOnce(wasHidden);
         }
 
@@ -845,6 +951,7 @@
             mergeLaunchIntents: mergeLaunchIntents,
             openWindow: openWindow,
             notifyClosed: notifyClosed,
+            notifyAuthoritativeHideTeardown: notifyAuthoritativeHideTeardown,
             notifyDeferredModelReveal: notifyDeferredModelReveal,
             notifyAuthoritativeVisibleOpened: notifyAuthoritativeVisibleOpened,
             handleModelManagerHiddenChange: handleModelManagerHiddenChange,

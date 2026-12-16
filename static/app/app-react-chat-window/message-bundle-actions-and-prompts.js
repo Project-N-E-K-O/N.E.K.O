@@ -42,6 +42,7 @@
                         if (window.NekoChatWindow && (typeof window.NekoChatWindow.mount === 'function' || typeof window.NekoChatWindow.mountChatWindow === 'function')) {
                             resolve(window.NekoChatWindow);
                         } else {
+                            existing.dataset.error = 'true';
                             reject(new Error('React chat bundle loaded but API is missing'));
                         }
                     }, { once: true });
@@ -60,8 +61,10 @@
 
             script.onload = function () {
                 if (window.NekoChatWindow && (typeof window.NekoChatWindow.mount === 'function' || typeof window.NekoChatWindow.mountChatWindow === 'function')) {
+                    script.dataset.loaded = 'true';
                     resolve(window.NekoChatWindow);
                 } else {
+                    script.dataset.error = 'true';
                     reject(new Error('React chat bundle loaded but API is missing'));
                 }
             };
