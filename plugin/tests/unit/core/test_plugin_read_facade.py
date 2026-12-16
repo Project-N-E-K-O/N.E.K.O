@@ -669,6 +669,33 @@ async def test_runs_manager_create_and_cancel_never_block_loop_under_hosts_write
     assert resp_fast.wake_headroom_seconds is None
     assert standby_calls == []
 
+    # Stale cached hosts snapshot (missing a newly registered plugin) under write-lock
+    # contention must NOT drop CANCEL_RUN: it must schedule off-loop resolution and
+    # deliver cancel once the write lock is released.
+    gs_stale = GlobalState()
+    gs_stale.plugin_hosts["other_plugin"] = _FakeHost(alive=True)
+    assert gs_stale.get_plugin_hosts_snapshot_nowait() is not None  # warm stale cache
+    newly_started_host = _FakeHost(alive=True)
+    with gs_stale.acquire_plugin_hosts_write_lock():
+        gs_stale.plugin_hosts["new_plugin"] = newly_started_host
+    # Cache now holds stale {"other_plugin": ...} with timestamp=0.0 while new_plugin is live.
+    monkeypatch.setattr(state_module, "state", gs_stale)
+    monkeypatch.setattr(runs_manager, "state", gs_stale)
+    thread_stale, release_stale = _hold_write_lock(gs_stale._plugin_hosts_rwlock)
+    try:
+        t0 = time.monotonic()
+        runs_manager._propagate_cancel_to_plugin("new_plugin", "run-stale-cache-cancel")
+        elapsed_stale = time.monotonic() - t0
+    finally:
+        release_stale.set()
+        thread_stale.join(timeout=2.0)
+
+    assert elapsed_stale < 0.2
+    pending_stale = list(runs_manager._pending_cancel_tasks)
+    if pending_stale:
+        await asyncio.gather(*pending_stale)
+    assert newly_started_host.cancelled_runs == ["run-stale-cache-cancel"]
+
 
 def test_runs_manager_emit_runs_isolates_metrics_across_subscribers(
     monkeypatch: pytest.MonkeyPatch,

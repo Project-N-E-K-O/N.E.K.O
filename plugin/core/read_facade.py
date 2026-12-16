@@ -340,9 +340,11 @@ class PluginHostReadFacade:
     def get_plugin_display_name_nowait(self, plugin_id: str) -> Optional[str]:
         """Return a plugin's display name without ever blocking on RWLocks.
 
-        Uses ``get_plugins_snapshot_nowait()`` only (fresh cache or ``timeout=0``
-        non-blocking read try-lock). Returns ``None`` on cache/lock miss or
-        unknown plugin so callers can fall back to ``plugin_id``.
+        Delegates to ``get_plugins_snapshot_nowait()`` (fresh cache, non-blocking
+        ``timeout=0`` refresh, or last cached snapshot under write-lock
+        contention — never blocking on ``acquire_plugins_read_lock()``).
+        Returns ``None`` on cold-cache contention or unknown plugin so callers
+        can fall back to ``plugin_id``.
         """
         if not isinstance(plugin_id, str) or not plugin_id.strip():
             return None

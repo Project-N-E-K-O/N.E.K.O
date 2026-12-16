@@ -668,7 +668,13 @@ def _uses_patched_cached_hosts_snapshot(active_state: Any) -> bool:
 
 
 def _lookup_host_for_cancel_nowait(plugin_id: str, active_state: Any) -> tuple[Any, bool]:
-    """Resolve ``(host, resolved)`` without blocking the event loop on RWLocks."""
+    """Resolve ``(host, resolved)`` without blocking the event loop on RWLocks.
+
+    When ``get_plugin_hosts_snapshot_nowait()`` returns ``None`` or a stale
+    cached snapshot that does not contain ``plugin_id``, returns ``(None, False)``
+    so ``_propagate_cancel_to_plugin`` schedules an off-loop refresh instead of
+    silently dropping ``CANCEL_RUN`` under transient write-lock contention.
+    """
     if _uses_patched_cached_hosts_snapshot(active_state):
         hosts_snapshot = active_state.get_plugin_hosts_snapshot_cached(timeout=0.5)
         return (
@@ -676,9 +682,10 @@ def _lookup_host_for_cancel_nowait(plugin_id: str, active_state: Any) -> tuple[A
             True,
         )
     hosts_snapshot = active_state.get_plugin_hosts_snapshot_nowait()
-    if hosts_snapshot is None:
+    host = hosts_snapshot.get(plugin_id) if hosts_snapshot is not None else None
+    if host is None:
         return None, False
-    return hosts_snapshot.get(plugin_id), True
+    return host, True
 
 
 def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
