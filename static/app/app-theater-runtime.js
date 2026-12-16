@@ -93,11 +93,35 @@
         var payload = transport.createMessage('theater-runtime', message);
         var bus = getCrossWindowBus();
         if (bus) {
-            bus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' });
-            if (state.channel && SELECTOR_MIRRORED_ACTIONS[payload.action]) {
-                try { state.channel.postMessage(Object.assign({}, payload, { __nekoBusMirrored: true })); } catch (_) {}
+            var publishResult = bus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' });
+            if (publishResult && publishResult.ok === true) {
+                if (state.channel && SELECTOR_MIRRORED_ACTIONS[payload.action]) {
+                    try { state.channel.postMessage(Object.assign({}, payload, { __nekoBusMirrored: true })); } catch (_) {}
+                }
+                if (
+                    payload.action === 'theater:speech-allowlist'
+                    && Array.isArray(payload.request_ids)
+                    && payload.request_ids.length === 0
+                    && publishResult.ack
+                    && typeof publishResult.ack.then === 'function'
+                ) {
+                    publishResult.ack.then(function (ackResult) {
+                        if (ackResult && ackResult.ok === true) return;
+                        var retryBus = getCrossWindowBus();
+                        var retryRes = retryBus
+                            ? retryBus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' })
+                            : null;
+                        if (!(retryRes && retryRes.ok === true) && state.channel) {
+                            try { state.channel.postMessage(payload); } catch (_) {}
+                        }
+                    }, function () {
+                        if (state.channel) {
+                            try { state.channel.postMessage(payload); } catch (_) {}
+                        }
+                    });
+                }
+                return payload;
             }
-            return payload;
         }
         if (state.channel) { try { state.channel.postMessage(payload); } catch (_) {} }
         return payload;
@@ -715,7 +739,22 @@
             })
         });
     }
-    function publishMirrorProps(viewProps) {
+    function watchMirrorPropsAck(res, sessionId, propsKey) {
+        if (!res || typeof res !== 'object' || !res.ack || typeof res.ack.then !== 'function') {
+            return;
+        }
+        res.ack.then(function (ackResult) {
+            if (ackResult && ackResult.ok === true) return;
+            if (state.sessionId === sessionId && mirrorLast === propsKey) {
+                releaseMirror();
+            }
+        }, function () {
+            if (state.sessionId === sessionId && mirrorLast === propsKey) {
+                releaseMirror();
+            }
+        });
+    }
+    function publishMirrorProps(viewProps, sessionId, propsKey) {
         var res;
         try {
             res = mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId });
@@ -723,6 +762,7 @@
             return false;
         }
         if (!(res && typeof res === 'object' && res.ok === false)) {
+            watchMirrorPropsAck(res, sessionId, propsKey);
             return true;
         }
         if (res.reason === 'payload-too-large') {
@@ -759,7 +799,11 @@
                                 props: buildTrimmedMirrorProps(viewProps, best),
                                 sessionId: state.sessionId
                             });
-                            return !(retryRes && typeof retryRes === 'object' && retryRes.ok === false);
+                            if (!(retryRes && typeof retryRes === 'object' && retryRes.ok === false)) {
+                                watchMirrorPropsAck(retryRes, sessionId, propsKey);
+                                return true;
+                            }
+                            return false;
                         } catch (_) {
                             return false;
                         }
@@ -775,7 +819,7 @@
         var key = state.sessionId + '\u0001' + JSON.stringify(viewProps);
         if (key !== mirrorLast) {
             // The session travels with the box, and comes back with every input from it.
-            if (!publishMirrorProps(viewProps)) {
+            if (!publishMirrorProps(viewProps, state.sessionId, key)) {
                 releaseMirror();
                 return;
             }

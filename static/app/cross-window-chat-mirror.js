@@ -63,7 +63,8 @@
     let committedEpoch = 0;
 
     function isInlineDataUrl(value) {
-        return typeof value === 'string' && /^\s*data:/i.test(value);
+        return typeof value === 'string'
+            && /^\s*data:(?:[\w.+-]+\/[\w.+-]+(?:;[^,\s]*)*|;base64),/i.test(value);
     }
 
     function isSafeHttpOrRelativeUrl(value) {
@@ -167,14 +168,14 @@
             const key = keys[i];
             const prop = value[key];
             if (prop === undefined) continue;
-            if (typeof prop === 'string' && isInlineDataUrl(prop)) {
-                if (AVATAR_DATA_URL_KEYS[key]) {
+            if (typeof prop === 'string') {
+                if (AVATAR_DATA_URL_KEYS[key] && isInlineDataUrl(prop)) {
                     if (!out.avatarRef) {
                         out.avatarRef = buildAvatarRef(value);
                     }
                     continue;
                 }
-                if (MEDIA_DATA_URL_KEYS[key]) {
+                if (MEDIA_DATA_URL_KEYS[key] && isInlineDataUrl(prop)) {
                     const fallbackUrl = findFallbackHttpUrl(value);
                     if (fallbackUrl) {
                         out[key] = fallbackUrl;
@@ -183,7 +184,7 @@
                     }
                     continue;
                 }
-                out[key + 'Ref'] = buildAttachmentRef(value, key, prop, indexHint);
+                out[key] = prop;
                 continue;
             }
             const sanitizedProp = sanitizeWireValue(prop, i, depth + 1);

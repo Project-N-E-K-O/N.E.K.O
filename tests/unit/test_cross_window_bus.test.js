@@ -1216,7 +1216,7 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
     assert.deepEqual(fullAppends.map((m) => m.id), ['tut-1', 'tut-2', 'tut-1']);
 });
 
-test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via local BC fallback and degrades/fails fast in Electron IPC', async () => {
+test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via local BC fallback and fails fast on oversized manual crop in Electron IPC', async () => {
     const bigSourceDataUrl = 'data:image/png;base64,' + 'S'.repeat(620_000);
     const compactAvatarDataUrl = 'data:image/png;base64,' + 'C'.repeat(4_000);
 
@@ -1314,10 +1314,11 @@ test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via lo
     });
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    assert.equal(ipcResults.length, 1, 'Electron IPC must degrade cleanly to compact dataUrl instead of hanging 15s');
+    assert.equal(ipcResults.length, 1, 'Electron IPC must fail fast on oversized manual crop instead of silently stripping sourceDataUrl or hanging 15s');
     assert.equal(ipcResults[0].requestId, 'cap-ipc-1');
-    assert.equal(ipcResults[0].dataUrl, compactAvatarDataUrl);
-    assert.equal(ipcResults[0].sourceDataUrl, '');
+    assert.equal(ipcResults[0].error, true);
+    assert.equal(ipcResults[0].reason, 'source-payload-too-large');
+    assert.equal(ipcResults[0].dataUrl, undefined);
     // Verify Electron IPC relay NEVER received any >512 KiB message!
     assert.ok(relay.publishCalls.every((c) => Buffer.byteLength(JSON.stringify(c.payload), 'utf8') <= 512 * 1024));
 });
@@ -1430,4 +1431,403 @@ test('app-theater-runtime trims oversized >512 KiB mirror history to stay live a
     assert.equal(chat.win.__nekoGalChatHidden, false, 'unpublishable snapshot must restore local compact chat window');
     assert.ok(showCalls >= 1, 'nekoChatWindow.show() must be called to recover from failed mirror publish');
     assert.ok(petMirrorInbox.some((m) => m && m.t === 'stop'), 'releaseMirror must send stop to pet curtain');
+});
+
+test('cross-window-chat-mirror preserves ordinary text/title fields starting with data: while stripping genuine media data URLs', () => {
+    const relay = createPcPr3HostRelay();
+    const compactReg = relay.registerPeer(2, 'compact-chat');
+    const fullReg = relay.registerPeer(3, 'full-chat');
+
+    const compact = createWindowSandbox({ pathname: '/chat', hostBus: compactReg.hostBus });
+    const full = createWindowSandbox({ pathname: '/chat_full', hostBus: fullReg.hostBus });
+
+    const fullAppends = [];
+    compact.win.reactChatWindowHost = { appendMessage() {}, updateMessage() {} };
+    full.win.reactChatWindowHost = { appendMessage(m) { fullAppends.push(m); }, updateMessage() {} };
+
+    for (const peer of [compact, full]) {
+        peer.run(BUS_SRC, 'cross-window-bus.js');
+        peer.run(MIRROR_SRC, 'cross-window-chat-mirror.js');
+    }
+
+    const mediaInline = 'data:image/png;base64,' + 'Q'.repeat(4000);
+    compact.win.__nekoMirrorChatAppend(compact.win.reactChatWindowHost, {
+        id: 'msg-data-text-1',
+        role: 'assistant',
+        author: 'Neko',
+        title: 'Data: A Collection',
+        name: 'data:foo,bar',
+        text: 'Data: 本周数据如下……',
+        tags: ['Data: weekly', 'data:foo,bar'],
+        content: {
+            title: 'Data: Weekly Picks',
+            subtitle: 'data: 1, 2, 3',
+        },
+        blocks: [
+            { type: 'text', text: 'Data: 本周数据如下……' },
+            { type: 'text', text: 'data:image/png;base64,example-in-plain-text' },
+            { type: 'image', url: mediaInline, alt: 'Preview' },
+        ],
+    });
+
+    assert.equal(relay.publishCalls.length, 1);
+    const wireMsg = relay.publishCalls[0].payload.message;
+    assert.equal(wireMsg.title, 'Data: A Collection');
+    assert.equal(wireMsg.titleRef, undefined);
+    assert.equal(wireMsg.name, 'data:foo,bar');
+    assert.equal(wireMsg.text, 'Data: 本周数据如下……');
+    assert.equal(wireMsg.textRef, undefined);
+    assert.deepEqual(JSON.parse(JSON.stringify(wireMsg.tags)), ['Data: weekly', 'data:foo,bar']);
+    assert.equal(wireMsg.content.title, 'Data: Weekly Picks');
+    assert.equal(wireMsg.content.subtitle, 'data: 1, 2, 3');
+    assert.equal(wireMsg.blocks[0].text, 'Data: 本周数据如下……');
+    assert.equal(wireMsg.blocks[1].text, 'data:image/png;base64,example-in-plain-text');
+    assert.equal(wireMsg.blocks[2].url, undefined, 'genuine inline media data URL on url field must still be stripped');
+    assert.equal(wireMsg.blocks[2].attachmentRef.mimeType, 'image/png');
+
+    assert.equal(fullAppends.length, 1);
+    assert.equal(fullAppends[0].title, 'Data: A Collection');
+    assert.equal(fullAppends[0].blocks[0].text, 'Data: 本周数据如下……');
+    assert.equal(fullAppends[0].blocks[1].text, 'data:image/png;base64,example-in-plain-text');
+    assert.equal(fullAppends[0].blocks[2].type, 'text');
+    assert.equal(fullAppends[0].blocks[2].text, '[Preview]');
+});
+
+test('CrossWindowBus builds pure JSON snapshots without invoking non-enumerable toJSON or re-reading getters and rejects oversized raw topics in O(1)', () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const chatReg = relay.registerPeer(2, 'compact-chat');
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
+    const chat = createWindowSandbox({ pathname: '/chat', hostBus: chatReg.hostBus });
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+
+    const received = [];
+    chat.win.nekoCrossWindowBus.subscribe('safe-json', (env) => received.push(env.payload));
+
+    let arrayToJsonCalled = false;
+    const trickyArray = [1, 2];
+    Object.defineProperty(trickyArray, 'toJSON', {
+        enumerable: false,
+        value() {
+            arrayToJsonCalled = true;
+            return { replaced: true };
+        },
+    });
+
+    let objToJsonCalled = false;
+    const trickyObj = { ok: true };
+    Object.defineProperty(trickyObj, 'toJSON', {
+        enumerable: false,
+        value() {
+            objToJsonCalled = true;
+            return { hijacked: true };
+        },
+    });
+
+    let getterReads = 0;
+    const getterHost = {};
+    Object.defineProperty(getterHost, 'value', {
+        enumerable: true,
+        get() {
+            getterReads += 1;
+            return getterReads === 1 ? 'first-read' : 'mutated-second-read';
+        },
+    });
+
+    const pubRes = pet.win.nekoCrossWindowBus.publish(
+        'safe-json',
+        { arr: trickyArray, obj: trickyObj, getter: getterHost },
+        { targetScope: 'chat' },
+    );
+    assert.equal(pubRes.ok, true);
+    assert.equal(arrayToJsonCalled, false, 'non-enumerable Array.toJSON must never execute');
+    assert.equal(objToJsonCalled, false, 'non-enumerable Object.toJSON must never execute');
+    assert.equal(getterReads, 1, 'getter must only be evaluated once during snapshot validation');
+    assert.deepEqual(received, [{
+        arr: [1, 2],
+        obj: { ok: true },
+        getter: { value: 'first-read' },
+    }]);
+
+    // Oversized whitespace-padded topic must be rejected BEFORE trim() in O(1).
+    const paddedTopic = ' '.repeat(200) + 'chat-mirror';
+    const topicRes = pet.win.nekoCrossWindowBus.publish(paddedTopic, { a: 1 }, { targetScope: 'chat' });
+    assert.equal(topicRes.ok, false);
+    assert.equal(topicRes.reason, 'invalid-topic');
+});
+
+test('tutorial replay keeps append+update atomic beyond 60s and slow chat host drop does not poison applied IDs', async () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const chatReg = relay.registerPeer(3, 'full-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
+    const chat = createWindowSandbox({ pathname: '/chat_full', hostBus: chatReg.hostBus });
+
+    let fakeNow = 1_700_000_000_000;
+    const FakeDate = class extends Date {
+        static now() { return fakeNow; }
+    };
+    for (const peer of [pet, chat]) {
+        peer.win.Date = FakeDate;
+        peer.sandbox.Date = FakeDate;
+    }
+
+    for (const peer of [pet, chat]) {
+        peer.win.appState = { lanlan_name: 'Neko' };
+        peer.win.lanlan_config = { lanlan_name: 'Neko' };
+        peer.run(BUS_SRC, 'cross-window-bus.js');
+        peer.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
+        peer.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
+        peer.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
+        peer.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
+        peer.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
+        peer.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
+        peer.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
+        peer.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
+    }
+    pet.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
+    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
+
+    // 1. Pet appends at t=0, updates at t=59s and t=125s (well past legacy 60s TTL).
+    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+        action: 'yui_guide_append_chat_message',
+        message: { id: 'tut-long-1', role: 'assistant', text: 'initial', status: 'streaming' },
+        timestamp: fakeNow,
+    });
+    fakeNow += 59_000;
+    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+        action: 'yui_guide_update_chat_message',
+        messageId: 'tut-long-1',
+        patch: { text: 'updated-at-59s' },
+        timestamp: fakeNow,
+    });
+    fakeNow += 66_000; // t = 125s (> 60s since append!)
+    pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
+        action: 'yui_guide_update_chat_message',
+        messageId: 'tut-long-1',
+        patch: { status: 'done' },
+        timestamp: fakeNow,
+    });
+
+    // 2. Chat window mounts at t=180s (3 minutes after append) WITHOUT reactChatWindowHost ready yet.
+    fakeNow += 55_000;
+    const fastTimers = [];
+    chat.win.__appInterpageParts.yuiGuideInterpageResources.setTimeout = (fn) => {
+        fastTimers.push(fn);
+        return fastTimers.length;
+    };
+    chat.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
+    chat.win.__appInterpageParts.nekoBroadcastChannel.onmessage = chat.win.__appInterpageParts.handleNekoBroadcastMessage;
+
+    // Trigger replay while reactChatWindowHost is absent; exhaust all 50 flush retries so batch drops.
+    chat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    for (let i = 0; i < 60 && fastTimers.length > 0; i += 1) {
+        const fn = fastTimers.shift();
+        fn();
+    }
+    assert.equal(fastTimers.length, 0, 'slow host retry loop should have dropped the pending batch');
+
+    // 3. Now reactChatWindowHost finishes mounting (and first rejects once with null, then accepts).
+    const chatAppends = [];
+    const chatUpdates = [];
+    let rejectFirst = true;
+    chat.win.reactChatWindowHost = {
+        appendMessage(msg) {
+            if (rejectFirst) {
+                rejectFirst = false;
+                return null;
+            }
+            chatAppends.push(msg);
+            return msg;
+        },
+        updateMessage(id, patch) {
+            chatUpdates.push({ id, patch });
+            return true;
+        },
+        openWindow() {},
+    };
+
+    // First replay hits null rejection from host -> ID must still NOT be poisoned.
+    fakeNow += 1_000;
+    chat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    while (fastTimers.length > 0) fastTimers.shift()();
+    assert.equal(chatAppends.length, 0, 'rejected append must not be counted as applied');
+
+    // Second replay succeeds -> both append and merged patch (from t=59s + t=125s) arrive!
+    fakeNow += 1_000;
+    chat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    while (fastTimers.length > 0) fastTimers.shift()();
+    assert.equal(chatAppends.length, 1, 'append must survive >60s alongside its update and recover after slow-host drop');
+    assert.equal(chatAppends[0].id, 'tut-long-1');
+    assert.equal(chatUpdates.length >= 1, true);
+    const lastUpdate = chatUpdates[chatUpdates.length - 1];
+    assert.equal(lastUpdate.id, 'tut-long-1');
+    assert.equal(lastUpdate.patch.text, 'updated-at-59s');
+    assert.equal(lastUpdate.patch.status, 'done');
+
+    // 4. Advance to 29 minutes after update #2 (31 minutes after initial append!):
+    //    Because append + update share one atomic unit refreshed by update #2, BOTH
+    //    are still replayed to a newly opened chat window!
+    fakeNow = 1_700_000_000_000 + 125_000 + (29 * 60 * 1000);
+    const lateReg = relay.registerPeer(4, 'compact-chat');
+    const lateChat = createWindowSandbox({ pathname: '/chat', hostBus: lateReg.hostBus });
+    lateChat.win.Date = FakeDate;
+    lateChat.sandbox.Date = FakeDate;
+    const lateAppends = [];
+    const lateUpdates = [];
+    lateChat.win.appState = { lanlan_name: 'Neko' };
+    lateChat.win.lanlan_config = { lanlan_name: 'Neko' };
+    lateChat.win.reactChatWindowHost = {
+        appendMessage(msg) { lateAppends.push(msg); return msg; },
+        updateMessage(id, patch) { lateUpdates.push({ id, patch }); return true; },
+        openWindow() {},
+    };
+    lateChat.run(BUS_SRC, 'cross-window-bus.js');
+    lateChat.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
+    lateChat.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
+    lateChat.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
+    lateChat.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
+    lateChat.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
+    lateChat.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
+    lateChat.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
+    lateChat.win.__appInterpageParts.clearYuiGuidePcOverlayBridgeState = () => {};
+    lateChat.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
+    lateChat.win.__appInterpageParts.nekoBroadcastChannel.onmessage = lateChat.win.__appInterpageParts.handleNekoBroadcastMessage;
+    lateChat.win.__appInterpageParts.postYuiGuideMessageToPet('yui_guide_chat_ready');
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(lateAppends.length, 1, 'shared unit must keep append alive alongside update past 30m from initial append');
+    assert.equal(lateAppends[0].id, 'tut-long-1');
+    assert.equal(lateUpdates.length, 1);
+    assert.equal(lateUpdates[0].patch.text, 'updated-at-59s');
+    assert.equal(lateUpdates[0].patch.status, 'done');
+});
+
+test('Electron IPC async ack failure retries compact-surface unavailable state and restores theater mirror window', async () => {
+    // --- Part A: idle_chat_compact_surface_state available:false async ack failure retries ---
+    let publishAttempt = 0;
+    const deliveredToPet = [];
+    const flakyHostBus = {
+        protocolVersion: 1,
+        maxBytes: 512 * 1024,
+        publish(topic, payload, options) {
+            publishAttempt += 1;
+            if (publishAttempt === 1) {
+                return Promise.resolve({ ok: false, reason: 'ipc-router-busy' });
+            }
+            deliveredToPet.push({ topic, payload, options });
+            return Promise.resolve({ ok: true, deliveredCount: 1 });
+        },
+        subscribe() {
+            return () => {};
+        },
+    };
+    const chat = createWindowSandbox({ pathname: '/chat', hostBus: flakyHostBus });
+    chat.win.appState = { lanlan_name: 'Neko' };
+    chat.win.lanlan_config = { lanlan_name: 'Neko' };
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
+    chat.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
+    chat.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
+    const retryCallbacks = [];
+    chat.win.__appInterpageParts.yuiGuideInterpageResources.setTimeout = (fn) => {
+        retryCallbacks.push(fn);
+        return retryCallbacks.length;
+    };
+    chat.win.__appInterpageParts.yuiGuideInterpageResources.clearTimeout = () => {};
+    chat.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
+
+    chat.win.__appInterpageParts.postIdleChatCompactSurfaceState({
+        available: false,
+        screenRect: null,
+        reason: 'window-hidden',
+    });
+    // Wait for async ack microtask to settle and schedule retry.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(retryCallbacks.length, 1, 'async IPC ack failure for available:false must schedule a retry');
+    retryCallbacks.shift()();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(deliveredToPet.length, 1, 'scheduled retry must re-deliver available:false to Pet');
+    assert.equal(deliveredToPet[0].payload.available, false);
+
+    // --- Part B: theater mirrorProps async IPC ack failure restores local compact chat window ---
+    const tRelay = createPcPr3HostRelay();
+    const tPetReg = tRelay.registerPeer(1, 'pet');
+    const tChatReg = tRelay.registerPeer(2, 'compact-chat');
+    const wrappedChatHostBus = Object.assign({}, tChatReg.hostBus, {
+        publish(topic, payload, options) {
+            if (topic === 'theater-mirror' && payload && payload.t === 'props') {
+                return Promise.resolve({ ok: false, reason: 'ipc-router-error' });
+            }
+            return tChatReg.hostBus.publish(topic, payload, options);
+        },
+    });
+    const tPet = createWindowSandbox({ pathname: '/', hostBus: tPetReg.hostBus, isElectronPet: true });
+    const tChat = createWindowSandbox({ pathname: '/chat', hostBus: wrappedChatHostBus });
+    tChat.win.document.body.classList.add('neko-electron-runtime');
+    tChat.win.document.body.classList.add('electron-chat-window');
+    tChat.win.document.body.getAttribute = (attr) => (attr === 'data-chat-host-kind' ? 'compact' : null);
+    tChat.win.lanlan_config = { lanlan_name: 'Neko' };
+    tChat.win.nekoGalCurtain = { enabled: () => true };
+
+    let tHideCalls = 0;
+    let tShowCalls = 0;
+    tChat.win.nekoChatWindow = {
+        hide() { tHideCalls += 1; },
+        show() { tShowCalls += 1; },
+    };
+    tChat.win.reactChatWindowHost = {
+        setViewProps() {},
+        openWindow() {},
+        closeWindow() {},
+        setOnTheaterSubmit() {},
+        setOnTheaterSuggestedInputSelect() {},
+        setOnTheaterEnd() {},
+    };
+    tPet.run(BUS_SRC, 'cross-window-bus.js');
+    tChat.run(BUS_SRC, 'cross-window-bus.js');
+    tChat.run(THEATER_TRANSPORT_SRC, 'theater_transport.js');
+    tChat.win.nekoTheaterTransport = Object.assign({}, tChat.win.nekoTheaterTransport, {
+        requestJson: async () => ({
+            ok: true,
+            story_title: 'Async Ack Theater',
+            participants: { catgirl_name: 'Neko', player_name: 'Player' },
+            session: {
+                session_id: 'sess-ack-1',
+                story_id: 'story-ack',
+                status: 'active',
+                revision: 1,
+                performance_history: [{ revision: 1, input_text: 'hello' }],
+            },
+        }),
+    });
+    tChat.run(THEATER_RUNTIME_SRC, 'app-theater-runtime.js');
+
+    // Deliver launch request via Pet CrossWindowBus to compact theater runtime.
+    tPet.win.nekoCrossWindowBus.publish(
+        'theater-runtime',
+        tChat.win.nekoTheaterTransport.createMessage('theater-selector', {
+            action: 'theater:launch-request',
+            launch_id: 'launch-ack-1',
+            story_id: 'story-ack',
+            session_id: 'sess-ack-1',
+            revision: 1,
+        }),
+        { targetScope: 'chat' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(tChat.win.nekoTheaterRuntime.isActive(), true);
+
+    // Pet announces curtain alive -> compact sends props -> async IPC ack rejects -> releaseMirror restores compact window!
+    tPet.win.nekoCrossWindowBus.publish(
+        'theater-mirror',
+        { t: 'alive', sessionId: 'sess-ack-1', on: false },
+        { targetScope: 'chat' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    assert.equal(tHideCalls, 1);
+    assert.equal(tShowCalls >= 1, true, 'async IPC ack failure on theater mirror props must restore local compact chat window');
+    assert.equal(tChat.win.__nekoGalChatHidden, false);
 });

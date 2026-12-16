@@ -127,18 +127,21 @@
             && proto.constructor.name === 'Object';
     }
 
-    function inspectJsonSafePayload(value, seen, depth) {
+    function cloneJsonSafePayload(value, seen, depth) {
         var activeSeen = seen || new WeakSet();
         var currentDepth = depth || 0;
         if (currentDepth > MAX_JSON_DEPTH) {
             return { ok: false, reason: 'unserializable-payload' };
         }
         if (value === null || value === undefined) {
-            return { ok: true };
+            return { ok: true, value: value };
         }
         var valueType = typeof value;
-        if (valueType === 'boolean' || valueType === 'string' || valueType === 'number') {
-            return { ok: true };
+        if (valueType === 'boolean' || valueType === 'string') {
+            return { ok: true, value: value };
+        }
+        if (valueType === 'number') {
+            return { ok: true, value: Number.isFinite(value) ? value : null };
         }
         if (valueType === 'bigint' || valueType === 'function' || valueType === 'symbol') {
             return { ok: false, reason: 'unsupported-payload-type' };
@@ -169,6 +172,7 @@
 
         activeSeen.add(value);
         if (Array.isArray(value)) {
+            var arrSnapshot = new Array(value.length);
             for (var i = 0; i < value.length; i += 1) {
                 var itemValue;
                 try {
@@ -177,14 +181,15 @@
                     activeSeen.delete(value);
                     return { ok: false, reason: 'unserializable-payload' };
                 }
-                var itemCheck = inspectJsonSafePayload(itemValue, activeSeen, currentDepth + 1);
+                var itemCheck = cloneJsonSafePayload(itemValue, activeSeen, currentDepth + 1);
                 if (!itemCheck.ok) {
                     activeSeen.delete(value);
                     return itemCheck;
                 }
+                arrSnapshot[i] = itemCheck.value === undefined ? null : itemCheck.value;
             }
             activeSeen.delete(value);
-            return { ok: true };
+            return { ok: true, value: arrSnapshot };
         }
 
         if (!isPlainObjectProto(value)) {
@@ -192,23 +197,30 @@
             return { ok: false, reason: 'unsupported-payload-type' };
         }
 
+        // Build a null-prototype snapshot with pure data properties so JSON.stringify
+        // never executes uninspected toJSON hooks or re-invokes getters.
+        var objSnapshot = Object.create(null);
         var keys = Object.keys(value);
         for (var k = 0; k < keys.length; k += 1) {
+            var propKey = keys[k];
             var propValue;
             try {
-                propValue = value[keys[k]];
+                propValue = value[propKey];
             } catch (_) {
                 activeSeen.delete(value);
                 return { ok: false, reason: 'unserializable-payload' };
             }
-            var propCheck = inspectJsonSafePayload(propValue, activeSeen, currentDepth + 1);
+            var propCheck = cloneJsonSafePayload(propValue, activeSeen, currentDepth + 1);
             if (!propCheck.ok) {
                 activeSeen.delete(value);
                 return propCheck;
             }
+            if (propCheck.value !== undefined) {
+                objSnapshot[propKey] = propCheck.value;
+            }
         }
         activeSeen.delete(value);
-        return { ok: true };
+        return { ok: true, value: objSnapshot };
     }
 
     function validateCrossWindowBusMessage(raw, maxBytes) {
@@ -221,8 +233,11 @@
         if (raw.protocolVersion !== undefined && raw.protocolVersion !== PROTOCOL_VERSION) {
             return { ok: false, reason: 'unsupported-protocol-version' };
         }
-        var topic = typeof raw.topic === 'string' ? raw.topic.trim() : '';
-        if (!topic || topic.length > MAX_TOPIC_LEN || hasControlChar(topic)) {
+        if (typeof raw.topic !== 'string' || raw.topic.length > MAX_TOPIC_LEN) {
+            return { ok: false, reason: 'invalid-topic' };
+        }
+        var topic = raw.topic.trim();
+        if (!topic || hasControlChar(topic)) {
             return { ok: false, reason: 'invalid-topic' };
         }
         var targetScope = raw.targetScope === undefined ? TARGET_SCOPE.OTHERS : raw.targetScope;
@@ -230,7 +245,7 @@
             return { ok: false, reason: 'invalid-target-scope' };
         }
         var normalizedPayload = raw.payload === undefined ? null : raw.payload;
-        var safetyCheck = inspectJsonSafePayload(normalizedPayload);
+        var safetyCheck = cloneJsonSafePayload(normalizedPayload);
         if (!safetyCheck.ok) {
             return { ok: false, reason: safetyCheck.reason };
         }
@@ -239,7 +254,7 @@
             serialized = JSON.stringify({
                 topic: topic,
                 targetScope: targetScope,
-                payload: normalizedPayload
+                payload: safetyCheck.value
             });
         } catch (_) {
             return { ok: false, reason: 'unserializable-payload' };

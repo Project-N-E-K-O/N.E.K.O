@@ -715,22 +715,15 @@
                                             }, capturePayload)
                                         );
                                     }
-                                    // In Electron IPC mode (or when no local BC exists), retry
-                                    // without the optional large sourceDataUrl, or fail fast
-                                    // instead of hanging the caller for 15 seconds.
-                                    if (!deliveredFallback && capturePayload.sourceDataUrl) {
-                                        deliveredFallback = I.postYuiGuideMessageToChat('avatar_capture_result', {
-                                            requestId: captureRequestId,
-                                            dataUrl: capturePayload.dataUrl,
-                                            modelType: capturePayload.modelType,
-                                            sourceDataUrl: '',
-                                            cropRectPixels: capturePayload.cropRectPixels
-                                        }, { skipNativeRelay: true });
-                                    }
+                                    // In Electron IPC mode (or when no local BC exists), fail fast
+                                    // with an explicit error instead of silently stripping a manual-crop
+                                    // sourceDataUrl (which would skip the cropper and auto-apply preview)
+                                    // or hanging the caller for 15 seconds.
                                     if (!deliveredFallback) {
                                         I.postYuiGuideMessageToChat('avatar_capture_result', {
                                             requestId: captureRequestId,
-                                            error: true
+                                            error: true,
+                                            reason: capturePayload.sourceDataUrl ? 'source-payload-too-large' : 'payload-too-large'
                                         }, { skipNativeRelay: true });
                                     }
                                 }
