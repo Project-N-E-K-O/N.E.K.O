@@ -94,7 +94,23 @@
         return out;
     }
 
+    function isElectronPetHostWindow(targetWindow) {
+        var win = targetWindow || window;
+        try {
+            if (win && win.__LANLAN_IS_ELECTRON_PET__ === true) {
+                var body = win.document && win.document.body;
+                if (!body || !body.classList || !body.classList.contains('electron-chat-window')) {
+                    return true;
+                }
+            }
+        } catch (_) {}
+        return false;
+    }
+
     function defaultGetDesktopChatSurface() {
+        if (isElectronPetHostWindow(window)) {
+            return null;
+        }
         try {
             return window.nekoDesktopHost && window.nekoDesktopHost.chatSurface
                 ? window.nekoDesktopHost.chatSurface
@@ -107,10 +123,23 @@
     function defaultSupportsAuthoritativeSurfaceSnapshot() {
         try {
             var chatSurface = defaultGetDesktopChatSurface();
-            if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
-                return true;
+            if (chatSurface) {
+                if (chatSurface.capabilities && typeof chatSurface.capabilities.supportsSurfaceSnapshot === 'boolean') {
+                    return chatSurface.capabilities.supportsSurfaceSnapshot === true;
+                }
+                if (typeof chatSurface.supportsSurfaceSnapshot === 'boolean') {
+                    return chatSurface.supportsSurfaceSnapshot === true;
+                }
             }
-            if (window.nekoChatWindow && window.nekoChatWindow.supportsSurfaceSnapshot === true) {
+            if (window.nekoChatWindow) {
+                if (window.nekoChatWindow.capabilities && typeof window.nekoChatWindow.capabilities.supportsSurfaceSnapshot === 'boolean') {
+                    return window.nekoChatWindow.capabilities.supportsSurfaceSnapshot === true;
+                }
+                if (typeof window.nekoChatWindow.supportsSurfaceSnapshot === 'boolean') {
+                    return window.nekoChatWindow.supportsSurfaceSnapshot === true;
+                }
+            }
+            if (chatSurface && typeof chatSurface.getLatestSnapshot === 'function') {
                 return true;
             }
         } catch (_) {}
@@ -213,6 +242,7 @@
             lastSnapshot: null,
             initialMinimized: false,
             hostKind: 'standalone',
+            hostKindExplicit: false,
             minimizedImplementation: null,
             hostDragActive: false,
             clientSeq: 0,
@@ -377,6 +407,7 @@
                 lastSnapshotEpoch: state.lastSnapshotEpoch,
                 initialMinimized: state.initialMinimized,
                 hostKind: state.hostKind,
+                hostKindExplicit: state.hostKindExplicit === true,
                 minimizedImplementation: state.minimizedImplementation,
                 hostDragActive: state.hostDragActive,
                 deprecatedMinimizedWriteCount: state.deprecatedMinimizedWriteCount
@@ -384,7 +415,19 @@
         }
 
         function applyAuthoritativeSnapshot(snapshot) {
-            if (!snapshot || typeof snapshot !== 'object') {
+            if (isElectronPetHostWindow(opts.eventTarget || window)) {
+                return { applied: false, reason: 'pet-host-ignored', state: getState() };
+            }
+            if (typeof I.isValidIncomingSnapshot === 'function') {
+                if (!I.isValidIncomingSnapshot(snapshot)) {
+                    return { applied: false, reason: 'invalid-snapshot', state: getState() };
+                }
+            } else if (
+                !snapshot
+                || typeof snapshot !== 'object'
+                || Array.isArray(snapshot)
+                || (snapshot.protocolVersion !== undefined && Number(snapshot.protocolVersion) !== 1)
+            ) {
                 return { applied: false, reason: 'invalid-snapshot', state: getState() };
             }
             var seq = Number(snapshot.seq);
@@ -474,6 +517,7 @@
 
             if (typeof snapshot.hostKind === 'string' && snapshot.hostKind) {
                 state.hostKind = snapshot.hostKind;
+                state.hostKindExplicit = true;
             }
             if (
                 typeof snapshot.minimizedImplementation === 'string'
@@ -505,6 +549,7 @@
         function attachAuthoritativeSnapshotBridge(targetWindow) {
             if (snapshotBridgeInstalled) return false;
             var eventTarget = targetWindow || opts.eventTarget || window;
+            if (isElectronPetHostWindow(eventTarget)) return false;
             if (!eventTarget || typeof eventTarget.addEventListener !== 'function') return false;
             snapshotBridgeInstalled = true;
             eventTarget.addEventListener(SNAPSHOT_EVENT_NAME, function (event) {
@@ -1089,11 +1134,16 @@
             return state.rendererSession;
         }
 
+        function getLastSnapshot() {
+            return clonePlainObject(state.lastSnapshot);
+        }
+
         return {
             LEASE_PRIORITIES: LEASE_PRIORITIES,
             VALID_MINIMIZED_IMPLEMENTATIONS: VALID_MINIMIZED_IMPLEMENTATIONS,
             HARD_VISIBILITY_SUPPRESSIONS: HARD_VISIBILITY_SUPPRESSIONS,
             getState: getState,
+            getLastSnapshot: getLastSnapshot,
             getSurfaceMode: getSurfaceMode,
             isMinimized: isMinimized,
             getCompactChatState: getCompactChatState,

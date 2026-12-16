@@ -6,6 +6,19 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../..');
 
+function readModule(relPath) {
+  return fs.readFileSync(path.join(ROOT, relPath), 'utf8');
+}
+
+function assertChatTemplateHasNoLegacyInlineController() {
+  const html = readModule('templates/chat.html');
+  assert.equal(html.includes('// 独立窗口：窗口级 resize / 折叠'), false,
+    'legacy standalone inline script must be stripped from templates/chat.html');
+  assert.equal(html.includes('_gameRestoreTimer'), false);
+  assert.equal(html.includes('_drawingGuessChatHiddenSnap'), false);
+  assert.equal(html.includes('syncGameWindowStateOnInit'), false);
+}
+
 function createSessionControlStore(options = {}) {
   const src = fs.readFileSync(path.join(ROOT, 'static/app/session-control-store.js'), 'utf8');
   const win = options.window || {};
@@ -25,17 +38,6 @@ function createSessionControlStore(options = {}) {
   ctx.globalThis = ctx;
   vm.runInNewContext(src, ctx, { filename: 'static/app/session-control-store.js', timeout: 5000 });
   return win.nekoSessionControl;
-}
-
-function extractStandaloneWindowScript() {
-  const html = fs.readFileSync(path.join(ROOT, 'templates/chat.html'), 'utf8');
-  const marker = '// 独立窗口：窗口级 resize / 折叠';
-  const markerIdx = html.indexOf(marker);
-  assert.ok(markerIdx >= 0, 'standalone window controller marker not found');
-  const scriptStart = html.lastIndexOf('<script>', markerIdx);
-  const scriptEnd = html.indexOf('</script>', markerIdx);
-  assert.ok(scriptStart >= 0 && scriptEnd > scriptStart, 'standalone window controller <script> block not found');
-  return html.slice(scriptStart + '<script>'.length, scriptEnd);
 }
 
 function makeClassList(initial = []) {
@@ -100,6 +102,7 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
 
   const document = {
     hidden: false,
+    readyState: 'complete',
     body: {
       classList: bodyClassList,
       style: {},
@@ -114,10 +117,17 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
       if (!documentListeners.has(type)) documentListeners.set(type, []);
       documentListeners.get(type).push(fn);
     },
+    removeEventListener(type, fn) {
+      const list = documentListeners.get(type) || [];
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
   };
 
+  const pendingTimers = [];
   const windowObj = {
     nekoChatWindow: W,
+    document,
     screenX: 100,
     screenY: 100,
     outerWidth: 420,
@@ -128,6 +138,13 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
       setComposerAttachments: (items) => { attachmentsUpdates.push(items); },
     },
     getComputedStyle: (el) => ({ display: el && el.style ? el.style.display : 'block' }),
+    setTimeout: (fn) => { pendingTimers.push(fn); return pendingTimers.length; },
+    clearTimeout() {},
+    setInterval: () => 0,
+    clearInterval() {},
+    requestAnimationFrame: (fn) => { setImmediate(() => fn(0)); return 1; },
+    cancelAnimationFrame() {},
+    performance: { now: () => 0 },
     addEventListener(type, fn) {
       if (!windowListeners.has(type)) windowListeners.set(type, []);
       windowListeners.get(type).push(fn);
@@ -150,7 +167,6 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
     disconnect() {}
   }
 
-  const pendingTimers = [];
   const context = {
     window: windowObj,
     document,
@@ -163,12 +179,13 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
       }
     },
     fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ active: false }) }),
-    setTimeout: (fn) => { pendingTimers.push(fn); return pendingTimers.length; },
-    clearTimeout() {},
-    setInterval: () => 0,
-    requestAnimationFrame: (fn) => { setImmediate(() => fn(0)); return 1; },
-    cancelAnimationFrame() {},
-    performance: { now: () => 0 },
+    setTimeout: windowObj.setTimeout,
+    clearTimeout: windowObj.clearTimeout,
+    setInterval: windowObj.setInterval,
+    clearInterval: windowObj.clearInterval,
+    requestAnimationFrame: windowObj.requestAnimationFrame,
+    cancelAnimationFrame: windowObj.cancelAnimationFrame,
+    performance: windowObj.performance,
     Promise,
     Math,
     Number,
@@ -178,10 +195,21 @@ function createStandaloneEnv({ includeLegacyBox = false, legacyBoxDisplay = 'non
     encodeURIComponent,
   };
   context.globalThis = context;
-  vm.runInNewContext(extractStandaloneWindowScript(), context, {
-    filename: 'templates/chat.html#standalone-window',
-    timeout: 5000,
-  });
+  assertChatTemplateHasNoLegacyInlineController();
+  for (const modPath of [
+    'static/app/app-react-chat-window/bootstrap-01-surface-protocol.js',
+    'static/app/app-react-chat-window/standalone-window-adapter.js',
+    'static/app/app-react-chat-window/legacy-desktop-shim.js',
+    'static/app/app-react-chat-window/game-lease-bridge.js',
+  ]) {
+    vm.runInNewContext(readModule(modPath), context, {
+      filename: modPath,
+      timeout: 5000,
+    });
+  }
+  windowObj.__appReactChatWindowParts.standaloneWindowAdapter.init();
+  windowObj.__appReactChatWindowParts.legacyDesktopShim.init();
+  windowObj.__appReactChatWindowParts.gameLeaseBridge.init();
 
   return {
     windowObj,
@@ -211,7 +239,6 @@ test('chat.html standalone window height sync and React chat events survive remo
   assert.ok(env.windowListeners.has('react-chat-window:galgame-mode-change'));
   assert.ok(env.windowListeners.has('react-chat-window:composer-attachments-change'));
   assert.ok(env.windowListeners.has('neko-game-window-state-change'));
-  assert.ok(env.windowListeners.has('neko:screenshot-result'));
   assert.equal(env.observerCalls.length, 0);
 
   // GalGame mode raises minimum height and triggers setBounds even without #chat-container.
@@ -258,14 +285,6 @@ test('chat.html standalone window height sync and React chat events survive remo
   });
   await flushMicrotasks();
   assert.equal(env.showCalls.length, 1);
-
-  // Screenshot proxy result still reaches React chat host.
-  env.windowObj.dispatchEvent({
-    type: 'neko:screenshot-result',
-    detail: { dataUrl: 'data:image/png;base64,AAAA' },
-  });
-  assert.equal(env.attachmentsUpdates.length, 1);
-  assert.equal(env.attachmentsUpdates[0][0].url, 'data:image/png;base64,AAAA');
 });
 
 test('chat.html skips idle MutationObserver on hidden #chat-container wrapper', () => {
@@ -387,6 +406,7 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   const windowListeners = new Map();
   const documentListeners = new Map();
   const bodyEl = makeFakeElement('body');
+  bodyEl.classList.add('electron-chat-window');
   const docObj = {
     body: bodyEl,
     documentElement: makeFakeElement('html'),
@@ -525,10 +545,9 @@ test('full appButtons.init() binds React host, compresses screenshots to 720p, a
   assert.equal(typeof hostCallbacks.onComposerRemoveAttachment, 'function');
   assert.ok(S.dom.screenshotsList, 'detached fallback screenshotsList should be initialized');
 
-  // 2) Wire real appButtons into the standalone chat.html window controller and enqueue a 1080p screenshot.
-  const env = createStandaloneEnv({ includeLegacyBox: false });
-  env.windowObj.appButtons = winObj.appButtons;
-  env.windowObj.dispatchEvent({
+  // 2) Screenshot proxy result listener migrated to app-buttons.js compresses 1080p -> 720p and syncs React host.
+  assert.ok(windowListeners.has('neko:screenshot-result'), 'app-buttons.js must own neko:screenshot-result listener');
+  winObj.dispatchEvent({
     type: 'neko:screenshot-result',
     detail: { dataUrl: 'data:image/png;base64,RAW_1080P', originalDataUrl: 'data:image/png;base64,RAW_1080P' },
   });
@@ -703,11 +722,11 @@ test('templates/index.html hoists hidden <div id="status"> outside deleted #side
     }
   }
 
-  // 3) templates/chat.html must preserve Track 1B / WEB-PR-4 deferred shells and standalone inline script.
+  // 3) templates/chat.html must preserve Track 1B deferred shells while legacy standalone inline script is stripped by WEB-PR-4.
   assert.match(chatHtml, /id=["']live2d-container["']/, 'templates/chat.html must keep deferred #live2d-container');
   assert.match(chatHtml, /id=["']vrm-container["']/, 'templates/chat.html must keep deferred #vrm-container');
   assert.match(chatHtml, /id=["']subtitle-display["']/, 'templates/chat.html must keep deferred #subtitle-display');
-  assert.ok(chatHtml.includes('// 独立窗口：窗口级 resize / 折叠'), 'templates/chat.html must keep standalone inline script for WEB-PR-4');
+  assert.equal(chatHtml.includes('// 独立窗口：窗口级 resize / 折叠'), false, 'templates/chat.html must have legacy standalone inline script stripped by WEB-PR-4');
 });
 
 test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat-adapter, surface-floating-controls, and app-terminal-control cleanly', async () => {
@@ -1071,18 +1090,15 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
     }
   }
 
-  // templates/chat.html: guard everything before the deferred WEB-PR-4 standalone inline script.
+  // templates/chat.html: legacy standalone inline script is now stripped, so guard the entire template.
   const chatHtml = fs.readFileSync(path.join(ROOT, 'templates/chat.html'), 'utf8');
-  const standaloneMarker = '// 独立窗口：窗口级 resize / 折叠';
-  const markerIdx = chatHtml.indexOf(standaloneMarker);
-  assert.ok(markerIdx > 0, 'templates/chat.html standalone inline script marker must exist');
-  const chatPreScript = chatHtml.slice(0, markerIdx);
+  assert.equal(chatHtml.includes('// 独立窗口：窗口级 resize / 折叠'), false, 'templates/chat.html must not reintroduce legacy standalone inline script');
   for (const pattern of forbiddenPatterns) {
-    const match = chatPreScript.match(pattern);
+    const match = chatHtml.match(pattern);
     assert.equal(
       match,
       null,
-      `templates/chat.html (markup & styles) must not reintroduce legacy reference (matched: ${match && match[0]})`
+      `templates/chat.html must not reintroduce legacy reference (matched: ${match && match[0]})`
     );
   }
 

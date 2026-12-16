@@ -50,6 +50,9 @@ def test_parts_manifest_matches_disk_and_template_script_order():
     assert index_parts == manifest_parts
     assert chat_parts == manifest_parts
 
+    assert manifest_parts.index("bootstrap-01-surface-protocol.js") < manifest_parts.index(
+        "bootstrap-02-shell-state-machine.js"
+    )
     assert manifest_parts.index("bootstrap-02-shell-state-machine.js") < manifest_parts.index(
         "bootstrap-03-launch-coordinator.js"
     )

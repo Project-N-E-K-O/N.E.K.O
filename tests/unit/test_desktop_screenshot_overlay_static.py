@@ -22,7 +22,9 @@ def test_desktop_overlay_precedes_backend_interactive_fallback():
 def test_button_and_proxy_results_share_the_compressed_attachment_path():
     assert "mod.enqueueCapturedScreenshotResult = async function" in APP_BUTTONS
     assert "await mod.enqueueCapturedScreenshotResult(result);" in APP_BUTTONS
-    assert "window.appButtons.enqueueCapturedScreenshotResult(result)" in CHAT_TEMPLATE
+    assert "window.addEventListener('neko:screenshot-result', mod.handleProxyScreenshotResult);" in APP_BUTTONS
+    assert "mod.enqueueCapturedScreenshotResult(result)" in APP_BUTTONS
+    assert "neko:screenshot-result" not in CHAT_TEMPLATE
 
 
 def test_system_overlay_can_make_right_click_exit_immediately():
