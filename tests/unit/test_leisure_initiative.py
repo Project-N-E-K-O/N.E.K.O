@@ -67,6 +67,68 @@ _TIMES = [0, 15, 30, 45, 60]
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("placeholder", ["music", "meme"])
+async def test_empty_feed_and_context_do_not_claim_a_leisure_opening(clock, monkeypatch, placeholder):
+    from main_logic.proactive_chat import sources
+
+    desk = _desk(clock)
+    try:
+        command = contracts.ProactiveChatCommand(lanlan_name="Yui")
+        monkeypatch.setattr(sources, "fetch_neko_community_feed", AsyncMock(return_value={
+            "success": True, "posts": [],
+        }))
+        _, community = await sources._fetch_source("community", command=command, lanlan_name="Yui", log=None)
+        assert community and community["links"] == []
+        legacy = decisions._select_weighted_sources(
+            "Yui", ["community"], {"community": community}, has_reminiscence=False,
+        )
+        assert legacy.weights == {"community": 1.0} and not legacy.suppressed
+        for available, reflection in [
+            ({"community": community}, False),
+            ({"community": dict(community, formatted_content="No posts")}, False),
+            ({}, True),
+        ]:
+            with pytest.raises(DispatchSkipped) as empty:
+                decisions._select_weighted_sources(
+                    "Yui", list(available), available, has_reminiscence=reflection,
+                    opening=Opportunity.capture(desk.owner.manager),
+                )
+            assert empty.value.reason == contracts.PROACTIVE_REASON_PASS_SOURCE_EMPTY
+
+        clock[0] = 15
+        _, deferred = await sources._fetch_source(placeholder, command=command, lanlan_name="Yui", log=None)
+        selection = decisions._select_weighted_sources(
+            "Yui", [placeholder], {placeholder: deferred}, has_reminiscence=False,
+            opening=Opportunity.capture(desk.owner.manager),
+        )
+        assert selection.weights.keys() - selection.suppressed == {placeholder}
+    finally:
+        await desk.owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_steady_reflection_cannot_displace_the_only_renderable_topic(clock, monkeypatch):
+    desk = _desk(clock)
+    monkeypatch.setattr(decisions, "_recent_proactive_chat_entries", lambda _: [
+        (decisions.time.time(), "recent", "home"),
+    ])
+    monkeypatch.setattr(decisions, "_reminiscence_usage_entries", lambda _: [])
+    home = {"links": [{"title": "Local candidate", "url": "https://example.invalid/item"}]}
+    try:
+        selection = decisions._select_weighted_sources(
+            "Yui", ["home"], {"home": home}, has_reminiscence=True,
+            opening=Opportunity.capture(desk.owner.manager),
+        )
+        assert selection.weights["reminiscence"] > selection.weights["home"]
+        assert "home" not in selection.suppressed
+        assert "reminiscence" not in selection.suppressed
+        selected = service._round_robin_phase1_links(["home"], {"home": home}, total=1)
+        assert selected["home"][0]["title"] == "Local candidate"
+    finally:
+        await desk.owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("manual, mood, expected", [
     ("quiet", "playful", []),
     ("silent", "playful", []),

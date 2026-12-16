@@ -410,6 +410,17 @@ class SourceWeightSelection:
     suppressed: set[str]
 
 
+def _has_phase1_candidate(mode: str, source: Any) -> bool:
+    """Match the content that can enter Phase 1, before per-link selection."""
+    if not isinstance(source, dict):
+        return bool(source)
+    if mode in ("music", "meme"):
+        return bool(source.get("placeholder"))
+    if mode == "community":
+        return bool(source.get("links"))
+    return bool(source.get("links") or str(source.get("formatted_content") or "").strip())
+
+
 def _select_weighted_sources(
     lanlan_name: str,
     enabled_modes: Any,
@@ -432,15 +443,16 @@ def _select_weighted_sources(
     if opening is not None:
         eligible = [
             mode for mode in weights
-            if mode not in suppressed and (mode == "reminiscence" or available_channels[mode])
+            if mode != "reminiscence" and mode not in suppressed
+            and _has_phase1_candidate(mode, available_channels.get(mode))
         ]
         # Vision is unweighted. Don't spend an opening if decay left nothing usable.
         available = bool(eligible or ("vision" in enabled_modes and available_channels.get("vision")))
         pace = opening.admit_candidate(followup=followup, available=available)
         if pace == "steady":
-            # Preserve source order for ties; never reopen a suppressed channel.
+            # Reminiscence can accompany a topic but cannot supply one by itself.
             freshest = max(eligible, key=weights.get, default=None)
-            suppressed.update(mode for mode in weights if mode != freshest)
+            suppressed.update(mode for mode in weights if mode not in (freshest, "reminiscence"))
     return SourceWeightSelection(weights=weights, suppressed=suppressed)
 
 
