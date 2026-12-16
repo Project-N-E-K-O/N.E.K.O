@@ -248,14 +248,9 @@ class TtsLifecycleMixin:
             if life_signal is not None:
                 wait_tasks.append(asyncio.create_task(life_signal.wait_change(life_gen)))
             try:
-                try:
+                with suppress(TimeoutError):
                     async with asyncio.timeout_at(step_deadline):
                         await asyncio.wait(wait_tasks, return_when=asyncio.FIRST_COMPLETED)
-                except TimeoutError as exc:
-                    if loop.time() >= deadline:
-                        raise TtsCapacityError(
-                            "TTS runtime capacity exhausted before startup deadline"
-                        ) from exc
             finally:
                 for task in wait_tasks:
                     if not task.done():

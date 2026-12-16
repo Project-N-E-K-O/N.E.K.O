@@ -3390,8 +3390,23 @@ class LifecycleMixin:
             lifecycle = LifecycleMixin._get_stage2_lifecycle(self)
             turn_gen = lifecycle.turn_idle.generation if lifecycle is not None else None
             life_gen = lifecycle.lifecycle_changed.generation if lifecycle is not None else None
+            swap_task = self.final_swap_task
+            swapping = swap_task is not None and not swap_task.done()
             if self.session is not session:
                 if self.is_active and self.session is not None:
+                    if swapping:
+                        # A swap task may publish the candidate into self.session before
+                        # the passive media readiness barrier commits; wait for it to
+                        # settle (or deadline) without cancelling its cleanup.
+                        await LifecycleMixin._wait_renewal_signals(
+                            deadline,
+                            lifecycle=lifecycle,
+                            turn_gen=None,
+                            life_gen=life_gen,
+                            fallback_seconds=0.2,
+                            extra_tasks=(swap_task,),
+                        )
+                        continue
                     return True
                 # Ended (or torn down) meanwhile: no swap is to bring a session back.
                 await drop_preparation()
@@ -3399,8 +3414,6 @@ class LifecycleMixin:
             if not self.is_active:
                 await drop_preparation()
                 return False
-            swap_task = self.final_swap_task
-            swapping = swap_task is not None and not swap_task.done()
             spawned_here = False
             if not swapping and not self.is_hot_swap_imminent and self._can_release_proactive():
                 # As the end of a turn does (turn.py), without waiting for one.
@@ -3436,7 +3449,14 @@ class LifecycleMixin:
                             await asyncio.sleep(max(0.0, backoff_deadline - loop.time()))
                     except TimeoutError:
                         pass
-        return self.session is not session and self.is_active and self.session is not None
+        swap_task = self.final_swap_task
+        swapping = swap_task is not None and not swap_task.done()
+        return (
+            not swapping
+            and self.session is not session
+            and self.is_active
+            and self.session is not None
+        )
 
     async def _drop_renewal_preparation(self, *, closing_within: "float | None" = None) -> bool:
         """Drop the pending preparation for ``renew_session_now``; whether it was dropped.

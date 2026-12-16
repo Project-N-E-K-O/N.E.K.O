@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from main_logic.core import lifecycle as lifecycle_module
 from main_logic.core import tts_runtime as tts_runtime_module
 from main_logic.core.game_speech_audio_cache import GAME_SPEECH_AUDIO_CACHE
-from main_logic.core.lifecycle import LifecycleMixin
 from main_logic.core.session_lifecycle import MAX_LIVE_LLM_CONNECTIONS, SessionOwnershipMixin
 from main_logic.core.tts_lifecycle import MAX_LIVE_TTS_RUNTIMES, TtsLifecycleMixin
 from main_logic.core.tts_records import (
@@ -31,6 +31,7 @@ from main_logic.session_state import (
     set_manager_session_active,
 )
 
+LifecycleMixin = lifecycle_module.LifecycleMixin
 TtsRuntimeMixin = tts_runtime_module.TtsRuntimeMixin
 
 
@@ -326,22 +327,34 @@ async def test_retire_tts_runtime_wakes_interrupt_waiter_without_faking_ack(monk
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_tts_response_handler_dispatches_interrupt_ack_without_forwarding():
+async def test_tts_response_handler_dispatches_interrupt_ack_without_forwarding(monkeypatch):
+    """tts_response_handler itself must consume ("__interrupt_ack__", gen) without forwarding."""
     mgr = _FullCoreHarness()
     mgr.tts_thread = _AliveThread()
     runtime = mgr._snapshot_tts_runtime()
     assert runtime is not None
+
+    dispatched_gens: list[int] = []
+    ack_dispatched = asyncio.Event()
+    real_resolve = runtime.resolve_interrupt_ack
+
+    def spy_resolve(ack_gen):
+        dispatched_gens.append(ack_gen)
+        changed = real_resolve(ack_gen)
+        ack_dispatched.set()
+        return changed
+
+    monkeypatch.setattr(runtime, "resolve_interrupt_ack", spy_resolve)
     handler_task = mgr._start_tts_response_handler()
     try:
-        interrupt = mgr._interrupt_tts_now()
-        gen = mgr.tts_request_queue.get_nowait()[1]
-        assert isinstance(gen, int) and gen == 1
-
-        land_task = asyncio.create_task(mgr._let_tts_interrupt_land(interrupt))
-        await asyncio.sleep(0)
+        gen = runtime.next_interrupt_generation()
+        assert gen == 1
+        # Deliver directly to the handler queue without calling _let_tts_interrupt_land
+        # so tts_response_handler is the sole consumer proving ACK dispatch.
         mgr.tts_response_queue.put(("__interrupt_ack__", gen))
-        await asyncio.wait_for(land_task, timeout=0.5)
+        await asyncio.wait_for(ack_dispatched.wait(), timeout=0.5)
 
+        assert dispatched_gens == [gen]
         assert runtime.acked_interrupt_generation == gen
         mgr.send_speech.assert_not_awaited()
         mgr.send_status.assert_not_awaited()
@@ -1073,35 +1086,48 @@ async def test_wait_tts_capacity_wakes_immediately_on_operation_invalidation():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_cross_mode_desynced_stub_and_non_future_extra_tasks_are_safe():
+async def test_cross_mode_desynced_stub_and_non_future_extra_tasks_are_safe(monkeypatch):
     """Verify P2 defensive guards: desynced start_settled_event and non-Future stubs."""
     # P2-1: A test stub whose _starting_session_count > 0 while start_settled_event
-    # is still set must yield via bounded sleep and exit at deadline, never 0-yield spin.
+    # is still set must enter the cross-mode wait branch, yield via bounded sleep,
+    # and exit at deadline, never 0-yield spinning.
     mgr = _FullCoreHarness()
     mgr.session = object()
     mgr.is_active = True
+    mgr.state.lifecycle.starting_input_mode = "text"
     mgr.state.lifecycle.starting_session_count = 1  # bypasses setter; latch remains set
     assert mgr.state.lifecycle.start_settled_event.is_set() is True
 
+    real_sleep = asyncio.sleep
+    recorded_sleep_delays: list[float] = []
+
+    async def tracked_sleep(delay):
+        recorded_sleep_delays.append(delay)
+        await real_sleep(delay)
+
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + 0.08
-    handled = await asyncio.wait_for(
-        LifecycleMixin._start_session_handle_inflight(
-            mgr,
-            mgr.websocket,
-            False,
-            "audio",
-            user_initiated=True,
-            _allow_cross_mode_restart=True,
-            request_id="desync-req",
-            handshake_override=None,
-            resource_optimization_override=None,
-            provider_preference_override=None,
-            deadline=deadline,
-        ),
-        timeout=0.5,
-    )
+    deadline = loop.time() + 0.12
+    with monkeypatch.context() as mp:
+        mp.setattr(lifecycle_module.asyncio, "sleep", tracked_sleep)
+        handled = await asyncio.wait_for(
+            LifecycleMixin._start_session_handle_inflight(
+                mgr,
+                mgr.websocket,
+                False,
+                "audio",
+                user_initiated=True,
+                _allow_cross_mode_restart=True,
+                request_id="desync-req",
+                handshake_override=None,
+                resource_optimization_override=None,
+                provider_preference_override=None,
+                deadline=deadline,
+            ),
+            timeout=1.0,
+        )
     assert handled is True
+    assert len(recorded_sleep_delays) >= 1
+    assert all(d == 0.05 for d in recorded_sleep_delays)
 
     # P2-2: Non-Future duck-typed task placeholders must not raise TypeError in asyncio.wait.
     duck_task = SimpleNamespace(done=lambda: False)
@@ -1211,4 +1237,115 @@ async def test_wait_tts_capacity_rechecks_retired_threads_if_cleanup_orphaned():
         await stopper
     elapsed = loop.time() - started
     assert elapsed < 0.8
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_wait_tts_capacity_rechecks_physical_slot_at_final_deadline():
+    """If a thread exits silently during the final wait window, admission must still succeed."""
+    mgr = _FullCoreHarness()
+    threads = [_AliveThread() for _ in range(MAX_LIVE_TTS_RUNTIMES)]
+    for t in threads:
+        rt = TtsRuntimeRecord(t, Queue(), Queue())
+        rt.retired = True
+        rt.cleanup_task = object()  # suppresses _finish_retired_tts_runtime signal
+        mgr._tts_runtimes.append(rt)
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 0.08
+
+    async def silent_exit_before_deadline():
+        await asyncio.sleep(0.03)
+        threads[0]._alive = False
+
+    stopper = asyncio.create_task(silent_exit_before_deadline())
+    try:
+        # Must admit instead of raising TtsCapacityError at the 80ms deadline.
+        await asyncio.wait_for(mgr._wait_tts_capacity(deadline=deadline), timeout=0.5)
+    finally:
+        await stopper
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_renew_session_now_waits_for_uncommitted_swap_before_reporting_success():
+    """renew_session_now must not return True while final_swap_task is still pending."""
+
+    def _make_renew_harness(old_session, swap_coro_factory):
+        h = _FullCoreHarness()
+        h.session = old_session
+        set_manager_session_active(h, True)
+        h.pending_session_warmed_up_event = asyncio.Event()
+        h.pending_session_warmed_up_event.set()
+        h.background_preparation_task = None
+        h.final_swap_task = None
+        h.is_hot_swap_imminent = False
+        h._wait_queued_memory_writes = AsyncMock(return_value=True)
+        h._trigger_immediate_preparation_for_extra = AsyncMock()
+        h._cleanup_pending_session_resources = AsyncMock()
+        h._reset_preparation_state = AsyncMock()
+        h._can_release_proactive = lambda: True
+        h._perform_final_swap_sequence = swap_coro_factory
+        return h
+
+    # Case 1: Candidate installed into self.session, then media barrier rejects and clears it.
+    candidate_session = object()
+    barrier = asyncio.Event()
+
+    async def failing_swap():
+        mgr.session = candidate_session
+        await barrier.wait()
+        mgr.session = None
+        set_manager_session_active(mgr, False)
+        mgr._notify_lifecycle_changed()
+
+    mgr = _make_renew_harness(object(), failing_swap)
+    renew_task = asyncio.create_task(mgr.renew_session_now(wait_seconds=2.0))
+    # Let the 200ms fallback fire at least once while candidate is provisionally installed.
+    await asyncio.sleep(0.28)
+    assert mgr.session is candidate_session
+    assert not renew_task.done(), "renew_session_now reported True before swap committed"
+
+    barrier.set()
+    assert await asyncio.wait_for(renew_task, timeout=0.5) is False
+
+    # Case 2: Candidate installed and swap commits -> wakes immediately with True.
+    cand2 = object()
+    commit_gate = asyncio.Event()
+
+    async def committing_swap():
+        mgr2.session = cand2
+        await commit_gate.wait()
+        mgr2._notify_lifecycle_changed()
+
+    mgr2 = _make_renew_harness(object(), committing_swap)
+    renew_task2 = asyncio.create_task(mgr2.renew_session_now(wait_seconds=2.0))
+    await asyncio.sleep(0.05)
+    assert mgr2.session is cand2
+    assert not renew_task2.done()
+
+    started = asyncio.get_running_loop().time()
+    commit_gate.set()
+    assert await asyncio.wait_for(renew_task2, timeout=0.5) is True
+    assert asyncio.get_running_loop().time() - started < 0.15
+
+    # Case 3: Deadline expires while swap still pending -> returns False without cancelling swap.
+    cand3 = object()
+    slow_gate = asyncio.Event()
+
+    async def slow_swap():
+        mgr3.session = cand3
+        await slow_gate.wait()
+
+    mgr3 = _make_renew_harness(object(), slow_swap)
+    try:
+        res3 = await asyncio.wait_for(mgr3.renew_session_now(wait_seconds=0.08), timeout=0.5)
+        assert res3 is False
+        assert mgr3.final_swap_task is not None
+        assert not mgr3.final_swap_task.cancelled()
+        assert not mgr3.final_swap_task.done()
+    finally:
+        slow_gate.set()
+        if mgr3.final_swap_task is not None:
+            await asyncio.gather(mgr3.final_swap_task, return_exceptions=True)
 
