@@ -214,6 +214,7 @@ class PluginRuntimeRecord:
     idle_freeze_count: int = 0
     wake_count: int = 0
     last_error: Optional[str] = None
+    pending_load_recovery: bool = False
     updated_at: float = 0.0
 
     def snapshot(self) -> "PluginRuntimeRecord":
@@ -1056,6 +1057,12 @@ class PluginRuntimeRegistry:
                     if rec.plugin_id in plugins_dict
                     else PluginLifecycleState.UNLOADED
                 )
+                rec.pending_load_recovery = False
+            elif rec.state is PluginLifecycleState.FAILED and rec.pending_load_recovery:
+                rec.pending_load_recovery = False
+                if rec.plugin_id in plugins_dict:
+                    rec.state = PluginLifecycleState.REGISTERED
+                    rec.last_error = None
 
     def save_frozen_state_memory(self, plugin_id: str, state_data: bytes) -> None:
         """Store plugin frozen state in memory."""
@@ -1087,6 +1094,7 @@ class PluginRuntimeRegistry:
             with self._frozen_plugins_lock:
                 self._frozen_plugins.add(pid)
             rec = self._ensure_record_locked(pid)
+            rec.pending_load_recovery = False
             if rec.state is not PluginLifecycleState.FROZEN:
                 rec.state = PluginLifecycleState.FROZEN
                 rec.lifecycle_generation += 1
@@ -1161,31 +1169,41 @@ class PluginRuntimeRegistry:
             manually_frozen = plugin_id in self._frozen_plugins
         if target_state is not None:
             rec.state = target_state
+            rec.pending_load_recovery = False
             if target_state is not PluginLifecycleState.FROZEN and manually_frozen:
                 with self._frozen_plugins_lock:
                     self._frozen_plugins.discard(plugin_id)
         elif rec.state in _ACTIVE_LIFECYCLE_STATES:
             # Metadata refresh for an active plugin never downgrades its running state.
-            pass
+            rec.pending_load_recovery = False
         elif manually_frozen:
             rec.state = PluginLifecycleState.FROZEN
+            rec.pending_load_recovery = False
         elif meta.get("runtime_load_state") == "failed":
             rec.state = PluginLifecycleState.FAILED
+            rec.pending_load_recovery = False
         elif rec.state is PluginLifecycleState.STANDBY and (
             meta.get("runtime_enabled") is False
             or meta.get("runtime_auto_start") is False
             or meta.get("runtime_source_missing") is True
         ):
             rec.state = PluginLifecycleState.REGISTERED
+            rec.pending_load_recovery = False
         elif rec.state is PluginLifecycleState.UNLOADED:
             rec.state = PluginLifecycleState.REGISTERED
-        elif (
-            rec.state is PluginLifecycleState.FAILED
-            and prev_load_failed
-            and rec.execution_handle is None
-            and not has_attached_host
+            rec.pending_load_recovery = False
+        elif rec.state is PluginLifecycleState.FAILED and (
+            prev_load_failed or rec.pending_load_recovery
         ):
-            rec.state = PluginLifecycleState.REGISTERED
+            if rec.execution_handle is None and not has_attached_host:
+                rec.state = PluginLifecycleState.REGISTERED
+                rec.pending_load_recovery = False
+            elif error is None:
+                rec.pending_load_recovery = True
+            else:
+                rec.pending_load_recovery = False
+        elif rec.state is not PluginLifecycleState.FAILED:
+            rec.pending_load_recovery = False
         if error is not None:
             rec.last_error = error
         elif meta.get("runtime_load_state") == "failed":
@@ -1347,6 +1365,7 @@ class PluginRuntimeRegistry:
                         rec.execution_handle = None
                         rec.execution_mode = None
                         rec.pool_id = None
+                        rec.pending_load_recovery = False
                         rec.state = (
                             PluginLifecycleState.REGISTERED
                             if has_meta
@@ -1354,6 +1373,11 @@ class PluginRuntimeRegistry:
                         )
                         rec.lifecycle_generation += 1
                         rec.updated_at = now
+                    elif rec.state is PluginLifecycleState.FAILED and rec.pending_load_recovery:
+                        if not has_meta:
+                            rec.pending_load_recovery = False
+                        elif rec.execution_handle is None:
+                            self._complete_deferred_load_recovery_locked(pid, rec, now)
                     return rec.snapshot()
 
     def check_state_consistency(self) -> List[str]:
@@ -1481,6 +1505,7 @@ class PluginRuntimeRegistry:
                     )
 
             rec.state = target_state
+            rec.pending_load_recovery = False
             rec.lifecycle_generation += 1
             rec.updated_at = now
             if error is not None:
@@ -1728,6 +1753,7 @@ class PluginRuntimeRegistry:
                     rec.execution_mode = None
                     rec.pool_id = None
                     rec.state = PluginLifecycleState.FROZEN
+                    rec.pending_load_recovery = False
                     rec.lifecycle_generation += 1
                     rec.updated_at = now
                     if clear_manual_stop:
@@ -1762,6 +1788,7 @@ class PluginRuntimeRegistry:
             if manually_frozen:
                 rec = self._ensure_record_locked(pid)
                 rec.state = PluginLifecycleState.FROZEN
+                rec.pending_load_recovery = False
                 rec.last_error = error
                 rec.lifecycle_generation += 1
                 rec.updated_at = _facade_time().time()
@@ -1803,6 +1830,7 @@ class PluginRuntimeRegistry:
             rec.execution_mode = None
             rec.pool_id = None
             rec.state = PluginLifecycleState.FAILED
+            rec.pending_load_recovery = False
             rec.last_error = error or (
                 f"plugin process exited unexpectedly (exitcode={exitcode})"
                 if exitcode is not None
@@ -2207,8 +2235,9 @@ class PluginRuntimeRegistry:
                 isinstance(prev_meta, dict)
                 and prev_meta.get("runtime_load_state") == "failed"
             )
-            needs_hosts_read_lock = (
-                prev_load_failed and meta.get("runtime_load_state") != "failed"
+            clears_load_failure = meta.get("runtime_load_state") != "failed"
+            needs_hosts_read_lock = clears_load_failure and (
+                prev_load_failed or self._has_pending_load_recovery(pid)
             )
             if needs_hosts_read_lock:
                 with self.acquire_plugin_hosts_read_lock():
@@ -2241,6 +2270,39 @@ class PluginRuntimeRegistry:
             self._notify_invalidate_snapshot_cache("plugins")
         return snapshot
 
+    def _has_pending_load_recovery(self, pid: str) -> bool:
+        """Return whether ``pid`` currently has a deferred load-failure recovery armed."""
+        with self._lifecycle_lock:
+            rec = self._records.get(pid)
+            return bool(rec is not None and rec.pending_load_recovery)
+
+    def _complete_deferred_load_recovery_locked(
+        self,
+        pid: str,
+        rec: PluginRuntimeRecord,
+        now: float,
+    ) -> bool:
+        """Complete deferred load-failure recovery once no host or handle remains.
+
+        Caller MUST hold ``_lifecycle_lock`` (level 5) and have already verified that
+        ``pid`` has no entry in ``_plugin_hosts`` and ``rec.execution_handle is None``.
+        """
+        if rec.state is not PluginLifecycleState.FAILED or not rec.pending_load_recovery:
+            return False
+        with self._frozen_plugins_lock:
+            manually_frozen = pid in self._frozen_plugins
+        rec.state = (
+            PluginLifecycleState.FROZEN
+            if manually_frozen
+            else PluginLifecycleState.REGISTERED
+        )
+        rec.pending_load_recovery = False
+        if rec.state is PluginLifecycleState.REGISTERED:
+            rec.last_error = None
+        rec.lifecycle_generation += 1
+        rec.updated_at = now
+        return True
+
     def _has_attached_host_locked(self, pid: str) -> bool:
         """Return whether ``pid`` still has an attached host or execution handle.
 
@@ -2260,6 +2322,9 @@ class PluginRuntimeRegistry:
         ``_lifecycle_lock`` (level 5).
         """
         if self._has_attached_host_locked(pid):
+            rec = self._records.get(pid)
+            if rec is not None:
+                rec.pending_load_recovery = False
             return None
         rec = self._records.get(pid)
         with self._frozen_plugins_lock:
@@ -2268,6 +2333,7 @@ class PluginRuntimeRegistry:
             self._frozen_states.pop(pid, None)
         if rec is not None:
             rec.state = PluginLifecycleState.UNLOADED
+            rec.pending_load_recovery = False
             rec.scheduled_wake = None
             rec.last_freeze_veto = None
             rec.lifecycle_generation += 1
@@ -2304,7 +2370,11 @@ class PluginRuntimeRegistry:
                 current_dict is not None
                 and current_dict.get("runtime_load_state") == "failed"
             )
-            need_hosts_read_lock = (remove_if_none and pid in self._plugins) or prev_load_failed
+            need_hosts_read_lock = (
+                (remove_if_none and pid in self._plugins)
+                or prev_load_failed
+                or self._has_pending_load_recovery(pid)
+            )
             with (
                 self.acquire_plugin_hosts_read_lock()
                 if need_hosts_read_lock
@@ -2344,16 +2414,28 @@ class PluginRuntimeRegistry:
             self._notify_invalidate_snapshot_cache("plugins")
         return changed, snapshot
 
-    def pop_plugin_meta_locked(self, plugin_id: str) -> Optional[Dict[str, Any]]:
+    def pop_plugin_meta_locked(
+        self,
+        plugin_id: str,
+        *,
+        hosts_lock_held: bool = False,
+    ) -> Optional[Dict[str, Any]]:
         """Remove ``plugin_id`` from ``plugins`` and update its lifecycle record.
 
         Caller MUST already hold ``acquire_plugins_write_lock()`` (level 1) and
-        MUST NOT hold ``_plugin_hosts_rwlock`` (level 2) or ``_lifecycle_lock`` (level 5).
+        MUST NOT hold ``_lifecycle_lock`` (level 5). When ``hosts_lock_held=True``,
+        caller MUST also already hold ``acquire_plugin_hosts_read_lock()`` (or
+        write lock, level 2); otherwise this method acquires the hosts read lock
+        internally.
         """
         pid = self._normalize_plugin_id(plugin_id)
         if pid not in self._plugins:
             return None
-        with self.acquire_plugin_hosts_read_lock():
+        with (
+            nullcontext()
+            if hosts_lock_held
+            else self.acquire_plugin_hosts_read_lock()
+        ):
             popped = self._plugins.pop(pid, None)
             if popped is not None:
                 now = _facade_time().time()
@@ -2474,6 +2556,7 @@ class PluginRuntimeRegistry:
                     rec.execution_mode = str(resolved_mode)
                     rec.pool_id = str(resolved_pool) if resolved_pool else None
                     rec.state = PluginLifecycleState.RUNNING
+                    rec.pending_load_recovery = False
                     rec.lifecycle_generation += 1
                     rec.last_error = None
                     rec.updated_at = now
@@ -2522,7 +2605,18 @@ class PluginRuntimeRegistry:
                             preserve_freezing_state and rec.state is PluginLifecycleState.FREEZING
                         ):
                             rec.state = target_state
+                            rec.pending_load_recovery = False
                             rec.lifecycle_generation += 1
+                        elif (
+                            target_state is None
+                            and not manual
+                            and error is None
+                            and rec.state is PluginLifecycleState.FAILED
+                            and rec.pending_load_recovery
+                        ):
+                            self._complete_deferred_load_recovery_locked(pid, rec, now)
+                        elif manual or error is not None:
+                            rec.pending_load_recovery = False
                         rec.updated_at = now
             else:
                 popped = self._plugin_hosts.pop(pid, None)
@@ -2533,6 +2627,7 @@ class PluginRuntimeRegistry:
                         rec.execution_handle = None
                         rec.execution_mode = None
                         rec.pool_id = None
+                        recovered_from_deferred_load = False
                         if target_state is not None:
                             if target_state is PluginLifecycleState.FAILED:
                                 with self._frozen_plugins_lock:
@@ -2544,19 +2639,42 @@ class PluginRuntimeRegistry:
                                 )
                             else:
                                 next_state = target_state
+                            rec.pending_load_recovery = False
                         elif manual:
                             next_state = PluginLifecycleState.STOPPED
+                            rec.pending_load_recovery = False
                         elif preserve_freezing_state and rec.state is PluginLifecycleState.FREEZING:
                             next_state = PluginLifecycleState.FREEZING
                         elif rec.state in _ACTIVE_LIFECYCLE_STATES:
                             next_state = PluginLifecycleState.STOPPED
+                            rec.pending_load_recovery = False
+                        elif (
+                            rec.state is PluginLifecycleState.FAILED
+                            and rec.pending_load_recovery
+                            and error is None
+                        ):
+                            with self._frozen_plugins_lock:
+                                manually_frozen = pid in self._frozen_plugins
+                            next_state = (
+                                PluginLifecycleState.FROZEN
+                                if manually_frozen
+                                else PluginLifecycleState.REGISTERED
+                            )
+                            rec.pending_load_recovery = False
+                            recovered_from_deferred_load = (
+                                next_state is PluginLifecycleState.REGISTERED
+                            )
                         else:
                             next_state = rec.state
+                            if error is not None:
+                                rec.pending_load_recovery = False
                         if rec.state is not next_state or popped is not None or manual:
                             rec.state = next_state
                             rec.lifecycle_generation += 1
                         if error is not None:
                             rec.last_error = error
+                        elif recovered_from_deferred_load:
+                            rec.last_error = None
                         if manual:
                             rec.manually_stopped = True
                             rec.stop_generation += 1
@@ -2592,6 +2710,7 @@ class PluginRuntimeRegistry:
         """
         pid = self._normalize_plugin_id(plugin_id)
         now = _facade_time().time()
+        should_complete_recovery = False
         with self._lifecycle_lock:
             rec = self._ensure_record_locked(pid)
             if handle is not None:
@@ -2599,6 +2718,7 @@ class PluginRuntimeRegistry:
                     rec.execution_handle = handle
                     rec.execution_mode = str(mode)
                     rec.pool_id = str(pool_id) if pool_id else None
+                    rec.pending_load_recovery = False
                     if preserve_freezing_state and rec.state is PluginLifecycleState.FREEZING:
                         pass
                     elif target_state is not None:
@@ -2624,14 +2744,40 @@ class PluginRuntimeRegistry:
                         pass
                     elif target_state is not None:
                         rec.state = target_state
+                        rec.pending_load_recovery = False
                         rec.lifecycle_generation += 1
                     elif rec.state is PluginLifecycleState.RUNNING:
                         rec.state = PluginLifecycleState.STOPPED
+                        rec.pending_load_recovery = False
                         rec.lifecycle_generation += 1
+                    elif (
+                        rec.state is PluginLifecycleState.FAILED
+                        and rec.pending_load_recovery
+                        and error is None
+                    ):
+                        should_complete_recovery = True
                     if error is not None:
                         rec.last_error = error
+                        rec.pending_load_recovery = False
                     rec.updated_at = now
                 snap = rec.snapshot()
+        if should_complete_recovery:
+            try:
+                with self.acquire_plugin_hosts_read_lock():
+                    with self._lifecycle_lock:
+                        rec = self._records.get(pid)
+                        if rec is not None and not self._has_attached_host_locked(pid):
+                            self._complete_deferred_load_recovery_locked(
+                                pid, rec, _facade_time().time()
+                            )
+                        if rec is not None:
+                            snap = rec.snapshot()
+            except TimeoutError:
+                _facade_logger().debug(
+                    "Deferred load recovery check for plugin '{}' skipped on hosts read lock timeout; "
+                    "pending_load_recovery remains armed for subsequent detach or refresh",
+                    pid,
+                )
         if handle is not None:
             _track_host_for_fork_scrub(handle)
         return snap
@@ -2711,8 +2857,16 @@ class PluginRuntimeRegistry:
                             old_rec.state = PluginLifecycleState.STOPPED
                         else:
                             old_rec.state = PluginLifecycleState.REGISTERED
+                        old_rec.pending_load_recovery = False
                         old_rec.lifecycle_generation += 1
                         old_rec.updated_at = now
+                    elif (
+                        not old_has_host
+                        and old_rec.execution_handle is None
+                        and old_rec.state is PluginLifecycleState.FAILED
+                        and old_rec.pending_load_recovery
+                    ):
+                        self._complete_deferred_load_recovery_locked(old_id, old_rec, now)
                     if migrated_host is not None:
                         new_rec = self._ensure_record_locked(new_id)
                         with self._frozen_plugins_lock:
@@ -2724,6 +2878,7 @@ class PluginRuntimeRegistry:
                         pool_id = getattr(migrated_host, "pool_id", None)
                         new_rec.pool_id = str(pool_id) if pool_id else None
                         new_rec.state = PluginLifecycleState.RUNNING
+                        new_rec.pending_load_recovery = False
                         new_rec.last_error = None
                         new_rec.lifecycle_generation += 1
                         new_rec.updated_at = now
@@ -2769,6 +2924,7 @@ class PluginRuntimeRegistry:
                                     old_rec.pool_id or getattr(migrated_host, "pool_id", None)
                                 )
                                 new_rec.state = PluginLifecycleState.RUNNING
+                                new_rec.pending_load_recovery = False
                                 new_rec.last_error = None
                                 new_rec.lifecycle_generation += 1
                                 new_rec.updated_at = now
@@ -2782,6 +2938,7 @@ class PluginRuntimeRegistry:
                             if migrated_host is not None:
                                 old_rec.execution_handle = migrated_host
                                 old_rec.state = PluginLifecycleState.RUNNING
+                                old_rec.pending_load_recovery = False
                                 old_rec.last_error = None
                             old_rec.lifecycle_generation += 1
                             old_rec.updated_at = now
@@ -2882,6 +3039,7 @@ class PluginRuntimeRegistry:
                         rec.pool_id = None
                     if not has_meta and not has_host:
                         rec.state = PluginLifecycleState.UNLOADED
+                        rec.pending_load_recovery = False
                         if reset_manual_stop:
                             rec.manually_stopped = False
                         rec.stop_generation += 1
@@ -2891,10 +3049,19 @@ class PluginRuntimeRegistry:
                         rec.last_error = None
                         rec.lifecycle_generation += 1
                         rec.updated_at = now
+                    elif not has_meta:
+                        rec.pending_load_recovery = False
                     elif not has_host and rec.state in _ACTIVE_LIFECYCLE_STATES:
                         rec.state = PluginLifecycleState.STOPPED
+                        rec.pending_load_recovery = False
                         rec.lifecycle_generation += 1
                         rec.updated_at = now
+                    elif (
+                        not has_host
+                        and rec.state is PluginLifecycleState.FAILED
+                        and rec.pending_load_recovery
+                    ):
+                        self._complete_deferred_load_recovery_locked(pid, rec, now)
 
         if invalidate_cache:
             if removed_meta:
@@ -2941,6 +3108,7 @@ class PluginRuntimeRegistry:
                         rec.execution_mode = None
                         rec.pool_id = None
                         rec.last_error = None
+                        rec.pending_load_recovery = False
                         rec.lifecycle_generation += 1
                         rec.updated_at = now
 

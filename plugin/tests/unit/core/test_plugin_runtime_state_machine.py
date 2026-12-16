@@ -3214,3 +3214,253 @@ def test_update_plugins_batch_and_meta_hosts_lock_timeout_leaves_state_unchanged
     assert changed is True
     assert reg.get_lifecycle_state(pid_meta) is PluginLifecycleState.REGISTERED
     assert reg.check_state_consistency() == []
+
+
+def test_deferred_load_failure_recovery_completes_when_last_host_or_handle_detaches() -> None:
+    """Deferred load-failure recovery must complete once the last host and handle detach."""
+    class _DummyHost:
+        def __init__(self, alive: bool = False) -> None:
+            self._alive = alive
+
+        def is_alive(self) -> bool:
+            return self._alive
+
+    reg = PluginRuntimeRegistry()
+
+    # Subcase 1: metadata refresh clears runtime_load_state="failed" while exited host is attached,
+    # then detach_host() without target_state completes recovery and enables standby transition.
+    pid1 = "deferred_recover_detach"
+    host1 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid1, {"id": pid1, "name": pid1})
+    reg.attach_host(pid1, host1)
+    reg.mark_host_exited(pid1, expected_host=host1, exitcode=1, error="stale host error")
+    reg.register_plugin_meta(
+        pid1,
+        {
+            "id": pid1,
+            "name": pid1,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "syntax error",
+        },
+    )
+    assert reg.get_lifecycle_state(pid1) is PluginLifecycleState.FAILED
+    assert reg.get_record(pid1).last_error == "syntax error"
+
+    reg.register_plugin_meta(pid1, {"id": pid1, "name": pid1})
+    rec1 = reg.get_record(pid1)
+    assert rec1 is not None
+    assert rec1.state is PluginLifecycleState.FAILED
+    assert rec1.last_error == "syntax error"
+    assert rec1.pending_load_recovery is True
+    assert reg.check_state_consistency() == []
+
+    # Second refresh while still attached preserves pending_load_recovery.
+    reg.register_plugin_meta(pid1, {"id": pid1, "name": f"{pid1}_v2"})
+    rec1 = reg.get_record(pid1)
+    assert rec1 is not None
+    assert rec1.state is PluginLifecycleState.FAILED
+    assert rec1.pending_load_recovery is True
+
+    # Detaching the host without target_state completes recovery and clears last_error.
+    assert reg.detach_host(pid1) is host1
+    rec1 = reg.get_record(pid1)
+    assert rec1 is not None
+    assert rec1.state is PluginLifecycleState.REGISTERED
+    assert rec1.last_error is None
+    assert rec1.pending_load_recovery is False
+    assert reg.mark_standby_plugins([pid1]) == [pid1]
+    assert reg.get_lifecycle_state(pid1) is PluginLifecycleState.STANDBY
+    assert reg.check_state_consistency() == []
+
+    # Subcase 2: both plugin_hosts entry and execution_handle exist; unbinding handle first
+    # must stay FAILED until the remaining host detaches.
+    pid2 = "deferred_recover_both"
+    host2 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid2, {"id": pid2, "name": pid2})
+    reg.attach_host(pid2, host2)
+    reg.mark_failed(pid2, error="load failed")
+    reg.register_plugin_meta(
+        pid2,
+        {
+            "id": pid2,
+            "name": pid2,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "broken manifest",
+        },
+    )
+    reg.update_plugin_meta(pid2, lambda _m: {"id": pid2, "name": pid2})
+    rec2 = reg.get_record(pid2)
+    assert rec2 is not None
+    assert rec2.state is PluginLifecycleState.FAILED
+    assert rec2.execution_handle is host2
+    assert rec2.pending_load_recovery is True
+
+    snap_after_unbind = reg.bind_execution_handle(pid2, None)
+    assert snap_after_unbind.state is PluginLifecycleState.FAILED
+    assert snap_after_unbind.last_error == "broken manifest"
+    assert snap_after_unbind.pending_load_recovery is True
+
+    assert reg.detach_host(pid2) is host2
+    rec2 = reg.get_record(pid2)
+    assert rec2 is not None
+    assert rec2.state is PluginLifecycleState.REGISTERED
+    assert rec2.last_error is None
+    assert rec2.pending_load_recovery is False
+    assert reg.check_state_consistency() == []
+
+    # Subcase 3: only execution_handle is bound (absent from plugin_hosts); unbinding it
+    # completes deferred recovery directly.
+    pid3 = "deferred_recover_handle_only"
+    handle3 = object()
+    reg.register_plugin_meta(pid3, {"id": pid3, "name": pid3})
+    reg.bind_execution_handle(pid3, handle3, mode="shared", pool_id="p1")
+    reg.mark_failed(pid3, error="tenant error")
+    reg.register_plugin_meta(
+        pid3,
+        {
+            "id": pid3,
+            "name": pid3,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "import error",
+        },
+    )
+    reg.update_plugins_batch(lambda pm: ([pid3], []) if pm.update({pid3: {"id": pid3, "name": pid3}}) is None else ([], []))
+    rec3 = reg.get_record(pid3)
+    assert rec3 is not None
+    assert rec3.state is PluginLifecycleState.FAILED
+    assert rec3.pending_load_recovery is True
+
+    snap3 = reg.bind_execution_handle(pid3, None, expected_handle=handle3)
+    assert snap3.state is PluginLifecycleState.REGISTERED
+    assert snap3.last_error is None
+    assert snap3.pending_load_recovery is False
+    assert reg.check_state_consistency() == []
+
+    # Subcase 4: detach first, then refresh still recovers immediately.
+    pid4 = "direct_recover_after_detach"
+    host4 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid4, {"id": pid4, "name": pid4})
+    reg.attach_host(pid4, host4)
+    reg.mark_host_exited(pid4, expected_host=host4, exitcode=1)
+    reg.register_plugin_meta(
+        pid4,
+        {
+            "id": pid4,
+            "name": pid4,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "bad config",
+        },
+    )
+    assert reg.detach_host(pid4) is host4
+    assert reg.get_lifecycle_state(pid4) is PluginLifecycleState.FAILED
+    reg.register_plugin_meta(pid4, {"id": pid4, "name": pid4})
+    rec4 = reg.get_record(pid4)
+    assert rec4 is not None
+    assert rec4.state is PluginLifecycleState.REGISTERED
+    assert rec4.last_error is None
+    assert rec4.pending_load_recovery is False
+
+    # Subcase 5: metadata that keeps runtime_load_state="failed" stays FAILED after detach.
+    pid5 = "still_failed_after_detach"
+    host5 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid5, {"id": pid5, "name": pid5})
+    reg.attach_host(pid5, host5)
+    reg.mark_host_exited(pid5, expected_host=host5, exitcode=1)
+    reg.register_plugin_meta(
+        pid5,
+        {
+            "id": pid5,
+            "name": pid5,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "still broken",
+        },
+    )
+    reg.register_plugin_meta(
+        pid5,
+        {
+            "id": pid5,
+            "name": pid5,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "still broken",
+        },
+    )
+    assert reg.detach_host(pid5) is host5
+    rec5 = reg.get_record(pid5)
+    assert rec5 is not None
+    assert rec5.state is PluginLifecycleState.FAILED
+    assert rec5.last_error == "still broken"
+    assert rec5.pending_load_recovery is False
+
+    # Subcase 6: removing metadata while host is attached disarms pending_load_recovery so
+    # subsequent detach does not promote a metadata-less plugin to REGISTERED.
+    pid6 = "removed_meta_cancels_deferred_recovery"
+    host6 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid6, {"id": pid6, "name": pid6})
+    reg.attach_host(pid6, host6)
+    reg.mark_host_exited(pid6, expected_host=host6, exitcode=1)
+    reg.register_plugin_meta(
+        pid6,
+        {
+            "id": pid6,
+            "name": pid6,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "err6",
+        },
+    )
+    reg.register_plugin_meta(pid6, {"id": pid6, "name": pid6})
+    assert reg.get_record(pid6).pending_load_recovery is True
+    reg.update_plugin_meta(pid6, lambda _m: None, remove_if_none=True)
+    assert reg.get_record(pid6).pending_load_recovery is False
+    assert reg.detach_host(pid6) is host6
+    assert reg.get_lifecycle_state(pid6) is PluginLifecycleState.FAILED
+    assert reg.check_state_consistency() == []
+
+    # Subcase 7: explicit target_state / manual / error transitions remain unchanged and
+    # clear pending_load_recovery.
+    pid7 = "explicit_target_overrides_deferred"
+    host7 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid7, {"id": pid7, "name": pid7})
+    reg.attach_host(pid7, host7)
+    reg.mark_host_exited(pid7, expected_host=host7, exitcode=1)
+    reg.register_plugin_meta(
+        pid7,
+        {
+            "id": pid7,
+            "name": pid7,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "err7",
+        },
+    )
+    reg.register_plugin_meta(pid7, {"id": pid7, "name": pid7})
+    assert reg.get_record(pid7).pending_load_recovery is True
+    assert reg.detach_host(pid7, target_state=PluginLifecycleState.STOPPED) is host7
+    rec7 = reg.get_record(pid7)
+    assert rec7 is not None
+    assert rec7.state is PluginLifecycleState.STOPPED
+    assert rec7.pending_load_recovery is False
+
+    # Subcase 8: unregister_plugin(remove_meta=False, remove_host=True) also completes recovery.
+    pid8 = "unregister_host_completes_deferred"
+    host8 = _DummyHost(alive=False)
+    reg.register_plugin_meta(pid8, {"id": pid8, "name": pid8})
+    reg.attach_host(pid8, host8)
+    reg.mark_host_exited(pid8, expected_host=host8, exitcode=1)
+    reg.register_plugin_meta(
+        pid8,
+        {
+            "id": pid8,
+            "name": pid8,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "err8",
+        },
+    )
+    reg.register_plugin_meta(pid8, {"id": pid8, "name": pid8})
+    assert reg.get_record(pid8).pending_load_recovery is True
+    res8 = reg.unregister_plugin(pid8, remove_meta=False, remove_host=True, remove_handlers=False)
+    assert res8["removed_host"] is host8
+    rec8 = reg.get_record(pid8)
+    assert rec8 is not None
+    assert rec8.state is PluginLifecycleState.REGISTERED
+    assert rec8.last_error is None
+    assert rec8.pending_load_recovery is False
+    assert reg.check_state_consistency() == []
