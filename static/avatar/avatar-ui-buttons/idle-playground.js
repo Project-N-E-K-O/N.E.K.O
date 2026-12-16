@@ -2361,7 +2361,7 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
     state.lastTickAt = now;
     let needsNextFrame = false;
     let allGrounded = true;
-    let slideExitHull = null;
+    let slideExit = null;
 
     state.bodies.forEach((body) => {
         if (body && body.actionControl) return;
@@ -2473,7 +2473,10 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
                 window.NekoDesktopWindowGravity?.collideDesktopBody?.(button, body, dt, previous);
                 if (slidingOnWindow && body.vy === 0) {
                     body.grounded = window.NekoDesktopWindowGravity.isDesktopSupported(body);
-                    if (!body.grounded) slideExitHull = body.visibleInsetRatios;
+                    if (!body.grounded && body.visibleInsetRatios && body.x !== previous.x) {
+                        // Pair collisions can reverse vx before the airborne pose is applied.
+                        slideExit = { hull: body.visibleInsetRatios, direction: Math.sign(body.x - previous.x) };
+                    }
                 }
             }
             _setNekoIdleCat1PlaygroundBodyPosition(body, body.x, body.y, { force: body.grounded || body.desktop });
@@ -2537,11 +2540,11 @@ function _stepNekoIdleCat1PlaygroundPhysics(button, now) {
         // A wider airborne pose must not reach back into a corner just cleared
         // by the sliding cat. Keep the trailing edge clear without adding speed.
         const hull = catBody.visibleInsetRatios;
-        if (slideExitHull && hull && hull !== slideExitHull && catBody.vx && !catBody.grounded) {
-            const trailing = catBody.vx > 0 ? 'left' : 'right';
-            const growth = (slideExitHull[trailing] - hull[trailing]) * catBody.width;
+        if (slideExit && hull && hull !== slideExit.hull && !catBody.grounded) {
+            const trailing = slideExit.direction > 0 ? 'left' : 'right';
+            const growth = (slideExit.hull[trailing] - hull[trailing]) * catBody.width;
             if (growth > 0) {
-                const x = catBody.x + Math.sign(catBody.vx) * growth;
+                const x = catBody.x + slideExit.direction * growth;
                 _setNekoIdleCat1PlaygroundBodyPosition(catBody,
                     Math.max(catBody.wallLeft, Math.min(catBody.wallRight, x)), catBody.y);
             }

@@ -1050,6 +1050,38 @@ for (const direction of [-1, 1]) {
   });
 }
 
+test('a yarn collision reversing the cat on the exit frame keeps the airborne hull clear of the corner', () => {
+  const { r, body, panel, registry, state } = pinnedPlatformRuntime();
+  Object.assign(r.context, {
+    _normalizeNekoIdleCat1PlaygroundBodyMass: () => 1,
+    _setNekoIdleCat1PairMoveChatPosition() {},
+    _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC: 220,
+    _NEKO_IDLE_CAT1_PLAYGROUND_BODY_RESTITUTION: 0.48,
+  });
+  for (const name of ['_getNekoIdleCat1PlaygroundBodyCollisionRect', '_clampNekoIdleCat1PlaygroundBodyToBounds',
+    '_resolveNekoIdleCat1PlaygroundBodyCollisionPair', '_resolveNekoIdleCat1PlaygroundBodyCollisions']) {
+    loadAvatarFunction(r, 'idle-playground.js', name);
+  }
+  r.button.classList.toggle('is-cat1-facing-right', true);
+  const hull = body.visibleInsetRatios = registry.getAppearanceVisibleInsets(r.art.src, { facingRight: true });
+  const edge = panel.rect.x + panel.rect.width;
+  body.x = edge - body.width * hull.left - 1;
+  body.vx = 120;
+  // In 19 ms the two bodies close the 5 px gap just as the cat clears the right edge.
+  state.bodies.set('yarn', { id: 'yarn', element: { style: style() }, width: 50, height: 50,
+    x: body.x + body.width * (1 - hull.right) + 5, y: body.y + 40, vx: -200, vy: 0, grounded: false });
+  r.context._startNekoIdleCat1PlaygroundPhysics(r.button);
+  r.frame(0);
+  r.frame(19);
+  assert.equal(body.grounded, false);
+  assert.ok(body.vx < 0, 'the yarn reverses the slide before the pose changes');
+  assert.ok(body.x + body.width * body.visibleInsetRatios.left >= edge);
+  const rebound = body.vx;
+  r.rawSample(panel.rect, { windows: [panel] });
+  assert.equal(body.vx, rebound);
+  assert.equal(body.vy, 0);
+});
+
 test('a falling desktop cat can bounce and settle on a pinned top at 30 fps', () => {
   const { r, body, panel, state, registry } = pinnedPlatformRuntime(550);
   r.art.src = registry.getAppearance('playground.cat1.air').url;
