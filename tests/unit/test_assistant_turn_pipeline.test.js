@@ -1071,7 +1071,7 @@ test('legacy global shims are non-configurable so sloppy delete cannot detach cu
 });
 
 test('whenDrained during synchronous flushNow waits until batch completes or cancels on mid-batch reset', async () => {
-    // 1) Subscriber calls whenDrained('turn-flush-drain') on item 1, then calls reset() -> MUST resolve cancelled
+    // 1) Subscriber calls whenDrained() on item 1, then calls reset() on item 1 -> MUST resolve cancelled
     const h1 = createPipelineHarness({ mergeMessages: false });
     const p1 = h1.window.AssistantTurnPipeline;
     p1.beginTurn({ turnId: 'turn-flush-drain' });
@@ -1095,34 +1095,59 @@ test('whenDrained during synchronous flushNow waits until batch completes or can
     assert.equal(resCancelled.drained, false, 'waiter registered mid-batch must cancel when reset() aborts flush');
     assert.equal(resCancelled.cancelled, true);
 
-    // 2) Without reset(), waiter registered on item 1 resolves drained ONLY AFTER item 2 is also created
+    // 2) Item 1 registers whenDrained(), item 2 calls reset() before batch exits -> MUST resolve cancelled
+    // (Directly catches premature drain after item 1 callback returns, without relying on .then() microtask timing)
     const h2 = createPipelineHarness({ mergeMessages: false });
     const p2 = h2.window.AssistantTurnPipeline;
-    p2.beginTurn({ turnId: 'turn-flush-ok' });
+    p2.beginTurn({ turnId: 'turn-flush-cancel-on-item2' });
     h2.window._realisticGeminiQueue.push(
-        { text: 'Item one.', turnId: 'turn-flush-ok' },
-        { text: 'Item two.', turnId: 'turn-flush-ok' },
+        { text: 'Batch item one.', turnId: 'turn-flush-cancel-on-item2' },
+        { text: 'Batch item two.', turnId: 'turn-flush-cancel-on-item2' },
     );
-    let waiter2 = null;
-    let waiter2SettledBeforeItem2 = false;
-    let countSeen = 0;
-    p2.subscribe((_snap, evt) => {
+    let waiterItem1 = null;
+    let seenItem2 = 0;
+    p2.subscribe((snap, evt) => {
         if (evt.type === 'bubble-created') {
-            countSeen += 1;
-            if (countSeen === 1) {
-                waiter2 = p2.whenDrained('turn-flush-ok');
-                waiter2.then(() => {
-                    if (countSeen < 2) waiter2SettledBeforeItem2 = true;
-                });
+            seenItem2 += 1;
+            assert.equal(snap.phase, 'streaming', 'batch must stay streaming across both items');
+            if (seenItem2 === 1) {
+                waiterItem1 = p2.whenDrained('turn-flush-cancel-on-item2');
+            } else if (seenItem2 === 2) {
+                p2.reset('character-switch');
             }
         }
     });
-    assert.equal(p2.flushNow(), true);
-    const resOk = await waiter2;
-    assert.equal(waiter2SettledBeforeItem2, false);
+    assert.equal(p2.flushNow(), false);
+    assert.equal(seenItem2, 2);
+    assert.ok(waiterItem1);
+    const resCancelledOn2 = await waiterItem1;
+    assert.equal(resCancelledOn2.drained, false, 'waiter from item 1 must not resolve drained before item 2 finishes');
+    assert.equal(resCancelledOn2.cancelled, true);
+
+    // 3) Control without reset(): waiter registered on item 1 resolves drained once batch completes
+    const h3 = createPipelineHarness({ mergeMessages: false });
+    const p3 = h3.window.AssistantTurnPipeline;
+    p3.beginTurn({ turnId: 'turn-flush-ok' });
+    h3.window._realisticGeminiQueue.push(
+        { text: 'Item one.', turnId: 'turn-flush-ok' },
+        { text: 'Item two.', turnId: 'turn-flush-ok' },
+    );
+    let waiterOk = null;
+    let countSeen = 0;
+    p3.subscribe((_snap, evt) => {
+        if (evt.type === 'bubble-created') {
+            countSeen += 1;
+            if (countSeen === 1) {
+                waiterOk = p3.whenDrained('turn-flush-ok');
+            }
+        }
+    });
+    assert.equal(p3.flushNow(), true);
+    assert.equal(countSeen, 2);
+    const resOk = await waiterOk;
     assert.equal(resOk.drained, true);
     assert.equal(resOk.cancelled, false);
-    assert.equal(h2.messages.length, 2);
+    assert.equal(h3.messages.length, 2);
 });
 
 test('outer segment/turn transitions abort if flush subscriber starts a new turn, and sealTurnEnd honors optional version', () => {
@@ -1229,4 +1254,346 @@ test('host.appendMessage failures report false for createdVisibleBubble and flus
     assert.equal(p2.flushNow(), false, 'flushNow must return false when a queued sentence is dropped by host failure');
     assert.equal(flushEvents.length, 0, 'flushNow must not emit success flush event on dropped sentence');
     assert.equal(h2.messages.length, 1, 'first succeeded bubble stays once and is not duplicated');
+});
+
+test('legacy _realisticGeminiVersion write mid-flush releases flush ownership and never wedges whenDrained or drops sentences', async () => {
+    // 1) Direct flushNow() with subscriber bumping window._realisticGeminiVersion on item 1
+    const h1 = createPipelineHarness({ mergeMessages: false });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-ver-bump' });
+    h1.window._realisticGeminiQueue.push(
+        { text: 'Ver item one.', turnId: 'turn-ver-bump' },
+        { text: 'Ver item two.', turnId: 'turn-ver-bump' },
+    );
+    let bumped = false;
+    let postBumpWaiter = null;
+    p1.subscribe((_snap, evt) => {
+        if (!bumped && evt.type === 'bubble-created') {
+            bumped = true;
+            h1.window._realisticGeminiVersion = h1.window._realisticGeminiVersion + 1;
+            postBumpWaiter = p1.whenDrained('turn-ver-bump');
+        }
+    });
+    assert.equal(p1.flushNow(), true, 'legacy version bump without reset/beginTurn must not abort flush');
+    assert.equal(h1.messages.length, 2, 'second queued sentence must still be delivered');
+    assert.ok(postBumpWaiter);
+    const res1 = await postBumpWaiter;
+    assert.equal(res1.drained, true, 'post-bump waiter must resolve drained after flush exits finally');
+    assert.equal(res1.cancelled, false);
+    const resAfter = await p1.whenDrained('turn-ver-bump');
+    assert.equal(resAfter.drained, true, 'subsequent whenDrained must not wedge');
+    assert.equal(p1.sealTurnEnd('turn-ver-bump'), true);
+    assert.equal(p1.isInFlight(), false, 'sync flush token must be released so sealed turn is not stuck inFlight');
+
+    // 2) appendMessage(..., true) flushing old queue with legacy version bump mid-flush does not drop new segment
+    const h2 = createPipelineHarness({ mergeMessages: false, startNow: 600000 });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-seg-ver' });
+    h2.window._realisticGeminiQueue.push({ text: 'Old queued line.', turnId: 'turn-seg-ver' });
+    let bumped2 = false;
+    p2.subscribe((_snap, evt) => {
+        if (!bumped2 && evt.type === 'bubble-created') {
+            bumped2 = true;
+            h2.window._realisticGeminiVersion = h2.window._realisticGeminiVersion + 1;
+        }
+    });
+    const created = h2.window.appendMessage('Fresh segment sentence. ', 'gemini', true);
+    assert.equal(created, true, 'new segment first chunk must not be silently dropped on legacy version write');
+    assert.equal(h2.messages.length, 2);
+    assert.equal(h2.messages[1].blocks[0].text, 'Fresh segment sentence.');
+    const res2 = await p2.whenDrained('turn-seg-ver');
+    assert.equal(res2.drained, true);
+});
+
+test('nested re-entrant flushNow keeps outer batch in-flight and never fires premature drain or idle', async () => {
+    // 1) Nested flushNow() followed by reset() before outer item 2 -> outer waiter MUST cancel
+    const h1 = createPipelineHarness({ mergeMessages: false });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-nested-cancel' });
+    h1.window._realisticGeminiQueue.push(
+        { text: 'Outer 1.', turnId: 'turn-nested-cancel' },
+        { text: 'Outer 2.', turnId: 'turn-nested-cancel' },
+    );
+    let outerWaiter = null;
+    let entered = false;
+    let idleCountRightAfterInner = -1;
+    p1.subscribe((_snap, evt) => {
+        if (!entered && evt.type === 'bubble-created') {
+            entered = true;
+            outerWaiter = p1.whenDrained('turn-nested-cancel');
+            h1.window._realisticGeminiQueue.push({ text: 'Inner 1.', turnId: 'turn-nested-cancel' });
+            assert.equal(p1.flushNow(), true, 'nested flushNow succeeds for its own inner item');
+            idleCountRightAfterInner = h1.idleEvents.length;
+            p1.reset('character-switch');
+        }
+    });
+    assert.equal(p1.flushNow(), false, 'outer flushNow aborts after subscriber reset()');
+    assert.equal(idleCountRightAfterInner, 0, 'inner flushNow must not emit neko-realistic-queue-idle while outer batch is active');
+    assert.equal(h1.idleEvents.length, 0);
+    assert.equal(h1.messages.length, 2, 'Outer 2 must not be emitted after reset()');
+    const resCancelled = await outerWaiter;
+    assert.equal(resCancelled.drained, false, 'inner flushNow must not prematurely resolve outer whenDrained waiter');
+    assert.equal(resCancelled.cancelled, true);
+
+    // 2) Nested flushNow() without reset() -> emits idle ONCE after all 3 items complete, then resolves drained
+    const h2 = createPipelineHarness({ mergeMessages: false });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-nested-ok' });
+    h2.window._realisticGeminiQueue.push(
+        { text: 'Outer A.', turnId: 'turn-nested-ok' },
+        { text: 'Outer B.', turnId: 'turn-nested-ok' },
+    );
+    let waiterOk = null;
+    let entered2 = false;
+    let idleAfterInner2 = -1;
+    p2.subscribe((_snap, evt) => {
+        if (!entered2 && evt.type === 'bubble-created') {
+            entered2 = true;
+            waiterOk = p2.whenDrained('turn-nested-ok');
+            h2.window._realisticGeminiQueue.push({ text: 'Inner A.', turnId: 'turn-nested-ok' });
+            assert.equal(p2.flushNow(), true);
+            idleAfterInner2 = h2.idleEvents.length;
+        }
+    });
+    assert.equal(p2.flushNow(), true);
+    assert.equal(idleAfterInner2, 0, 'inner flushNow must not dispatch idle before outer item B');
+    assert.equal(h2.idleEvents.length, 1, 'idle fires exactly once after outer batch completes');
+    assert.deepEqual(
+        h2.messages.map((m) => m.blocks[0].text),
+        ['Outer A.', 'Inner A.', 'Outer B.'],
+    );
+    const resOk = await waiterOk;
+    assert.equal(resOk.drained, true);
+    assert.equal(resOk.cancelled, false);
+});
+
+test('neko-realistic-queue-idle listener preemption aborts outer beginTurn, text/spoken new-segment, and flushNow', () => {
+    // 1) Outer beginTurn('turn-C') aborted if idle listener starts 'turn-B'
+    const h1 = createPipelineHarness({ mergeMessages: false });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-A' });
+    h1.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    let fired1 = false;
+    h1.window.addEventListener('neko-realistic-queue-idle', () => {
+        if (fired1) return;
+        fired1 = true;
+        p1.beginTurn({ turnId: 'turn-B', discardPending: true });
+    });
+    assert.equal(p1.beginTurn({ turnId: 'turn-C' }), null, 'outer beginTurn must abort when idle listener started turn-B');
+    assert.equal(p1.getSnapshot().turnId, 'turn-B');
+
+    // 2) Outer appendMessage(..., true) aborted if idle listener starts 'turn-B'
+    const h2 = createPipelineHarness({ mergeMessages: false });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-A' });
+    h2.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    let fired2 = false;
+    h2.window.addEventListener('neko-realistic-queue-idle', () => {
+        if (fired2) return;
+        fired2 = true;
+        p2.beginTurn({ turnId: 'turn-B', discardPending: true });
+    });
+    assert.equal(h2.window.appendMessage('Stale outer text. ', 'gemini', true), false);
+    assert.equal(p2.getSnapshot().turnId, 'turn-B');
+    assert.equal(h2.window._geminiTurnFullText, '');
+
+    // 3) Outer ingestSpokenStreamText(..., { isNewMessage: true }) aborted if idle listener starts 'turn-B'
+    const h3 = createPipelineHarness({ mergeMessages: false });
+    const p3 = h3.window.AssistantTurnPipeline;
+    p3.beginTurn({ turnId: 'turn-A' });
+    h3.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    let fired3 = false;
+    h3.window.addEventListener('neko-realistic-queue-idle', () => {
+        if (fired3) return;
+        fired3 = true;
+        p3.beginTurn({ turnId: 'turn-B', discardPending: true });
+    });
+    assert.equal(p3.ingestSpokenStreamText('Stale spoken', 'turn-A', { isNewMessage: true }), false);
+    assert.equal(p3.getSnapshot().turnId, 'turn-B');
+    assert.equal(h3.window._geminiTurnSpokenText, '');
+
+    // 4) Outer flushNow() returns false and skips stale flush event if idle listener starts 'turn-B'
+    const h4 = createPipelineHarness({ mergeMessages: false });
+    const p4 = h4.window.AssistantTurnPipeline;
+    p4.beginTurn({ turnId: 'turn-A' });
+    h4.window._realisticGeminiQueue.push({ text: 'A tail.', turnId: 'turn-A' });
+    let fired4 = false;
+    const flushEvents = [];
+    p4.subscribe((_snap, evt) => {
+        if (evt.type === 'flush') flushEvents.push(evt);
+    });
+    h4.window.addEventListener('neko-realistic-queue-idle', () => {
+        if (fired4) return;
+        fired4 = true;
+        p4.beginTurn({ turnId: 'turn-B', discardPending: true });
+    });
+    assert.equal(p4.flushNow(), false);
+    assert.equal(flushEvents.length, 0);
+    assert.equal(p4.getSnapshot().turnId, 'turn-B');
+});
+
+test('delivery_ids remain staged and are not transferred when sync flush is preempted on text or spoken transitions', () => {
+    const sampleOutcomeBlock = (commId) => ({
+        type: 'task_outcome',
+        commissionId: commId,
+        status: 'completed',
+        title: 'Report ready',
+        detailRef: { page: 'commission', commission: commId },
+    });
+
+    // 1) Normal text branch preempted via bubble-created subscriber starting turn-B
+    const h1 = createPipelineHarness({ mergeMessages: false, startNow: 700000 });
+    const p1 = h1.window.AssistantTurnPipeline;
+    assert.equal(
+        h1.window.stageReactTaskOutcome({ delivery_id: 'deliv-text-1', block: sampleOutcomeBlock('comm-1') }),
+        true,
+    );
+    p1.beginTurn({ turnId: 'turn-A' });
+    h1.window._realisticGeminiQueue.push({ text: 'A old queued.', turnId: 'turn-A' });
+    let preempted1 = false;
+    p1.subscribe((_snap, evt) => {
+        if (!preempted1 && evt.type === 'bubble-created') {
+            preempted1 = true;
+            p1.beginTurn({ turnId: 'turn-B', discardPending: true });
+            h1.window.appendMessage('Subscriber turn-B bubble. ', 'gemini', true, { turn_id: 'turn-B' });
+        }
+    });
+    assert.equal(
+        h1.window.appendMessage('Aborted outer for B. ', 'gemini', true, {
+            turn_id: 'turn-B',
+            delivery_ids: ['deliv-text-1'],
+        }),
+        false,
+    );
+    const turnBBubbles = h1.messages.filter((m) => m.turnId === 'turn-B');
+    assert.equal(turnBBubbles.length, 1);
+    assert.equal(
+        turnBBubbles[0].blocks.some((b) => b.type === 'task_outcome'),
+        false,
+        'preempted outer delivery_ids must NOT be stolen by subscriber-created turn-B bubble',
+    );
+    // Staged outcome must remain intact for a subsequent non-preempted turn
+    p1.beginTurn({ turnId: 'turn-C', discardPending: true });
+    assert.equal(
+        h1.window.appendMessage('Legitimate turn-C bubble. ', 'gemini', true, {
+            turn_id: 'turn-C',
+            delivery_ids: ['deliv-text-1'],
+        }),
+        true,
+    );
+    const turnCBubbles = h1.messages.filter((m) => m.turnId === 'turn-C');
+    assert.equal(turnCBubbles.length, 1);
+    assert.equal(
+        turnCBubbles[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'comm-1'),
+        true,
+        'staged delivery_id must still attach when later delivered without preemption',
+    );
+
+    // 2) Spoken branch preempted via neko-realistic-queue-idle listener starting turn-B
+    const h2 = createPipelineHarness({ mergeMessages: false, startNow: 710000 });
+    const p2 = h2.window.AssistantTurnPipeline;
+    assert.equal(
+        h2.window.stageReactTaskOutcome({ delivery_id: 'deliv-spoken-1', block: sampleOutcomeBlock('comm-2') }),
+        true,
+    );
+    p2.beginTurn({ turnId: 'turn-A' });
+    h2.window._realisticGeminiQueue.push({ text: 'A spoken queued.', turnId: 'turn-A' });
+    let preempted2 = false;
+    h2.window.addEventListener('neko-realistic-queue-idle', () => {
+        if (preempted2) return;
+        preempted2 = true;
+        p2.beginTurn({ turnId: 'turn-B', discardPending: true });
+        h2.window.appendMessage('Subscriber turn-B spoken-preempt bubble. ', 'gemini', true, { turn_id: 'turn-B' });
+    });
+    assert.equal(
+        h2.window.appendMessage('Aborted spoken.', 'gemini', true, {
+            ui_enabled: false,
+            tts_enabled: true,
+            turn_id: 'turn-B',
+            delivery_ids: ['deliv-spoken-1'],
+        }),
+        false,
+    );
+    const turnB2 = h2.messages.filter((m) => m.turnId === 'turn-B');
+    assert.equal(turnB2.length, 1);
+    assert.equal(
+        turnB2[0].blocks.some((b) => b.type === 'task_outcome'),
+        false,
+        'preempted spoken delivery_ids must not leak to subscriber turn-B',
+    );
+    p2.beginTurn({ turnId: 'turn-C', discardPending: true });
+    assert.equal(
+        h2.window.appendMessage('Legitimate turn-C after spoken preempt. ', 'gemini', true, {
+            turn_id: 'turn-C',
+            delivery_ids: ['deliv-spoken-1'],
+        }),
+        true,
+    );
+    const turnC2 = h2.messages.filter((m) => m.turnId === 'turn-C');
+    assert.equal(
+        turnC2[0].blocks.some((b) => b.type === 'task_outcome' && b.commissionId === 'comm-2'),
+        true,
+    );
+});
+
+test('flushNow reports failure when pending-host 50-item cap evicts a batch item, and succeeds when all retained or delivered mid-batch', () => {
+    // 1) 51 queued items while host is unmounted -> item 1 evicted by cap 50 -> flushNow() === false & no flush event
+    const h1 = createPipelineHarness({ mergeMessages: false, hostReady: false });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-cap-evict' });
+    for (let i = 1; i <= 51; i++) {
+        h1.window._realisticGeminiQueue.push({ text: `Pending sentence ${i}.`, turnId: 'turn-cap-evict' });
+    }
+    const flushEvents1 = [];
+    p1.subscribe((_snap, evt) => {
+        if (evt.type === 'flush') flushEvents1.push(evt);
+    });
+    assert.equal(p1.flushNow(), false, 'flushNow must return false when 50-item pending cap evicts item 1');
+    assert.equal(flushEvents1.length, 0, 'flushNow must not emit success flush event when a batch item was evicted');
+    // Mount host later and trigger replay via a new bubble -> 50 surviving items (2..51) + trigger bubble delivered once each
+    h1.window.reactChatWindowHost = h1.host;
+    h1.window._realisticGeminiQueue.push({ text: 'Replay trigger.', turnId: 'turn-cap-evict' });
+    assert.equal(p1.flushNow(), true);
+    assert.equal(h1.messages.length, 51, '50 surviving queued messages + 1 trigger message, zero duplicates');
+    assert.equal(h1.messages[0].blocks[0].text, 'Pending sentence 2.');
+    assert.equal(h1.messages[49].blocks[0].text, 'Pending sentence 51.');
+    assert.equal(h1.messages[50].blocks[0].text, 'Replay trigger.');
+
+    // 2) Exactly 50 queued items while host is unmounted -> zero eviction -> flushNow() === true & emits flush
+    const h2 = createPipelineHarness({ mergeMessages: false, hostReady: false });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-cap-exact' });
+    for (let i = 1; i <= 50; i++) {
+        h2.window._realisticGeminiQueue.push({ text: `Exact cap ${i}.`, turnId: 'turn-cap-exact' });
+    }
+    const flushEvents2 = [];
+    p2.subscribe((_snap, evt) => {
+        if (evt.type === 'flush') flushEvents2.push(evt);
+    });
+    assert.equal(p2.flushNow(), true, '50 retained pending messages must succeed');
+    assert.equal(flushEvents2.length, 1);
+
+    // 3) Host mounts mid-batch: item 1 moves from pending queue to host during item 2 -> still allRetained=true, zero duplicates
+    const h3 = createPipelineHarness({ mergeMessages: false, hostReady: false });
+    const p3 = h3.window.AssistantTurnPipeline;
+    p3.beginTurn({ turnId: 'turn-mid-mount' });
+    h3.window._realisticGeminiQueue.push(
+        { text: 'Pre-mount item 1.', turnId: 'turn-mid-mount' },
+        { text: 'Post-mount item 2.', turnId: 'turn-mid-mount' },
+    );
+    let mounted = false;
+    const flushEvents3 = [];
+    p3.subscribe((_snap, evt) => {
+        if (evt.type === 'flush') flushEvents3.push(evt);
+        if (!mounted && evt.type === 'bubble-created') {
+            mounted = true;
+            h3.window.reactChatWindowHost = h3.host;
+        }
+    });
+    assert.equal(p3.flushNow(), true, 'item 1 delivered to newly mounted host must count as retained, not evicted');
+    assert.equal(flushEvents3.length, 1);
+    assert.deepEqual(
+        h3.messages.map((m) => m.blocks[0].text),
+        ['Pre-mount item 1.', 'Post-mount item 2.'],
+    );
 });
