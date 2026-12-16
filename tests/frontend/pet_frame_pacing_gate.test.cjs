@@ -1808,6 +1808,117 @@ test('PNGTuber 真实循环：Pet 高刷屏活动/空闲定时器驱动、响应
     assert.equal(sb.rafQueue.length, 0);
 }));
 
+test('PNGTuber 静态呼吸（60Hz 普通屏无 motionLayers）：静止报 20fps，说话/弹跳/口型同步立刻放行原生 rAF，结束后恢复 20fps', withMockTimers(() => {
+    const sb = createSandbox({ pet: true, targetFrameRate: 60 });
+    sb.measureRefresh(60);
+    sb.rafQueue.splice(0);
+    sb.load(PNGTUBER_CORE_SRC, 'pngtuber-core.js');
+    const mgr = new sb.window.PNGTuberManager();
+    sb.window.pngtuberManager = mgr;
+    const pacing = sb.window.nekoFramePacing;
+    mgr.container = { style: { display: 'block' }, classList: { contains() { return false; }, toggle() {} } };
+    mgr.layeredMetadata = { layers: [], canvas: { width: 200, height: 200 } };
+    mgr.isLayeredActive = () => true;
+    mgr.hasMotionLayersForCurrentState = () => false;
+    mgr.layeredBreathingEnabled = () => true;
+    mgr.applyTransform = () => {};
+    mgr.updateLockIconPosition = () => {};
+    mgr.setState = (state) => { mgr.state = state; };
+    mgr.syncLayeredSpeechSlot = () => {};
+
+    // 1. 仅开启呼吸循环且静止：总闸读到 20fps 定时器模式
+    mgr.startLayeredBreathingLoop();
+    assert.equal(mgr._idleTickMode, true);
+    assert.equal(pacing.currentTimerTickFps(), 20, '静止仅呼吸时总闸可读出 20fps');
+
+    // 2. 开始说话 + 口型同步：60Hz 屏必须放行原生 rAF（绝不可压成 20fps 幻灯片）
+    sb.rafQueue.splice(0);
+    let analyserReads = 0;
+    mgr.startLipSync({ fftSize: 32, getByteTimeDomainData(arr) { analyserReads += 1; arr.fill(180); } });
+    assert.equal(mgr._idleTickMode, false, '60Hz 活跃说话期间不得锁在 20fps 空闲模式');
+    assert.equal(pacing.currentTimerTickFps(), null, '60Hz 活跃说话期间 currentTimerTickFps 必须为 null');
+    assert.ok(sb.rafQueue.length >= 1, '口型同步与说话弹跳在 60Hz 屏上走原生 rAF');
+    assert.equal(typeof mgr.lipSyncFrame, 'number', '60Hz 屏 lipSyncFrame 应为原生 rAF ID');
+    let pacedRan = 0;
+    const cancelOther = pacing.requestPacedFrame(() => { pacedRan += 1; });
+    assert.ok(sb.rafQueue.length >= 2, '其他调用方 requestPacedFrame 在 60Hz 活跃说话期也放行原生 rAF');
+    cancelOther();
+    // 呼吸循环自身 tick 推进期间也不得把 _idleTickMode 写回 20fps
+    sb.tick(60);
+    assert.equal(pacing.currentTimerTickFps(), null, '呼吸 tick 推进后活跃态仍保持放行原生 rAF');
+
+    // 3. 停止说话与口型同步：恢复 20fps 静止呼吸模式
+    mgr.stopSpeakingMouthAnimation();
+    assert.equal(mgr._idleTickMode, true, '停止说话后恢复 20fps 静止模式');
+    assert.equal(pacing.currentTimerTickFps(), 20, '停止说话后 currentTimerTickFps 回到 20');
+    assert.equal(pacedRan, 0);
+    assert.equal(analyserReads, 0);
+
+    // 4. 拖拽态同样放行 60Hz rAF，结束拖拽恢复 20fps
+    sb.sandbox.document.body.classList = { toggle() {} };
+    mgr.setModelDraggingState(true, true);
+    assert.equal(pacing.currentTimerTickFps(), null, '拖拽期间 60Hz 屏放行原生 rAF');
+    mgr.setModelDraggingState(false, false);
+    assert.equal(pacing.currentTimerTickFps(), 20, '结束拖拽后恢复 20fps');
+
+    mgr.stopLayeredBreathingLoop();
+    assert.equal(pacing.currentTimerTickFps(), null);
+}));
+
+test('PNGTuber tick 重入防双循环泄漏：drawLayeredState 内同步切帧率或重启只保留 1 个定时器，stop 后 0 触发', withMockTimers(() => {
+    const sb = createSandbox({ pet: true, targetFrameRate: 45 });
+    sb.measureRefresh(120);
+    sb.rafQueue.splice(0);
+    sb.load(PNGTUBER_CORE_SRC, 'pngtuber-core.js');
+    const mgr = new sb.window.PNGTuberManager();
+    sb.window.pngtuberManager = mgr;
+    mgr.container = { style: { display: 'block' }, classList: { contains() { return false; }, toggle() {} } };
+    mgr.layeredMetadata = { layers: [], canvas: { width: 200, height: 200 } };
+    mgr.isLayeredActive = () => true;
+    mgr.hasMotionLayersForCurrentState = () => true;
+    mgr.layeredBreathingEnabled = () => false;
+    mgr.hasLayeredPointerTracking = () => false;
+    mgr.applyTransform = () => {};
+    mgr.updateLockIconPosition = () => {};
+
+    let drawCalls = 0;
+    let triggerMode = 'rate-change';
+    mgr.drawLayeredState = () => {
+        drawCalls += 1;
+        if (triggerMode === 'rate-change') {
+            triggerMode = 'none';
+            sb.window.targetFrameRate = 30;
+            sb.window.dispatchEvent({ type: 'neko-frame-rate-changed' });
+        } else if (triggerMode === 'restart') {
+            triggerMode = 'none';
+            mgr.restartLayeredAnimationLoop();
+        }
+    };
+
+    // 1. drawLayeredState 内同步触发 neko-frame-rate-changed（45 → 30fps）：不得留下孤儿定时器
+    mgr.isSpeaking = true;
+    mgr.startLayeredAnimationLoop();
+    sb.tick(23);
+    assert.equal(drawCalls, 1);
+    assert.equal(mgr._idleTickFps, 30, '同步切帧率后立刻按 30fps 重排');
+    // 推进 100ms（30fps ≈ 33ms/帧 → 恰好 3 帧；若双循环泄漏则会 ≥ 6 帧）
+    sb.tick(100);
+    assert.equal(drawCalls, 4, '单循环 30fps 在 100ms 内恰好推进 3 帧（无双循环翻倍）');
+
+    // 2. drawLayeredState 内同步触发 restartLayeredAnimationLoop()：旧 tick 返回后绝不再排第二个定时器
+    triggerMode = 'restart';
+    sb.tick(34);
+    assert.equal(drawCalls, 5);
+    sb.tick(100);
+    assert.equal(drawCalls, 8, '同步重启后仍严格保持单循环 30fps（无孤儿定时器）');
+
+    // 3. stopLayeredAnimationLoop 后 0 次触发，确认没有任何脱离引用的孤儿定时器
+    mgr.stopLayeredAnimationLoop();
+    const callsAfterStop = drawCalls;
+    sb.tick(500);
+    assert.equal(drawCalls, callsAfterStop, 'stopLayeredAnimationLoop 后彻底静音，零孤儿定时器');
+}));
+
 test('VN Motion 真实运行：Pet 定时器驱动时走 requestPacedFrame（零裸 rAF），缺总闸回退 rAF', async () => {
     mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
     try {

@@ -189,6 +189,8 @@
             this.layeredAnimationStart = 0;
             this._idleTickMode = false;
             this._idleTickFps = null;
+            this._layeredAnimationTick = null;
+            this._layeredBreathingTick = null;
             this._layeredBreathingTickFps = null;
             this._lastLayeredRenderTime = 0;
             this._nextLayeredRenderTime = 0;
@@ -543,6 +545,7 @@
                 this.layeredAnimationFrame = null;
             }
             this._layeredAnimationDriveMode = null;
+            this._layeredAnimationTick = null;
             this._lastLayeredRenderTime = 0;
             this._nextLayeredRenderTime = 0;
             this._syncIdleTickStateFromLoops();
@@ -2719,6 +2722,22 @@
             return Number.isFinite(capped) && capped >= 0 ? capped : requested;
         }
 
+        _hasActiveInteractionForPacing() {
+            return !!(
+                this.isSpeaking
+                || this.lipSyncFrame
+                || this.speakingBounceFrame
+                || this.speakingBounceStart
+                || this.talkingHopFrame
+                || this.talkingHopStart
+                || this._edgeSnapAnimationFrame
+                || this._edgeSnapResolve
+                || this.isDragging
+                || this._dragState
+                || this._touchZoomState
+            );
+        }
+
         _syncIdleTickStateFromLoops() {
             if (this.layeredAnimationFrame) {
                 if (this._layeredAnimationDriveMode === 'timer' && this._idleTickFps > 0) {
@@ -2730,6 +2749,20 @@
                 return;
             }
             if (this.layeredBreathingFrame && this._layeredBreathingDriveMode === 'timer' && this._layeredBreathingTickFps > 0) {
+                // 仅有 20fps 呼吸循环（无 motionLayers）时，一旦进入说话/口型同步/弹跳/边缘回弹/拖拽等活跃交互，
+                // 绝不把 _idleTickFps 报成 20，否则 60Hz 普通屏上的辅助动画会被 frame-pacing 压成 20fps 幻灯片。
+                // 高刷 Pet 屏上改报 activeTimerTickFps（配置帧率），60Hz 普通屏上置 false 放行原生 rAF。
+                if (this._hasActiveInteractionForPacing()) {
+                    const activeTimerFps = this._resolveActiveTimerTickFps();
+                    if (activeTimerFps != null) {
+                        this._idleTickMode = true;
+                        this._idleTickFps = activeTimerFps;
+                    } else {
+                        this._idleTickMode = false;
+                        this._idleTickFps = null;
+                    }
+                    return;
+                }
                 this._idleTickMode = true;
                 this._idleTickFps = this._layeredBreathingTickFps;
                 return;
@@ -2739,6 +2772,14 @@
         }
 
         _scheduleLayeredAnimationTimer(tick, fps) {
+            if (this.layeredAnimationFrame) {
+                if (this._layeredAnimationDriveMode === 'timer') {
+                    clearTimeout(this.layeredAnimationFrame);
+                } else {
+                    cancelAnimationFrame(this.layeredAnimationFrame);
+                }
+                this.layeredAnimationFrame = null;
+            }
             const requested = Number(fps);
             const tickFps = Number.isFinite(requested) && requested > 0 ? requested : this._resolveIdleFps();
             this._layeredAnimationDriveMode = 'timer';
@@ -2846,7 +2887,9 @@
             this._lastLayeredRenderTime = 0;
             this._nextLayeredRenderTime = 0;
             const tick = (timestamp) => {
-                if (!this.isLayeredActive()) {
+                if (this._layeredAnimationTick !== tick) return;
+                this.layeredAnimationFrame = null;
+                if (this._renderingPaused || this._reviewedHidden || !this.isLayeredActive()) {
                     this.stopLayeredAnimationLoop();
                     return;
                 }
@@ -2888,6 +2931,9 @@
                     if (shouldDraw) {
                         this.drawLayeredState(this.state || 'idle', timestamp);
                     }
+                }
+                if (this._layeredAnimationTick !== tick || this._renderingPaused || this._reviewedHidden || this.layeredAnimationFrame) {
+                    return;
                 }
                 if (!this.hasMotionLayersForCurrentState()) {
                     this.stopLayeredAnimationLoop();
@@ -2980,7 +3026,9 @@
             // 页面级豁免（demo/模型管理器等）：保持原 rAF 满帧驱动
             const breathingUsesTimer = window.__NEKO_DISABLE_AVATAR_IDLE_THROTTLE__ !== true;
             const tick = (timestamp) => {
-                if (!this.layeredBreathingEnabled() || !this.container || this.container.style.display === 'none') {
+                if (this._layeredBreathingTick !== tick) return;
+                this.layeredBreathingFrame = null;
+                if (this._renderingPaused || !this.layeredBreathingEnabled() || !this.container || this.container.style.display === 'none') {
                     this.stopLayeredBreathingLoop();
                     return;
                 }
@@ -2990,18 +3038,26 @@
                     this.applyAnimationTransform(timestamp);
                     this.updateOverlayPositionsForAnimation(timestamp);
                 }
+                if (this._layeredBreathingTick !== tick || this._renderingPaused || this.layeredBreathingFrame) {
+                    return;
+                }
                 if (breathingUsesTimer) {
                     const breathingFps = resolveBreathingFps();
+                    this._layeredBreathingDriveMode = 'timer';
                     this._layeredBreathingTickFps = breathingFps;
-                    this._syncIdleTickStateFromLoops();
                     this.layeredBreathingFrame = setTimeout(
                         () => tick(performance.now()),
                         Math.max(4, Math.round(1000 / Math.max(1, breathingFps)))
                     );
+                    this._syncIdleTickStateFromLoops();
                 } else {
+                    this._layeredBreathingDriveMode = 'raf';
+                    this._layeredBreathingTickFps = null;
                     this.layeredBreathingFrame = this._schedulePacedFrame(tick);
+                    this._syncIdleTickStateFromLoops();
                 }
             };
+            this._layeredBreathingTick = tick;
             if (breathingUsesTimer) {
                 const breathingFps = resolveBreathingFps();
                 this._layeredBreathingDriveMode = 'timer';
@@ -3015,6 +3071,7 @@
                 this._layeredBreathingDriveMode = 'raf';
                 this._layeredBreathingTickFps = null;
                 this.layeredBreathingFrame = this._schedulePacedFrame(tick);
+                this._syncIdleTickStateFromLoops();
             }
         }
 
@@ -3028,6 +3085,7 @@
                 this.layeredBreathingFrame = null;
             }
             this._layeredBreathingDriveMode = null;
+            this._layeredBreathingTick = null;
             this._layeredBreathingTickFps = null;
             this.layeredBreathingStart = 0;
             this._syncIdleTickStateFromLoops();
@@ -4605,6 +4663,7 @@
             const dragging = !!active;
             this._isDraggingModel = dragging;
             this.isDragging = dragging;
+            this._syncIdleTickStateFromLoops();
             // 与 Live2D/VRM/MMD 对齐：拖动开始经共享工具收起已展开的悬浮菜单弹窗，
             // 并屏蔽工具栏/按钮的命中（防拖动“粘手”）；DragHelpers 未加载的页面
             // （模型管理页等）退回直接切 body class
@@ -4908,8 +4967,11 @@
             if (this._edgeSnapResolve) {
                 const resolve = this._edgeSnapResolve;
                 this._edgeSnapResolve = null;
+                this._syncIdleTickStateFromLoops();
                 resolve(false);
+                return;
             }
+            this._syncIdleTickStateFromLoops();
         }
 
         beginExternalPositionDrag() {
@@ -4953,6 +5015,7 @@
             const startedAt = performance.now();
             return new Promise((resolve) => {
                 this._edgeSnapResolve = resolve;
+                this._syncIdleTickStateFromLoops();
                 const step = (timestamp) => {
                     const activeLayoutFields = this.getActiveLayoutFields();
                     if (activeLayoutFields.scale !== layoutFields.scale
@@ -4960,6 +5023,7 @@
                         || activeLayoutFields.offsetY !== layoutFields.offsetY) {
                         this._edgeSnapAnimationFrame = null;
                         this._edgeSnapResolve = null;
+                        this._syncIdleTickStateFromLoops();
                         this.applyTransform();
                         if (this.isLayeredActive()) this.drawLayeredState();
                         this.snapModelIntoScreen({ animate: true, durationMs: duration }).then(resolve);
@@ -4993,6 +5057,7 @@
                     }
                     this._edgeSnapAnimationFrame = null;
                     this._edgeSnapResolve = null;
+                    this._syncIdleTickStateFromLoops();
                     this.applyEdgeSnapOffsets(target.offsetX, target.offsetY);
                     resolve(true);
                 };
@@ -6379,6 +6444,7 @@
             this.speakingBounceDuration = 0;
             this.speakingBounceAmplitude = 0;
             this.speakingBounceSquish = 0;
+            this._syncIdleTickStateFromLoops();
             this.applyTransform();
         }
 
@@ -6397,11 +6463,13 @@
                 this._cancelPacedFrame(this.speakingBounceFrame);
                 this.speakingBounceFrame = null;
             }
+            this._syncIdleTickStateFromLoops();
             const tick = (timestamp = performance.now()) => {
                 const progress = (timestamp - this.speakingBounceStart) / this.speakingBounceDuration;
                 if (progress >= 1 || !this.container || this.container.style.display === 'none') {
                     this.speakingBounceFrame = null;
                     this.speakingBounceStart = 0;
+                    this._syncIdleTickStateFromLoops();
                     this.applyTransform();
                     return;
                 }
@@ -6433,6 +6501,7 @@
             this.talkingHopStart = performance.now();
             this.talkingHopAmplitude = 4.5;
             this.talkingHopPeriodMs = 260;
+            this._syncIdleTickStateFromLoops();
             const scheduleNext = () => {
                 const pacing = window.nekoFramePacing;
                 if (pacing && typeof pacing.requestPacedFrame === 'function') {
@@ -6460,6 +6529,7 @@
             this.talkingHopStart = performance.now();
             this.talkingHopAmplitude = 4.5;
             this.talkingHopPeriodMs = 260;
+            this._syncIdleTickStateFromLoops();
             const tick = (timestamp = performance.now()) => {
                 const elapsed = timestamp - this.talkingHopStart;
                 if (elapsed >= this.talkingHopPeriodMs || !this.container || this.container.style.display === 'none') {
@@ -6484,6 +6554,7 @@
             this.talkingHopStart = 0;
             this.talkingHopAmplitude = 0;
             this.talkingHopPeriodMs = 0;
+            this._syncIdleTickStateFromLoops();
             this.applyTransform();
         }
 
@@ -6515,6 +6586,7 @@
                 this.speakingMouthTimer = null;
             }
             this.isSpeaking = true;
+            this._syncIdleTickStateFromLoops();
             this.startTalkingHopAnimation();
             this.syncLayeredSpeechSlot();
             this.lipSyncMouthOpen = 0;
@@ -6603,6 +6675,7 @@
             this.lipSyncNextPulseAt = 0;
             this.lipSyncPulseCloseAt = 0;
             this.stopTalkingHopAnimation();
+            this._syncIdleTickStateFromLoops();
             if (this.speakingMouthOpen) {
                 this.speakingMouthOpen = false;
                 this.setState('idle', { restartLayeredAnimation: false });
@@ -6631,6 +6704,7 @@
         startSpeakingMouthAnimation() {
             if (this._renderingPaused) return;
             this.isSpeaking = true;
+            this._syncIdleTickStateFromLoops();
             this.startTalkingHopAnimation();
             // 分层包：说话在状态目录里有自己的那一格时，由它占住状态槽。
             // 必须放在下面两个 return 之前 —— 口型节拍会反复调用这里，
@@ -6664,6 +6738,7 @@
             this.stopLipSync();
             this.stopTalkingHopAnimation();
             this.stopSpeakingBounceAnimation();
+            this._syncIdleTickStateFromLoops();
         }
 
         renderedLayerCountForState(stateName) {
