@@ -12,6 +12,9 @@ const source = process.env.MUSIC_UI_REVISION
     ? require('node:child_process').execFileSync('git', ['show', `${process.env.MUSIC_UI_REVISION}:static/jukebox/music_ui.js`], {cwd:root, encoding:'utf8'})
     : fs.readFileSync(process.env.MUSIC_UI_SOURCE_PATH
         || path.join(root, 'static/jukebox/music_ui.js'), 'utf8');
+const chatMirrorSource = process.env.MUSIC_UI_REVISION
+    ? null
+    : fs.readFileSync(path.join(root, 'static/app/cross-window-chat-mirror.js'), 'utf8');
 
 async function flush() {
     for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -152,6 +155,7 @@ function createSurface(t, options = {}) {
             finally { w.aplayer = null; delete w.aplayerControls; }
         };
     }
+    if (chatMirrorSource) w.eval(chatMirrorSource);
     w.eval(source);
     t.after(() => { w.dispatchEvent(new w.PageTransitionEvent('pagehide')); timers.clear(); w.close(); });
     return {

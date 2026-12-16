@@ -63,6 +63,7 @@ function fixture(t) {
         if (injected) { w.__NEKO_MULTI_WINDOW__ = true; w.__nekoRequestConfigInjection = () => {}; }
         if (interactive) await settle();
         // These are the real /chat template's ordering and lifecycle listeners.
+        w.eval(read('static/app/cross-window-chat-mirror.js'));
         w.eval(read('static/jukebox/music_ui.js'));
         if (interactive && !owner) w.eval(read('static/js/index.js'));
         w.eval(controller);
