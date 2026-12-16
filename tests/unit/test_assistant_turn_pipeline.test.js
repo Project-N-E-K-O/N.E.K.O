@@ -100,6 +100,10 @@ function createPipelineHarness(options = {}) {
             } else if (evt.type === 'neko-realistic-queue-idle') {
                 idleEvents.push(true);
             }
+            const listeners = addedListeners[evt.type] || [];
+            for (const fn of listeners) {
+                try { fn(evt); } catch (_) {}
+            }
             return true;
         },
         t(key, fallback) {
@@ -223,7 +227,7 @@ test('all 16 external streaming globals install bidirectional Object.definePrope
         assert.ok(desc, `missing descriptor for window.${name}`);
         assert.equal(typeof desc.get, 'function', `window.${name} must have a getter`);
         assert.equal(typeof desc.set, 'function', `window.${name} must have a setter`);
-        assert.equal(desc.configurable, true, `window.${name} must remain configurable`);
+        assert.equal(desc.configurable, false, `window.${name} must be non-configurable so sloppy delete cannot detach shim`);
     }
 
     // Pre-load values were seeded, not clobbered
@@ -803,10 +807,36 @@ test('failed character switch rollback restores turnId and compact captions with
     assert.equal(h.captionEvents[h.captionEvents.length - 1].turnId, 'turn-old-socket');
     assert.equal(h.messages[h.messages.length - 1].turnId, 'turn-old-socket');
 
-    // Negative check: if a DIFFERENT new turn is already active on appState, rollback must NOT resurrect stale turnId
+    // Negative check 1: after a SUCCEEDED switch (no rollback), stale turn-end / unrelated global writes
+    // MUST NOT resurrect old turnId even before neko-character-switch-settled fires (cloud-pr-review R2 #1)
+    h.window.appState.assistantTurnId = null;
+    h.window._resetReactChatSwitchState();
+    h.window.currentGeminiMessage = null;
+    h.window._geminiTurnFullText = '';
+    h.window._geminiTurnEndSealed = false;
+    h.window.currentTurnGeminiBubbles = [];
+    h.window.currentTurnGeminiAttachments = [];
+    h.window._geminiTurnEndSealed = true;
+    assert.equal(h.window._nekoAssistantTurnId, null, 'turn_end seal after succeeded switch must not resurrect old turnId');
+    h.window._geminiTurnFullText = 'brand new unrelated text';
+    h.window.currentGeminiMessage = { dataset: { reactChatMessageId: 'unrelated-msg' } };
+    h.window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: 'unrelated-msg' } }];
+    assert.equal(h.window._nekoAssistantTurnId, null, 'unrelated legacy writes after succeeded switch must not resurrect old turnId');
+
+    // Negative check 2: neko-character-switch-settled clears any unconsumed suspended snapshot
+    h.window._nekoAssistantTurnId = 'turn-settled-check';
+    const bubbleBeforeSettle = h.window.currentGeminiMessage;
+    h.window._resetReactChatSwitchState();
+    h.window.dispatchEvent(new h.context.Event('neko-character-switch-settled'));
+    h.window.currentGeminiMessage = bubbleBeforeSettle;
+    assert.equal(h.window._nekoAssistantTurnId, null, 'neko-character-switch-settled must discard suspended switch snapshot');
+
+    // Negative check 3: if a DIFFERENT new turn is already active on appState, rollback must NOT resurrect stale turnId
+    h.window._nekoAssistantTurnId = 'turn-before-conflict';
+    const bubbleBeforeConflict = h.window.currentGeminiMessage;
     h.window._resetReactChatSwitchState();
     h.window.appState.assistantTurnId = 'turn-new-character';
-    h.window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
+    h.window.currentGeminiMessage = bubbleBeforeConflict;
     assert.equal(h.window._nekoAssistantTurnId, null, 'conflicting active appState.assistantTurnId must block old turnId resurrection');
 });
 
@@ -1001,4 +1031,36 @@ test('controlled write entry points reject mismatched explicit turnId before mut
     assert.equal(pipeline.sealTurnEnd(), true);
     assert.equal(h.window._geminiTurnEndSealed, true);
     assert.equal(h.messages[1].status, 'sent');
+});
+
+test('legacy global shims are non-configurable so sloppy delete cannot detach currentTurnGeminiBubbles', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+
+    for (const prop of ALL_16_STREAMING_GLOBALS) {
+        const desc = Object.getOwnPropertyDescriptor(h.window, prop);
+        assert.ok(desc, `missing descriptor for ${prop}`);
+        assert.equal(desc.configurable, false, `${prop} shim must be non-configurable to survive sloppy delete`);
+    }
+
+    // Reproduces tests/frontend/test_plugin_image_chat.py:174-189 (sloppy-mode delete in browser evaluate)
+    const accepted = vm.runInContext(
+        `(function () {
+            window._nekoAssistantTurnId = 'plugin-passthrough-turn';
+            delete window.currentTurnGeminiBubbles;
+            return window.appendMessage('', 'gemini', true, {
+                blocks: [{ type: 'image', url: 'data:image/png;base64,iVBORw0KGgo=' }]
+            });
+        })()`,
+        h.context,
+    );
+
+    assert.equal(accepted, true);
+    assert.equal(Array.isArray(h.window.currentTurnGeminiBubbles), true);
+    assert.equal(h.window.currentTurnGeminiBubbles.length, 1);
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].turnId, 'plugin-passthrough-turn');
+    assert.equal(
+        h.window.currentGeminiMessage && h.window.currentGeminiMessage.dataset.reactChatMessageId,
+        h.messages[0].id,
+    );
 });

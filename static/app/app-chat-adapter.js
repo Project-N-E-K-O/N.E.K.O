@@ -67,24 +67,35 @@
     var _drainWaiters = [];
     var _legacyGlobalWriteCounts = {};
     var _turnSeq = 0;
-    var _suspendedSwitchTurnId = null;
+    var _suspendedSwitchSnapshot = null;
 
-    function _maybeRestoreSuspendedSwitchTurnId(hasRestoredTurnData) {
-        if (!_suspendedSwitchTurnId || _state.turnId || !hasRestoredTurnData) return false;
+    function _arraysMatchSnapshotRefs(val, savedList) {
+        if (!Array.isArray(val) || !Array.isArray(savedList) || val.length === 0 || savedList.length === 0) {
+            return false;
+        }
+        if (val.length !== savedList.length) return false;
+        for (var i = 0; i < savedList.length; i++) {
+            if (val[i] !== savedList[i]) return false;
+        }
+        return true;
+    }
+
+    function _maybeRestoreSuspendedSwitchTurnId(matchedSnapshotField) {
+        if (!_suspendedSwitchSnapshot || _state.turnId || !matchedSnapshotField) return false;
         var appState = window.appState;
         var activeAppTurnId = (appState && appState.assistantTurnId)
             ? String(appState.assistantTurnId).trim()
             : '';
         // app-character.js runs emitAssistantSpeechCancel('character_switch')
         // (which sets appState.assistantTurnId = null) BEFORE calling
-        // _resetReactChatSwitchState(). Only discard the stashed turnId when
-        // a different non-empty turn is already active.
-        if (activeAppTurnId && activeAppTurnId !== _suspendedSwitchTurnId) {
-            _suspendedSwitchTurnId = null;
+        // _resetReactChatSwitchState(). Only restore when the write matches the
+        // pre-switch rollback snapshot and no different non-empty turn is active.
+        if (activeAppTurnId && activeAppTurnId !== _suspendedSwitchSnapshot.turnId) {
+            _suspendedSwitchSnapshot = null;
             return false;
         }
-        _state.turnId = _suspendedSwitchTurnId;
-        _suspendedSwitchTurnId = null;
+        _state.turnId = _suspendedSwitchSnapshot.turnId;
+        _suspendedSwitchSnapshot = null;
         return true;
     }
 
@@ -264,7 +275,7 @@
             return;
         }
         Object.defineProperty(window, propName, {
-            configurable: true,
+            configurable: false,
             enumerable: true,
             get: getter,
             set: setter
@@ -343,7 +354,9 @@
             _recordLegacyGlobalWrite('_geminiTurnFullText');
             var prev = _state.fullText;
             _state.fullText = val == null ? '' : String(val);
-            if (_state.fullText) {
+            if (_suspendedSwitchSnapshot
+                && _suspendedSwitchSnapshot.fullText
+                && _state.fullText === _suspendedSwitchSnapshot.fullText) {
                 _maybeRestoreSuspendedSwitchTurnId(true);
             }
             if (_state.fullText !== prev) {
@@ -358,9 +371,6 @@
             _recordLegacyGlobalWrite('_geminiTurnEndSealed');
             var prev = _state.endSealed;
             _state.endSealed = Boolean(val);
-            if (_state.endSealed) {
-                _maybeRestoreSuspendedSwitchTurnId(true);
-            }
             if (_state.endSealed !== prev) {
                 _notifySubscribers({ type: 'legacy-write', field: '_geminiTurnEndSealed' });
             }
@@ -373,7 +383,9 @@
             _recordLegacyGlobalWrite('currentGeminiMessage');
             var prev = _state.activeBubble;
             _state.activeBubble = val || null;
-            if (_state.activeBubble) {
+            if (_suspendedSwitchSnapshot
+                && _suspendedSwitchSnapshot.activeBubble
+                && _state.activeBubble === _suspendedSwitchSnapshot.activeBubble) {
                 _maybeRestoreSuspendedSwitchTurnId(true);
             }
             if (_state.activeBubble !== prev) {
@@ -387,7 +399,8 @@
         function (val) {
             _recordLegacyGlobalWrite('currentTurnGeminiBubbles');
             _state.turnBubbles = Array.isArray(val) ? val : [];
-            if (_state.turnBubbles.length > 0) {
+            if (_suspendedSwitchSnapshot
+                && _arraysMatchSnapshotRefs(_state.turnBubbles, _suspendedSwitchSnapshot.turnBubbles)) {
                 _maybeRestoreSuspendedSwitchTurnId(true);
             }
             _notifySubscribers({ type: 'legacy-write', field: 'currentTurnGeminiBubbles' });
@@ -399,7 +412,8 @@
         function (val) {
             _recordLegacyGlobalWrite('currentTurnGeminiAttachments');
             _state.turnAttachments = Array.isArray(val) ? val : [];
-            if (_state.turnAttachments.length > 0) {
+            if (_suspendedSwitchSnapshot
+                && _arraysMatchSnapshotRefs(_state.turnAttachments, _suspendedSwitchSnapshot.turnAttachments)) {
                 _maybeRestoreSuspendedSwitchTurnId(true);
             }
             _notifySubscribers({ type: 'legacy-write', field: 'currentTurnGeminiAttachments' });
@@ -472,7 +486,7 @@
             _recordLegacyGlobalWrite('_nekoAssistantTurnId');
             var prev = _state.turnId;
             var next = val ? String(val) : null;
-            _suspendedSwitchTurnId = null;
+            _suspendedSwitchSnapshot = null;
             _state.turnId = next;
             if (next !== prev) {
                 _cancelDrainWaiters(function (w) {
@@ -1264,16 +1278,25 @@
 
     function _resetReactChatSwitchState() {
         // app-character.js calls this BEFORE socket teardown and only snapshots
-        // five display fields for rollback; stash prior turnId so a failed switch
-        // rollback restores turnId & compact captions without reviving cancelled queue work.
-        var priorTurnId = _state.turnId;
+        // five display fields for rollback; stash pre-switch turnId + display identity
+        // so ONLY an exact failed-switch rollback restores turnId & compact captions,
+        // without reviving cancelled queue work or resurrecting turnId after a succeeded switch.
+        var priorSnapshot = _state.turnId
+            ? {
+                turnId: _state.turnId,
+                activeBubble: _state.activeBubble || null,
+                fullText: typeof _state.fullText === 'string' ? _state.fullText : '',
+                turnBubbles: Array.isArray(_state.turnBubbles) ? _state.turnBubbles.slice() : [],
+                turnAttachments: Array.isArray(_state.turnAttachments) ? _state.turnAttachments.slice() : []
+            }
+            : null;
         pipelineReset('character-switch');
-        _suspendedSwitchTurnId = priorTurnId;
+        _suspendedSwitchSnapshot = priorSnapshot;
     }
 
     function pipelineReset(reason) {
         var resolvedReason = reason ? String(reason) : 'manual';
-        _suspendedSwitchTurnId = null;
+        _suspendedSwitchSnapshot = null;
         _state.version += 1;
         _state.turnVersionFresh = false;
         _state.queue = [];
@@ -1656,7 +1679,7 @@
                 var reuseFreshSpokenTurnVersion = _state.turnVersionFresh === true && isNewMessage && !_state.endSealed;
                 _state.turnVersionFresh = false;
                 if (startNewSpokenSegment) {
-                    _suspendedSwitchTurnId = null;
+                    _suspendedSwitchSnapshot = null;
                     if (!reuseFreshSpokenTurnVersion) {
                         _flushPendingRealisticQueue();
                         _state.version = (_state.version || 0) + 1;
@@ -1678,8 +1701,6 @@
                             window.beginSubtitleTurn();
                         }
                     }
-                } else if (_maybeRestoreSuspendedSwitchTurnId(true)) {
-                    if (!resolvedTurnId) resolvedTurnId = _state.turnId;
                 }
                 _state.spokenSplit = true;
                 var prevSpoken = typeof _state.spokenText === 'string' ? _state.spokenText : '';
@@ -1729,7 +1750,7 @@
             var reuseFreshTurnVersion = _state.turnVersionFresh === true && isNewMessage && !_state.endSealed;
             _state.turnVersionFresh = false;
             if (startNewSegment) {
-                _suspendedSwitchTurnId = null;
+                _suspendedSwitchSnapshot = null;
                 // 同步渲染旧队列中所有待处理句子，防止 processRealisticQueue
                 // 的 async 循环因 version 变更而静默丢弃队列中剩余的句子。
                 if (!reuseFreshTurnVersion) {
@@ -1764,8 +1785,6 @@
                 if (!reuseFreshTurnVersion && typeof window.beginSubtitleTurn === 'function') {
                     window.beginSubtitleTurn();
                 }
-            } else if (_maybeRestoreSuspendedSwitchTurnId(true)) {
-                if (!resolvedTurnId) resolvedTurnId = _state.turnId;
             }
             var prevFull = typeof _state.fullText === 'string' ? _state.fullText : '';
             _state.fullText = prevFull + normalizeGeminiText(text);
@@ -2023,7 +2042,7 @@
         }
         var nextTurnId = opts.turnId ? String(opts.turnId).trim() : ('turn-' + Date.now() + '-' + (++_turnSeq));
         var nextRequestId = opts.requestId ? String(opts.requestId).trim() : null;
-        _suspendedSwitchTurnId = null;
+        _suspendedSwitchSnapshot = null;
         _state.version += 1;
         _state.turnVersionFresh = true;
         _cancelDrainWaiters();
@@ -3322,6 +3341,9 @@
     window.addEventListener('chat-avatar-preview-updated', refreshReactAssistantAvatars);
     window.addEventListener('chat-avatar-preview-cleared', refreshReactAssistantAvatars);
     window.addEventListener('neko:tutorial-chat-identity-changed', refreshReactAssistantAvatars);
+    window.addEventListener('neko-character-switch-settled', function () {
+        _suspendedSwitchSnapshot = null;
+    });
     // init() 的 chat-avatar-preview-updated 事件可能在本脚本或 reactChatWindowHost 就绪前触发，
     // 延迟到所有同步脚本加载完成后主动刷新一次
     setTimeout(refreshReactAssistantAvatars, 0);
