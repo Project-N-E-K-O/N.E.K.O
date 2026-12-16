@@ -83,7 +83,7 @@ from plugin.core.bus_store import BusChangeHub, BusMemoryStore  # noqa: E402
 from plugin.core.runtime_registry import (  # noqa: E402
     PluginRuntimeRegistry,
     RWLock,
-    timed_lock,
+    timed_lock,  # noqa: F401 - re-exported on facade module
 )
 from plugin.core.user_context_cache import (  # noqa: E402
     UserContextCache,
@@ -783,8 +783,12 @@ class GlobalState:
 
     def clear_inherited_plugin_references(self) -> None:
         """Drop parent-only references without acquiring inherited locks after fork."""
-        self.bus_store.clear_inherited_bus_references()
-        self.runtime_registry.clear_inherited_host_references()
+        self.plugin_control_ingress = None
+        self._plugin_comm_queue = None
+        self._plugin_comm_lock = threading.Lock()
+        self.plugin_hosts.clear()
+        self._plugin_downlink_senders.clear()
+        self._plugin_downlink_senders_lock = threading.Lock()
 
     # ── Delegated bus store methods ─────────────────────────────────────────
 

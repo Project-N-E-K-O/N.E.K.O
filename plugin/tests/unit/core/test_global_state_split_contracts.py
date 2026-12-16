@@ -42,6 +42,7 @@ from plugin.core.user_context_cache import (
     register_user_utterance_context_sink,
 )
 from tests.fake_clock import patch_module_clock
+from tests.process_isolation import child_process_env
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -239,10 +240,7 @@ def test_clean_subprocess_import_orders_have_no_circular_import(
     tmp_path: Path, import_stmt: str
 ) -> None:
     """Every sub-module and lazy package export imports cleanly from a fresh interpreter."""
-    env = os.environ.copy()
-    env["NEKO_STORAGE_SELECTED_ROOT"] = str(tmp_path)
-    env["NEKO_STORAGE_ANCHOR_ROOT"] = str(tmp_path)
-    env["NEKO_DISABLE_TELEMETRY"] = "1"
+    env = child_process_env(tmp_path)
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, (str(_REPO_ROOT), env.get("PYTHONPATH")))
     )
@@ -507,19 +505,41 @@ def test_clear_inherited_plugin_references_is_lock_free_after_fork() -> None:
         release.set()
         holder.join(timeout=2.0)
 
+    # Also support unbound calls against minimal duck-typed stubs (e.g. test_control_ingress.py).
+    stub = SimpleNamespace(
+        plugin_control_ingress=object(),
+        _plugin_comm_queue=object(),
+        _plugin_comm_lock=object(),
+        plugin_hosts={"p1": object()},
+        _plugin_downlink_senders={"p1": object()},
+    )
+    GlobalState.clear_inherited_plugin_references(stub)  # type: ignore[arg-type]
+    assert stub.plugin_control_ingress is None
+    assert stub._plugin_comm_queue is None
+    assert stub.plugin_hosts == {}
+    assert stub._plugin_downlink_senders == {}
+
 
 def test_global_state_has_no_reference_cycle_with_subservices() -> None:
-    gs = GlobalState()
-    gs_ref = weakref.ref(gs)
-    reg_ref = weakref.ref(gs.runtime_registry)
-    bus_ref = weakref.ref(gs.bus_store)
-    ctx_ref = weakref.ref(gs.user_context)
-    del gs
-    gc.collect()
-    assert gs_ref() is None
-    assert reg_ref() is None
-    assert bus_ref() is None
-    assert ctx_ref() is None
+    """Sub-services must be reclaimed by refcount immediately without needing cyclic GC."""
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        gs = GlobalState()
+        gs_ref = weakref.ref(gs)
+        reg_ref = weakref.ref(gs.runtime_registry)
+        bus_ref = weakref.ref(gs.bus_store)
+        ctx_ref = weakref.ref(gs.user_context)
+        del gs
+        # Assert immediate refcount reclamation BEFORE any cyclic gc.collect() runs.
+        assert gs_ref() is None
+        assert reg_ref() is None
+        assert bus_ref() is None
+        assert ctx_ref() is None
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+        gc.collect()
 
 
 def test_submodules_work_standalone_even_if_state_absent_from_sys_modules(
