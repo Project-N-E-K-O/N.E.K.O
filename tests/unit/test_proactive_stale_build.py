@@ -42,9 +42,9 @@ async def test_stale_opportunity_during_phase_two_build_preserves_preemption(mon
             # The caller owns this object before reserving a generation slot.
             return built
         # A boolean rejection would let the builder report an ordinary failure.
-        if not round_is_current():
-            raise RuntimeError("stale local build")
-        pytest.fail("stale opportunity reached generation")
+        if round_is_current():
+            pytest.fail("stale opportunity reached generation")
+        raise RuntimeError("stale local build")
 
     if rewrite:
         # Supply a local draft and force a rewrite without reading any history.

@@ -1695,7 +1695,10 @@ async def _generate_phase2_stream(
                 fix_text = ""
             fixed = (fix_text or "").strip()
             fixed, fix_tag = _parse_proactive_phase2_prefix(fixed, final=True)
-            if (
+            # The repair and its cleanup may outlive the original opening.
+            if not aborted and current is not None and not current():
+                _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+            elif (
                 (fix_tag or not expects_source_tag)
                 and not fix_truncated
                 and fix_tag != "PASS"

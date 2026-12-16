@@ -648,8 +648,9 @@ async def _attempt_mini_game_invite_delivery(
             message="mini-game invite skipped: prepare_proactive_delivery refused",
         )
     proactive_sid = mgr.current_speech_id
+    # Before the first output, both stale exits belong to ProactiveLifecycle.finalize.
+    # Rotating the claimed sid here would report a user turn that never happened.
     if preempted():
-        await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     if not await _enter_proactive_phase2(
         mgr,
@@ -662,7 +663,6 @@ async def _attempt_mini_game_invite_delivery(
             message="mini-game invite skipped: user engaged before Phase 2",
         )
     if preempted():
-        await _release_proactive_turn(mgr, proactive_sid)
         return _proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED)
     expected_user_engagement_time = getattr(
         mgr,

@@ -114,8 +114,9 @@ async def test_invite_turn_owns_its_preparation_and_delivery(monkeypatch, case):
         mgr.finish_proactive_delivery.assert_not_awaited()
         invites._record_proactive_chat.assert_not_called()
         invites._record_invite_delivery_persistent.assert_not_awaited()
+        invites._release_proactive_turn.assert_not_awaited()
         if case == "prepared":
-            invites._release_proactive_turn.assert_awaited_once_with(mgr, mgr.current_speech_id)
+            mgr.prepare_proactive_delivery.assert_awaited_once()
         else:
             mgr.prepare_proactive_delivery.assert_not_awaited()
         return
@@ -127,3 +128,78 @@ async def test_invite_turn_owns_its_preparation_and_delivery(monkeypatch, case):
     assert line == mgr.finish_proactive_delivery.await_args.args[0]
     if theater:
         assert line == ("阿八，" + _AUTHOR if case == "busy" else _LINE)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["prepared", "phase2", "replacement", "user", "legacy-user"])
+async def test_expired_unsent_invite_only_finalizes_its_own_round(monkeypatch, case):
+    from main_logic.proactive_chat.delivery import ProactiveLifecycle
+    from main_logic.session_state import ProactivePhase, SessionEvent, TurnOwner
+    from tests.unit.test_proactive_busy_release import _claimed_turn
+
+    # Reuse the actual handle_new_message implementation and the local state machine.
+    mgr = await _claimed_turn()
+    state = mgr.state
+    await state.fire(SessionEvent.PROACTIVE_DONE, round_id="old-round")
+    mgr._proactive_screenshot_request_id = "invite"
+    assert await state.try_start_proactive(round_id="invite")
+    lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="invite")
+    activity = state.last_user_activity
+
+    async def start_next():
+        mgr.current_speech_id = mgr._proactive_screenshot_request_id = "next"
+        assert await state.try_start_proactive(round_id="next")
+        await state.fire(SessionEvent.PROACTIVE_CLAIM, round_id="next", sid="next")
+
+    async def prepare(*, round_id, min_idle_secs):
+        await state.fire(SessionEvent.PROACTIVE_CLAIM, round_id=round_id, sid="s")
+        assert state.proactive_sid == "s"
+        if case in {"user", "legacy-user"}:
+            mgr.current_speech_id = "user"
+            await state.fire(SessionEvent.USER_INPUT, sid="user")
+        elif case == "replacement":
+            await state.fire(SessionEvent.PROACTIVE_DONE, round_id=round_id)
+            await start_next()
+        return True
+
+    def current():
+        if not lifecycle.owns_round() or state.owner is TurnOwner.USER:
+            return False
+        if case == "phase2":
+            return state.phase is not ProactivePhase.PHASE2
+        return state.proactive_sid is None
+
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_ENABLED", True)
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_FORCE_GAME_TYPE", None)
+    monkeypatch.setattr(invites, "MINI_GAME_INVITE_TRIGGER_PROBABILITY", 1.0)
+    monkeypatch.setattr(invites, "_pick_mini_game_type", lambda *args, **kwargs: "soccer")
+    monkeypatch.setattr(invites, "_ensure_proactive_chat_totals_loaded", AsyncMock(return_value=False))
+    mgr.prepare_proactive_delivery = AsyncMock(side_effect=prepare)
+    mgr.feed_tts_chunk = AsyncMock(side_effect=pytest.fail)
+    mgr.finish_proactive_delivery = AsyncMock(side_effect=pytest.fail)
+    result = await invites._run_mini_game_invite_short_circuit(
+        lanlan_name="Yui", mgr=mgr, activity_snapshot=_make_snapshot(), invite_lang="zh", master_name="阿八",
+        round_id="invite", dispatch=None if case == "legacy-user" else ProactiveDispatch("A", current),
+    )
+    mgr.prepare_proactive_delivery.assert_awaited_once()
+    assert result.options_payload is None
+    assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+    if case == "phase2":
+        assert state.phase is ProactivePhase.PHASE2
+    await lifecycle.finalize(result.result)
+    if case != "replacement":
+        assert state.phase is ProactivePhase.IDLE and state.proactive_sid is None
+        assert state.proactive_round_id is mgr._proactive_screenshot_request_id is None
+    if case in {"user", "legacy-user"}:
+        assert state.owner is TurnOwner.USER and state.user_sid == mgr.current_speech_id == "user"
+        return
+
+    assert state.last_user_activity == activity and state.user_sid is None
+    if case != "replacement":
+        assert state.owner is TurnOwner.NONE
+        await start_next()
+    await lifecycle.finalize(result.result)
+    assert state.owner is TurnOwner.PROACTIVE
+    assert state.proactive_round_id == mgr._proactive_screenshot_request_id == "next"
+    assert state.proactive_sid == mgr.current_speech_id == "next"
+    await state.fire(SessionEvent.PROACTIVE_DONE, round_id="next")
