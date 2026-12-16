@@ -3123,6 +3123,9 @@
     var authoritativeMountPending = false;
     var authoritativeCloseTeardownOwed = false;
     I.authoritativeDomReady = false;
+    I.isAuthoritativeCloseTeardownOwed = function isAuthoritativeCloseTeardownOwed() {
+        return authoritativeCloseTeardownOwed;
+    };
 
     function performAuthoritativeHideTeardown(overlay) {
         if (I.launchCoordinator && typeof I.launchCoordinator.notifyAuthoritativeHideTeardown === 'function') {

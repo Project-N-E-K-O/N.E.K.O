@@ -2143,3 +2143,101 @@ test('stale rejected boot attempt cancelled by closeWindow cannot clobber a newe
   assert.equal(r2.opened, true);
   assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
 });
+
+test('closeWindow during hide-all with bare {accepted:true} keeps close token until async user-closed teardown so a subsequent openWindow is not cancelled', async (t) => {
+  const openGate = deferred();
+  const dispatchedKinds = [];
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 1,
+        visible: true,
+        renderActive: true,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: (command) => {
+        dispatchedKinds.push(command.kind);
+        if (command.kind === 'request-close') {
+          // Bare { accepted: true } without inline snapshot; host pushes user-closed asynchronously later.
+          return Promise.resolve({ accepted: true });
+        }
+        if (command.kind === 'request-open') return openGate.promise;
+        return Promise.resolve({ accepted: true });
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+  let closedEvents = 0;
+  page.w.addEventListener('react-chat-window:closed', () => { closedEvents += 1; });
+
+  // 1) Temporary hide-all hides overlay and marks close teardown owed.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 2,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['hide-all'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.overlay.hidden, true);
+  assert.equal(closedEvents, 0);
+  assert.equal(page.parts.isAuthoritativeCloseTeardownOwed(), true);
+
+  // 2) Local closeWindow() replies bare { accepted: true }; token must remain pending while teardown is owed.
+  host.closeWindow();
+  await flush();
+  assert.equal(closedEvents, 0);
+
+  // 3) User immediately requests openWindow(); async user-closed snapshot arrives and runs owed teardown ONCE
+  //    WITHOUT double-bumping launchGeneration or cancelling openWindow().
+  const reopenPromise = host.openWindow({ source: 'user' });
+  await flush();
+  assert.deepEqual(dispatchedKinds, ['request-close', 'request-open']);
+
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 3,
+      visible: false,
+      renderActive: false,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: ['hide-all', 'user-closed'],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(closedEvents, 1);
+  assert.equal(page.parts.isAuthoritativeCloseTeardownOwed(), false);
+
+  openGate.resolve({
+    accepted: true,
+    snapshot: {
+      protocolVersion: 1,
+      seq: 4,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  });
+  const reopenRes = await reopenPromise;
+  assert.equal(reopenRes.opened, true, 'owed teardown for local close must not cancel subsequent reopen');
+  assert.equal(reopenRes.cancelled, undefined);
+  assert.equal(page.overlay.hidden, false);
+});

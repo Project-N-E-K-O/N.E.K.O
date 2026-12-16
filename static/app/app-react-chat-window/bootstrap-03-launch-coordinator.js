@@ -372,6 +372,15 @@
             return typeof I.isTheaterPresentationActive === 'function' ? !!I.isTheaterPresentationActive() : false;
         }
 
+        function isAuthoritativeCloseTeardownOwed() {
+            if (typeof opts.isAuthoritativeCloseTeardownOwed === 'function') {
+                return !!opts.isAuthoritativeCloseTeardownOwed();
+            }
+            return typeof I.isAuthoritativeCloseTeardownOwed === 'function'
+                ? !!I.isAuthoritativeCloseTeardownOwed()
+                : false;
+        }
+
         function setSameWindowMinimizedTargetOverride(target) {
             if (typeof opts.setSameWindowMinimizedTargetOverride === 'function') {
                 opts.setSameWindowMinimizedTargetOverride(target);
@@ -866,7 +875,7 @@
                 && machine.isAuthoritativeSnapshotDriven()
                 && typeof machine.dispatchAuthoritativeCommand === 'function'
             ) {
-                var closeToken = { consumed: false };
+                var closeToken = { consumed: false, settledWithoutSnapshot: false };
                 pendingLocalCloseTokens.push(closeToken);
                 Promise.resolve(machine.dispatchAuthoritativeCommand({
                     protocolVersion: 1,
@@ -883,8 +892,11 @@
                     );
                     var overlayNow = getOverlay();
                     var overlayHidden = !overlayNow || !!overlayNow.hidden;
-                    if (rejected || hasSnapshot || overlayHidden) {
+                    var closeTeardownOwed = isAuthoritativeCloseTeardownOwed();
+                    if (rejected || hasSnapshot || (overlayHidden && !closeTeardownOwed)) {
                         removeLocalCloseToken(closeToken);
+                    } else {
+                        closeToken.settledWithoutSnapshot = true;
                     }
                 }).catch(function () {
                     removeLocalCloseToken(closeToken);
@@ -915,6 +927,11 @@
         function notifyAuthoritativeVisibleOpened(wasHidden) {
             if (wasHidden && bootPhase !== 'ready') {
                 bootPhase = 'ready';
+            }
+            if (pendingLocalCloseTokens.length > 0) {
+                pendingLocalCloseTokens = pendingLocalCloseTokens.filter(function (token) {
+                    return !token.settledWithoutSnapshot;
+                });
             }
             emitOpenedTransitionOnce(wasHidden);
         }
