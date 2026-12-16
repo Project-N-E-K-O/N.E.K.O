@@ -24,6 +24,7 @@ from utils import (
     external_route_registry,
     game_route_state,
     icebreaker_route_state,
+    takeover_lease,
     theater_activity,
     visit_route_state,
 )
@@ -1416,22 +1417,48 @@ def test_mutating_characters_view_excludes_explicit_barriers_so_pop_terminates(
     assert "Yui" in view
     assert list(view) == ["Yui"]
 
-    # Draining the view via pop() terminates immediately and leaves explicit_barrier intact.
-    popped: list[str] = []
-    while view:
-        popped.append(view.pop())
-    assert popped == ["Yui"]
+    # Draining the view via pop() terminates in one step (no loop hang on regression)
+    # and leaves explicit_barrier intact.
+    assert view.pop() == "Yui"
     assert len(view) == 0
     assert explicit_barrier.phase is LeasePhase.ACTIVE
     assert clean_global_registry.has_barrier("Lan") is True
 
-    # view.clear() also leaves explicit barriers intact; registry.clear_barriers() clears all.
+    # Adding "Lan" via the legacy view while an explicit barrier exists registers the
+    # legacy barrier independently; releasing the explicit handle keeps the legacy barrier live.
+    view.add("Lan")
+    assert "Lan" in view
+    assert explicit_barrier.release() is True
+    assert explicit_barrier.phase is LeasePhase.RELEASED
+    assert "Lan" in view
+    assert clean_global_registry.has_barrier("Lan") is True
+    with pytest.raises(TakeoverConflictError) as exc_info:
+        clean_global_registry.acquire("Lan", TakeoverKind.GAME, owner_id="blocked-by-legacy")
+    assert exc_info.value.blocking_kind is TakeoverKind.CHARACTER_MUTATION
+    external_route_registry.end_character_mutation("Lan")
+    assert clean_global_registry.has_barrier("Lan") is False
+
+    # Reverse direction: an explicit BARRIER acquired while a legacy barrier is live does not
+    # overwrite or drop the legacy barrier when the explicit handle releases.
     external_route_registry.begin_character_mutation("Mio")
+    explicit_mio = clean_global_registry.acquire(
+        "Mio",
+        TakeoverKind.CHARACTER_MUTATION,
+        owner_id="explicit-mio",
+    )
+    assert explicit_mio.release() is True
+    assert "Mio" in view
+    assert clean_global_registry.has_barrier("Mio") is True
+
+    # view.clear() only clears legacy barriers; registry.clear_barriers() clears both.
+    explicit_final = clean_global_registry.acquire(
+        "Lan", TakeoverKind.CHARACTER_MUTATION, owner_id="explicit-final"
+    )
     view.clear()
     assert len(view) == 0
-    assert explicit_barrier.phase is LeasePhase.ACTIVE
+    assert explicit_final.phase is LeasePhase.ACTIVE
     assert clean_global_registry.clear_barriers() == 1
-    assert explicit_barrier.phase is LeasePhase.RELEASED
+    assert explicit_final.phase is LeasePhase.RELEASED
 
 
 def test_expiring_theater_claim_on_one_character_preserves_session_scope_for_other_character(
@@ -1577,6 +1604,113 @@ def test_has_blocking_activity_detects_coexisting_active_route_while_exclusive_l
     assert clean_global_registry.has_blocking_activity(
         "Lan", include_icebreaker=True, include_theater=False
     ) is False
+
+
+@pytest.mark.parametrize("kind", [TakeoverKind.GAME, TakeoverKind.THEATER])
+def test_acquire_rejects_lease_that_expired_during_predecessor_release_hooks(
+    isolated_registry: TakeoverLeaseRegistry,
+    monkeypatch,
+    kind: TakeoverKind,
+):
+    """acquire() must expire and reject a new TTL lease if predecessor release hooks outlast its TTL."""
+    clock = [100.0]
+    patch_module_clock(monkeypatch, takeover_lease, monotonic=lambda: clock[0])
+
+    # Case 1: predecessor hook finishes at t=110s (< 101 + 10 = 111s) -> acquire succeeds.
+    isolated_registry.acquire(
+        "Lan",
+        kind,
+        owner_id="same-owner",
+        ttl_seconds=10.0,
+        on_release=lambda: clock.__setitem__(0, 110.0),
+    )
+    clock[0] = 101.0
+    ok_lease = isolated_registry.acquire(
+        "Lan",
+        kind,
+        owner_id="same-owner",
+        ttl_seconds=10.0,
+    )
+    assert ok_lease.phase is LeasePhase.ACTIVE
+
+    # Case 2: predecessor hook finishes at t=122s (>= 111 + 10 = 121s) -> acquire fails,
+    # cleans up the expired new lease, and runs its release hook outside the lock.
+    ok_lease.add_on_release_hook(lambda: clock.__setitem__(0, 122.0))
+    clock[0] = 111.0
+    new_hooks: list[str] = []
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan",
+            kind,
+            owner_id="same-owner",
+            ttl_seconds=10.0,
+            on_release=lambda: new_hooks.append("new-expired"),
+        )
+    assert new_hooks == ["new-expired"]
+    if kind is TakeoverKind.THEATER:
+        assert isolated_registry.is_theater_active("Lan", now=122.0) is False
+    else:
+        assert isolated_registry.get_exclusive_lease("Lan", kind=kind, now=122.0) is None
+
+
+def test_release_short_ttl_theater_claim_uses_longest_terminated_ttl_for_tombstone(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Releasing a short-TTL THEATER handle retains the tombstone for the longest terminated lease TTL."""
+    short_lan = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="c-mixed",
+        ttl_seconds=10.0,
+        now=100.0,
+    )
+    long_yui = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="c-mixed",
+        ttl_seconds=240.0,
+        now=100.0,
+    )
+
+    assert short_lan.release(now=101.0) is True
+    assert long_yui.phase is LeasePhase.RELEASED
+    # Tombstone must survive past 101 + 120*5 = 701s (up to 101 + 240*5 = 1301s).
+    assert isolated_registry.mark_theater_activity("Lan", now=702.0, activity_claim_id="c-mixed") is False
+    assert isolated_registry.mark_theater_activity("Lan", now=1302.0, activity_claim_id="c-mixed") is True
+
+
+def test_touch_icebreaker_lease_expires_overdue_ttl_lease_and_preserves_identity_check(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """touch_icebreaker_lease() rejects and expires overdue TTL leases while preserving state identity checks."""
+    state_obj = {"icebreaker_active": True, "session_id": "s-ttl"}
+    stale_obj = {"icebreaker_active": True, "session_id": "s-ttl"}
+    hooks: list[str] = []
+    lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.ICEBREAKER,
+        owner_id="s-ttl",
+        ttl_seconds=10.0,
+        now=100.0,
+        payload={"state": state_obj},
+        on_release=lambda: hooks.append("ice-expired"),
+    )
+
+    # Stale state object is rejected without refreshing.
+    assert isolated_registry.touch_icebreaker_lease("Lan", state=stale_obj, now=105.0) is False
+    assert lease.last_refreshed_at == 100.0
+
+    # Valid touch before TTL advances heartbeat.
+    assert isolated_registry.touch_icebreaker_lease("Lan", state=state_obj, now=109.0) is True
+    assert lease.last_refreshed_at == 109.0
+    assert hooks == []
+
+    # Touch at/after expiry (109 + 10 = 119s) expires the lease and fires hooks outside the lock.
+    assert isolated_registry.touch_icebreaker_lease("Lan", state=state_obj, now=119.0) is False
+    assert lease.phase is LeasePhase.EXPIRED
+    assert hooks == ["ice-expired"]
+    assert isolated_registry.get_exclusive_lease("Lan", kind=TakeoverKind.ICEBREAKER, now=119.0) is None
+
 
 
 
