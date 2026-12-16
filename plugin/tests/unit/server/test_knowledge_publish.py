@@ -41,6 +41,10 @@ async def setup(tmp_path, monkeypatch):
             return httpx.Response(200, content=raw)
         assert request.url.host == "market.test"
         if request.method == "GET":
+            if request.url.path == "/api/v1/shares/10":
+                assert request.headers["authorization"] == "Bearer isolated-test-bearer"
+                events.append("share")
+                return httpx.Response(reply["status"], json=reply["content"])
             assert request.url.path == "/api/v1/me/knowledge-packages"
             return httpx.Response(200, json={"items": [{"id": 7, "material_type": "knowledge"},
                                                        {"id": 9, "material_type": "corpus"}]})
@@ -89,6 +93,36 @@ async def setup(tmp_path, monkeypatch):
         for owner in owners:
             owner.cancel()
         await asyncio.gather(*owners, return_exceptions=True)
+
+
+@pytest.mark.parametrize("status,can_resubmit", [
+    ("rejected", True), ("withdrawn", True), ("pending_review", False), ("hidden", False),
+])
+async def test_missing_publication_target_checks_author_status(setup, status, can_resubmit):
+    client, data, events, reply = setup
+    reply.update(status=200, content={"id": 10, "kind": "knowledge", "status": status, "description": "private"})
+    params = {"token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"],
+              "material_type": "knowledge", "created_id": 10}
+    result = await client.get("/market/knowledge/publication-targets", params=params)
+    assert result.json()["can_resubmit"] is can_resubmit
+    assert events == ["account", "share"] and "private" not in result.text
+    # An already listed work needs no extra detail request.
+    result = await client.get("/market/knowledge/publication-targets", params={**params, "created_id": 7})
+    assert result.status_code == 200 and events.count("share") == 1
+
+
+@pytest.mark.parametrize("status,body,expected", [
+    (404, {"detail": {"code": "share_not_found"}}, 200),
+    (404, {"detail": "gateway"}, 503), (503, {}, 503), (401, {}, 401),
+])
+async def test_only_confirmed_deleted_publication_can_be_resubmitted(setup, status, body, expected):
+    client, data, _, reply = setup
+    reply.update(status=status, content=body)
+    result = await client.get("/market/knowledge/publication-targets", params={
+        "token": "test", "pack_id": data["pack_id"], "artifact_id": data["artifact_id"],
+        "material_type": "knowledge", "created_id": 10})
+    assert result.status_code == expected
+    assert bool(result.json().get("can_resubmit")) == (expected == 200)
 
 
 async def test_publication_matches_and_updates_existing_work(setup):

@@ -166,7 +166,7 @@ def _market_client(base: str, *, timeout: float) -> httpx.AsyncClient:
 
 @router.get("/publication-targets")
 async def publication_targets(request: Request, token: str, pack_id: str, artifact_id: str,
-                              material_type: str | None = None):
+                              material_type: str | None = None, created_id: int | None = Query(None, gt=0, le=2**31 - 1)):
     account._require_local_bridge_token_access(request)
     account._verify_token(token)
     base = get_market_api_url().rstrip("/")
@@ -174,14 +174,34 @@ async def publication_targets(request: Request, token: str, pack_id: str, artifa
         return _failure("market_not_connected", 503)
     try:
         credentials = await account._authenticated_market_token()
+        headers = {"Authorization": "Bearer " + credentials["access_token"]}
+        can_resubmit = False
         async with _market_client(base, timeout=12) as client:
             async with client.stream("GET", base + "/api/v1/me/knowledge-packages", params={"pack_id": pack_id},
-                                     headers={"Authorization": "Bearer " + credentials["access_token"]}) as response:
+                                     headers=headers) as response:
                 if response.status_code == 401:
                     await _thread(_expire_rejected_market_user, credentials)
                     return _failure("market_auth_required", 401)
                 response.raise_for_status()
                 items = (await _json(response))["items"]
+            # The list only includes published works. Verify the previous submission
+            # with the author's credentials before allowing another creation.
+            if created_id is not None and not any(item["id"] == created_id for item in items):
+                async with client.stream("GET", f"{base}/api/v1/shares/{created_id}", headers=headers) as response:
+                    if response.status_code == 401:
+                        await _thread(_expire_rejected_market_user, credentials)
+                        return _failure("market_auth_required", 401)
+                    if response.status_code == 404:
+                        detail = (await _json(response)).get("detail")
+                        if not isinstance(detail, dict) or detail.get("code") != "share_not_found":
+                            response.raise_for_status()
+                        can_resubmit = True
+                    else:
+                        response.raise_for_status()
+                        work = await _json(response)
+                        if work["id"] != created_id or work["kind"] != "knowledge":
+                            raise ValueError("invalid_response")
+                        can_resubmit = work["status"] in ("rejected", "withdrawn")
         if items and not material_type:
             # Older export jobs have no material type. Read the actual artifact,
             # never the current local pack which may have changed or been removed.
@@ -192,7 +212,8 @@ async def publication_targets(request: Request, token: str, pack_id: str, artifa
                 if checked.manifest["package_id"] != pack_id:
                     return _failure("market_identity_mismatch", 409)
                 material_type = checked.pack["material_type"]
-        return {"ok": True, "items": [item for item in items if item["material_type"] == material_type]}
+        return {"ok": True, "can_resubmit": can_resubmit,
+                "items": [item for item in items if item["material_type"] == material_type]}
     except HTTPException:
         return _failure("market_auth_required", 401)
     except (httpx.HTTPError, KeyError, TypeError, ValueError, OSError):

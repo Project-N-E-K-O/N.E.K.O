@@ -78,20 +78,22 @@ async def updates(request: Request, token: str):
                     {"package_id": key, "sha256": installed[key]["subscription"]["artifact_sha256"]} for key in batch])
         except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError):
             return [], [installed[key]["pack_id"] for key in batch]
-        results, missed = [], []
+        results, missed = {}, set()
         for item in data["items"]:
             key = item.get("package_id") if isinstance(item, dict) else None
             if type(key) is not int or key not in batch:
+                # A malformed row could belong to any pack without a verified result.
+                missed.update(batch)
                 continue
             pack = installed[key]
             try:
                 if _matches(item, pack):
-                    results.append({**item, "installed_entries": pack["entries"],
+                    results[key] = {**item, "installed_entries": pack["entries"],
                                     "install_id": pack.get("install_id") or pack["installed_at"],
-                                    "unread": item["release_number"] > pack.get("notified_release", 0)})
+                                    "unread": item["release_number"] > pack.get("notified_release", 0)}
             except (KeyError, TypeError):
-                missed.append(pack["pack_id"])
-        return results, missed
+                missed.add(key)
+        return list(results.values()), [installed[key]["pack_id"] for key in batch if key in missed and key not in results]
 
     items = []
     unchecked = []

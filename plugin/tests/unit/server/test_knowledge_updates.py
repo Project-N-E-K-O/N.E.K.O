@@ -54,6 +54,32 @@ async def test_only_verified_installs_are_checked_and_network_failure_is_distinc
     assert await updates.updates(None, "t") == {"ok": True, "items": [], "incomplete": False, "unchecked": [], "running": {}}
 
 
+@pytest.mark.parametrize("bad", [{}, None, {"package_id": "42"}, {"package_id": 999}])
+async def test_unidentified_catalogue_row_keeps_only_unconfirmed_packs_unchecked(env, monkeypatch, bad):
+    monkeypatch.setattr(updates, "_authorize", lambda *_: None)
+    pack = dict(_installed(), installed_at="t1", entries=7)
+    pack["subscription"]["remote_id"] = "knowledge/42"
+    other = _installed("other", package_id="23")
+    other["subscription"]["remote_id"] = "knowledge/23"
+    env["main"].on("GET", "subscriptions", _state([pack, other]))
+    rows = [bad]
+
+    async def catalog(*args, **kwargs):
+        return {"items": rows}
+
+    monkeypatch.setattr(updates, "_catalog", catalog)
+    result = await updates.updates(None, "t")
+    assert result["incomplete"] and result["unchecked"] == [pack["pack_id"], "other"]
+    rows.append(dict(package_id=42, pack_id=pack["pack_id"], remote_id="knowledge/42", channel="stable",
+                     material_type="knowledge", version="b", sha256="b" * 64, installed_sha256=SHA,
+                     installed_version="1.0.0", release_number=2, installed_number=1))
+    result = await updates.updates(None, "t")
+    assert [item["package_id"] for item in result["items"]] == [42]
+    assert result["unchecked"] == ["other"]
+    rows.clear()
+    assert not (await updates.updates(None, "t"))["incomplete"]
+
+
 async def test_catalogue_batches_overlap_and_keep_successful_results_in_order(env, monkeypatch):
     import asyncio
 

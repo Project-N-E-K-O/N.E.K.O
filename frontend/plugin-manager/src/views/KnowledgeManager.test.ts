@@ -422,6 +422,43 @@ describe('KnowledgeManager overview', () => {
     expect(api.installUpdates).not.toHaveBeenCalled()
   })
 
+  it.each(['retry', 'refresh', 'missing'])('defers other unread updates until the retry dialog closes (%s)', async mode => {
+    vi.useFakeTimers()
+    const packs = ['imp.retry', 'imp.other'].map(key => ({
+      ...pack(false, key), subscription: { provider: 'plugin-market', artifact_sha256: 'a' },
+    }))
+    const retry = { pack_id: 'imp.retry', title: 'Retry target', installed_sha256: 'a', sha256: 'b', unread: false }
+    const other = { ...retry, pack_id: 'imp.other', title: 'New notice', sha256: 'c', unread: true }
+    api.packs.mockResolvedValue({ packs })
+    api.updateProgress.mockResolvedValue({ running: {}, installed: { 'imp.retry': 'a' }, failures: {} })
+    api.notices.mockResolvedValue({ pack_ids: ['imp.other'] })
+    let finish!: () => void
+    api.updates.mockResolvedValueOnce({ items: [], running: { 'imp.retry': 'b' } })
+      .mockResolvedValueOnce({ items: [retry] })
+      .mockReturnValueOnce(new Promise(resolve => {
+        finish = () => resolve({ items: mode === 'missing' ? [other] : [retry, other], incomplete: false })
+      }))
+      .mockResolvedValue({ items: [retry, other], incomplete: false })
+    const root = await mount('packs')
+    await vi.advanceTimersByTimeAsync(1300)
+    if (mode !== 'retry') {
+      vi.setSystemTime(Date.now() + 2000)
+      await refresh()
+    }
+    root.querySelector<HTMLButtonElement>('[data-pack-id="imp.retry"] .pack-row__meta button')!.click()
+    finish()
+    await flush()
+    expect(document.querySelector('.releases')?.textContent).toContain('Retry target')
+    expect(document.querySelector('.releases')?.textContent).not.toContain('New notice')
+    expect(api.notices.mock.calls.some(([action]) => action === 'claim')).toBe(false)
+    document.querySelector<HTMLButtonElement>('.el-dialog__footer button')!.click()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(document.querySelector('.releases')?.textContent).toContain('New notice')
+    expect(document.querySelector('.releases')?.textContent).not.toContain('Retry target')
+    expect(api.updates).toHaveBeenCalledTimes(mode === 'missing' ? 4 : 3)
+    expect(api.installUpdates).not.toHaveBeenCalled()
+  })
+
   it('keeps the deferred notice for another pack when recovering a failed update', async () => {
     vi.useFakeTimers()
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)

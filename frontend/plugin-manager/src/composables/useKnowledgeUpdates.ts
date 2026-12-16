@@ -48,12 +48,20 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
     // The author may have published again since a failed download.
     if (manualRetry) return
     manualRetry = true
-    const result = await check(true)
+    const joined = Boolean(checking)
+    let result = await check(true)
+    // The older check may have skipped this pack while its previous job was active.
+    if (joined && result && !result.incomplete && !running.value[key] && !result.items.some(row => row.pack_id === key)) {
+      result = await check(true)
+    }
     manualRetry = false
-    if (!disposed && result && (!result.incomplete || result.items.some(row => row.pack_id === key))) {
+    if (disposed || !result) return
+    if (!result.incomplete || result.items.some(row => row.pack_id === key)) {
       if (find(key)) open(available.value.filter(row => row.pack_id === key))
       else ElMessage.info(t('knowledge.reasons.market_update_conflict'))
     }
+    // The dialog has priority. The visibility watcher claims other notices after it closes.
+    waiting.value = result.items.some(row => row.unread && row.pack_id !== key)
   }
   function manual(key?: string) {
     waiting.value = false

@@ -72,11 +72,13 @@ function createKnowledgeExports({ jobs, packName, updated }: ExportsOptions) {
     publicationConfirmed.value = false
     if (!publicationMarketReady.value || !publicationOpen.value || !job?.result) return
     try {
-      const { items } = await knowledgeApi.publicationTargets(job.pack_id, job.result)
+      const key = creationKey.value
+      const createdId = createdWorks.get(key)
+      const { items, can_resubmit } = await knowledgeApi.publicationTargets(job.pack_id, job.result, createdId)
       if (id !== lookupId) return
       targets.value = items
-      const createdId = createdWorks.get(creationKey.value)
-      awaitingPublication.value = createdId !== undefined && !items.some(item => item.id === createdId)
+      if (can_resubmit || items.some(item => item.id === createdId)) createdWorks.delete(key)
+      awaitingPublication.value = createdWorks.has(key)
       // The session may have changed while the dialog was closed. Do not display
       // another author's frozen text or lock a target they no longer own.
       let frozen = publicationRequests.get(job.result.artifact_id)

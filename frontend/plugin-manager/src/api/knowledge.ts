@@ -688,9 +688,9 @@ export const knowledgeApi = {
     items: updates.map(({ package_id, pack_id, version, sha256, installed_sha256, install_id }) =>
       ({ package_id, pack_id, version, sha256, installed_sha256, install_id })),
   }),
-  publicationTargets: (pack_id: string, artifact: KnowledgeArtifact) =>
-    request<KnowledgeEnvelope & { items: PublicationTarget[] }>('publication-targets', {
-      params: { pack_id, artifact_id: artifact.artifact_id, material_type: artifact.material_type },
+  publicationTargets: (pack_id: string, artifact: KnowledgeArtifact, created_id?: number) =>
+    request<KnowledgeEnvelope & { items: PublicationTarget[]; can_resubmit: boolean }>('publication-targets', {
+      params: { pack_id, artifact_id: artifact.artifact_id, material_type: artifact.material_type, created_id },
       timeout: KNOWLEDGE_PUBLICATION_REQUEST_TIMEOUT_MS,
     }),
   publish: (data: { update?: { id: number; revision: number; submission_revision?: number; release_notes: string }; pack_id: string; artifact_id: string; publish_confirmed: true; client_request_id: string; title: string; description: string }) =>
