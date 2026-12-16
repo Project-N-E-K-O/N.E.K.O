@@ -105,6 +105,7 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
 @pytest.mark.parametrize("case", [
     "accepted", "during", "existing", "refusal", "omitted", "off", "not_stop", "copy", "changed", "enough", "full",
+    "exhausted",
 ])
 async def test_typed_work_proposal(monkeypatch, provider, case):
     env = {
@@ -138,7 +139,8 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
     owner = runtime.get_runtime(manager)
     host = owner.component("reviews")
     budget = _work(owner)
-    if case == "full":
+    remaining = {"full": 437, "exhausted": 0}.get(case)
+    if remaining is not None:
         from main_logic.role_runtime import expression
 
         expression.register(owner, "style", lambda turn: lambda: '{"length":"expanded"}', background=True)
@@ -149,8 +151,10 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         budget.remaining_s = 1200
     client = _client(provider, handler=_handler())
     prompts = []
+    memory = None
 
     async def send(text, **kwargs):
+        nonlocal memory
         step = []
 
         async def respond():
@@ -177,13 +181,17 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         step.append(respond)
         client.script.append(step)
         context = kwargs.get("turn_context")
-        if case == "full":
+        if remaining is not None:
             from dataclasses import replace
 
             from utils.llm_client import HumanMessage
 
-            # Leave room for reassurance and the chosen style, but not the proposal.
-            context = replace(context, ephemeral=HumanMessage(content="memory" + "x" * 5700))
+            # Fill the recall slice first, then charge the localized envelope before padding.
+            seed = "memory".ljust(6144 - 1536, "x")
+            probe = replace(context, ephemeral=HumanMessage(content=seed))
+            memory = seed + "x" * (probe.advice_room() - remaining)
+            context = replace(context, ephemeral=HumanMessage(content=memory))
+            assert context.advice_room() == remaining
         await client.stream_text(text, turn_context=context)
 
     session.stream_text = AsyncMock(side_effect=send)
@@ -199,10 +207,13 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         prompt = await say(WORRY + "别帮我分析" if case == "refusal" else WORRY)
         assert "我们慢慢来。" in _saved(client)
         assert "请求私下比较" not in _saved(client)
+        if remaining is not None:
+            assert memory and memory in prompt
         if case == "full":
-            assert "memory" + "x" * 5700 in prompt
             assert '"reply_length":"expanded"' in prompt and "sharing_a_worry" in prompt
-        assert len(PRIVATE.findall(prompt)) == int(case not in {"off", "refusal", "enough", "existing", "full"})
+        if case == "exhausted":
+            assert '"reply_length"' not in prompt and "sharing_a_worry" not in prompt
+        assert len(PRIVATE.findall(prompt)) == int(case not in {"off", "refusal", "enough", "existing", "full", "exhausted"})
         if case not in {"accepted", "during", "existing"}:
             assert host.last is None and not calls
             if case == "refusal":
