@@ -975,8 +975,152 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
     );
   }
 
-  // Preserve public hotkey entrypoints (toggleVoiceSession / toggleScreenShare) intact.
+  // Preserve public hotkey entrypoints (toggleVoiceSession / toggleScreenShare / triggerScreenshot) intact.
   const commonUiSrc = fs.readFileSync(path.join(ROOT, 'static/common_ui.js'), 'utf8');
   assert.ok(commonUiSrc.includes('window.toggleVoiceSession = function'), 'toggleVoiceSession must remain exposed');
   assert.ok(commonUiSrc.includes('window.toggleScreenShare = function'), 'toggleScreenShare must remain exposed');
+  assert.ok(commonUiSrc.includes('window.triggerScreenshot = function'), 'triggerScreenshot must remain exposed');
+});
+
+test('common_ui.js executes cleanly without #sidebar/#chat-container DOM, exposes global hotkeys, and routes triggerScreenshot to appButtons', async () => {
+  const commonUiSrc = fs.readFileSync(path.join(ROOT, 'static/common_ui.js'), 'utf8');
+  const windowListeners = new Map();
+  const docListeners = new Map();
+  const dispatched = [];
+  let screenshotCaptureCalls = 0;
+  let tutorialBlocked = false;
+
+  const statusEl = { id: 'status', style: { display: 'none' } };
+  let legacyScreenshotButton = null;
+  const doc = {
+    getElementById: (id) => {
+      if (id === 'status') return statusEl;
+      if (id === 'screenshotButton') return legacyScreenshotButton;
+      return null;
+    },
+    createElement: (tag) => ({ tagName: String(tag || 'div').toUpperCase(), style: {}, textContent: '', className: '' }),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+  };
+
+  const sessionControl = createSessionControlStore({ document: doc });
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    isRecording: false,
+    nekoSessionControl: sessionControl,
+    appButtons: {
+      captureScreenshotToPendingList() {
+        screenshotCaptureCalls += 1;
+        return Promise.resolve();
+      },
+    },
+    isNekoShortcutBlockedByTutorial: () => tutorialBlocked,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, []);
+      windowListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+      const list = (windowListeners.get(ev.type) || []).slice();
+      for (const fn of list) fn(ev);
+      return true;
+    },
+  };
+  win.window = win;
+
+  class FakeNode {}
+  class FakeMutationObserver {
+    observe() { throw new Error('MutationObserver must not observe missing chatContentWrapper'); }
+    disconnect() {}
+  }
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+
+  const ctx = {
+    window: win,
+    document: doc,
+    Node: FakeNode,
+    MutationObserver: FakeMutationObserver,
+    CustomEvent: FakeCustomEvent,
+    console: { log() {}, warn() {}, error() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    setTimeout: (fn) => { if (typeof fn === 'function') fn(); return 1; },
+    clearTimeout() {},
+    requestAnimationFrame: (fn) => { if (typeof fn === 'function') fn(0); return 1; },
+    cancelAnimationFrame() {},
+    Promise,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math,
+    Date,
+  };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+
+  // 1) Loading full common_ui.js without #chat-container or #sidebar must not throw.
+  assert.doesNotThrow(() => {
+    vm.runInContext(commonUiSrc, ctx, { filename: 'static/common_ui.js', timeout: 5000 });
+  });
+
+  // 2) Lifecycle events and helper calls must stay safe without #chat-container.
+  for (const fn of docListeners.get('DOMContentLoaded') || []) {
+    await fn();
+  }
+  assert.doesNotThrow(() => {
+    win.dispatchEvent({ type: 'resize' });
+    win.dispatchEvent({ type: 'electron-display-changed' });
+    assert.equal(ctx.isCollapsed(), false);
+    ctx.scrollToBottom();
+    assert.equal(ctx.addNewMessage('ignored without legacy wrapper'), undefined);
+  });
+
+  // 3) All 3 Electron global hotkey bridges must be mounted.
+  assert.equal(typeof win.toggleVoiceSession, 'function', 'window.toggleVoiceSession must be mounted');
+  assert.equal(typeof win.toggleScreenShare, 'function', 'window.toggleScreenShare must be mounted');
+  assert.equal(typeof win.triggerScreenshot, 'function', 'window.triggerScreenshot must be mounted');
+
+  // 4) toggleVoiceSession & toggleScreenShare dispatch expected events cleanly.
+  win.toggleVoiceSession();
+  assert.ok(
+    dispatched.some((e) => e.type === 'live2d-mic-toggle' && e.detail && e.detail.active === true),
+    'toggleVoiceSession must dispatch live2d-mic-toggle'
+  );
+  win.isRecording = true;
+  win.toggleScreenShare();
+  assert.ok(
+    dispatched.some((e) => e.type === 'live2d-screen-toggle' && e.detail && e.detail.active === true),
+    'toggleScreenShare must dispatch live2d-screen-toggle while recording'
+  );
+
+  // 5) triggerScreenshot respects voice-recording and tutorial guards, then falls back to appButtons.captureScreenshotToPendingList().
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked while recording');
+
+  win.isRecording = false;
+  tutorialBlocked = true;
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 0, 'triggerScreenshot must be blocked during tutorial');
+
+  tutorialBlocked = false;
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 1, 'triggerScreenshot must invoke appButtons.captureScreenshotToPendingList without #screenshotButton');
+
+  // If a legacy #screenshotButton exists and is disabled, respect disabled state instead of falling through.
+  legacyScreenshotButton = { disabled: true, click() { throw new Error('disabled screenshotButton must not be clicked'); } };
+  win.triggerScreenshot();
+  assert.equal(screenshotCaptureCalls, 1, 'disabled legacy #screenshotButton must not bypass disabled guard into appButtons fallback');
+  legacyScreenshotButton = null;
 });
