@@ -54,6 +54,17 @@ function _nekoAwaitWithTimeout(thenable, ms) {
     ]);
 }
 
+// 若旧 VRM 已由 page-config 预切换（switch-pending-commit）隐藏且配置已切为 live2d，
+// 仅以 VRM 适配器持有的真实 pending-commit 快照为准（不凭 #vrm-container DOM 样式猜测），
+// 避免阻断 Live2D 初始化，也不在模型管理页热切等非 pending-commit 路径上跳过 cleanupVRMResources()。
+function isDeferredHiddenVrmForLive2D() {
+    return Boolean(
+        window.AvatarRuntimeHost?.getAdapter?.('vrm')?.hasPendingCommit?.() === true
+        && (window.lanlan_config?.model_type || '').toLowerCase() === 'live2d'
+        && !window.appState?.isSwitchingCatgirl
+    );
+}
+
 // 仅对"本应显示 Live2D"的会话自愈；pngtuber/vrm/mmd 的空 cubism4Model 是正常态。
 function _nekoShouldSelfHealLive2D() {
     try {
@@ -69,7 +80,8 @@ function _nekoShouldSelfHealLive2D() {
         const sub = (window.lanlan_config && window.lanlan_config.live3d_sub_type || '').toLowerCase();
         if (mt === 'pngtuber' || mt === 'vrm') return false;
         if (mt === 'live3d' && (sub === 'mmd' || sub === 'vrm')) return false;
-        if ((window.vrmManager && window.vrmManager.currentModel) || (window.mmdManager && window.mmdManager.currentModel)) return false;
+        if ((window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D())
+            || (window.mmdManager && window.mmdManager.currentModel)) return false;
         return true;
     } catch (_) {
         return true;
@@ -578,17 +590,7 @@ async function _initLive2DModelInner(replacement) {
 
     // 检查是否在 VRM/MMD 模式下，如果是则跳过 Live2D 初始化；
     // 若旧 VRM 已由 page-config 预切换（switch-pending-commit）隐藏且配置已切为 live2d，则视为延后退役实例，不阻断 Live2D 初始化。
-    const isDeferredHiddenVrmForLive2D = () => {
-        const vrmEl = document.getElementById('vrm-container');
-        return Boolean(
-            vrmEl
-            && (vrmEl.style?.display === 'none' || vrmEl.classList?.contains('hidden'))
-            && (window.lanlan_config?.model_type || '').toLowerCase() === 'live2d'
-            && !window.appState?.isSwitchingCatgirl
-        );
-    };
-    const deferredHiddenVrmAtEntry = isDeferredHiddenVrmForLive2D();
-    const isVRMMode = Boolean(window.vrmManager && window.vrmManager.currentModel && !deferredHiddenVrmAtEntry);
+    const isVRMMode = Boolean(window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D());
     const isMMDMode = window.mmdManager && window.mmdManager.currentModel;
     if (isVRMMode || isMMDMode) {
         console.log('[Live2D Init] 当前为 VRM/MMD 模式，跳过 Live2D 初始化');
@@ -759,7 +761,8 @@ async function _initLive2DModelInner(replacement) {
         }
 
         // 初始化 PIXI 应用；再次检查是否在 VRM/MMD 模式下（防止在异步操作期间切换）
-        if ((window.vrmManager && window.vrmManager.currentModel) || (window.mmdManager && window.mmdManager.currentModel)) {
+        if ((window.vrmManager && window.vrmManager.currentModel && !isDeferredHiddenVrmForLive2D())
+            || (window.mmdManager && window.mmdManager.currentModel)) {
             console.log('[Live2D Init] 检测到 VRM/MMD 模式，取消 Live2D 初始化');
             return;
         }

@@ -1522,6 +1522,21 @@ function createVRMAvatarAdapter() {
             }
             removeResidualVrmUi();
         },
+        hasPendingCommit() {
+            const snap = _pendingCommitVrmSnapshot;
+            if (!snap) return false;
+            if (window.appState?.isSwitchingCatgirl) return false;
+            const mgr = getManager();
+            if (!mgr || mgr._isDisposed || mgr !== snap.manager
+                || !mgr.currentModel || mgr.currentModel !== snap.model
+                || mgr._activeLoadToken !== snap.token) {
+                return false;
+            }
+            if (this.isMounted()) {
+                return false;
+            }
+            return true;
+        },
         retirePendingCommit() {
             const snap = _pendingCommitVrmSnapshot;
             if (!snap) return false;

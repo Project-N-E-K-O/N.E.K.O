@@ -1015,12 +1015,29 @@ async function initMMDModel() {
     }
 
     const manager = window.mmdManager = new MMDManager();
-    await manager.init('mmd-canvas', 'mmd-container');
-    if (window.mmdManager !== manager || manager._isDisposed) return null;
+    try {
+        await manager.init('mmd-canvas', 'mmd-container');
+        if (window.mmdManager !== manager || manager._isDisposed) return null;
 
-    // 获取后端路径配置
-    await fetchMMDConfig();
-    if (window.mmdManager !== manager || manager._isDisposed) return null;
+        // 获取后端路径配置
+        await fetchMMDConfig();
+        if (window.mmdManager !== manager || manager._isDisposed) return null;
+    } catch (err) {
+        if (window.mmdManager === manager) {
+            try {
+                if (typeof manager.dispose === 'function') {
+                    manager.dispose();
+                }
+            } catch (_) { /* ignore */ }
+            manager._isDisposed = true;
+            if (window.mmdManager === manager) {
+                window.mmdManager = null;
+            }
+        } else {
+            manager._isDisposed = true;
+        }
+        throw err;
+    }
 
     console.log('[MMD Init] MMD 管理器已初始化');
     return manager;

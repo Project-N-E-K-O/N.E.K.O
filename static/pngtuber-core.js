@@ -7970,7 +7970,9 @@
             && !vrmToPreserveDuringLoad._goodbyeClicked
             && !vrmToPreserveDuringLoad._isInReturnState
         );
-        const inheritedProvisionalPngtuber = Boolean(validPendingHotSwitchRelay?.provisionalShown);
+        const inheritedProvisionalPngtuber = Boolean(
+            validPendingHotSwitchRelay?.provisionalShown || options.inheritedProvisionalPngtuber
+        );
         const preservedVrmConfig = options.prevVrmConfig
             || validPendingHotSwitchRelay?.prevVrmConfig
             || ((cfgModelType === 'live3d' && cfgLive3dSub === 'vrm')
@@ -8173,6 +8175,13 @@
                 }
                 if (!loaded && current) {
                     const restoredVrm = restorePreservedVrmOnFailure();
+                    if (!restoredVrm
+                        && inheritedProvisionalPngtuber
+                        && loadToken === pngtuberLoadSequence
+                        && window.pngtuberManager
+                        && typeof window.pngtuberManager.hide === 'function') {
+                        try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+                    }
                     if (restoredVrm && window._modelReloadInFlight === true && !resultTarget) {
                         throw new Error('PNGTuber model load failed');
                     }
@@ -8250,7 +8259,14 @@
                 resultTarget.stale = true;
                 resultTarget.mounted = false;
             }
-            restorePreservedVrmOnFailure();
+            const restoredVrm = restorePreservedVrmOnFailure();
+            if (!restoredVrm
+                && (didShowPngtuber || inheritedProvisionalPngtuber)
+                && loadToken === pngtuberLoadSequence
+                && window.pngtuberManager
+                && typeof window.pngtuberManager.hide === 'function') {
+                try { window.pngtuberManager.hide(); } catch (_) { /* ignore */ }
+            }
             throw err;
         } finally {
             if (window._nekoPendingHotSwitchVrm === myPendingRelay) {
@@ -8380,6 +8396,7 @@
                     hostGuard: guard,
                     preserveHostPendingVrm: Boolean(spec && spec.preserveVrmForHostSwitch),
                     prevVrmConfig: spec && spec.prevVrmConfig ? spec.prevVrmConfig : null,
+                    inheritedProvisionalPngtuber: Boolean(spec && spec.inheritedProvisionalPngtuber),
                     resultTarget,
                     isCurrent: () => !(guard && typeof guard.isStale === 'function' && guard.isStale())
                 }).then((manager) => {

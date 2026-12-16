@@ -597,26 +597,64 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                             pngtuberC.classList.add('hidden');
                         }
                     } else {
-                        const hadMountedVrmForPngtuber = Boolean(
+                        const liveVrmForPngtuber = Boolean(
                             !window.appState?.isSwitchingCatgirl
                             && window.vrmManager
                             && !window.vrmManager._isDisposed
                             && window.vrmManager.currentModel?.vrm
-                            && avatarHost.getActiveKind?.() === 'vrm'
                         );
+                        const hostActiveKindForPngtuber = avatarHost.getActiveKind?.() || null;
+                        const hostLatestKindForPngtuber = avatarHost.getLatestRequestedKind?.() || null;
+                        const hostTokenForPngtuber = typeof avatarHost.getSwitchToken === 'function'
+                            ? avatarHost.getSwitchToken()
+                            : null;
+                        const isHostSwitchedToOtherNonPngtuber = Boolean(
+                            (hostActiveKindForPngtuber && hostActiveKindForPngtuber !== 'vrm' && hostActiveKindForPngtuber !== 'pngtuber')
+                            || (hostLatestKindForPngtuber && hostLatestKindForPngtuber !== 'vrm' && hostLatestKindForPngtuber !== 'pngtuber')
+                        );
+                        const pendingVrmRelay = window._nekoPendingHotSwitchVrm || null;
+                        const relayHostTokenChanged = Boolean(
+                            pendingVrmRelay
+                            && pendingVrmRelay.expectedHostToken !== null
+                            && hostTokenForPngtuber !== null
+                            && pendingVrmRelay.expectedHostToken !== hostTokenForPngtuber
+                        );
+                        const validRelayForPngtuber = (liveVrmForPngtuber
+                            && pendingVrmRelay
+                            && pendingVrmRelay.manager === window.vrmManager
+                            && pendingVrmRelay.model === window.vrmManager.currentModel
+                            && (window.vrmManager._activeLoadToken ?? null) === pendingVrmRelay.expectedVrmToken
+                            && !relayHostTokenChanged
+                            && !isHostSwitchedToOtherNonPngtuber)
+                            ? pendingVrmRelay
+                            : null;
+                        const vrmPendingForInFlightPngtuber = Boolean(
+                            liveVrmForPngtuber
+                            && !validRelayForPngtuber
+                            && hostActiveKindForPngtuber === null
+                            && hostLatestKindForPngtuber === 'pngtuber'
+                            && avatarHost.getAdapter?.('vrm')?.hasPendingCommit?.() === true
+                        );
+                        const hadMountedVrmForPngtuber = Boolean(
+                            liveVrmForPngtuber
+                            && (hostActiveKindForPngtuber === 'vrm' || validRelayForPngtuber || vrmPendingForInFlightPngtuber)
+                        );
+                        const preservedPrevVrmConfig = hadMountedVrmForPngtuber
+                            ? (validRelayForPngtuber?.prevVrmConfig || {
+                                modelType: (prevModelType && prevModelType !== 'pngtuber') ? prevModelType : 'vrm',
+                                live3dSubType: (prevModelType && prevModelType !== 'pngtuber') ? (prevLive3dSubType || '') : '',
+                                vrmModel: prevVrmModel || window.vrmManager?.currentModel?.url || ''
+                            })
+                            : null;
+                        const inheritedProvisionalPngtuber = Boolean(validRelayForPngtuber?.provisionalShown);
                         Promise.resolve(avatarHost.activate({
                             kind: 'pngtuber',
                             modelPath,
                             config: lanlan_config.pngtuber || { idle_image: modelPath },
                             unmountReason: hadMountedVrmForPngtuber ? 'switch-pending-commit' : 'switch',
                             preserveVrmForHostSwitch: hadMountedVrmForPngtuber,
-                            prevVrmConfig: hadMountedVrmForPngtuber
-                                ? {
-                                    modelType: prevModelType || 'vrm',
-                                    live3dSubType: prevLive3dSubType || '',
-                                    vrmModel: prevVrmModel
-                                }
-                                : null,
+                            prevVrmConfig: preservedPrevVrmConfig,
+                            inheritedProvisionalPngtuber,
                             source: 'page-config'
                         })).catch((err) => {
                             console.warn('[主页] AvatarRuntimeHost 激活 PNGTuber 失败:', err);
