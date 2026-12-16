@@ -44,12 +44,16 @@ async def backfill_startup_character_uids(config_manager, iter_managers):
         get_runtime(manager)
 
 
+def install_reviews(owner: RoleRuntime):
+    """Compose the built-in judgment domains for one role."""
+    from . import game_issue, stage_time, supervisor
+
+    return supervisor.install(owner, domains=(stage_time.install, game_issue.install))
+
+
 def install(owner: RoleRuntime) -> None:
     """Called once after publishing the manager's owner, before its first use."""
-    from . import (
-        expression,
-        supervisor,
-    )
+    from . import expression
 
     expression.install(owner)
-    supervisor.install(owner)
+    install_reviews(owner)

@@ -15,19 +15,23 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 | `NEKO_DELIBERATION_SESSION_MODEL` | 可选。填写当前文字会话的准确模型名，明确选择复用该实例。不默认回落到主聊 |
 | `NEKO_OFFLINE_REVIEW=1` | 关闭默认模型选择。离线测试只注入合成回调 |
 
-正常启动时，首次取得角色会话会自动执行 `composition.install → supervisor.install`。只选用当前文字实例时，请把 `NEKO_DELIBERATION_SESSION_MODEL` 设成该实例的准确模型名，并开启运行时和独立判断。仅配置模型名不会开启功能。没有可用判断时普通对话照常进行。
+正常启动时，首次取得角色会话会由 `composition.install(owner)` 装配独立判断。只选用当前文字实例时，请把 `NEKO_DELIBERATION_SESSION_MODEL` 设成该实例的准确模型名，并开启运行时和独立判断。仅配置模型名不会开启功能。没有可用判断时普通对话照常进行。
 
 宿主也可先调用 `settings.configure_reasoner_factory(factory)`。工厂可以返回 `MessageReasoner(invoke)`，其中 `await invoke(system, payload)` 接收两段已经按业务约束序列化的文字。也可返回异步函数，签名为 `async callback(question: str, facts: dict[str, str]) -> str`，在后台任务中返回建议 JSON。工厂本身必须只做本地装配，不随角色创建发起请求。传入 `None` 可以清除工厂。已注册工厂优先。工厂返回 `None` 会让本次角色没有判断服务，即使同时选了文字模型也不会回退。
 
 要使用独立于主聊的模型实例，宿主需要在创建首个角色前提供上述工厂。普通启动尚无按配置名取得专用模型实例的公开工厂。旧 `NEKO_DELIBERATION_MODEL` 单独设置时不会启动模型，也不会借同名的文字实例发起判断。
 
-主动选择文字实例后，只有当前会话模型名与选择一致时才使用它的 `llm.ainvoke`。该调用单独发送约束与问题事实，不附带旧聊天、工具或角色档案。共用实例仍可能按供应商规则产生实际用量。本地测试用合成对象核对调用参数，没有向模型服务提交内容。原生语音链路无需等待独立判断，不会为迟到结果补一轮语音。
+主动选择文字实例后，只有当前会话模型名与选择一致时才使用它的 `llm.ainvoke`。该调用单独发送约束与问题事实，不附带旧聊天、工具或角色档案。共用实例仍可能按供应商规则产生实际用量。本地测试用合成对象核对调用参数，没有向模型服务提交内容。
+
+调用次数与完整用量回执数分别统计。显式选择的文字实例按发起判断时的角色和资源池记账。每次调用先看 `response_metadata.token_usage`，再看 `usage_metadata`，只计入首份同时包含输入和输出数字的回执。两项都明确为零也算一份。仅有总数、单侧数字或缺少回执时，不增加 `usage_reports`。注入工厂只返回建议文本时，系统不会据此推算用量。
+
+原生语音只观察到转写、没有本轮答复读取方时，用户开口仍使过时的判断失效，但不会为该观察启动新的答复推理。语音链路无需等待独立判断，也不会为迟到结果补一轮语音。
 
 ## 如何接入
 
-1. 由组合入口先调用 `expression.install(owner)`，再调用 `supervisor.install(owner)`。一个角色只有一份 `reviews`。关停或缺少后端时返回 `None`。
+1. 默认入口先执行 `expression.install(owner)`，再由 `composition.install_reviews(owner)` 装配工时、游戏与约定判断。自行组合时，`supervisor.install(owner, *, domains=())` 只在首次装配时调用显式传入的注册器。省略 `domains` 不会自动加载默认领域。一个角色只有一份 `reviews`，再次调用会复用已有实例。开关关闭、额度为零或缺少可用判断回调时，首次装配返回 `None`。
 2. 用户明确问一局能否赶上已说出的时间，如“我还有5分钟就得走，一局要12分钟，还来得及吗？”。本地比较这两个数字，先把当前事实交给表达。其他业务可用 `supervisor.register(owner, name, resolver)` 注册同步识别函数，只对明确问题返回 `Issue`，离开时调用返回的注销函数。
-3. 分区通过 `supervisor.offer(owner, issue, source="specialist")` 提交。计时冲突独立使用 `source="brainstem"`。同一角色、同一目的和相同版本的事实合成一票。每份材料须带有效期和本地 `current()`，事件变化后要让旧版本立即失效。游戏换局还应调用 `supervisor.withdraw_game_time(owner, scene_id)`。
+3. 已有 `Issue` 时，分区通过 `supervisor.offer(owner, issue, source="specialist")` 提交。由业务自行读取现场时，用 `Reviews.observe(purpose, *, source)` 代替 `observe_stage`。例如 `reviews.observe("stage_time", source="brainstem")` 由计时器触发，分区观察使用 `source="specialist"`。领域未注册观察回调时返回 `None`。同一角色、同一目的和相同版本的事实复用一次判断。每份材料须带有效期和本地 `current()`，事件变化后要让旧版本立即失效。游戏换局时调用 `game_issue.withdraw_game_time(owner, scene_id)`，传入旧局的编号。
 4. 角色内核一起创建事实分支和判断分支。后台只在原事实、版本与时限仍有效时发布。读者在构造主聊输入时按版本读回。用户可追问“刚才的建议呢？”或 `/neko advice`。换题、改口、计时切换、作品变更或角色退役会使过期结果不可读。
 5. 游戏剩余时限只是一局的上限，不能当成必然耗时。工作阶段的已结算工时、余额和专注时段上限分别计算。休息时新增工时为零，已分配余额保持不变。明确问数字时只给本地计算，询问安排时才允许带上原建议和条件。
 
@@ -35,7 +39,9 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 
 业务可以按角色注册 `supervisor.register(owner, purpose, resolver, policy=...)`。注册名与 `Issue.purpose` 相同时，三种来源都使用同一份本地 `Policy`。其中 `instruction` 负责生成固定约束和已算好的数字，`require_all` 决定是否逐项核对引用，`project` 只控制读回时显示的事实。原始问题和证据始终单独保留。只询问数字时，识别函数可返回 `Question(issue, advice=False)`。
 
-表达接受本轮提议时调用 `supervisor.propose(owner, issue)`。新建或复用已有判断都会绑定下一次追问，不会因此提高后台优先级。单独的分区或计时观察不会替用户选定追问对象。注销自定义规则后，对应的旧结果不可再读。
+表达接受本轮提议时调用 `supervisor.propose(owner, issue)`。新建或复用已有判断都会绑定下一次追问，不会因此提高后台优先级。单独的分区或计时观察不会替用户选定追问对象。
+
+调用注册时返回的注销函数，只会使依赖这次注册的判断和追问结果失效。独立提交的其他判断及后来替换的注册仍然有效。注销不会被记作用户拒绝，之后仍可就相同问题重新提议。
 
 ## 在普通聊天里试用
 
@@ -51,8 +57,8 @@ PR05 把三个入口接到同一个角色会话。用户直接提问、业务分
 
 ## 定向验收
 
-- `uv run --offline --no-sync python -m pytest -q tests/unit/test_domain_proposal.py` 用合成的歌单选择证明非工时问题也能合并三路、追问、改口和隔离角色规则。此用例没有接入歌单应用。
+- `uv run --offline --no-sync python -m pytest -q tests/unit/test_domain_proposal.py` 用合成的歌单选择验证三路合并、追问、改口、角色隔离，以及注销规则时保留独立判断。此用例没有接入歌单应用。
 
-- `uv run --offline --no-sync python -m pytest -q tests/unit/test_role_deliberation.py tests/unit/test_role_supervisor.py` 使用本地合成输入检查三路合并、角色隔离、原话改口、过期和实例选择。
+- `uv run --offline --no-sync python -m pytest -q tests/unit/test_role_deliberation.py tests/unit/test_role_supervisor.py` 使用本地合成输入检查三路合并、角色隔离、原话改口、过期和实例选择，并核对无读取方的语音观察、显式文字实例的完整与不完整回执。
 - `uv run --offline --no-sync python -m pytest -q tests/unit/test_stage_proposal.py` 从普通文字输入开始，经过两种文字协议、用户追问和撤回。使用预置的合成作品和计时快照，固定主聊的选择与本地判断的答复。该测试不代表真实模型选择率、实际费用或首次采纳成功。
 - 合入 PR10 和 PR11 后可运行 `uv run --offline --no-sync python -m pytest -q tests/unit/test_review_work_snapshot.py`。本例用临时账本预置已采纳目标和 10 分钟额度，未覆盖首次采纳与设置。切到工作时没有计时，独立判断调用 0 次。工作 1 秒后开始休息，原材料变为还需 899 秒、额度 599 秒、本时段可新增 0 秒。三路合计调用 1 次，数字和策略追问不另计。

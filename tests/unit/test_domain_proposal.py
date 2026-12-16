@@ -23,6 +23,35 @@ def _choice():
     )
 
 
+async def test_installed_observer_shares_one_review_with_the_explicit_question(create):
+    issue = _choice()
+    removers = []
+
+    def install_playlist(host):
+        def observe(source):
+            return host.offer(issue, source=source)
+
+        removers.append(supervisor.register(
+            host.owner, issue.purpose, lambda turn: issue if turn.text == QUESTION else None,
+            policy=supervisor.Policy(observe=observe),
+        ))
+
+    owner, host, reason = create(domains=(install_playlist,))
+    assert supervisor.install(owner, domains=(install_playlist,)) is host
+    remove, = removers
+    assert host.observe("unknown", source="brainstem") is None
+    item = host.observe(issue.purpose, source="brainstem")
+    assert item is not None and host.observe(issue.purpose, source="specialist") is item
+    assert host.last is None
+    read = say(owner, QUESTION)
+    assert host.last is item and item.sources == {"expression", "specialist", "brainstem"}
+    await collect(host)
+    assert json.loads(read())["advice"]["suggestion"] == "Wait"
+    remove()
+    assert read() is None and host.observe(issue.purpose, source="specialist") is None
+    reason.assert_awaited_once()
+
+
 @pytest.mark.parametrize("first", ["expression", "specialist", "brainstem"])
 async def test_domain_proposal_becomes_the_follow_up_subject_once(create, monkeypatch, first):
     monkeypatch.setenv("NEKO_DELIBERATION_PROPOSALS", "1")

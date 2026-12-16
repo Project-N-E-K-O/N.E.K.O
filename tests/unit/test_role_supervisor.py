@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from main_logic.role_runtime import expression, game_issue, resources, runtime, settings, supervisor
+from main_logic.role_runtime import composition, expression, game_issue, resources, runtime, settings, supervisor
 from main_logic.role_runtime.conflicts import GameConflict
 
 pytestmark = pytest.mark.asyncio
@@ -29,14 +29,14 @@ async def create(monkeypatch):
     monkeypatch.setattr(runtime, "_identity", lambda manager: manager.name if settings.enabled() else None)
     owners = []
 
-    def make(name="A", reasoner=reply):
+    def make(name="A", reasoner=reply, *, domains=None):
         callback = AsyncMock(side_effect=reasoner)
         monkeypatch.setattr(settings, "configured_reasoner", lambda: callback)
         manager = SimpleNamespace(name=name)
         manager._role_runtime = owner = runtime.RoleRuntime(manager, name)
         owners.append(owner)
         expression.install(owner)
-        host = supervisor.install(owner)
+        host = composition.install_reviews(owner) if domains is None else supervisor.install(owner, domains=domains)
         return owner, host, callback
 
     yield make
@@ -186,10 +186,10 @@ async def test_work_timer_uses_one_settlement_through_read_and_correction(create
     desk = owner.attach("work", SimpleNamespace(
         mode="work", quiet=True, timer=SimpleNamespace(interval=lambda: interval),
     ))
-    assert host.observe_stage(source="specialist") is None
+    assert host.observe("stage_time", source="specialist") is None
     desk.quiet = False
-    automatic = host.observe_stage(source="brainstem")
-    assert automatic is not None and host.observe_stage(source="specialist") is automatic
+    automatic = host.observe("stage_time", source="brainstem")
+    assert automatic is not None and host.observe("stage_time", source="specialist") is automatic
     first = say(owner, "这件作品的阶段目标来得及吗？")
     assert host.last is automatic
     numeric = json.loads(first())["role_observation"]

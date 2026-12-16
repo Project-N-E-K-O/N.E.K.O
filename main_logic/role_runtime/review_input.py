@@ -26,13 +26,6 @@ def follow_up(text: str) -> bool:
     return _phrase(text) in _FOLLOW_UP
 
 
-def install_domains(host):
-    from . import game_issue, stage_time
-
-    stage_time.install(host)
-    game_issue.install(host)
-
-
 def render(issue, advice, project=None):
     facts = {key: value for key, _, value in issue.facts}
     if project:

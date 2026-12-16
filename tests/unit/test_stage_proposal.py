@@ -63,7 +63,7 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
     try:
         _work(owner)
         if source == "specialist":
-            original = host.observe_stage(source="specialist")
+            original = host.observe("stage_time", source="specialist")
         else:
             runtime.interrupt(manager)
             turn = expression.Turn(owner, WORRY, "text", owner.input_revision)
@@ -93,7 +93,7 @@ async def test_review_reuse_requires_same_manager_generation(monkeypatch, reload
             return
         assert host.last is not original and host.read(original) is None
         assert follow is None or "advice" not in json.loads(follow())
-        fresh = host.observe_stage(source="brainstem")
+        fresh = host.observe("stage_time", source="brainstem")
         assert fresh is not None and fresh is not original
         await collect(host)
         assert host.read(fresh)["suggestion"] == "Wait" and reasoner.await_count == 2
@@ -143,7 +143,7 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
 
         expression.register(owner, "style", lambda turn: lambda: '{"length":"expanded"}', background=True)
     if case == "existing":
-        original = host.observe_stage(source="specialist")
+        original = host.observe("stage_time", source="specialist")
         assert original is not None
     if case == "enough":
         budget.remaining_s = 1200
@@ -158,8 +158,8 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
             prompts.append(prompt)
             marker = next(iter(PRIVATE.findall(prompt)), "")
             if marker and case == "during":
-                host.observe_stage(source="specialist")
-                host.observe_stage(source="brainstem")
+                host.observe("stage_time", source="specialist")
+                host.observe("stage_time", source="brainstem")
             if marker and case == "changed":
                 budget.revision = "r2"
             suffix = "" if case == "omitted" else marker
@@ -207,14 +207,15 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
             assert host.last is None and not calls
             if case == "refusal":
                 assert "declined_analysis" in prompt and "上次结算" not in prompt
-                assert host.observe_stage(source="brainstem") is None
-                assert host.observe_stage(source="specialist") is None
+                assert host.observe("stage_time", source="brainstem") is None
+                assert host.observe("stage_time", source="specialist") is None
                 manager._reload_generation = getattr(manager, "_reload_generation", 0) + 1
-                assert host.observe_stage(source="specialist") is None
+                assert host.observe("stage_time", source="specialist") is None
             return
         item = host.last
         assert item is not None
-        assert host.observe_stage(source="brainstem") is host.observe_stage(source="specialist") is item
+        assert host.observe("stage_time", source="brainstem") is item
+        assert host.observe("stage_time", source="specialist") is item
         if case == "existing":
             assert item is original and item.sources == {"brainstem", "specialist"}
         else:
@@ -230,7 +231,7 @@ async def test_typed_work_proposal(monkeypatch, provider, case):
         await say("别分析了。")
         assert item.status == "stale"
         assert "Wait" not in await say("刚才的建议呢？")
-        assert host.observe_stage(source="specialist") is None
+        assert host.observe("stage_time", source="specialist") is None
         assert resources.inference_budget.snapshot()["deliberation"]["attempts"] == len(calls) == 1
     finally:
         await owner.aclose()

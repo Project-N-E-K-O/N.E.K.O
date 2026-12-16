@@ -250,9 +250,9 @@ class Reviews:
             return None
         return self.kernel.read(self.owner.root, item.reasoning, revision=item.answer)
 
-    def observe_stage(self, *, source: str) -> Review | None:
-        """Existing work and hobby producers share one per-role observer."""
-        binding = self.resolvers.get("stage_time")
+    def observe(self, purpose: str, *, source: str) -> Review | None:
+        """Forward a local observation to the registered domain for this role."""
+        binding = self.resolvers.get(purpose)
         observe = binding.policy.observe if binding else None
         return observe(source) if observe else None
 
@@ -355,7 +355,7 @@ class Reviews:
             await asyncio.gather(*tuple(self._tasks), return_exceptions=True)
 
 
-def install(owner) -> Reviews | None:
+def install(owner, *, domains=()) -> Reviews | None:
     """Called by composition.install. No model startup or background work at import."""
     existing = owner.component("reviews")
     if existing is not None:
@@ -363,13 +363,14 @@ def install(owner) -> Reviews | None:
     limit = resources.deliberation_limit()
     if not settings.deliberation_enabled() or not limit:
         return None
-    from .review_input import configured_reasoner, install_domains
+    from .review_input import configured_reasoner
 
     callback = configured_reasoner(owner)
     if callback is None:
         return None
     host = owner.attach("reviews", Reviews(owner, callback, limit))
-    install_domains(host)
+    for installer in domains:
+        installer(host)
     expression.register(owner, "reviews", host.prepare, priority=100)
     return host
 
@@ -403,10 +404,3 @@ def offer(owner, issue, *, source) -> Review | None:
 def propose(owner, issue) -> Review | None:
     host = owner.component("reviews") if owner is not None else None
     return host.offer(issue, source="expression", proposed=True) if host is not None else None
-
-
-def withdraw_game_time(owner, scene_id: str) -> None:
-    host = owner.component("reviews") if owner is not None else None
-    if host is not None and (item := host._reviews.get("game_time")):
-        if item.issue.key[0] == scene_id:
-            host._drop(item)

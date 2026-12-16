@@ -192,3 +192,10 @@ def install(host):
 
     register(host.owner, "game_time", current_round)
     register(host.owner, "appointment", _question, policy=Policy(project=_project))
+
+
+def withdraw_game_time(owner, scene_id: str) -> None:
+    host = owner.component("reviews") if owner is not None else None
+    if host is not None and (item := host._reviews.get("game_time")):
+        if item.issue.key[0] == scene_id:
+            host._drop(item)
