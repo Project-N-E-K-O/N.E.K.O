@@ -30,6 +30,7 @@ from memory.experiences import (
     span_event_window,
     span_fingerprint,
 )
+from memory.dialogue_window import OMISSION, dialogue_window
 from memory.message_sources import (
     is_game_archive_tail_message,
     is_theater_episode_summary,
@@ -394,7 +395,7 @@ async def _await_recent_mutation_to_completion(
     return result
 
 
-_REVIEW_TRUNCATION_SEPARATOR = "…[省略中段]…"
+_REVIEW_TRUNCATION_SEPARATOR = OMISSION
 _OUTER_FENCE_OPEN_RE = re.compile(
     r'^(?P<fence>`{3,})(?:[ \t]*(?P<lang>[a-zA-Z][a-zA-Z0-9_-]*))?(?:[ \t]*\r?\n|[ \t]+)'
 )
@@ -789,8 +790,6 @@ def _render_review_message_content(message) -> tuple[str, bool]:
     (head+tail). Truncated rows are restored verbatim from ``snapshot`` on
     commit so review never writes truncated content back to disk.
     """
-    from utils.tokenize import truncate_head_tail_tokens
-
     raw = _review_message_content(message)
     if not raw:
         return raw, False
@@ -798,9 +797,7 @@ def _render_review_message_content(message) -> tuple[str, bool]:
         rendered = _memo_for_refeed(raw)
         return rendered, (rendered != raw)
     half_cap = RECENT_PER_MESSAGE_MAX_TOKENS // 2
-    rendered = truncate_head_tail_tokens(
-        raw, half_cap, half_cap, separator=_REVIEW_TRUNCATION_SEPARATOR,
-    )
+    rendered = dialogue_window(message, raw, half_cap * 2)
     return rendered, (rendered != raw)
 
 
@@ -3093,14 +3090,12 @@ class CompressedRecentHistoryManager:
             logger.debug(f"[RecentHistory] {lanlan_name}: 写 recent_meta 失败: {e}")
 
     def _render_message_content(self, msg):
-        from utils.tokenize import truncate_head_tail_tokens, truncate_to_tokens
-
         content = getattr(msg, 'content', '')
         if _is_memo_message(msg):
             return _memo_for_refeed(content)
-        half_cap = self._summary_message_half_cap()
+        limit = self._summary_message_half_cap() * 2
         if isinstance(content, str):
-            return truncate_head_tail_tokens(content, half_cap, half_cap)
+            return dialogue_window(msg, content, limit)
         parts = []
         try:
             for item in content:
@@ -3110,31 +3105,21 @@ class CompressedRecentHistoryManager:
                     parts.append(str(item))
         except Exception:
             parts = [str(content)]
-        return truncate_head_tail_tokens(
-            "\n".join(parts),
-            half_cap,
-            half_cap,
-        )
+        return dialogue_window(msg, "\n".join(parts), limit)
 
     @staticmethod
     def _summary_message_half_cap():
         return RECENT_PER_MESSAGE_MAX_TOKENS // 2
 
     def _summary_prompt_locale_text(self, messages):
-        from utils.tokenize import truncate_head_tail_tokens
-
-        half_cap = self._summary_message_half_cap()
+        limit = self._summary_message_half_cap() * 2
         user_messages = [
             msg for msg in messages
             if _message_prompt_role(msg) in {'human', 'user'}
         ]
         locale_messages = user_messages or messages
         return "\n".join(
-            truncate_head_tail_tokens(
-                _message_locale_text(msg),
-                half_cap,
-                half_cap,
-            )
+            dialogue_window(msg, _message_locale_text(msg), limit)
             for msg in locale_messages
         )
 
