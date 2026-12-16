@@ -35,6 +35,20 @@ class Leaf:
     projection: dict | None = None
 
 
+async def _settle(future: asyncio.Future) -> asyncio.CancelledError | None:
+    """Wait through caller cancellation without passing it to owned work.
+
+    The owner must inspect the outcome and then re-raise the cancellation.
+    """
+    cancelled = None
+    while not future.done():
+        try:
+            await asyncio.wait({future})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    return cancelled
+
+
 @contextmanager
 def cancel_on_change(
     changed: asyncio.Future[None], *, interruptible: Callable[[], bool] | None = None,
@@ -434,9 +448,9 @@ class SessionKernel:
 
     def commit_group(self, group: PreparedGroup) -> tuple[SessionHandle, ...]:
         """Recompute the exact victims now. No scheduling, I/O or policy callback."""
-        if not self.can_read_prepared(group.parent, group):
-            raise SessionError("preparation expired or used")
         try:
+            if not self.can_read_prepared(group.parent, group):
+                raise SessionError("preparation expired or used")
             self._register(group._rows)
         except SessionError:
             group.discard()
@@ -530,11 +544,18 @@ class SessionKernel:
         The caller owns this subscription and should cancel it when finished.
         The owner keeps its original deadline. Callbacks run off the mutation stack.
         """
-        self._tick()
+        return self.watch_revision_lifetime(source, revision)[0]
+
+    def watch_revision_lifetime(
+        self, source: SessionHandle, revision: int,
+    ) -> tuple[asyncio.Future[None], float | None]:
+        """Subscribe and report the remaining session lifetime at the same clock tick."""
+        now = self._tick()
         row = self._require(source, "active")
         if type(revision) is not int or not row.current(revision):
             raise SessionError("stale revision")
-        return row.signal()
+        deadline = row.info.deadline
+        return row.signal(), None if deadline is None else deadline - now
 
     def watch_projection(self, source: SessionHandle, revision: int) -> tuple[asyncio.Future[None], float]:
         """An independent subscription to changes of one published projection.
@@ -755,6 +776,7 @@ class SessionKernel:
 
     async def _attach(self, path: Path, notify: Callable[[], None]) -> None:
         """Merge dormant roots in one loop turn, leaving live handles untouched."""
+        path = Path(path).absolute()
         async with self._save_lock:
             if self._path is not None:
                 raise SessionError("checkpoint already bound")
@@ -903,16 +925,16 @@ class SessionKernel:
             )
             # Cancelling the awaiting task cannot stop SQLite in another thread.
             # Retain ownership until its commit status is known.
-            cancelled = False
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    cancelled = True
-            self._generation = task.result()
+            cancelled = await _settle(task)
+            try:
+                self._generation = task.result()
+            except Exception as exc:
+                if cancelled is not None:
+                    raise cancelled from exc
+                raise
             self._path = path
-            if cancelled:
-                raise asyncio.CancelledError
+            if cancelled is not None:
+                raise cancelled
             return self._generation
 
     @classmethod

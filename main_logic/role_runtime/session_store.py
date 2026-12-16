@@ -48,7 +48,21 @@ def _checkpoint(path: Path, *, write: bool):
             table = db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='role_sessions' COLLATE NOCASE"
             ).fetchone()
-            if not table:
+            if table:
+                # Writes use positional VALUES. Require the original order and
+                # role as the sole primary key, even when the table is empty.
+                layout = [
+                    (name.lower(), declared.upper(), pk)
+                    for _, name, declared, _, _, pk in db.execute("PRAGMA table_info(role_sessions)")
+                ]
+                if layout != [
+                    ("role", "TEXT", 1),
+                    ("generation", "INTEGER", 0),
+                    ("payload", "BLOB", 0),
+                    ("digest", "BLOB", 0),
+                ]:
+                    raise CheckpointError("incompatible checkpoint schema")
+            else:
                 # Only a pristine database can be an interrupted first save.
                 if (
                     db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
@@ -67,6 +81,8 @@ def _checkpoint(path: Path, *, write: bool):
         # Extended result codes carry SQLite's primary code in the low byte.
         # Preserve lock, I/O and other operational failures for the caller.
         code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if code == sqlite3.SQLITE_TOOBIG:
+            raise CheckpointError("checkpoint exceeds SQLite size limit") from exc
         if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
             raise
         raise CheckpointError("invalid checkpoint database") from exc

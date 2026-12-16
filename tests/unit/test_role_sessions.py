@@ -176,7 +176,7 @@ async def test_deadline_between_query_and_subscription_is_an_unavailable_read(mo
     with partition.work(host) as branch:
         if revision:
             kernel.publish(branch, {"round": 1})
-        method = "watch_projection" if revision else "watch_revision"
+        method = "watch_projection" if revision else "watch_revision_lifetime"
         subscribe = getattr(kernel, method)
 
         def expire_then_subscribe(*args):
@@ -191,9 +191,10 @@ async def test_deadline_between_query_and_subscription_is_an_unavailable_read(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["discard", "commit", "full"])
+@pytest.mark.parametrize("outcome", ["discard", "commit", "full", "expired", "changed", "retired"])
 async def test_prepared_watchers_follow_the_registration_outcome(outcome):
-    kernel = SessionKernel("lan", max_sessions=3)
+    now = 0
+    kernel = SessionKernel("lan", max_sessions=3, clock=lambda: now)
     root = kernel.create("expression", permissions=ROOT, priority=100)
     group = kernel.fork_group(
         root, (Leaf("facts", 30, 256, {"round": 1}), Leaf("thought", 30, 256)),
@@ -202,11 +203,22 @@ async def test_prepared_watchers_follow_the_registration_outcome(outcome):
     first, second = group.watch(0), group.watch(1)
     if outcome == "commit":
         facts, thought = kernel.commit_group(group)
+        with pytest.raises(SessionError):
+            kernel.commit_group(group)
         group.discard()
         assert not first.done() and not second.done()
         kernel.cancel(facts)
         assert first.done() and not second.done()
         kernel.destroy(thought)
+    elif outcome in {"expired", "changed", "retired"}:
+        if outcome == "expired":
+            now = 30
+        elif outcome == "changed":
+            kernel.publish(root, {"round": 2})
+        else:
+            kernel.destroy(root)
+        with pytest.raises(SessionError):
+            kernel.commit_group(group)
     elif outcome == "full":
         kernel.fork(root, "other", priority=30)
         with pytest.raises(SessionBusy):
@@ -297,10 +309,11 @@ async def test_unrecognised_checkpoint_has_a_stable_error_and_preserves_the_file
 async def test_local_read_observes_completion_while_a_callback_is_suspended(finish):
     import asyncio
 
-    kernel = SessionKernel("lan")
+    now = 0
+    kernel = SessionKernel("lan", clock=lambda: now)
     root = kernel.create("expression", permissions=ROOT, priority=100)
     host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
-    partition = Partition("game", priority=30, ttl=0.15 if finish == "deadline" else 10, max_bytes=256)
+    partition = Partition("game", priority=30, ttl=10, max_bytes=256)
     started, checked = asyncio.Event(), asyncio.Event()
     closed, drained = asyncio.Event(), asyncio.Event()
     never = asyncio.Event()
@@ -334,6 +347,8 @@ async def test_local_read_observes_completion_while_a_callback_is_suspended(fini
             ))
             try:
                 await checked.wait()
+                if finish == "deadline":
+                    now = 10
                 if finish == "revision":
                     await started.wait()
                     kernel.cancel(branch)
@@ -350,3 +365,182 @@ async def test_local_read_observes_completion_while_a_callback_is_suspended(fini
                 reading.cancel()
                 await asyncio.gather(reading, return_exceptions=True)
     assert kernel.list_sessions() == (kernel.query(root),)
+
+
+@pytest.mark.asyncio
+async def test_relative_checkpoint_binding_round_trips_the_same_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "progress.sqlite"
+    relative = path.relative_to(tmp_path)
+    kernel = SessionKernel("lan")
+    await kernel._attach(relative, lambda: None)
+    root = kernel.create("life", permissions=ROOT | {"progress"})
+    kernel.record_progress(root, {"stage": 2})
+    assert await kernel.save(relative) == 1
+    assert await kernel.save(path) == 2
+    with pytest.raises(CheckpointError, match="checkpoint path changed"):
+        await kernel.save("different.sqlite")
+    assert not (tmp_path / "different.sqlite").exists()
+    restored = SessionKernel("lan")
+    await restored._attach(relative, lambda: None)
+    (item,) = restored.list_sessions()
+    assert item.session_id == root.session_id
+    resumed = restored.resume(restored.recovery_handle(item.session_id), permissions=ROOT | {"progress"})
+    assert restored.progress(resumed) == {"stage": 2}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_cancelled_save_preserves_the_actual_commit_outcome(monkeypatch, tmp_path, failed):
+    import asyncio
+    import threading
+
+    from main_logic.role_runtime import session_store
+
+    kernel = SessionKernel("lan")
+    path = tmp_path / "checkpoint.sqlite"
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    save = session_store.save
+    failure = CheckpointError("concurrent checkpoint")
+
+    def pending(*args):
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=5)
+        if failed:
+            raise failure
+        return save(*args)
+
+    with monkeypatch.context() as m:
+        m.setattr(session_store, "save", pending)
+        writing = asyncio.create_task(kernel.save(path))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            writing.cancel()
+            await asyncio.sleep(0)
+            assert not writing.done()
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await writing
+    assert caught.value.__cause__ is (failure if failed else None)
+    assert await kernel.save(path) == (1 if failed else 2)
+
+
+def test_checkpoint_size_error_is_distinct_from_operational_errors(tmp_path, monkeypatch):
+    import sqlite3
+
+    from main_logic.role_runtime import session_store
+
+    path = tmp_path / "checkpoint.sqlite"
+    session_store.save(path, "lan", 0, {"stage": 1})
+
+    def fail_read(*_args):
+        raise failure
+
+    monkeypatch.setattr(session_store, "_current", fail_read)
+    failure = sqlite3.DataError("string or blob too big")
+    failure.sqlite_errorcode = sqlite3.SQLITE_TOOBIG
+    with pytest.raises(CheckpointError) as caught:
+        session_store.load(path, "lan")
+    assert caught.value.__cause__ is failure
+    failure = sqlite3.OperationalError("busy")
+    failure.sqlite_errorcode = sqlite3.SQLITE_BUSY
+    with pytest.raises(sqlite3.OperationalError) as busy:
+        session_store.load(path, "lan")
+    assert busy.value is failure
+
+
+@pytest.mark.asyncio
+async def test_unpublished_read_uses_its_parent_deadline(monkeypatch):
+    import asyncio
+
+    now = 200
+    kernel = SessionKernel("lan", clock=lambda: now)
+    root = kernel.create("expression", permissions=ROOT, priority=100, ttl=8)
+    host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
+    partition = Partition("game", priority=30, ttl=30, max_bytes=256)
+    deadline = []
+    wait = asyncio.wait
+
+    async def advance(tasks, *, timeout=None, **kwargs):
+        nonlocal now
+        if timeout is not None:
+            deadline.append(timeout)
+            now = 208
+            return set(), tasks
+        return await wait(tasks, timeout=timeout, **kwargs)
+
+    async def request(_live):
+        await asyncio.Event().wait()
+
+    with partition.work(host) as branch:
+        now = 207
+        monkeypatch.setattr(asyncio, "wait", advance)
+        assert await partition.wait_read(host, branch, request, current=host.current, poll=5) is None
+    assert len(deadline) == 1 and 0 < deadline[0] <= 1
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_partition_cleanup_keeps_the_slot_until_drained():
+    import asyncio
+
+    kernel = SessionKernel("lan")
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
+    partition = Partition("game", priority=30, ttl=30, max_bytes=256)
+    started, closing = asyncio.Event(), asyncio.Event()
+    release, drained = asyncio.Event(), asyncio.Event()
+
+    async def pending(_live):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closing.set()
+            await release.wait()
+            drained.set()
+
+    async def run():
+        with partition.work(host) as branch:
+            branches.append(branch)
+            await partition.wait_read(host, branch, pending, current=host.current)
+
+    branches = []
+    async with asyncio.timeout(3):
+        reading = asyncio.create_task(run())
+        try:
+            await started.wait()
+            kernel.cancel(branches[0])
+            await closing.wait()
+            reading.cancel()
+            await asyncio.sleep(0)
+            assert kernel.query(branches[0]) is not None
+        finally:
+            release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+    assert drained.is_set() and kernel.query(branches[0]) is None
+
+
+@pytest.mark.parametrize("declaration", [
+    "role TEXT PRIMARY KEY",
+    "role TEXT, generation INTEGER NOT NULL, payload BLOB NOT NULL, digest BLOB NOT NULL",
+])
+def test_checkpoints_reject_the_wrong_table_layout(tmp_path, declaration):
+    import sqlite3
+    from contextlib import closing
+
+    from main_logic.role_runtime import session_store
+
+    path = tmp_path / "other.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(f"CREATE TABLE role_sessions ({declaration})")
+        db.commit()
+    before = path.read_bytes()
+    with pytest.raises(CheckpointError):
+        session_store.load(path, "lan")
+    with pytest.raises(CheckpointError):
+        session_store.save(path, "lan", 0, {"round": 1})
+    assert path.read_bytes() == before

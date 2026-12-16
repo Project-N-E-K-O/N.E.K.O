@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from collections.abc import Iterator
 from typing import Protocol
 
-from .sessions import SessionError, SessionHandle, SessionKernel
+from .sessions import SessionError, SessionHandle, SessionKernel, _settle
 
 
 class _PartitionHost(Protocol):
@@ -86,6 +86,8 @@ class Partition:
     ):
         """Keep an outstanding read inside work(), including transport drain.
 
+        Revision zero watches the unpublished state. The first publication
+        invalidates that read, including a request completing in the same turn.
         Callers supply a cold factory and their own authority checks. A legacy
         read without a kernel still observes its original local deadline.
         """
@@ -105,9 +107,10 @@ class Partition:
             try:
                 if revision:
                     changed, remaining = host.kernel.watch_projection(branch, revision)
-                    deadline = min(deadline, loop.time() + remaining)
                 else:
-                    changed = host.kernel.watch_revision(branch, 0)
+                    changed, remaining = host.kernel.watch_revision_lifetime(branch, 0)
+                if remaining is not None:
+                    deadline = min(deadline, loop.time() + remaining)
             except SessionError:
                 # Subscribing advances the kernel clock and can cross the deadline.
                 return None
@@ -170,7 +173,9 @@ class Partition:
                 for worker in workers:
                     if not worker.done():
                         worker.cancel()
-                await asyncio.gather(*workers, return_exceptions=True)
+                cancelled = await _settle(asyncio.gather(*workers, return_exceptions=True))
+                if cancelled is not None:
+                    raise cancelled
             return task.result() if live() else None
         finally:
             if changed is not None:
