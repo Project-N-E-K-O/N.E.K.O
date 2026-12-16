@@ -347,7 +347,7 @@ def reminder(desk, interval):
     return None
 
 
-async def consume(desk, text, enabled):
+async def consume(desk, text, enabled, *, on_dispatch_attempted=None):
     owner = desk.owner
     manager = owner.manager
     working = desk.mode == "work"
@@ -371,6 +371,10 @@ async def consume(desk, text, enabled):
                 and getattr(manager, "session", None) is session)
 
     local = await enabled("focus")
+    # From here the command is consumed synchronously. Cancellation while
+    # localizing its result must not put the command back into the input queue.
+    if callable(on_dispatch_attempted):
+        on_dispatch_attempted()
     if not current():
         return True
     item = _active(desk)

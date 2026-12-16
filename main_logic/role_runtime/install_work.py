@@ -289,15 +289,18 @@ class WorkDesk:
         self.timer.sit()
 
 
-async def try_local_read(owner, text: str) -> bool:
+async def try_local_read(owner, text: str, *, on_dispatch_attempted=None) -> bool:
     """Dispatch a whole local instruction once, before a model turn begins."""
     work = owner.component("work")
     if work is None or not isinstance(text, str):
         return False
-    if await work_note.consume(work, text, selected):
+    if await work_note.consume(work, text, selected, on_dispatch_attempted=on_dispatch_attempted):
         return True
     read = getattr(owner.component("life"), "try_local_read", None)
-    return bool(read and await read(text))
+    handled = bool(read and await read(text))
+    if handled and callable(on_dispatch_attempted):
+        on_dispatch_attempted()
+    return handled
 
 
 def install(owner) -> None:

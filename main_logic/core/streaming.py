@@ -1215,9 +1215,9 @@ class StreamingMixin:
                                 return (self.session is role_session and owner.current()
                                         and owner.input_revision == revision)
 
-                            local_read = await try_local_read(owner, record_data)
-                            if local_read and callable(on_dispatch_attempted):
-                                on_dispatch_attempted()
+                            local_read = await try_local_read(
+                                owner, record_data, on_dispatch_attempted=on_dispatch_attempted,
+                            )
                             if not _same_read_turn():
                                 return
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,

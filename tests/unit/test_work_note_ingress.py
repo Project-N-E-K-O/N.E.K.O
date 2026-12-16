@@ -64,6 +64,32 @@ async def send(owner, text):
     return block["text"]
 
 
+async def test_cancelled_flush_keeps_only_the_suffix_after_bookmark_save(desk, monkeypatch):
+    import asyncio
+
+    owner, _ = desk
+    manager = owner.manager
+    save = {"input_type": "text", "source": "react-chat-window", "data": "/neko bookmark save Draft A"}
+    later = {"input_type": "text", "source": "react-chat-window", "data": "later"}
+    manager.pending_input_data.extend([save, later])
+    to_thread = asyncio.to_thread
+
+    async def cancel_before_translation(fn, *args, **kwargs):
+        if fn is install_work.work_note._reply:
+            assert owner.component("work").timer.bookmark.body == "Draft A"
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        return await to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", cancel_before_translation)
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.create_task(manager._flush_pending_input_data())
+        assert manager.pending_input_data == [later]
+    finally:
+        await owner.aclose()
+
+
 @pytest.mark.parametrize("text,keep_note", [
     ("取消这次书签提醒", False), ("先别提示了", False),
     ("我换任务了", False), ("取消卡点提醒", True),
