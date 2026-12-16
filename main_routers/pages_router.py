@@ -147,6 +147,7 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     *_PROJECT_ROOT.glob("static/app/app-ui/*.js"),
     _PROJECT_ROOT / "static/common_ui.js",
     _PROJECT_ROOT / "static/common-ui-hud.js",
+    _PROJECT_ROOT / "static/app/cross-window-bus.js",
     _PROJECT_ROOT / "static/app/cross-window-chat-mirror.js",
     _PROJECT_ROOT / "static/jukebox/music_ui.js",
     _PROJECT_ROOT / "static/css/music_ui.css",

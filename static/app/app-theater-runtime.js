@@ -75,8 +75,29 @@
         }
         return fallback;
     }
+    var THEATER_RUNTIME_BUS_TOPIC = 'theater-runtime';
+    var THEATER_MIRROR_BUS_TOPIC = 'theater-mirror';
+    var SELECTOR_MIRRORED_ACTIONS = Object.freeze({
+        'theater:host-candidate': true,
+        'theater:start-accepted': true,
+        'theater:launch-ready': true,
+        'theater:start-ready': true,
+        'theater:post-end': true
+    });
+    function getCrossWindowBus() {
+        var bus = window.nekoCrossWindowBus;
+        return (bus && typeof bus.publish === 'function' && typeof bus.subscribe === 'function') ? bus : null;
+    }
     function postMessage(message) {
         var payload = transport.createMessage('theater-runtime', message);
+        var bus = getCrossWindowBus();
+        if (bus) {
+            bus.publish(THEATER_RUNTIME_BUS_TOPIC, payload, { targetScope: 'others' });
+            if (state.channel && SELECTOR_MIRRORED_ACTIONS[payload.action]) {
+                try { state.channel.postMessage(Object.assign({}, payload, { __nekoBusMirrored: true })); } catch (_) {}
+            }
+            return payload;
+        }
         if (state.channel) { try { state.channel.postMessage(payload); } catch (_) {} }
         return payload;
     }
@@ -101,7 +122,7 @@
     }
     function relayLaunchToDesktopChat(message) {
         var launchId = String(message && message.launch_id || '');
-        if (!launchId || !state.channel) return false;
+        if (!launchId || (!getCrossWindowBus() && !state.channel)) return false;
         stopDesktopLaunchRelay(launchId);
         var attempts = 0;
         function relay() {
@@ -658,7 +679,23 @@
     // find the channel open.
     var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
     function openMirrorChannel() {
-        if (mirrorChan || typeof BroadcastChannel === 'undefined') return mirrorChan;
+        if (mirrorChan) return mirrorChan;
+        var bus = getCrossWindowBus();
+        if (bus) {
+            var unsub = bus.subscribe(THEATER_MIRROR_BUS_TOPIC, function (envelope) {
+                onMirrorMessage({ data: envelope && envelope.payload });
+            });
+            mirrorChan = {
+                postMessage: function (payload) {
+                    bus.publish(THEATER_MIRROR_BUS_TOPIC, payload, { targetScope: 'pet' });
+                },
+                close: function () {
+                    if (typeof unsub === 'function') { unsub(); unsub = null; }
+                }
+            };
+            return mirrorChan;
+        }
+        if (typeof BroadcastChannel === 'undefined') return null;
         try { mirrorChan = new BroadcastChannel('neko-gal-mirror'); } catch (_) { mirrorChan = null; }
         if (mirrorChan) mirrorChan.onmessage = onMirrorMessage;
         return mirrorChan;
@@ -1980,11 +2017,40 @@
     };
     window.nekoTheaterRuntime = runtime;
 
+    var theaterBusUnsubscribers = [];
+    var initialBus = getCrossWindowBus();
+    if (initialBus) {
+        theaterBusUnsubscribers.push(initialBus.subscribe(THEATER_RUNTIME_BUS_TOPIC, function (envelope) {
+            if (!envelope || !envelope.payload) return;
+            handleCrossWindowMessage({ data: envelope.payload });
+        }));
+        theaterBusUnsubscribers.push(initialBus.subscribe('interpage', function (envelope) {
+            if (!envelope || !envelope.payload || envelope.payload.action !== 'catgirl_switched') return;
+            handleCrossWindowMessage({ data: envelope.payload });
+        }));
+    }
     if (typeof BroadcastChannel !== 'undefined') {
-        try { state.channel = new BroadcastChannel('neko_page_channel'); state.channel.addEventListener('message', handleCrossWindowMessage); } catch (_) { state.channel = null; }
+        try {
+            state.channel = new BroadcastChannel('neko_page_channel');
+            state.channel.addEventListener('message', function (event) {
+                if (initialBus && event && event.data && event.data.__nekoBusMirrored === true) return;
+                handleCrossWindowMessage(event);
+            });
+        } catch (_) { state.channel = null; }
     }
     window.addEventListener('message', handleCrossWindowMessage);
-    window.addEventListener('pagehide', withdrawSpeechAllowlistOnUnload);
+    window.addEventListener('pagehide', function (event) {
+        withdrawSpeechAllowlistOnUnload();
+        if (event && event.persisted) return;
+        while (theaterBusUnsubscribers.length) {
+            var unsub = theaterBusUnsubscribers.pop();
+            try { if (typeof unsub === 'function') unsub(); } catch (_) {}
+        }
+        if (mirrorChan && typeof mirrorChan.close === 'function') {
+            try { mirrorChan.close(); } catch (_) {}
+            mirrorChan = null;
+        }
+    });
     window.addEventListener('beforeunload', withdrawSpeechAllowlistOnUnload);
     if (window.document && typeof window.document.addEventListener === 'function') {
         window.document.addEventListener('visibilitychange', republishSpeechAllowlistOnVisibilityChange);

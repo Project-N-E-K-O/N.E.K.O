@@ -66,10 +66,139 @@
         else postScopedOwnerAvatar(scope);
     });
 
-    try {
+    var LEGACY_EXTERNAL_CHILD_ACTIONS = Object.freeze({
+        catgirl_switched: true,
+        catgirl_switch_recovery_state: true,
+        catgirl_switch_recovery_retry_superseded: true
+    });
+
+    function createInterpageCrossWindowChannel() {
+        var bus = (typeof I.getCrossWindowBus === 'function' ? I.getCrossWindowBus() : null)
+            || (window.nekoCrossWindowBus
+                && typeof window.nekoCrossWindowBus.publish === 'function'
+                && typeof window.nekoCrossWindowBus.subscribe === 'function'
+                ? window.nekoCrossWindowBus
+                : null);
+
+        if (!bus) {
+            if (typeof BroadcastChannel !== 'undefined') {
+                return new BroadcastChannel('neko_page_channel');
+            }
+            return null;
+        }
+
+        var topic = I.INTERPAGE_BUS_TOPIC || 'interpage';
+        var listeners = new Set();
+        var closed = false;
+        var legacyChildChannel = null;
+
+        function dispatchToListeners(data, envelope) {
+            if (closed || !data || typeof data !== 'object') return;
+            var eventObj = { data: data, envelope: envelope || null };
+            if (typeof adapter.onmessage === 'function') {
+                try { adapter.onmessage(eventObj); } catch (err) {
+                    console.warn('[CrossWindowBus] interpage onmessage failed:', err);
+                }
+            }
+            Array.from(listeners).forEach(function (fn) {
+                try { fn(eventObj); } catch (err) {
+                    console.warn('[CrossWindowBus] interpage listener failed:', err);
+                }
+            });
+        }
+
+        var busUnsubscribe = bus.subscribe(topic, function (envelope) {
+            if (!envelope || typeof envelope !== 'object') return;
+            dispatchToListeners(envelope.payload, envelope);
+        });
+
+        // External management pages (character_card_manager, memory_browser,
+        // model_manager, voice_clone) still communicate on neko_page_channel.
+        // Mirror only the 3 child-page-consumed actions outward with a tag that
+        // main-window peers skip on receive so main windows never double-deliver.
         if (typeof BroadcastChannel !== 'undefined') {
-            I.nekoBroadcastChannel = new BroadcastChannel('neko_page_channel');
-            console.log('[BroadcastChannel] 主页面 BroadcastChannel 已初始化');
+            try {
+                legacyChildChannel = new BroadcastChannel('neko_page_channel');
+                legacyChildChannel.onmessage = function (event) {
+                    var data = event && event.data;
+                    if (!data || typeof data !== 'object') return;
+                    if (data.__nekoBusMirrored === true) return;
+                    dispatchToListeners(data, null);
+                };
+            } catch (_) {
+                legacyChildChannel = null;
+            }
+        }
+
+        var adapter = {
+            name: topic,
+            onmessage: null,
+            addEventListener: function (type, handler) {
+                if (closed || type !== 'message' || typeof handler !== 'function') return;
+                listeners.add(handler);
+            },
+            removeEventListener: function (type, handler) {
+                if (type !== 'message' || typeof handler !== 'function') return;
+                listeners.delete(handler);
+            },
+            postMessage: function (payload, options) {
+                if (closed || !payload || typeof payload !== 'object') {
+                    return { ok: false, reason: 'bus-destroyed' };
+                }
+                var opts = options && typeof options === 'object' ? options : {};
+                var result = bus.publish(topic, payload, {
+                    targetScope: opts.targetScope || 'others'
+                });
+                if (
+                    result
+                    && result.ok === true
+                    && legacyChildChannel
+                    && typeof payload.action === 'string'
+                    && LEGACY_EXTERNAL_CHILD_ACTIONS[payload.action]
+                ) {
+                    try {
+                        legacyChildChannel.postMessage(Object.assign({}, payload, {
+                            __nekoBusMirrored: true
+                        }));
+                    } catch (_) {}
+                }
+                return result;
+            },
+            close: function () {
+                if (closed) return;
+                closed = true;
+                adapter.onmessage = null;
+                listeners.clear();
+                if (typeof busUnsubscribe === 'function') {
+                    try { busUnsubscribe(); } catch (_) {}
+                    busUnsubscribe = null;
+                }
+                if (legacyChildChannel) {
+                    try { legacyChildChannel.close(); } catch (_) {}
+                    legacyChildChannel = null;
+                }
+            }
+        };
+
+        if (I.yuiGuideInterpageResources && typeof I.yuiGuideInterpageResources.addEventListener === 'function') {
+            I.yuiGuideInterpageResources.addEventListener(window, 'pagehide', function (event) {
+                if (event && event.persisted) return;
+                // Defer close to a microtask so listeners-and-api.js can still
+                // publish terminal compact-surface-unavailable on pagehide.
+                if (typeof queueMicrotask === 'function') {
+                    queueMicrotask(function () { adapter.close(); });
+                } else {
+                    Promise.resolve().then(function () { adapter.close(); });
+                }
+            });
+        }
+        return adapter;
+    }
+
+    try {
+        I.nekoBroadcastChannel = createInterpageCrossWindowChannel();
+        if (I.nekoBroadcastChannel) {
+            console.log('[CrossWindowBus] 主页面跨窗通道已初始化');
 
             I.handleNekoBroadcastMessage = async function (event) {
                 var message = event.data;
@@ -547,7 +676,6 @@
     }
 
     bindStandaloneChatIdleActivityRelay();
-    I.drainPendingYuiGuideChatBridgeQueue();
 
     var yuiGuideStandaloneInteractionShield = null;
     var yuiGuideStandaloneInteractionShieldBlocker = null;

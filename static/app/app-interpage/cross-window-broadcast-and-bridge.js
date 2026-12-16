@@ -48,10 +48,46 @@
         var normalizedOptions = options || {};
         if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
             try {
-                I.nekoBroadcastChannel.postMessage(message);
-                return true;
+                var channelResult = normalizedOptions.targetScope
+                    ? I.nekoBroadcastChannel.postMessage(message, normalizedOptions)
+                    : I.nekoBroadcastChannel.postMessage(message);
+                if (
+                    channelResult
+                    && typeof channelResult === 'object'
+                    && Object.prototype.hasOwnProperty.call(channelResult, 'ok')
+                ) {
+                    if (channelResult.ok === true) {
+                        return true;
+                    }
+                    if (
+                        channelResult.reason
+                        && channelResult.reason !== 'transport-unavailable'
+                        && channelResult.reason !== 'bus-destroyed'
+                    ) {
+                        return false;
+                    }
+                } else {
+                    return true;
+                }
             } catch (_) {
-                // Fall through to opener fallback when BroadcastChannel is temporarily unavailable.
+                // Fall through to CrossWindowBus / opener fallback when channel is temporarily unavailable.
+            }
+        }
+        var bus = typeof I.getCrossWindowBus === 'function' ? I.getCrossWindowBus() : null;
+        if (bus && typeof bus.publish === 'function') {
+            var busResult = bus.publish(I.INTERPAGE_BUS_TOPIC || 'interpage', message, {
+                targetScope: normalizedOptions.targetScope || 'others'
+            });
+            if (busResult && busResult.ok === true) {
+                return true;
+            }
+            if (
+                busResult
+                && busResult.reason
+                && busResult.reason !== 'transport-unavailable'
+                && busResult.reason !== 'bus-destroyed'
+            ) {
+                return false;
             }
         }
         if (
@@ -408,57 +444,9 @@
             }
         }
     }
-    function handleYuiGuideChatBridgeData(data) {
-        if (!data || !data.action) return false;
-        switch (data.action) {
-            case 'yui_guide_append_chat_message':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.appendYuiGuideChatMessage(data.message);
-                return true;
-            case 'yui_guide_update_chat_message':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.updateYuiGuideChatMessage(data.messageId, data.patch);
-                return true;
-            case 'yui_guide_clear_chat_messages':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.clearYuiGuideChatMessages();
-                return true;
-            case 'yui_guide_set_chat_input_locked':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.applyYuiGuideChatInputLocked(data.locked === true, data.reason || '');
-                return true;
-            case 'tutorial_chat_identity_override':
-                if (I.isDuplicateMessage(data.action, data.timestamp)) return true;
-                I.applyTutorialChatIdentityOverride(data);
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    I.drainPendingYuiGuideChatBridgeQueue = function drainPendingYuiGuideChatBridgeQueue() {
-        if (!I.isStandaloneChatPage()) return;
-        var queue = [];
-        try {
-            var raw = localStorage.getItem(I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-            var parsed = raw ? JSON.parse(raw) : [];
-            queue = Array.isArray(parsed) ? parsed.filter(Boolean) : [];
-            localStorage.removeItem(I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-        } catch (error) {
-            console.warn('[YuiGuide] 读取教程聊天消息缓存失败:', error);
-            try {
-                localStorage.removeItem(I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY);
-            } catch (_) {}
-        }
-        queue.forEach(function (message) {
-            handleYuiGuideChatBridgeData(message);
-        });
-    }
-
-    function handleYuiGuideChatBridgeStorageEvent(event) {
-        if (!event || event.key !== I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY || !event.newValue) return;
-        I.drainPendingYuiGuideChatBridgeQueue();
-    }
+    // Legacy no-op retained only so callers outside this part (e.g. listeners-and-api)
+    // do not throw; tutorial chat messages now flow strictly via CrossWindowBus.
+    I.drainPendingYuiGuideChatBridgeQueue = function drainPendingYuiGuideChatBridgeQueue() {};
 
     var _pendingIcebreakerBridgeActions = [];
     var _icebreakerBridgeFlushTimer = null;
@@ -823,30 +811,46 @@
             lanlan_name: I.getCurrentLanlanName(),
             timestamp: Date.now()
         }, payload || {});
-        if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
+        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+            && I.isElectronCrossWindowBusActive();
+        if (electronBusActive && I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
             try {
                 I.nekoBroadcastChannel.postMessage(message);
+                return;
+            } catch (error) {
+                console.warn('[NewUserIcebreaker] CrossWindowBus bridge post failed:', action, error);
+            }
+        }
+        var deliveredViaChannel = false;
+        if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
+            try {
+                var channelRes = I.nekoBroadcastChannel.postMessage(message);
+                deliveredViaChannel = !(channelRes && typeof channelRes === 'object' && channelRes.ok === false);
             } catch (error) {
                 console.warn('[NewUserIcebreaker] BroadcastChannel bridge post failed:', action, error);
             }
         }
-        try {
-            localStorage.setItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY, JSON.stringify(message));
-            setTimeout(function () {
-                try {
-                    localStorage.removeItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY);
-                } catch (_) {}
-            }, 0);
-        } catch (error) {
-            console.warn('[NewUserIcebreaker] storage bridge post failed:', action, error);
-        }
+        var deliveredViaLegacyElectron = false;
         try {
             var electronBridge = window.nekoElectronIcebreakerBridge;
             if (electronBridge && typeof electronBridge.send === 'function') {
                 electronBridge.send(message);
+                deliveredViaLegacyElectron = true;
             }
         } catch (error) {
             console.warn('[NewUserIcebreaker] Electron bridge post failed:', action, error);
+        }
+        if (!deliveredViaChannel && !deliveredViaLegacyElectron) {
+            try {
+                localStorage.setItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY, JSON.stringify(message));
+                setTimeout(function () {
+                    try {
+                        localStorage.removeItem(I.ICEBREAKER_BRIDGE_STORAGE_KEY);
+                    } catch (_) {}
+                }, 0);
+            } catch (error) {
+                console.warn('[NewUserIcebreaker] storage bridge post failed:', action, error);
+            }
         }
     }
 
@@ -877,28 +881,13 @@
         return false;
     }
 
-    function getYuiGuideBridgeCommandBus() {
-        if (I.yuiGuideBridgeCommandBus) {
-            return I.yuiGuideBridgeCommandBus;
-        }
-        if (
-            window.YuiGuideCommon
-            && typeof window.YuiGuideCommon.createTutorialBridgeCommandBus === 'function'
-        ) {
-            I.yuiGuideBridgeCommandBus = window.YuiGuideCommon.createTutorialBridgeCommandBus({
-                window: window,
-                channelProvider: function () {
-                    return I.nekoBroadcastChannel || null;
-                },
-                nativeRelayProvider: function () {
-                    return window.nekoTutorialOverlay || null;
-                }
-            });
-        }
-        return I.yuiGuideBridgeCommandBus;
+    function isNativeTutorialOverlayAction(action) {
+        return typeof action === 'string'
+            && (action.indexOf('yui_guide_') === 0 || action === 'click_guide');
     }
 
     function normalizeYuiGuideBridgeMessage(action, payload) {
+        var options = arguments.length > 2 ? arguments[2] : null;
         var message = action && typeof action === 'object'
             ? Object.assign({}, action)
             : Object.assign({}, payload || {}, {
@@ -909,6 +898,9 @@
         }
         if (!Number.isFinite(message.timestamp)) {
             message.timestamp = Date.now();
+        }
+        if (options && options.bypassDedup === true) {
+            message.bypassDedup = true;
         }
         try {
             var canonicalRunId = I.resolveCanonicalYuiGuideBridgeRunId(message);
@@ -921,52 +913,42 @@
     }
 
     I.postYuiGuideMessageToChat = function postYuiGuideMessageToChat(action, payload, options) {
-        var bus = getYuiGuideBridgeCommandBus();
-        var message = normalizeYuiGuideBridgeMessage(action, payload);
-        if (!message) {
+        var outgoing = normalizeYuiGuideBridgeMessage(action, payload, options);
+        if (!outgoing) {
             return false;
         }
-        if (bus && typeof bus.post === 'function') {
-            return bus.post(message, options || {});
+        var posted = I.postInterpageMessage(outgoing, { targetScope: 'chat' });
+        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+            && I.isElectronCrossWindowBusActive();
+        // On new Electron (nekoDesktopHost.bus), CrossWindowBus already reaches
+        // compact and full chat windows; only tutorial overlay actions still
+        // invoke native relay for main-process takeover/hotkey hooks. Legacy
+        // desktops without nekoDesktopHost.bus retain full native relay fallback.
+        if (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action)) {
+            try {
+                if (relayYuiGuideMessageToNative('chat', outgoing)) {
+                    posted = true;
+                }
+            } catch (_) {}
         }
-
-        var posted = false;
-        try {
-            if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
-                I.nekoBroadcastChannel.postMessage(message);
-                posted = true;
-            }
-        } catch (_) {}
-        try {
-            if (relayYuiGuideMessageToNative('chat', message)) {
-                posted = true;
-            }
-        } catch (_) {}
         return posted;
     }
 
     I.postYuiGuideMessageToPet = function postYuiGuideMessageToPet(action, payload, options) {
-        var bus = getYuiGuideBridgeCommandBus();
-        if (bus && typeof bus.postToPet === 'function') {
-            return bus.postToPet(action, payload, options || {});
-        }
-
-        var message = normalizeYuiGuideBridgeMessage(action, payload);
-        if (!message) {
+        var outgoing = normalizeYuiGuideBridgeMessage(action, payload, options);
+        if (!outgoing) {
             return false;
         }
-        var posted = false;
-        try {
-            if (I.nekoBroadcastChannel && typeof I.nekoBroadcastChannel.postMessage === 'function') {
-                I.nekoBroadcastChannel.postMessage(message);
-                posted = true;
-            }
-        } catch (_) {}
-        try {
-            if (relayYuiGuideMessageToNative('pet', message)) {
-                posted = true;
-            }
-        } catch (_) {}
+        var posted = I.postInterpageMessage(outgoing, { targetScope: 'pet' });
+        var electronBusActive = typeof I.isElectronCrossWindowBusActive === 'function'
+            && I.isElectronCrossWindowBusActive();
+        if (!electronBusActive || isNativeTutorialOverlayAction(outgoing.action)) {
+            try {
+                if (relayYuiGuideMessageToNative('pet', outgoing)) {
+                    posted = true;
+                }
+            } catch (_) {}
+        }
         return posted;
     }
 
@@ -1276,7 +1258,6 @@
     }
 
     I.yuiGuideInterpageResources.addEventListener(window, 'storage', handleIcebreakerStorageBridgeEvent);
-    I.yuiGuideInterpageResources.addEventListener(window, 'storage', handleYuiGuideChatBridgeStorageEvent);
 
     Object.assign(window.appInterpage, I.mod || {});
 })();

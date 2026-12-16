@@ -22,10 +22,27 @@ I.mod = window.appInterpage;
     // const C = window.appConst;  // not used in this module currently
     const MAIN_UI_HIDDEN_BY_MODEL_MANAGER_KEY = '__NEKO_MAIN_UI_HIDDEN_BY_MODEL_MANAGER';
     I.ICEBREAKER_BRIDGE_STORAGE_KEY = 'neko_new_user_icebreaker_bridge_event';
-    I.YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY = 'neko_yui_guide_chat_bridge_queue_v1';
+    I.INTERPAGE_BUS_TOPIC = 'interpage';
+
+    I.getCrossWindowBus = function getCrossWindowBus() {
+        var bus = window.nekoCrossWindowBus;
+        if (bus && typeof bus.publish === 'function' && typeof bus.subscribe === 'function') {
+            return bus;
+        }
+        return null;
+    };
+
+    I.isElectronCrossWindowBusActive = function isElectronCrossWindowBusActive() {
+        var bus = I.getCrossWindowBus();
+        return !!(
+            bus
+            && typeof bus.getTransportMode === 'function'
+            && bus.getTransportMode() === 'electron-ipc'
+        );
+    };
 
     // =====================================================================
-    // Message deduplication (BC + postMessage deliver the same message twice)
+    // Message deduplication (legacy fallback paths)
     // =====================================================================
     var _processedMsgKeys = {};
     I.CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS = 250;

@@ -882,12 +882,8 @@ test('app interpage acknowledges Electron icebreaker hydration after draining st
     );
 });
 
-test('app interpage sends external chat pet reports through the command bus', () => {
+test('app interpage sends external chat pet reports through CrossWindowBus', () => {
     const source = readJsParts(path.join(repoRoot, 'static', 'app/app-interpage'));
-    const bridgeDataBlock = source.split('    function handleYuiGuideChatBridgeData(data) {')[1].split(
-        '    function drainPendingYuiGuideChatBridgeQueue',
-        1
-    )[0];
     const requestIdentityBlock = source.split("                    case 'request_tutorial_chat_identity': {")[1].split(
         "                    case 'request_avatar':",
         1
@@ -911,16 +907,16 @@ test('app interpage sends external chat pet reports through the command bus', ()
     assert.ok(standaloneInit, 'standalone chat must initialize its listeners');
     const standaloneChatBlock = getBalancedBlockFrom(listenersSource, standaloneInit.index).replace(/\bI\./g, '');
 
-    assert.match(source, /function getYuiGuideBridgeCommandBus\(\) \{/);
-    assert.match(source, /window\.YuiGuideCommon[\s\S]*createTutorialBridgeCommandBus/);
+    assert.match(source, /function getCrossWindowBus\(\) \{/);
     assert.match(source, /function postYuiGuideMessageToChat\(action,\s*payload,\s*options\) \{/);
-    assert.match(source, /bus\.post\(message,\s*options \|\| \{\}\)/);
+    assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*'chat'\s*\}\)/);
     assert.match(source, /function postYuiGuideMessageToPet\(action,\s*payload,\s*options\) \{/);
-    assert.match(source, /bus\.postToPet\(action,\s*payload,\s*options \|\| \{\}\)/);
-    assert.match(bridgeDataBlock, /case 'tutorial_chat_identity_override':/);
-    assert.match(bridgeDataBlock, /applyTutorialChatIdentityOverride\(data\)/);
-    assert.match(bridgeDataBlock, /case 'yui_guide_set_chat_input_locked':/);
-    assert.match(bridgeDataBlock, /applyYuiGuideChatInputLocked\(data\.locked === true,\s*data\.reason \|\| ''\)/);
+    assert.match(source, /postInterpageMessage\(outgoing,\s*\{\s*targetScope:\s*'pet'\s*\}\)/);
+    assert.match(source, /case 'tutorial_chat_identity_override':/);
+    assert.match(source, /applyTutorialChatIdentityOverride\(event\.data\)/);
+    assert.match(source, /case 'yui_guide_set_chat_input_locked':/);
+    assert.match(source, /applyYuiGuideChatInputLocked\(event\.data\.locked === true,\s*event\.data\.reason \|\| ''\)/);
+    assert.doesNotMatch(source, /YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY/);
     assert.match(requestIdentityBlock, /postYuiGuideMessageToChat\([\s\S]*'tutorial_chat_identity_override'/);
     assert.doesNotMatch(requestIdentityBlock, /nekoBroadcastChannel\.postMessage\(Object\.assign\(\{\s*action: 'tutorial_chat_identity_override'/);
     assert.match(requestAvatarBlock, /postYuiGuideMessageToChat\('avatar_updated'/);
@@ -1096,8 +1092,8 @@ test('app interpage routes Yui guide timers and local listeners through scoped r
     assert.doesNotMatch(relayListenerBlock, /window\.addEventListener\(/);
     assert.match(cursorRelayListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'message'/);
     assert.doesNotMatch(cursorRelayListenerBlock, /window\.addEventListener\('message'/);
-    assert.match(storageBridgeBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
-    assert.doesNotMatch(storageBridgeBlock, /window\.addEventListener\('storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
+    assert.match(storageBridgeBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'storage',\s*handleIcebreakerStorageBridgeEvent\)/);
+    assert.doesNotMatch(storageBridgeBlock, /handleYuiGuideChatBridgeStorageEvent/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources\.clearInterval\(yuiGuideChatSpotlightTimer\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources\.destroy\(\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources = createAppInterpageScopedResources\(\);/);

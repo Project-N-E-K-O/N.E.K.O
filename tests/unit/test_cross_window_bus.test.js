@@ -1,0 +1,883 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const REPO_ROOT = path.resolve(__dirname, '../..');
+const BUS_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-bus.js'), 'utf8');
+const MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/cross-window-chat-mirror.js'), 'utf8');
+const INTERPAGE_BOOTSTRAP_SRC = fs.readFileSync(
+    path.join(REPO_ROOT, 'static/app/app-interpage/bootstrap-resources-and-model-reload.js'),
+    'utf8',
+);
+const INTERPAGE_BRIDGE_SRC = fs.readFileSync(
+    path.join(REPO_ROOT, 'static/app/app-interpage/cross-window-broadcast-and-bridge.js'),
+    'utf8',
+);
+const INTERPAGE_RELAY_SRC = fs.readFileSync(
+    path.join(REPO_ROOT, 'static/app/app-interpage/guide-message-relay.js'),
+    'utf8',
+);
+const THEATER_TRANSPORT_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/js/theater_transport.js'), 'utf8');
+const THEATER_RUNTIME_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
+const CURTAIN_MIRROR_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/theater/curtain/mirror.js'), 'utf8');
+
+const MAX_BYTES = 512 * 1024;
+
+function createCustomEventClass() {
+    return class CustomEvent {
+        constructor(type, init) {
+            this.type = type;
+            this.detail = init ? init.detail : undefined;
+        }
+    };
+}
+
+function createFakeBroadcastHub({ echoToSender = false } = {}) {
+    const channels = new Set();
+    const opened = [];
+
+    class FakeBroadcastChannel {
+        constructor(name) {
+            this.name = name;
+            this.onmessage = null;
+            this.listeners = new Set();
+            this.closed = false;
+            channels.add(this);
+            opened.push(this);
+        }
+        addEventListener(type, fn) {
+            if (type === 'message' && typeof fn === 'function') {
+                this.listeners.add(fn);
+            }
+        }
+        removeEventListener(type, fn) {
+            if (type === 'message') {
+                this.listeners.delete(fn);
+            }
+        }
+        postMessage(data) {
+            const copy = structuredClone(data);
+            for (const peer of [...channels]) {
+                if (peer.closed || peer.name !== this.name) continue;
+                if (!echoToSender && peer === this) continue;
+                const ev = { data: structuredClone(copy) };
+                if (typeof peer.onmessage === 'function') peer.onmessage(ev);
+                for (const fn of [...peer.listeners]) fn(ev);
+            }
+        }
+        close() {
+            this.closed = true;
+            channels.delete(this);
+        }
+    }
+
+    return { FakeBroadcastChannel, channels, opened };
+}
+
+/**
+ * Simulates PC-PR-3 main-process ipc-router + common-bridges.js `window.nekoDesktopHost.bus`
+ * across Pet (/), Compact (/chat), and isolated-partition Full Chat (/chat_full).
+ */
+function createPcPr3HostRelay({ origin = 'http://127.0.0.1:48911' } = {}) {
+    let msgSeq = 0;
+    const peers = new Map(); // senderId (numeric webContents.id) -> { role, origin, subscribers: Set, published: [], delivered: [] }
+    const publishCalls = [];
+
+    function registerPeer(webContentsId, role, peerOrigin = origin) {
+        const state = {
+            webContentsId,
+            role,
+            origin: peerOrigin,
+            subscribers: new Set(),
+            published: [],
+            delivered: [],
+            unsubCount: 0,
+        };
+        peers.set(webContentsId, state);
+
+        const hostBus = {
+            publish(topic, payload, options) {
+                const opts = options && typeof options === 'object' ? options : {};
+                const targetScope = opts.targetScope || 'others';
+                publishCalls.push({
+                    senderId: webContentsId,
+                    senderRole: role,
+                    topic,
+                    targetScope,
+                    payload: structuredClone(payload),
+                });
+                state.published.push({ topic, targetScope, payload: structuredClone(payload) });
+
+                const serialized = JSON.stringify({ topic, targetScope, payload });
+                const byteLength = Buffer.byteLength(serialized, 'utf8');
+                if (byteLength > MAX_BYTES) {
+                    return Promise.resolve({ ok: false, reason: 'payload-too-large', byteLength, maxBytes: MAX_BYTES });
+                }
+
+                msgSeq += 1;
+                const envelope = {
+                    protocolVersion: 1,
+                    msgId: msgSeq,
+                    topic,
+                    targetScope,
+                    senderRole: role,
+                    senderId: webContentsId,
+                    origin: peerOrigin,
+                    timestamp: Date.now(),
+                    payload: JSON.parse(serialized).payload,
+                };
+
+                const deliveredRoles = [];
+                for (const [peerId, peer] of peers.entries()) {
+                    if (peerId === webContentsId) continue;
+                    if (peer.origin !== peerOrigin) continue;
+                    if (targetScope === 'pet' && peer.role !== 'pet') continue;
+                    if (targetScope === 'chat' && peer.role !== 'compact-chat' && peer.role !== 'full-chat') continue;
+                    peer.delivered.push(structuredClone(envelope));
+                    deliveredRoles.push(peer.role);
+                    for (const sub of [...peer.subscribers]) {
+                        if (sub.topic && sub.topic !== topic) continue;
+                        sub.listener(structuredClone(envelope));
+                    }
+                }
+                return Promise.resolve({
+                    ok: true,
+                    msgId: msgSeq,
+                    deliveredCount: deliveredRoles.length,
+                    deliveredRoles,
+                    byteLength,
+                });
+            },
+            subscribe(topicOrListener, maybeListener) {
+                let entry = null;
+                if (typeof topicOrListener === 'function') {
+                    entry = { topic: null, listener: topicOrListener };
+                } else if (typeof topicOrListener === 'string' && typeof maybeListener === 'function') {
+                    entry = { topic: topicOrListener, listener: maybeListener };
+                }
+                if (!entry) return () => {};
+                state.subscribers.add(entry);
+                return () => {
+                    if (state.subscribers.delete(entry)) {
+                        state.unsubCount += 1;
+                    }
+                };
+            },
+        };
+
+        return { hostBus, state };
+    }
+
+    return { registerPeer, publishCalls, peers };
+}
+
+function createWindowSandbox({
+    pathname = '/',
+    origin = 'http://127.0.0.1:48911',
+    BroadcastChannelCtor = undefined,
+    hostBus = undefined,
+    opener = null,
+    isElectronPet = false,
+} = {}) {
+    const CustomEvent = createCustomEventClass();
+    const listeners = new Map();
+    const domEvents = [];
+    const localStorageWrites = [];
+    const localStorageStore = new Map();
+
+    const win = {
+        location: { pathname, origin },
+        opener,
+        __LANLAN_IS_ELECTRON_PET__: isElectronPet,
+        CustomEvent,
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+            listeners.get(type)?.delete(fn);
+        },
+        dispatchEvent(ev) {
+            domEvents.push(ev);
+            for (const fn of [...(listeners.get(ev.type) || [])]) fn(ev);
+            return true;
+        },
+        postMessage(data, targetOrigin) {
+            if (targetOrigin && targetOrigin !== '*' && targetOrigin !== origin) return;
+            win.dispatchEvent({ type: 'message', origin, data: structuredClone(data) });
+        },
+        setTimeout(fn) {
+            return setTimeout(fn, 0);
+        },
+        clearTimeout(id) {
+            clearTimeout(id);
+        },
+        setInterval() {
+            return 1;
+        },
+        clearInterval() {},
+        console: { log() {}, warn() {}, error() {} },
+        document: {
+            readyState: 'complete',
+            body: {
+                classList: {
+                    _set: new Set(),
+                    add(c) { this._set.add(c); },
+                    remove(c) { this._set.delete(c); },
+                    contains(c) { return this._set.has(c); },
+                    toggle(c, force) { if (force) this._set.add(c); else this._set.delete(c); },
+                },
+                getAttribute() { return null; },
+                appendChild() {},
+            },
+            head: { appendChild() {} },
+            documentElement: { getAttribute() { return null; } },
+            getElementById() { return null; },
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+            createElement() { return { style: {}, setAttribute() {}, addEventListener() {}, appendChild() {} }; },
+            addEventListener() {},
+        },
+        localStorage: {
+            getItem(key) { return localStorageStore.has(key) ? localStorageStore.get(key) : null; },
+            setItem(key, value) { localStorageWrites.push({ key, value }); localStorageStore.set(key, String(value)); },
+            removeItem(key) { localStorageStore.delete(key); },
+        },
+        sessionStorage: {
+            getItem() { return null; },
+            setItem() {},
+            removeItem() {},
+        },
+    };
+    if (hostBus) {
+        win.nekoDesktopHost = { bus: hostBus };
+    }
+    if (BroadcastChannelCtor !== undefined) {
+        win.BroadcastChannel = BroadcastChannelCtor;
+    }
+    win.window = win;
+
+    const sandbox = {
+        window: win,
+        globalThis: win,
+        document: win.document,
+        localStorage: win.localStorage,
+        sessionStorage: win.sessionStorage,
+        CustomEvent,
+        console: win.console,
+        setTimeout: win.setTimeout,
+        clearTimeout: win.clearTimeout,
+        setInterval: win.setInterval,
+        clearInterval: win.clearInterval,
+        Buffer,
+        TextEncoder,
+        Date,
+        Math,
+        Object,
+        Array,
+        Set,
+        Map,
+        WeakSet,
+        WeakMap,
+        Promise,
+        RegExp,
+        Error,
+        ArrayBuffer,
+        Uint8Array,
+        DataView,
+    };
+    if (BroadcastChannelCtor !== undefined) {
+        sandbox.BroadcastChannel = BroadcastChannelCtor;
+    }
+    vm.createContext(sandbox);
+
+    return {
+        win,
+        sandbox,
+        domEvents,
+        localStorageWrites,
+        localStorageStore,
+        run(source, filename) {
+            vm.runInContext(source, sandbox, { filename });
+        },
+        firePageHide(persisted = false) {
+            win.dispatchEvent({ type: 'pagehide', persisted });
+        },
+    };
+}
+
+function collectDataUrls(value, pathPrefix = '', found = []) {
+    if (typeof value === 'string') {
+        if (/^\s*data:/i.test(value)) {
+            found.push({ path: pathPrefix, length: value.length });
+        }
+        return found;
+    }
+    if (!value || typeof value !== 'object') return found;
+    if (Array.isArray(value)) {
+        value.forEach((item, idx) => collectDataUrls(item, `${pathPrefix}[${idx}]`, found));
+        return found;
+    }
+    for (const [k, v] of Object.entries(value)) {
+        collectDataUrls(v, pathPrefix ? `${pathPrefix}.${k}` : k, found);
+    }
+    return found;
+}
+
+test('CrossWindowBus Electron IPC mode aligns with PC-PR-3 across Pet, Compact, and isolated /chat_full with zero self-loopback', async () => {
+    const relay = createPcPr3HostRelay();
+    const bcHub = createFakeBroadcastHub();
+    const petReg = relay.registerPeer(1, 'pet');
+    const compactReg = relay.registerPeer(2, 'compact-chat');
+    const fullReg = relay.registerPeer(3, 'full-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, BroadcastChannelCtor: bcHub.FakeBroadcastChannel, isElectronPet: true });
+    const compact = createWindowSandbox({ pathname: '/chat', hostBus: compactReg.hostBus, BroadcastChannelCtor: bcHub.FakeBroadcastChannel });
+    const full = createWindowSandbox({ pathname: '/chat_full', hostBus: fullReg.hostBus, BroadcastChannelCtor: bcHub.FakeBroadcastChannel });
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    compact.run(BUS_SRC, 'cross-window-bus.js');
+    full.run(BUS_SRC, 'cross-window-bus.js');
+
+    assert.equal(pet.win.nekoCrossWindowBus.getTransportMode(), 'electron-ipc');
+    assert.equal(compact.win.nekoCrossWindowBus.getTransportMode(), 'electron-ipc');
+    assert.equal(full.win.nekoCrossWindowBus.getTransportMode(), 'electron-ipc');
+    assert.equal(bcHub.opened.length, 0, 'Electron IPC mode must never open redundant BroadcastChannel');
+
+    const petInbox = [];
+    const compactInbox = [];
+    const fullInbox = [];
+    const wildcardInbox = [];
+
+    pet.win.nekoCrossWindowBus.subscribe('chat-mirror', (env) => petInbox.push(env));
+    compact.win.nekoCrossWindowBus.subscribe('chat-mirror', (env) => compactInbox.push(env));
+    const unsubFull = full.win.nekoCrossWindowBus.subscribe('chat-mirror', (env) => fullInbox.push(env));
+    full.win.nekoCrossWindowBus.subscribe((env) => wildcardInbox.push(env));
+
+    // 1. Pet publishes to targetScope: 'chat' -> reaches Compact AND isolated /chat_full, NEVER Pet.
+    const r1 = pet.win.nekoCrossWindowBus.publish('chat-mirror', { text: 'hello full chat' }, { targetScope: 'chat' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.transport, 'electron-ipc');
+    const ack1 = await r1.ack;
+    assert.equal(ack1.ok, true);
+    assert.equal(ack1.msgId, 1);
+    assert.deepEqual(ack1.deliveredRoles, ['compact-chat', 'full-chat']);
+    assert.equal(petInbox.length, 0, 'Pet must never receive its own message');
+    assert.equal(compactInbox.length, 1);
+    assert.equal(fullInbox.length, 1);
+    assert.equal(fullInbox[0].msgId, 1);
+    assert.equal(fullInbox[0].topic, 'chat-mirror');
+    assert.equal(fullInbox[0].senderRole, 'pet');
+    assert.equal(fullInbox[0].payload.text, 'hello full chat');
+    assert.equal(wildcardInbox.length, 1);
+
+    // 2. FullChat publishes to targetScope: 'all' -> reaches Pet & Compact, NEVER self-loops!
+    const petTheater = [];
+    pet.win.nekoCrossWindowBus.subscribe('theater-runtime', (env) => petTheater.push(env));
+    const r2 = full.win.nekoCrossWindowBus.publish('theater-runtime', { action: 'ping' }, { targetScope: 'all' });
+    assert.equal(r2.ok, true);
+    const ack2 = await r2.ack;
+    assert.equal(ack2.msgId, 2);
+    assert.deepEqual(ack2.deliveredRoles, ['pet', 'compact-chat']);
+    assert.equal(petTheater.length, 1);
+    assert.equal(wildcardInbox.length, 1, 'FullChat must not self-loop on targetScope=all');
+
+    // 3. Unsubscribe works idempotently.
+    unsubFull();
+    unsubFull();
+    pet.win.nekoCrossWindowBus.publish('chat-mirror', { text: 'after unsub' }, { targetScope: 'chat' });
+    assert.equal(fullInbox.length, 1, 'unsubscribed topic handler stops receiving');
+    assert.equal(wildcardInbox.length, 2, 'other subscribers continue receiving');
+
+    // 4. Persisted pagehide keeps bus alive; non-persisted pagehide destroys and unsubscribes hostBus at microtask checkpoint.
+    full.firePageHide(true);
+    await Promise.resolve();
+    assert.equal(full.win.nekoCrossWindowBus.getTransportMode(), 'electron-ipc');
+    full.firePageHide(false);
+    await Promise.resolve();
+    assert.equal(full.win.nekoCrossWindowBus.getTransportMode(), 'none');
+    assert.equal(fullReg.state.unsubCount, 1);
+    const afterDestroy = full.win.nekoCrossWindowBus.publish('chat-mirror', { text: 'x' });
+    assert.equal(afterDestroy.ok, false);
+    assert.equal(afterDestroy.reason, 'bus-destroyed');
+});
+
+test('CrossWindowBus enforces strict 512 KiB UTF-8 ceiling and pure-JSON validation BEFORE touching Electron IPC', () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+
+    const bus = pet.win.nekoCrossWindowBus;
+    assert.equal(bus.MAX_BYTES, 512 * 1024);
+
+    // Exact 512 KiB boundary matches PC-PR-3 overhead formula: {"topic":"t","targetScope":"others","payload":""}
+    const overhead = Buffer.byteLength(JSON.stringify({ topic: 't', targetScope: 'others', payload: '' }), 'utf8');
+    const exactMax = 'a'.repeat(MAX_BYTES - overhead);
+    const okRes = bus.publish('t', exactMax, { targetScope: 'others' });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.byteLength, MAX_BYTES);
+    assert.equal(relay.publishCalls.length, 1);
+
+    // +1 byte over 512 KiB MUST fail synchronously with ZERO Electron IPC calls!
+    relay.publishCalls.length = 0;
+    const overByOne = 'a'.repeat(MAX_BYTES - overhead + 1);
+    const failRes = bus.publish('t', overByOne, { targetScope: 'others' });
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.reason, 'payload-too-large');
+    assert.equal(failRes.byteLength, MAX_BYTES + 1);
+    assert.equal(failRes.maxBytes, MAX_BYTES);
+    assert.equal(relay.publishCalls.length, 0, 'oversized payload must never enter Electron IPC');
+
+    // Multi-byte UTF-8 (< 512K chars, > 512 KiB bytes) MUST also fail synchronously!
+    const multiByteOver = '猫'.repeat(200_000);
+    const failUtf8 = bus.publish('t', multiByteOver);
+    assert.equal(failUtf8.ok, false);
+    assert.equal(failUtf8.reason, 'payload-too-large');
+    assert.equal(relay.publishCalls.length, 0);
+
+    // Non-JSON structured-clone bypass types MUST fail synchronously with ZERO IPC calls!
+    const unsupportedPayloads = [
+        new ArrayBuffer(8 * 1024 * 1024),
+        { nested: new Uint8Array(1024 * 1024) },
+        new Map([['big', 'x'.repeat(600_000)]]),
+        new Set(['x'.repeat(600_000)]),
+        /abc/,
+        new Date(),
+        new Error('boom'),
+        Promise.resolve(1),
+        { fn: () => 1 },
+        { sym: Symbol('s') },
+        { big: 123n },
+    ];
+    for (const bad of unsupportedPayloads) {
+        const res = bus.publish('chat-mirror', bad);
+        assert.equal(res.ok, false);
+        assert.equal(res.reason, 'unsupported-payload-type');
+    }
+
+    // Circular and over-depth objects fail with unserializable-payload.
+    const circular = {};
+    circular.self = circular;
+    assert.equal(bus.publish('chat-mirror', circular).reason, 'unserializable-payload');
+
+    let deep = { leaf: 1 };
+    for (let i = 0; i < 70; i += 1) deep = { child: deep };
+    assert.equal(bus.publish('chat-mirror', deep).reason, 'unserializable-payload');
+
+    // Invalid topic & targetScope.
+    assert.equal(bus.publish('', {}).reason, 'invalid-topic');
+    assert.equal(bus.publish('bad\ntopic', {}).reason, 'invalid-topic');
+    assert.equal(bus.publish('x'.repeat(129), {}).reason, 'invalid-topic');
+    assert.equal(bus.publish('ok', {}, { targetScope: 'invalid' }).reason, 'invalid-target-scope');
+
+    assert.equal(relay.publishCalls.length, 0, 'zero invalid payloads may ever reach main-process IPC');
+});
+
+test('CrossWindowBus Web fallback multiplexes topics over single BroadcastChannel and prevents self-loopback even on echoing channel', () => {
+    const hub = createFakeBroadcastHub({ echoToSender: true });
+    const pet = createWindowSandbox({ pathname: '/', BroadcastChannelCtor: hub.FakeBroadcastChannel });
+    const chat = createWindowSandbox({ pathname: '/chat', BroadcastChannelCtor: hub.FakeBroadcastChannel });
+    const full = createWindowSandbox({ pathname: '/chat_full', BroadcastChannelCtor: hub.FakeBroadcastChannel });
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+    full.run(BUS_SRC, 'cross-window-bus.js');
+
+    assert.equal(pet.win.nekoCrossWindowBus.getTransportMode(), 'broadcast-channel');
+    assert.equal(hub.opened.length, 3, 'one BroadcastChannel per window');
+    assert.ok(hub.opened.every((c) => c.name === 'neko:cross-window-bus-v1'));
+
+    const petMirror = [];
+    const chatMirror = [];
+    const fullMirror = [];
+    const chatTheater = [];
+    pet.win.nekoCrossWindowBus.subscribe('chat-mirror', (env) => petMirror.push(env));
+    chat.win.nekoCrossWindowBus.subscribe('chat-mirror', (env) => chatMirror.push(env));
+    full.win.nekoCrossWindowBus.subscribe('chat-mirror', (env) => fullMirror.push(env));
+    chat.win.nekoCrossWindowBus.subscribe('theater-runtime', (env) => chatTheater.push(env));
+
+    // Even with echoToSender=true and targetScope='all', sender MUST NEVER receive its own message!
+    const r1 = pet.win.nekoCrossWindowBus.publish('chat-mirror', { id: 'm1' }, { targetScope: 'all' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.msgId, 1);
+    assert.equal(petMirror.length, 0, 'sender self-loopback must be blocked');
+    assert.equal(chatMirror.length, 1);
+    assert.equal(fullMirror.length, 1);
+    assert.equal(chatTheater.length, 0, 'topics stay isolated on multiplexed channel');
+
+    // targetScope: 'pet' reaches ONLY pet.
+    const r2 = chat.win.nekoCrossWindowBus.publish('chat-mirror', { id: 'm2' }, { targetScope: 'pet' });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.msgId, 1);
+    assert.equal(petMirror.length, 1);
+    assert.equal(fullMirror.length, 1, 'targetScope=pet must not deliver to full-chat');
+
+    // Monotonic msgId per sender.
+    const r3 = chat.win.nekoCrossWindowBus.publish('theater-runtime', { step: 2 }, { targetScope: 'others' });
+    assert.equal(r3.msgId, 2);
+
+    // Web mode also dispatches DOM event neko:cross-window-bus-message.
+    assert.ok(pet.domEvents.some((ev) => ev.type === 'neko:cross-window-bus-message' && ev.detail.payload.id === 'm2'));
+});
+
+test('CrossWindowBus degrades to same-origin opener.postMessage when BroadcastChannel is unavailable', () => {
+    const origin = 'http://127.0.0.1:48911';
+    const parent = createWindowSandbox({ pathname: '/', origin, BroadcastChannelCtor: undefined });
+    const child = createWindowSandbox({ pathname: '/chat', origin, BroadcastChannelCtor: undefined, opener: parent.win });
+
+    parent.run(BUS_SRC, 'cross-window-bus.js');
+    child.run(BUS_SRC, 'cross-window-bus.js');
+
+    assert.equal(child.win.nekoCrossWindowBus.getTransportMode(), 'post-message');
+
+    const parentReceived = [];
+    parent.win.nekoCrossWindowBus.subscribe('interpage', (env) => parentReceived.push(env));
+
+    const res = child.win.nekoCrossWindowBus.publish('interpage', { action: 'idle_activity' }, { targetScope: 'pet' });
+    assert.equal(res.ok, true);
+    assert.equal(res.transport, 'post-message');
+    assert.equal(parentReceived.length, 1);
+    assert.equal(parentReceived[0].payload.action, 'idle_activity');
+
+    // Cross-origin postMessage is rejected.
+    parent.win.dispatchEvent({
+        type: 'message',
+        origin: 'https://evil.example',
+        data: {
+            __nekoCrossWindowBusV1: true,
+            envelope: { protocolVersion: 1, msgId: 99, topic: 'interpage', targetScope: 'pet', senderId: 'evil', payload: { hacked: true } },
+        },
+    });
+    assert.equal(parentReceived.length, 1);
+});
+
+test('cross-window-chat-mirror strips inline data: URLs to HTTP refs/keys under 512 KiB and hydrates locally on /chat_full', () => {
+    const relay = createPcPr3HostRelay();
+    const bcHub = createFakeBroadcastHub();
+    const petReg = relay.registerPeer(1, 'pet');
+    const fullReg = relay.registerPeer(3, 'full-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, BroadcastChannelCtor: bcHub.FakeBroadcastChannel, isElectronPet: true });
+    const full = createWindowSandbox({ pathname: '/chat_full', hostBus: fullReg.hostBus, BroadcastChannelCtor: bcHub.FakeBroadcastChannel });
+
+    const uid = '0123456789abcdef0123456789abcdef';
+    const bigAvatarDataUrl = 'data:image/png;base64,' + 'A'.repeat(700_000);
+    const bigImageDataUrl = 'data:image/jpeg;base64,' + 'B'.repeat(800_000);
+    const localHydratedAvatar = 'data:image/png;base64,LOCAL_CACHED_AVATAR';
+
+    pet.win.appChatAvatarState = {
+        getIdentity: () => ({ uid, name: 'Neko', identityEpoch: 1 }),
+        getRecord: () => ({ revision: 'rev-42' }),
+    };
+    full.win.appChatAvatarState = {
+        getIdentity: () => ({ uid, name: 'Neko', identityEpoch: 1 }),
+        getDataUrl: () => localHydratedAvatar,
+    };
+
+    const petLocalAppends = [];
+    const fullLocalAppends = [];
+    pet.win.reactChatWindowHost = { appendMessage(m) { petLocalAppends.push(m); }, updateMessage() {} };
+    full.win.reactChatWindowHost = { appendMessage(m) { fullLocalAppends.push(m); }, updateMessage() {} };
+
+    // Legacy bridge present on both — must NOT be used when PC-PR-3 Electron bus is active!
+    let legacyBridgeCalls = 0;
+    pet.win.nekoElectronMusicBridge = { send() { legacyBridgeCalls += 1; } };
+    full.win.nekoElectronMusicBridge = { send() { legacyBridgeCalls += 1; } };
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    pet.run(MIRROR_SRC, 'cross-window-chat-mirror.js');
+    full.run(BUS_SRC, 'cross-window-bus.js');
+    full.run(MIRROR_SRC, 'cross-window-chat-mirror.js');
+
+    const originalMessage = {
+        id: 'proactive-img-1',
+        role: 'assistant',
+        author: 'Neko',
+        avatarUrl: bigAvatarDataUrl,
+        baseAvatarUrl: bigAvatarDataUrl,
+        blocks: [
+            { type: 'text', text: 'Hi!' },
+            { type: 'image', id: 'img-inline', url: bigImageDataUrl, alt: 'screenshot' },
+            { type: 'image', id: 'img-with-proxy', url: bigImageDataUrl, proxyUrl: '/api/meme/proxy-image?url=abc', alt: 'meme' },
+            { type: 'image', id: 'img-http', url: '/api/meme/proxy-image?url=direct', alt: 'direct' },
+        ],
+    };
+
+    pet.win.__nekoMirrorChatAppend(pet.win.reactChatWindowHost, originalMessage);
+
+    // 1. Sender's local copy is NOT mutated and retains inline data URLs.
+    assert.equal(petLocalAppends.length, 1);
+    assert.equal(petLocalAppends[0].avatarUrl, bigAvatarDataUrl);
+    assert.equal(petLocalAppends[0].blocks[1].url, bigImageDataUrl);
+
+    // 2. Wire payload went over PC-PR-3 CrossWindowBus topic 'chat-mirror' (zero legacy bridge, zero BroadcastChannel).
+    assert.equal(legacyBridgeCalls, 0);
+    assert.equal(bcHub.opened.length, 0);
+    assert.equal(relay.publishCalls.length, 1);
+    assert.equal(relay.publishCalls[0].topic, 'chat-mirror');
+
+    const wirePayload = relay.publishCalls[0].payload;
+    assert.deepEqual(collectDataUrls(wirePayload), [], 'wire payload must contain ZERO inline data: URLs');
+    const wireBytes = Buffer.byteLength(JSON.stringify(wirePayload), 'utf8');
+    assert.ok(wireBytes < 4096, `stripped wire payload should be compact, got ${wireBytes} bytes`);
+
+    // 3. Avatar was rewritten to same-origin HTTP endpoint reference, proxy image promoted to HTTP URL, raw inline image stripped to attachmentRef.
+    assert.equal(wirePayload.message.avatarUrl, undefined);
+    assert.equal(wirePayload.message.avatarRef.kind, 'character-chat-avatar');
+    assert.equal(wirePayload.message.avatarRef.url, `/api/characters/by-uid/${uid}/chat-avatar?rev=rev-42`);
+    assert.equal(wirePayload.message.blocks[1].url, undefined);
+    assert.equal(wirePayload.message.blocks[1].attachmentRef.key, 'img-inline');
+    assert.equal(wirePayload.message.blocks[1].attachmentRef.mimeType, 'image/jpeg');
+    assert.equal(wirePayload.message.blocks[2].url, '/api/meme/proxy-image?url=abc');
+    assert.equal(wirePayload.message.blocks[3].url, '/api/meme/proxy-image?url=direct');
+
+    // 4. Isolated /chat_full window hydrated avatar locally and stripped internal avatarRef before appending.
+    assert.equal(fullLocalAppends.length, 1);
+    assert.equal(fullLocalAppends[0].avatarUrl, localHydratedAvatar);
+    assert.equal(fullLocalAppends[0].avatarRef, undefined);
+    assert.ok(full.domEvents.some((ev) => ev.type === 'neko:chat-mirror' && ev.detail.type === 'append'));
+});
+
+test('cross-window-chat-mirror preserves legacy nekoElectronMusicBridge fallback on old desktop without nekoDesktopHost.bus', () => {
+    const bcHub = createFakeBroadcastHub();
+    const pet = createWindowSandbox({ pathname: '/', BroadcastChannelCtor: bcHub.FakeBroadcastChannel });
+    const full = createWindowSandbox({ pathname: '/chat_full', BroadcastChannelCtor: bcHub.FakeBroadcastChannel });
+
+    const bridgeSent = [];
+    pet.win.nekoElectronMusicBridge = {
+        send(evt) {
+            bridgeSent.push(structuredClone(evt));
+            full.win.dispatchEvent(new full.win.CustomEvent('neko:electron-music-bridge', { detail: structuredClone(evt) }));
+        },
+    };
+    full.win.nekoElectronMusicBridge = { send() {} };
+    const fullAppends = [];
+    full.win.reactChatWindowHost = { appendMessage(m) { fullAppends.push(m); }, updateMessage() {} };
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    pet.run(MIRROR_SRC, 'cross-window-chat-mirror.js');
+    full.run(BUS_SRC, 'cross-window-bus.js');
+    full.run(MIRROR_SRC, 'cross-window-chat-mirror.js');
+
+    assert.equal(pet.win.nekoCrossWindowBus.getTransportMode(), 'broadcast-channel');
+    pet.win.__nekoMirrorChatAppend(null, {
+        id: 'legacy-1',
+        role: 'assistant',
+        avatarUrl: 'data:image/png;base64,' + 'Z'.repeat(600_000),
+        blocks: [{ type: 'text', text: 'old desktop compat' }],
+    });
+
+    assert.equal(bridgeSent.length, 1);
+    assert.equal(bridgeSent[0].type, 'chat_mirror');
+    assert.deepEqual(collectDataUrls(bridgeSent[0]), [], 'legacy fallback also strips inline data: URLs');
+    assert.equal(fullAppends.length, 1);
+    assert.equal(fullAppends[0].id, 'legacy-1');
+});
+
+test('app-interpage delivers tutorial & icebreaker messages to /chat_full via CrossWindowBus with ZERO localStorage queue writes', async () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const fullReg = relay.registerPeer(3, 'full-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
+    const full = createWindowSandbox({ pathname: '/chat_full', hostBus: fullReg.hostBus });
+
+    pet.win.appState = { lanlan_name: 'Neko' };
+    pet.win.lanlan_config = { lanlan_name: 'Neko' };
+    full.win.appState = { lanlan_name: 'Neko' };
+    full.win.lanlan_config = { lanlan_name: 'Neko' };
+    const fullHostAppends = [];
+    full.win.reactChatWindowHost = {
+        appendMessage(msg) { fullHostAppends.push(msg); return true; },
+        openWindow() {},
+        isMounted: () => true,
+    };
+
+    const legacyIcebreakerActions = [];
+    pet.win.nekoElectronIcebreakerBridge = { send(msg) { legacyIcebreakerActions.push(msg && msg.action); } };
+
+    for (const peer of [pet, full]) {
+        peer.run(BUS_SRC, 'cross-window-bus.js');
+        peer.run(INTERPAGE_BOOTSTRAP_SRC, 'bootstrap-resources-and-model-reload.js');
+        peer.run(INTERPAGE_BRIDGE_SRC, 'cross-window-broadcast-and-bridge.js');
+        peer.win.__appInterpageParts.getCurrentLanlanName = () => 'Neko';
+        peer.win.__appInterpageParts.isYuiGuideLifecycleStartAction = () => false;
+        peer.win.__appInterpageParts.isYuiGuideLifecycleScopedAction = () => false;
+        peer.win.__appInterpageParts.isYuiGuideMessageForCurrentLifecycle = () => true;
+        peer.win.__appInterpageParts.resolveCanonicalYuiGuideBridgeRunId = () => '';
+        peer.run(INTERPAGE_RELAY_SRC, 'guide-message-relay.js');
+        peer.win.__appInterpageParts.nekoBroadcastChannel.onmessage = peer.win.__appInterpageParts.handleNekoBroadcastMessage;
+    }
+
+    // Startup hydration handshake may notify icebreaker_page_ready; clear before publish checks.
+    legacyIcebreakerActions.length = 0;
+
+    // 1. Yui guide message reaches /chat_full via CrossWindowBus without any localStorage writes.
+    const guidePosted = pet.win.__appInterpageParts.postYuiGuideMessageToChat('yui_guide_append_chat_message', {
+        message: { id: 'g-1', role: 'assistant', blocks: [{ type: 'text', text: 'guide hello' }] },
+    });
+    assert.equal(guidePosted, true);
+    assert.equal(pet.localStorageWrites.length, 0, 'must not write to localStorage queue');
+
+    // 2. Icebreaker message reaches /chat_full via CrossWindowBus without redundant legacy bridge or localStorage writes.
+    pet.win.__appInterpageParts.postIcebreakerBridgeEvent('icebreaker_append_chat_message', {
+        message: { id: 'ib-1', role: 'assistant', blocks: [{ type: 'text', text: 'icebreaker hello' }] },
+    });
+    assert.deepEqual(legacyIcebreakerActions, [], 'new Electron bus must not double-send via legacy icebreaker bridge');
+    assert.equal(pet.localStorageWrites.length, 0, 'must not write icebreaker to localStorage when CrossWindowBus is active');
+
+    assert.equal(relay.publishCalls.filter((c) => c.topic === 'interpage').length, 2);
+    assert.equal(relay.publishCalls[0].targetScope, 'chat');
+
+    // Wait for queued chat host flush on /chat_full and verify both messages actually rendered.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.deepEqual(fullHostAppends.map((m) => m.id), ['g-1', 'ib-1']);
+});
+
+test('app-theater-runtime and theater/curtain/mirror communicate over CrossWindowBus without BroadcastChannel', () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const chatReg = relay.registerPeer(2, 'compact-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
+    const chat = createWindowSandbox({ pathname: '/chat', hostBus: chatReg.hostBus });
+
+    const mirrorShown = [];
+    let mirrorSubmit = null;
+    pet.win.nekoGalCurtain = { enabled: () => true, state: () => ({ active: true, sessionId: 'sess-1' }) };
+    pet.win.reactChatWindowHost = {
+        setViewProps(p) { mirrorShown.push(p); },
+        openWindow() {},
+        closeWindow() {},
+        setOnTheaterSubmit(fn) { mirrorSubmit = fn; },
+        setOnTheaterSuggestedInputSelect() {},
+        setOnTheaterEnd() {},
+    };
+    const fakeOverlay = { style: {} };
+    pet.win.document.getElementById = (id) => (id === 'react-chat-window-overlay' ? fakeOverlay : null);
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    pet.run(CURTAIN_MIRROR_SRC, 'static/theater/curtain/mirror.js');
+
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(THEATER_TRANSPORT_SRC, 'theater_transport.js');
+    chat.run(THEATER_RUNTIME_SRC, 'app-theater-runtime.js');
+
+    // Curtain mirror published 'alive' + 'sync' over topic 'theater-mirror' to targetScope 'chat'.
+    const mirrorCalls = relay.publishCalls.filter((c) => c.topic === 'theater-mirror');
+    assert.ok(mirrorCalls.length >= 2);
+    assert.equal(mirrorCalls[0].targetScope, 'chat');
+    assert.equal(mirrorCalls[0].payload.t, 'alive');
+
+    // Sending props from compact chat to pet over CrossWindowBus activates the mirror box.
+    chat.win.nekoCrossWindowBus.publish(
+        'theater-mirror',
+        { t: 'props', sessionId: 'sess-1', props: { theaterPresentation: { active: true, storyTitle: 'Star' } } },
+        { targetScope: 'pet' },
+    );
+    assert.equal(pet.win.nekoGalMirror.active(), true);
+    assert.ok(mirrorShown.some((p) => p.theaterPresentation && p.theaterPresentation.storyTitle === 'Star'));
+
+    // Submitting from mirror box sends 'submit' back over topic 'theater-mirror' with sessionId.
+    const chatReceivedMirror = [];
+    chat.win.nekoCrossWindowBus.subscribe('theater-mirror', (env) => chatReceivedMirror.push(env.payload));
+    mirrorSubmit('hello stage');
+    assert.ok(chatReceivedMirror.some((m) => m.t === 'submit' && m.text === 'hello stage' && m.sessionId === 'sess-1'));
+});
+
+test('static guards: zero YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY in app-interpage, script order in templates, pages_router registration', () => {
+    const interpageDir = path.join(REPO_ROOT, 'static/app/app-interpage');
+    for (const file of fs.readdirSync(interpageDir)) {
+        if (!file.endsWith('.js')) continue;
+        const src = fs.readFileSync(path.join(interpageDir, file), 'utf8');
+        assert.equal(
+            src.includes('YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY'),
+            false,
+            `${file} must not reference YUI_GUIDE_CHAT_BRIDGE_QUEUE_KEY`,
+        );
+        assert.equal(
+            src.includes('neko_yui_guide_chat_bridge_queue_v1'),
+            false,
+            `${file} must not reference neko_yui_guide_chat_bridge_queue_v1`,
+        );
+    }
+
+    // Both templates load cross-window-bus.js BEFORE cross-window-chat-mirror.js and app-interpage/.
+    const busTag = '<script src="/static/app/cross-window-bus.js?v={{ static_asset_version }}"></script>';
+    const mirrorTag = '<script src="/static/app/cross-window-chat-mirror.js?v={{ static_asset_version }}"></script>';
+    const interpageTag = '<script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}"></script>';
+    for (const tplName of ['templates/index.html', 'templates/chat.html']) {
+        const tpl = fs.readFileSync(path.join(REPO_ROOT, tplName), 'utf8');
+        assert.ok(tpl.includes(busTag), `${tplName} must load cross-window-bus.js`);
+        assert.ok(tpl.indexOf(busTag) < tpl.indexOf(mirrorTag), `${tplName}: bus must load before chat-mirror`);
+        assert.ok(tpl.indexOf(busTag) < tpl.indexOf(interpageTag), `${tplName}: bus must load before app-interpage`);
+    }
+
+    // pages_router.py registers cross-window-bus.js in _YUI_GUIDE_ASSET_VERSION_PATHS.
+    const pagesRouter = fs.readFileSync(path.join(REPO_ROOT, 'main_routers/pages_router.py'), 'utf8');
+    assert.ok(pagesRouter.includes('_PROJECT_ROOT / "static/app/cross-window-bus.js"'));
+});
+
+test('pagehide defers bus destruction to microtask so later teardown listeners still publish, and postMessage rejects empty/cross origins', async () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const chatReg = relay.registerPeer(2, 'compact-chat');
+
+    // Electron IPC mode trusts authoritative main-process routing even if pathname is custom.
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus });
+    const chat = createWindowSandbox({ pathname: '/custom-chat-route', hostBus: chatReg.hostBus });
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+
+    const chatReceived = [];
+    chat.win.nekoCrossWindowBus.subscribe('interpage', (env) => chatReceived.push(env.payload));
+    pet.win.nekoCrossWindowBus.publish('interpage', { action: 'ping' }, { targetScope: 'chat' });
+    assert.equal(chatReceived.length, 1);
+    assert.equal(chatReceived[0].action, 'ping');
+
+    // Register a later pagehide listener (just like listeners-and-api.js / app-theater-runtime.js).
+    let terminalResult = null;
+    chat.win.addEventListener('pagehide', () => {
+        terminalResult = chat.win.nekoCrossWindowBus.publish('interpage', { action: 'terminal_cleanup' }, { targetScope: 'pet' });
+    });
+
+    const petReceived = [];
+    pet.win.nekoCrossWindowBus.subscribe('interpage', (env) => petReceived.push(env.payload));
+
+    chat.win.dispatchEvent(new chat.win.CustomEvent('pagehide', {}));
+    assert.equal(terminalResult && terminalResult.ok, true, 'later pagehide listener must still publish before microtask destroy');
+    assert.equal(petReceived.length, 1);
+    assert.equal(petReceived[0].action, 'terminal_cleanup');
+
+    // After microtask checkpoint, bus is destroyed cleanly.
+    await Promise.resolve();
+    assert.equal(chat.win.nekoCrossWindowBus.getTransportMode(), 'none');
+    assert.equal(chat.win.nekoCrossWindowBus.publish('interpage', { action: 'late' }).reason, 'bus-destroyed');
+
+    // postMessage mode rejects empty origin and cross-origin packets.
+    const webPeer = createWindowSandbox({ pathname: '/', origin: 'http://127.0.0.1:48911' });
+    webPeer.run(BUS_SRC, 'cross-window-bus.js');
+    const pmReceived = [];
+    webPeer.win.nekoCrossWindowBus.subscribe('interpage', (env) => pmReceived.push(env.payload));
+    const forgedEnvelope = {
+        protocolVersion: 1,
+        msgId: 1,
+        topic: 'interpage',
+        targetScope: 'others',
+        senderRole: 'compact-chat',
+        senderId: 'other',
+        origin: 'http://127.0.0.1:48911',
+        timestamp: Date.now(),
+        payload: { action: 'forged' },
+    };
+    webPeer.win.dispatchEvent({ type: 'message', origin: '', data: { __nekoCrossWindowBusV1: true, envelope: forgedEnvelope } });
+    webPeer.win.dispatchEvent({ type: 'message', origin: 'https://evil.example', data: { __nekoCrossWindowBusV1: true, envelope: forgedEnvelope } });
+    assert.equal(pmReceived.length, 0);
+    webPeer.win.dispatchEvent({ type: 'message', origin: 'http://127.0.0.1:48911', data: { __nekoCrossWindowBusV1: true, envelope: forgedEnvelope } });
+    assert.equal(pmReceived.length, 1);
+});
