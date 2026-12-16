@@ -2,6 +2,8 @@ import ast
 import asyncio
 import json
 import re
+import socket
+import time
 from pathlib import Path
 from tests.static_app_parts import read_js_parts
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -407,8 +409,23 @@ def test_agent_router_update_flags_has_safe_rollback_defaults():
 
 
 def test_agent_router_command_syncs_core_flags_locally():
+    source = Path("main_routers/agent_router.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
     fn = _get_function_def("main_routers/agent_router.py", "post_agent_command")
-    assert _contains_call(fn, "update_agent_flags")
+    assert _contains_call(fn, "write")
+    assert _contains_call(fn, "settle")
+    unconfirmed_cls = next(
+        (node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "_Unconfirmed"),
+        None,
+    )
+    assert unconfirmed_cls is not None
+    methods = {
+        node.name: node
+        for node in unconfirmed_cls.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    assert _contains_call(methods["write"], "update_agent_flags")
+    assert _contains_call(methods["settle"], "update_agent_flags")
 
 
 def test_agent_router_no_longer_syncs_openclaw_flags():
@@ -446,6 +463,8 @@ def test_yui_guide_steps_registry_uses_day1_round_without_legacy_handoff_scenes(
 
 def test_yui_guide_overlay_supports_progress_meta_and_viewport_placement():
     overlay_source = Path("static/tutorial/yui-guide/overlay.js").read_text(encoding="utf-8")
+    overlay_renderer_source = Path("static/tutorial/visual/overlay-renderer.js").read_text(encoding="utf-8")
+    highlight_controller_source = Path("static/tutorial/visual/highlight-controller.js").read_text(encoding="utf-8")
     director_source = read_director_source()
     style_source = Path("static/css/yui-guide.css").read_text(encoding="utf-8")
 
@@ -455,21 +474,34 @@ def test_yui_guide_overlay_supports_progress_meta_and_viewport_placement():
         "scoreBubbleCandidate",
         "is-placement-",
         "isCircularFloatingButtonElement(element)",
-        "geometry === 'circle' || isCircularFloatingButtonElement(element)",
+        "isCircularElement: isCircularFloatingButtonElement",
     ):
         assert expected in overlay_source
+
+    for expected in (
+        "isCircular: geometryHint === 'circle' || this.isCircularElement(element)",
+        "if (geometry === 'circle' || this.isCircularElement(element))",
+    ):
+        assert expected in overlay_renderer_source
 
     for expected in (
         "getHomePresentationSceneOrder()",
         "getBubbleMetaForScene(sceneId)",
         "主页引导 ",
         "isCircularFloatingButtonSpotlight(element)",
-        "applyCircularFloatingButtonSpotlightHint(persistentSpotlightTarget)",
-        "'[id$=\"-btn-mic\"], [id$=\"-btn-agent\"], [id$=\"-btn-settings\"]'",
-        "this.applyCircularFloatingButtonSpotlightHint(primaryTarget)",
+        "applyCircularFloatingButtonSpotlightHint(element)",
         "this.applyCircularFloatingButtonSpotlightHint(this.customSecondarySpotlightTarget)",
     ):
         assert expected in director_source
+
+    for expected in (
+        "isCircularFloatingButtonSpotlight(element)",
+        "/-(?:btn-(?:mic|screen|agent|settings|goodbye|return)|lock-icon)$/.test(target.id)",
+        "this.applyCircularFloatingButtonSpotlightHint(persistentTarget)",
+        "this.applyCircularFloatingButtonSpotlightHint(primaryTarget)",
+        "this.applyCircularFloatingButtonSpotlightHint(secondaryTarget)",
+    ):
+        assert expected in highlight_controller_source
 
     for expected in (
         ".yui-guide-bubble-meta",
@@ -557,22 +589,27 @@ def test_plugin_dashboard_skip_contract_uses_skip_request_without_bypass_event()
 
 def test_home_yui_return_petal_transition_decouples_petal_opacity_from_model_fade():
     director_source = read_director_source()
+    petal_controller_source = Path("static/tutorial/visual/petal-transition-controller.js").read_text(encoding="utf-8")
     style_source = Path("static/css/yui-guide.css").read_text(encoding="utf-8")
-    doc_source = Path("docs/design/home-yui-guide-text-highlight-cursor-flow.md").read_text(encoding="utf-8")
     petal_animation = Path("static/assets/tutorial/petals/yui-guide-petal-transition.webp")
+
+    for expected in (
+        "returnPetalTransition: Object.freeze({ at: 0.7 })",
+        "async runReturnControlCueWavePerformance()",
+        "api.playReturnControlCueWave({",
+        "fadeReturnPetalTransitionModelOut(",
+    ):
+        assert expected in director_source
 
     for expected in (
         "const RETURN_PETAL_SEQUENCE_URL = '/static/assets/tutorial/petals/yui-guide-petal-transition.webp';",
         "const RETURN_PETAL_ANIMATION_EXTRA_MS = 1000;",
         "const RETURN_PETAL_SEQUENCE_DURATION_MS = 6200;",
         "const RETURN_PETAL_FINAL_OPACITY = 0.6;",
-        "returnPetalTransition: Object.freeze({ at: 0.7 })",
-        "this.runReturnControlCueWavePerformance().catch((error) => {",
-        "async runReturnControlCueWavePerformance()",
-        "api.playReturnControlCueWave({",
+        "director.runReturnControlCueWavePerformance().catch((error) => {",
         "loadReturnPetalSequence()",
-        "image.src = RETURN_PETAL_SEQUENCE_URL;",
-        "const playback = document.createElement('img');",
+        "image.src = sequenceUrl;",
+        "const playback = doc.createElement('img');",
         "playback.className = 'yui-guide-petal-sequence';",
         "playback.src = sequence.url;",
         "playback.style.animationDuration = transitionMs + 'ms';",
@@ -584,22 +621,23 @@ def test_home_yui_return_petal_transition_decouples_petal_opacity_from_model_fad
         "const baseTransitionDurationMs = hasExplicitDuration",
         "baseTransitionDurationMs + RETURN_PETAL_ANIMATION_EXTRA_MS",
         "RETURN_PETAL_SEQUENCE_DURATION_MS",
-        "const waitForNarrationEnd = () => new Promise((resolve) => {",
-        "const loadedPetalSequence = await this.loadReturnPetalSequence();",
+        "waitForNarrationEnd(durationMs)",
         "sequence: loadedPetalSequence",
-        "await transition.done();",
+        "transition.done()",
         "durationMs: transitionDurationMs",
         "finalOpacity: RETURN_PETAL_FINAL_OPACITY",
-        "this.fadeReturnPetalTransitionModelOut(baseTransitionDurationMs)",
+        "fadeModelOut(baseTransitionDurationMs)",
     ):
-        assert expected in director_source
+        assert expected in petal_controller_source
 
-    assert "transition.cover()" not in director_source
-    assert "coverDelayMs" not in director_source
-    assert "globalFade = 1 - globalProgress" not in director_source
-    assert "transition.suspend()" not in director_source
-    assert "transition.resume()" not in director_source
-    assert "suspendedDurationMs" not in director_source
+    for source in (director_source, petal_controller_source):
+        assert "transition.cover()" not in source
+        assert "coverDelayMs" not in source
+        assert "globalFade = 1 - globalProgress" not in source
+        assert "transition.suspend()" not in source
+        assert "transition.resume()" not in source
+        assert "suspendedDurationMs" not in source
+
     assert ".yui-guide-petal-sequence" in style_source
     assert "object-fit: cover;" in style_source
     assert " + 6vw)" in style_source
@@ -610,80 +648,42 @@ def test_home_yui_return_petal_transition_decouples_petal_opacity_from_model_fad
     assert "opacity: var(--yui-guide-petal-final-opacity, 0.6);" in style_source
     assert petal_animation.exists()
     assert petal_animation.stat().st_size > 0
-    assert "花瓣整体透明度与模型淡出分离" in doc_source
-    assert "预渲染 30fps animated WebP" in doc_source
-    assert "运行时直接用 `<img>` 播放" in doc_source
-    assert "花瓣单体进一步缩小，并把总体排布调整为起点更密、终点更疏" in doc_source
-    assert "持续约 4.2 秒的右手挥手 `playReturnControlCueWave()`" in doc_source
-    assert "复用开场 `computeWakeupPose()` 的右手挥手曲线" in doc_source
-    assert "只写 `Param75/90/92/95`" in doc_source
-    assert "额外向右校准约 `6vw`" in doc_source
-    assert "播放层最终通过 CSS 透明度保持约 60% 覆盖继续流动" in doc_source
-    assert "最短播放约 6.2 秒" in doc_source
-    assert "等待约 6.2 秒 animated WebP 剩余时间播完" in doc_source
-    assert "先大幅向右形成弧线，再向左铺开并从页面左边消失" in doc_source
-    assert "最后一句语音播放完成后立即调用教程头像恢复流程" in doc_source
-    assert "模型快照恢复期间不暂停花瓣动画" in doc_source
 
 
 def test_yui_guide_cat_paw_click_state_is_visible_before_actions():
     overlay_source = Path("static/tutorial/yui-guide/overlay.js").read_text(encoding="utf-8")
     director_source = read_director_source()
-    style_source = Path("static/css/yui-guide.css").read_text(encoding="utf-8")
     plugin_runtime_source = Path("frontend/plugin-manager/src/yui-guide-runtime.ts").read_text(encoding="utf-8")
 
     for source in (overlay_source, director_source, plugin_runtime_source):
         assert "DEFAULT_CURSOR_CLICK_VISIBLE_MS = 420" in source
 
     for expected in (
-        "this.cursorClickTimer",
-        "window.clearTimeout(this.cursorClickTimer)",
-        "this.cursorInner.classList.add('is-clicking')",
-        "CURSOR_CLICK_STAR_COUNT = 7",
-        "spawnCursorClickStars()",
-        "this.spawnCursorClickStars();",
-        "yui-guide-click-star",
-        "--star-mid-x",
-        "CURSOR_TRAIL_ICON_URLS",
-        "CURSOR_TRAIL_BLUE_PARTICLE_CHANCE = 0.42",
-        "/static/icons/send_icon.png",
-        "/static/icons/paw_ui.png",
-        "maybeSpawnCursorTrail(nextX, nextY, previousX, previousY, now)",
-        "isBlueParticle ? 'is-blue-particle' : 'is-icon'",
-        "is-blue-particle",
+        "clickCursor(durationMs)",
+        "this.overlayRenderer.moveCursorTo(",
+        "'click'",
+        "durationMs || DEFAULT_CURSOR_CLICK_VISIBLE_MS",
     ):
         assert expected in overlay_source
 
     for expected in (
-        "this.cursor.click(clickVisibleMs)",
-        "await this.waitForSceneDelay(clickVisibleMs)",
-        "await this.clickCursorAndWait(DEFAULT_CURSOR_CLICK_VISIBLE_MS)",
+        "this.cursor.click(visibleMs);",
+        "return await this.waitForSceneDelay(visibleMs);",
+        "this.clickCursorAndWait(DEFAULT_CURSOR_CLICK_VISIBLE_MS)",
     ):
         assert expected in director_source
 
-    assert "animation: yui-guide-cursor-click 420ms ease;" in style_source
-    assert "@keyframes yui-guide-click-star-burst" in style_source
-    assert ".yui-guide-click-star" in style_source
-    assert ".yui-guide-cursor-trail.is-glow" in style_source
-    assert ".yui-guide-cursor-trail.is-icon" in style_source
-    assert ".yui-guide-cursor-trail.is-blue-particle" in style_source
-    assert "rgba(119, 233, 255, 0.96)" in style_source
-    assert "opacity: 0.52;" in style_source
-    assert "drop-shadow(0 0 7px rgba(255, 244, 164, 0.92))" in style_source
-    assert "@keyframes yui-guide-cursor-trail-fade" in style_source
-    assert "animation: yui-guide-plugin-click 420ms ease;" in plugin_runtime_source
-    assert "CURSOR_CLICK_STAR_COUNT = 7" in plugin_runtime_source
-    assert "const size = 6 + Math.random() * 6" in overlay_source
-    assert "const size = 6 + Math.random() * 6" in plugin_runtime_source
-    assert "0.09 + Math.random() * 0.1" in plugin_runtime_source
-    assert "CURSOR_TRAIL_ICON_URLS = [sendIconUrl, pawUiUrl]" in plugin_runtime_source
-    assert "CURSOR_TRAIL_BLUE_PARTICLE_CHANCE = 0.42" in plugin_runtime_source
-    assert "yui-guide-plugin-click-star" in plugin_runtime_source
-    assert "yui-guide-plugin-cursor-trail ${isBlueParticle ? 'is-blue-particle' : 'is-icon'}" in plugin_runtime_source
-    assert "is-blue-particle" in plugin_runtime_source
-    assert "maybeSpawnCursorTrail(position.x, position.y, previous.x, previous.y, now)" in plugin_runtime_source
-    assert "spawnCursorClickStars()" in plugin_runtime_source
-    assert "await this.waitForSceneDelay(DEFAULT_CURSOR_CLICK_VISIBLE_MS, isCurrent)" in plugin_runtime_source
+    for expected in (
+        "clickCursor(durationMs = DEFAULT_CURSOR_CLICK_VISIBLE_MS)",
+        "this.pointer?.classList.add('is-pressed')",
+        "this.cursorClickResetTimer = window.setTimeout(",
+        "this.resetCursorVisualState()",
+        "#${ROOT_ID} .yui-guide-plugin-pointer.is-pressed {",
+        "background-image: url('${clickGhostCursorUrl}');",
+        "this.clickCursor(DEFAULT_CURSOR_CLICK_VISIBLE_MS)",
+        "await this.waitForSceneDelay(DEFAULT_CURSOR_CLICK_VISIBLE_MS, isCurrent)",
+    ):
+        assert expected in plugin_runtime_source
 
 
 _YUI_RUNTIME_SCRIPTS = (
@@ -823,10 +823,16 @@ def test_yui_avatar_stage_exposes_extracted_wakeup_action():
 
 
 def test_yui_asset_version_includes_avatar_performance_runtime():
-    source = Path("main_routers/pages_router.py").read_text(encoding="utf-8")
+    from main_routers import pages_router
 
-    assert 'static/avatar/avatar-performance-stage.js' in source
-    assert source.index('static/avatar/avatar-performance-stage.js') < source.index('static/tutorial/avatar/yui-stage.js')
+    project_root = Path("main_routers/pages_router.py").resolve().parent.parent
+    tracked_paths = {
+        path.relative_to(project_root).as_posix()
+        for path in pages_router._YUI_GUIDE_ASSET_VERSION_PATHS
+    }
+
+    assert "static/avatar/avatar-performance-stage.js" in tracked_paths
+    assert "static/tutorial/avatar/yui-stage.js" in tracked_paths
 
 
 def test_yui_wakeup_delegates_action_boundary_to_avatar_stage():
@@ -904,7 +910,8 @@ def test_yui_wakeup_delegates_action_boundary_to_avatar_stage():
     assert "_temporaryPoseOverrides = new Map()" in live2d_source
     assert "this._temporaryPoseOverrides.set(normalizedSource, entry)" in live2d_source
     assert "Array.from(this._temporaryPoseOverrides.values())" in live2d_source
-    assert "this._temporaryPoseOverrides.delete(entry.source)" in live2d_source
+    assert "this.clearTemporaryPoseOverride(entry.source, entry);" in live2d_source
+    assert "overrides.delete(normalizedSource);" in live2d_source
     assert "_applyTemporaryPoseOverride(currentCoreModel)" in live2d_source
     for param_id in (
         "ParamEyeLOpen",
@@ -1049,6 +1056,8 @@ def test_yui_plugin_dashboard_corner_peek_uses_adapter_and_releases_on_close():
 
 def test_yui_settings_peek_second_line_triggers_panic_session_with_real_model_params():
     director_source = read_director_source()
+    operation_registry_source = Path("static/tutorial/core/operation-registry.js").read_text(encoding="utf-8")
+    settings_tour_source = Path("static/tutorial/core/settings-tour-flow.js").read_text(encoding="utf-8")
     avatar_source = Path("static/tutorial/avatar/yui-stage.js").read_text(encoding="utf-8")
     performance_source = Path("static/avatar/avatar-performance-stage.js").read_text(encoding="utf-8")
 
@@ -1077,12 +1086,13 @@ def test_yui_settings_peek_second_line_triggers_panic_session_with_real_model_pa
     assert "Param96" in avatar_source
 
     assert "async runSettingsPeekPanicPerformance(options)" in director_source
-    assert "this.runSettingsPeekPanicPerformance({" in director_source
-    assert "runId: runId," in director_source
-    assert "targetRect: settingsPeekPanicMotionTargetRect" in director_source
-    assert "settingsPeekPanicMotionTargetRect = motionRect || null;" in director_source
+    assert "await director.runSettingsPeekPanicPerformance({" in operation_registry_source
+    assert "targetRect: director.getElementRect(primaryTarget)" in operation_registry_source
+    assert "runId: director.sceneRunId" in operation_registry_source
+    assert "const panicPromise = director.runSettingsPeekPanicPerformance({" in settings_tour_source
+    assert "targetRect: director.getElementRect(characterSettingsPanel)" in settings_tour_source
+    assert "runId: sceneRunId" in settings_tour_source
     assert "const ghostCursorLookAtHandle = await this.startGhostCursorLookAtPerformance" in director_source
-    assert "await this.stopIntroVoiceCursorLookAtPerformance(\n                    ghostCursorLookAtHandle,\n                    'settings_peek_complete'" in director_source
     assert "async runTakeoverKeyboardControlSequence(step, performance, runId)" in director_source
     assert "await this.stopIntroVoiceCursorLookAtPerformance(\n                    ghostCursorLookAtHandle,\n                    'takeover_keyboard_control_complete'" in director_source
 
@@ -1092,6 +1102,7 @@ def test_yui_settings_peek_second_line_triggers_panic_session_with_real_model_pa
 
 def test_yui_interrupt_sessions_keep_scope_in_home_adapter_and_gate_runtime_reentry():
     director_source = read_director_source()
+    resistance_source = Path("static/tutorial/visual/resistance-controllers.js").read_text(encoding="utf-8")
     avatar_source = Path("static/tutorial/avatar/yui-stage.js").read_text(encoding="utf-8")
     performance_source = Path("static/avatar/avatar-performance-stage.js").read_text(encoding="utf-8")
 
@@ -1102,8 +1113,10 @@ def test_yui_interrupt_sessions_keep_scope_in_home_adapter_and_gate_runtime_reen
     assert "if (this.guideInterruptPresentationActive) {" in director_source
     assert "this.emotionBridge.clear();" in director_source
     assert "startGuideMouthMotion(voiceKey, options)" in director_source
-    assert "this.applyGuideEmotion(performance.emotion || 'surprised', {" in director_source
-    assert "this.applyGuideEmotion(performance.emotion || 'angry', {" in director_source
+    assert "this.applyGuideEmotion('angry', {" in director_source
+    assert "director.applyGuideEmotion('angry', {" in resistance_source
+    assert "call(this.callbacks, 'applyGuideEmotion', null, 'angry', {" in resistance_source
+    assert "allowDuringInterrupt: true" in resistance_source
     assert "return null;" in director_source
     assert "restoreCurrentScenePresentation(options)" in director_source
 
@@ -1476,19 +1489,24 @@ def test_universal_tutorial_manager_no_longer_has_chara_manager_input_blocker_pa
     assert "blockTutorialPointerEvent(event)" not in source
 
 def test_character_card_manager_master_profile_arrow_uses_bubble_style():
+    """Master profile entry uses the sidebar icon-badge button and opens a modal dialog."""
     template_source = Path("templates/character_card_manager.html").read_text(encoding="utf-8")
     css_source = Path("static/css/character_card_manager.css").read_text(encoding="utf-8")
 
     for expected in (
-        "class=\"master-profile-arrow-bubble\"",
-        "class=\"master-profile-arrow-symbol\"",
+        'class="master-profile-header nk-btn nk-btn--secondary"',
+        'aria-haspopup="dialog" aria-controls="master-profile-content"',
+        'class="sidebar-entry-icon sidebar-profile-icon"',
+        'class="master-profile-content" id="master-profile-content"',
+        'role="dialog" aria-modal="true"',
     ):
         assert expected in template_source
 
     for expected in (
-        ".master-profile-arrow-bubble",
-        ".master-profile-arrow-symbol",
-        ".master-profile-header.open .master-profile-arrow-bubble",
+        ".master-profile-header.nk-btn",
+        ".sidebar-entry-icon",
+        ".sidebar-profile-icon::before",
+        ".master-profile-content.open",
     ):
         assert expected in css_source
 
@@ -2157,11 +2175,12 @@ def test_tutorial_lifecycle_modules_export_reusable_controllers():
         "setActive(active)",
         "if (this.destroyed && nextActive) {",
         "enableFaceForwardLock()",
-        "if (this.destroyed || !this.active || this.page !== 'home'",
+        "if (this.destroyed || !this.isHomeChatExternalized()) {",
         "setExternalizedChatButtonsDisabled(disabled)",
         "this.setActive(false);",
     ):
         assert expected in interaction_source
+    assert "onInteractionGuard" not in interaction_source
 
     for expected in (
         "class TutorialSkipController",
@@ -2178,7 +2197,8 @@ def test_tutorial_lifecycle_modules_export_reusable_controllers():
         "        show(options) {",
         1,
     )[0]
-    assert "CSS.escape(this.buttonId)" in ensure_styles_block
+    assert "CSS.escape(value)" in ensure_styles_block
+    assert "`#${escapeCssId(this.buttonId)}`" in ensure_styles_block
     assert "${selector}:hover" in ensure_styles_block
     assert "html[data-theme='dark'] ${selector}" in ensure_styles_block
     assert "#neko-tutorial-skip-btn:hover" not in ensure_styles_block
@@ -2201,8 +2221,9 @@ def test_theme_system_preference_does_not_become_saved_user_choice():
 
     assert "applyTheme(isDark, { persist: shouldPersist });" in theme_source
     assert "applyThemeAnimated(event.matches, { persist: false });" in theme_source
-    assert "applyDarkMode(saved !== null ? saved : getSystemPrefersDark(), { persist: saved !== null })" in plugin_dark_mode_source
-    assert "applyDarkMode(event.matches, { persist: false })" in plugin_dark_mode_source
+    assert "if (persist) try { localStorage.setItem(DARK_MODE_KEY, resolvedDark ? 'true' : 'false') } catch {}" in plugin_dark_mode_source
+    assert "applyDarkMode(saved !== null ? saved : getSystemPrefersDark(), saved !== null, true)" in plugin_dark_mode_source
+    assert "if (readStoredDarkMode() === null) applyDarkMode(event.matches, false)" in plugin_dark_mode_source
 
 
 def test_home_yui_guide_uses_platform_capability_matrix_for_cross_window_skip():
@@ -2224,41 +2245,47 @@ def test_home_yui_guide_uses_platform_capability_matrix_for_cross_window_skip():
 
 def test_home_yui_guide_scenes_declare_timelines_and_director_consumes_normalized_cues():
     steps_source = Path("static/tutorial/yui-guide/steps.js").read_text(encoding="utf-8")
+    day1_source = Path("static/tutorial/yui-guide/days/day1-home-guide.js").read_text(encoding="utf-8")
     director_source = read_director_source()
 
     assert "timeline: []" in steps_source
-    assert "{ at: 0.16, action: 'highlightVoiceControl' }" in steps_source
-    assert "{ at: 0.54, action: 'openSettingsPanel' }" in steps_source
-    assert "{ voiceKey: 'takeover_settings_peek_detail', at: Math.max(7450 / 13923, 0.55), action: 'showSecondLine' }" in steps_source
+    assert "timelinePlayback: true" in day1_source
+    assert "{ at: 0, command: 'operation.run', operation: 'day1-intro-activation-flow', blocking: true }" in day1_source
+    assert "openSettingsPanel: Object.freeze({ at: 9000 / 11877 })" in director_source
+    assert "showSecondLine: Object.freeze({ at: 7450 / 13923 })" in director_source
     assert "getGuideTimelineCueConfig(voiceKey, cueName)" in director_source
     assert "const timeline = Array.isArray(performance.timeline) ? performance.timeline : []" in director_source
     assert "cue.action !== normalizedCueName" in director_source
     assert "GUIDE_NARRATION_TIMELINES_BY_KEY" in director_source
-    assert "estimateSpeechDurationMs(fallbackText || '')" in director_source
+    assert "estimateSpeechDurationMs(message)" in director_source
 
 
 def test_home_yui_guide_records_local_experience_metrics_without_upload_path():
     director_source = read_director_source()
+    scene_orchestrator_source = Path("static/tutorial/core/scene-orchestrator.js").read_text(encoding="utf-8")
+    resistance_source = Path("static/tutorial/visual/resistance-controllers.js").read_text(encoding="utf-8")
 
     assert "neko_home_tutorial_experience_metrics_v1" in director_source
     assert "window.homeTutorialExperienceMetrics" in director_source
-    assert "recordExperienceMetric('scene_start'" in director_source
-    assert "recordExperienceMetric('scene_complete'" in director_source
-    assert "recordExperienceMetric('scene_failed'" in director_source
-    assert "recordExperienceMetric('skip'" in director_source
-    assert "recordExperienceMetric('angry_exit'" in director_source
+    assert "recordExperienceMetric('wakeup_result'" in director_source
     assert "recordExperienceMetric('handoff_failed'" in director_source
+    assert "recordExperienceMetric('avatar_floating_round_start'" in scene_orchestrator_source
+    assert "recordExperienceMetric('avatar_floating_round_complete'" in scene_orchestrator_source
+    assert "recordExperienceMetric('skip'" in resistance_source
+    assert "recordExperienceMetric('angry_exit'" in resistance_source
     assert ".localStorage.setItem(" in director_source
 
 
 def test_plugin_manager_bootstraps_plugin_dashboard_runtime_without_overlay_bridge():
     app_source = Path("frontend/plugin-manager/src/App.vue").read_text(encoding="utf-8")
     main_source = Path("frontend/plugin-manager/src/main.ts").read_text(encoding="utf-8")
+    bootstrap_source = Path("frontend/plugin-manager/src/tutorialBootstrap.ts").read_text(encoding="utf-8")
 
     assert "<YuiTutorialOverlay />" not in app_source
     assert "useYuiTutorialBridge" not in main_source
     assert "tutorialBridge.init()" not in main_source
-    assert "initPluginDashboardYuiGuideRuntime()" in main_source
+    assert "initTutorialBootstrap()" in main_source
+    assert "runtime.initPluginDashboardYuiGuideRuntime(" in bootstrap_source
 
 
 def test_callback_instruction_renders_blocked_plugin_result_as_not_executed():
@@ -2537,6 +2564,7 @@ def test_get_model_api_config_realtime_custom_sets_local_api_type():
     manager = object.__new__(ConfigManager)
     manager.get_core_config = lambda: {
         "ENABLE_CUSTOM_API": True,
+        "omniModelProvider": "custom",
         "REALTIME_MODEL": "rt-model",
         "REALTIME_MODEL_URL": "http://localhost:1234/v1",
         "REALTIME_MODEL_API_KEY": "rt-key",
@@ -2548,6 +2576,28 @@ def test_get_model_api_config_realtime_custom_sets_local_api_type():
     assert cfg["base_url"] == "http://localhost:1234/v1"
     assert cfg["api_key"] == "rt-key"
     assert cfg["api_type"] == "local"
+
+    # Legacy persisted hand-entered endpoint (without omniModelProvider) also resolves to local.
+    manager.get_core_config = lambda: {
+        "ENABLE_CUSTOM_API": True,
+        "omniModelUrl": "http://localhost:1234/v1",
+        "REALTIME_MODEL": "rt-model",
+        "REALTIME_MODEL_URL": "http://localhost:1234/v1",
+        "REALTIME_MODEL_API_KEY": "rt-key",
+    }
+    legacy_cfg = manager.get_model_api_config("realtime")
+    assert legacy_cfg["api_type"] == "local"
+
+    # Profile-default URL without explicit custom selection follows CORE_API_TYPE instead of local.
+    manager.get_core_config = lambda: {
+        "ENABLE_CUSTOM_API": True,
+        "CORE_API_TYPE": "qwen",
+        "REALTIME_MODEL": "rt-model",
+        "REALTIME_MODEL_URL": "http://localhost:1234/v1",
+        "REALTIME_MODEL_API_KEY": "rt-key",
+    }
+    inherited_cfg = manager.get_model_api_config("realtime")
+    assert inherited_cfg["api_type"] == "qwen"
 
 
 def test_get_model_api_config_tts_custom_prefers_qwen_profile(monkeypatch):
@@ -2657,47 +2707,81 @@ async def test_agent_event_bus_publish_turn_check_reliably_without_bridge_return
     assert ok is False
 
 
+def _reserve_free_loopback_ports(count: int) -> list[int]:
+    """Allocate distinct available loopback TCP ports for local ZMQ tests."""
+    sockets = []
+    ports = []
+    try:
+        for _ in range(count):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(("127.0.0.1", 0))
+            sockets.append(sock)
+            ports.append(sock.getsockname()[1])
+        return ports
+    finally:
+        for sock in sockets:
+            sock.close()
+
+
+async def _wait_until(predicate, *, timeout_s: float = 2.0, interval_s: float = 0.02) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(interval_s)
+    return bool(predicate())
+
+
 @pytest.mark.skipif(
     __import__("importlib").util.find_spec("zmq") is None,
     reason="pyzmq not installed",
 )
 def test_zmq_sync_socket_roundtrip():
     """Integration test: verify sync ZMQ PUSH/PULL actually delivers on Windows."""
-    import zmq
     import threading
-    import time
+    import zmq
 
-    addr = "tcp://127.0.0.1:49901"
     ctx = zmq.Context()
-
-    push = ctx.socket(zmq.PUSH)
-    push.setsockopt(zmq.LINGER, 500)
-    push.bind(addr)
-
-    pull = ctx.socket(zmq.PULL)
-    pull.setsockopt(zmq.LINGER, 500)
-    pull.setsockopt(zmq.RCVTIMEO, 3000)
-    pull.connect(addr)
-
+    push = None
     received = []
+    connected = threading.Event()
+    recv_error = []
 
-    def recv_fn():
-        try:
-            msg = pull.recv_json()
-            received.append(msg)
-        except zmq.Again:
-            pass
+    try:
+        push = ctx.socket(zmq.PUSH)
+        push.setsockopt(zmq.LINGER, 0)
+        push.setsockopt(zmq.SNDTIMEO, 3000)
+        port = push.bind_to_random_port("tcp://127.0.0.1")
+        addr = f"tcp://127.0.0.1:{port}"
 
-    t = threading.Thread(target=recv_fn, daemon=True)
-    t.start()
+        def recv_fn():
+            pull = ctx.socket(zmq.PULL)
+            try:
+                pull.setsockopt(zmq.LINGER, 0)
+                pull.setsockopt(zmq.RCVTIMEO, 3000)
+                pull.connect(addr)
+                connected.set()
+                try:
+                    msg = pull.recv_json()
+                    received.append(msg)
+                except zmq.Again:
+                    pass
+            except Exception as exc:
+                recv_error.append(exc)
+            finally:
+                pull.close(linger=0)
 
-    time.sleep(0.1)
-    push.send_json({"hello": "world"})
-
-    t.join(timeout=4)
-    pull.close()
-    push.close()
-    ctx.term()
+        t = threading.Thread(target=recv_fn, daemon=True)
+        t.start()
+        assert connected.wait(timeout=2.0), "PULL receiver did not initialize in time"
+        push.send_json({"hello": "world"})
+        t.join(timeout=4.0)
+        assert not t.is_alive(), "PULL receiver thread did not finish in time"
+        assert not recv_error, f"PULL receiver failed: {recv_error[0]}"
+    finally:
+        if push is not None:
+            push.close(linger=0)
+        ctx.destroy(linger=0)
 
     assert received == [{"hello": "world"}], f"Expected message not received: {received}"
 
@@ -2710,14 +2794,10 @@ async def test_zmq_bridge_end_to_end(monkeypatch):
     """Integration test: full MainBridge -> AgentBridge roundtrip via sync ZMQ."""
     import main_logic.agent_event_bus as bus
 
-    import random
-    base = random.randint(55000, 59000)
-    test_pub_addr = f"tcp://127.0.0.1:{base}"
-    test_push_addr = f"tcp://127.0.0.1:{base + 1}"
-    test_analyze_addr = f"tcp://127.0.0.1:{base + 2}"
-    monkeypatch.setattr(bus, "SESSION_PUB_ADDR", test_pub_addr)
-    monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", test_push_addr)
-    monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", test_analyze_addr)
+    pub_port, push_port, analyze_port = _reserve_free_loopback_ports(3)
+    monkeypatch.setattr(bus, "SESSION_PUB_ADDR", f"tcp://127.0.0.1:{pub_port}")
+    monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", f"tcp://127.0.0.1:{push_port}")
+    monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", f"tcp://127.0.0.1:{analyze_port}")
 
     received_on_agent = []
     received_on_main = []
@@ -2726,10 +2806,9 @@ async def test_zmq_bridge_end_to_end(monkeypatch):
         received_on_agent.append(event)
         if event.get("event_type") == "turn_check_request":
             event_id = event.get("event_id")
-            if event_id and agent_bridge.push is not None:
-                agent_bridge.push.send_json(
-                    {"event_type": "turn_check_ack", "event_id": event_id},
-                    __import__("zmq").NOBLOCK,
+            if event_id:
+                await agent_bridge.emit_to_main(
+                    {"event_type": "turn_check_ack", "event_id": event_id}
                 )
 
     async def fake_on_agent_event(event):
@@ -2740,13 +2819,12 @@ async def test_zmq_bridge_end_to_end(monkeypatch):
     main_bridge = bus.MainServerAgentBridge(on_agent_event=fake_on_agent_event)
     agent_bridge = bus.AgentServerEventBridge(on_session_event=fake_on_session_event)
 
-    await main_bridge.start()
-    await agent_bridge.start()
-
-    await asyncio.sleep(0.3)
-
-    bus.set_main_bridge(main_bridge)
     try:
+        await main_bridge.start()
+        await agent_bridge.start()
+        await asyncio.sleep(0.2)
+
+        bus.set_main_bridge(main_bridge)
         ok = await bus.publish_turn_check_reliably(
             lanlan_name="TestChar",
             user_text="hello",
@@ -2756,7 +2834,10 @@ async def test_zmq_bridge_end_to_end(monkeypatch):
         )
         assert ok is True, "turn_check_request was not acked"
 
-        await asyncio.sleep(0.5)
+        await _wait_until(
+            lambda: any(e.get("event_type") == "turn_check_ack" for e in received_on_main),
+            timeout_s=2.0,
+        )
         delivered = [
             e for e in received_on_agent if e.get("event_type") == "turn_check_request"
         ]
@@ -2769,22 +2850,11 @@ async def test_zmq_bridge_end_to_end(monkeypatch):
         ), f"Main did not receive turn_check_ack: {received_on_main}"
     finally:
         bus.set_main_bridge(None)
-        main_bridge._stop.set()
-        agent_bridge._stop.set()
-        await asyncio.sleep(1.5)
-        for s in [main_bridge.pub, main_bridge.analyze_push, main_bridge.pull,
-                   agent_bridge.sub, agent_bridge.analyze_pull, agent_bridge.push]:
-            if s is not None:
-                try:
-                    s.close(linger=0)
-                except Exception:
-                    pass
-        for ctx in [main_bridge.ctx, agent_bridge.ctx]:
-            if ctx is not None:
-                try:
-                    ctx.term()
-                except Exception:
-                    pass
+        await asyncio.gather(
+            agent_bridge.stop(),
+            main_bridge.stop(),
+            return_exceptions=True,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2798,12 +2868,11 @@ async def test_zmq_bridge_end_to_end(monkeypatch):
 async def test_zmq_pubsub_roundtrip(monkeypatch):
     """Real ZMQ PUB/SUB: main publishes session event, agent receives it."""
     import main_logic.agent_event_bus as bus
-    import random
 
-    base = random.randint(55100, 55900)
-    monkeypatch.setattr(bus, "SESSION_PUB_ADDR", f"tcp://127.0.0.1:{base}")
-    monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", f"tcp://127.0.0.1:{base + 1}")
-    monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", f"tcp://127.0.0.1:{base + 2}")
+    pub_port, push_port, analyze_port = _reserve_free_loopback_ports(3)
+    monkeypatch.setattr(bus, "SESSION_PUB_ADDR", f"tcp://127.0.0.1:{pub_port}")
+    monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", f"tcp://127.0.0.1:{push_port}")
+    monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", f"tcp://127.0.0.1:{analyze_port}")
 
     received = []
 
@@ -2816,29 +2885,30 @@ async def test_zmq_pubsub_roundtrip(monkeypatch):
     main_br = bus.MainServerAgentBridge(on_agent_event=on_agent)
     agent_br = bus.AgentServerEventBridge(on_session_event=on_session)
 
-    await main_br.start()
-    await agent_br.start()
-    await asyncio.sleep(0.3)
-    bus.set_main_bridge(main_br)
     try:
-        await main_br.publish_session_event({"event_type": "turn_end", "data": 42})
-        await asyncio.sleep(1.0)
-        assert any(e.get("event_type") == "turn_end" for e in received), \
-            f"Agent did not receive PUB/SUB event: {received}"
+        await main_br.start()
+        await agent_br.start()
+        await asyncio.sleep(0.2)
+        bus.set_main_bridge(main_br)
+        # ZMQ PUB/SUB subscriptions connect asynchronously; retry briefly until delivered.
+        delivered = False
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            await main_br.publish_session_event({"event_type": "turn_end", "data": 42})
+            if await _wait_until(
+                lambda: any(e.get("event_type") == "turn_end" for e in received),
+                timeout_s=0.25,
+            ):
+                delivered = True
+                break
+        assert delivered, f"Agent did not receive PUB/SUB event: {received}"
     finally:
         bus.set_main_bridge(None)
-        main_br._stop.set()
-        agent_br._stop.set()
-        await asyncio.sleep(1.5)
-        for s in [main_br.pub, main_br.analyze_push, main_br.pull,
-                   agent_br.sub, agent_br.analyze_pull, agent_br.push]:
-            if s:
-                try: s.close(linger=0)
-                except Exception: pass
-        for c in [main_br.ctx, agent_br.ctx]:
-            if c:
-                try: c.term()
-                except Exception: pass
+        await asyncio.gather(
+            agent_br.stop(),
+            main_br.stop(),
+            return_exceptions=True,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2852,12 +2922,11 @@ async def test_zmq_pubsub_roundtrip(monkeypatch):
 async def test_zmq_agent_to_main_push_pull(monkeypatch):
     """Real ZMQ PUSH/PULL: agent emits event, main receives it."""
     import main_logic.agent_event_bus as bus
-    import random
 
-    base = random.randint(56000, 56900)
-    monkeypatch.setattr(bus, "SESSION_PUB_ADDR", f"tcp://127.0.0.1:{base}")
-    monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", f"tcp://127.0.0.1:{base + 1}")
-    monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", f"tcp://127.0.0.1:{base + 2}")
+    pub_port, push_port, analyze_port = _reserve_free_loopback_ports(3)
+    monkeypatch.setattr(bus, "SESSION_PUB_ADDR", f"tcp://127.0.0.1:{pub_port}")
+    monkeypatch.setattr(bus, "AGENT_PUSH_ADDR", f"tcp://127.0.0.1:{push_port}")
+    monkeypatch.setattr(bus, "ANALYZE_PUSH_ADDR", f"tcp://127.0.0.1:{analyze_port}")
 
     received = []
 
@@ -2870,28 +2939,23 @@ async def test_zmq_agent_to_main_push_pull(monkeypatch):
     main_br = bus.MainServerAgentBridge(on_agent_event=on_agent)
     agent_br = bus.AgentServerEventBridge(on_session_event=on_session)
 
-    await main_br.start()
-    await agent_br.start()
-    await asyncio.sleep(0.3)
     try:
+        await main_br.start()
+        await agent_br.start()
+        await asyncio.sleep(0.2)
         ok = await agent_br.emit_to_main({"event_type": "task_result", "task_id": "t1"})
         assert ok is True
-        await asyncio.sleep(1.0)
-        assert any(e.get("event_type") == "task_result" for e in received), \
-            f"Main did not receive agent→main PUSH event: {received}"
+        delivered = await _wait_until(
+            lambda: any(e.get("event_type") == "task_result" for e in received),
+            timeout_s=2.0,
+        )
+        assert delivered, f"Main did not receive agent→main PUSH event: {received}"
     finally:
-        main_br._stop.set()
-        agent_br._stop.set()
-        await asyncio.sleep(1.5)
-        for s in [main_br.pub, main_br.analyze_push, main_br.pull,
-                   agent_br.sub, agent_br.analyze_pull, agent_br.push]:
-            if s:
-                try: s.close(linger=0)
-                except Exception: pass
-        for c in [main_br.ctx, agent_br.ctx]:
-            if c:
-                try: c.term()
-                except Exception: pass
+        await asyncio.gather(
+            agent_br.stop(),
+            main_br.stop(),
+            return_exceptions=True,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2998,15 +3062,19 @@ async def test_publish_session_event_threadsafe_from_different_thread():
     def thread_fn():
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(_publish_from_thread())
-        loop.close()
+        try:
+            loop.run_until_complete(_publish_from_thread())
+        finally:
+            loop.close()
 
-    t = threading.Thread(target=thread_fn)
-    t.start()
-    t.join(timeout=5)
-
-    await asyncio.sleep(0.2)
-    bus.set_main_bridge(None)
+    try:
+        t = threading.Thread(target=thread_fn, daemon=True)
+        t.start()
+        # Offload join so owner_loop stays free to execute the cross-thread coroutine.
+        await asyncio.to_thread(t.join, 5.0)
+        assert not t.is_alive(), "Cross-thread publish thread did not finish in time"
+    finally:
+        bus.set_main_bridge(None)
     assert error_holder[0] is None, f"Thread publish raised: {error_holder[0]}"
     assert result_holder[0] is True
     assert len(published) == 1
@@ -3275,7 +3343,7 @@ async def test_cross_server_post_memory_server_handles_http_non_2xx(monkeypatch)
 
     assert ok is False
     assert "HTTP 502" in err_detail
-    assert payload == {}
+    assert payload == {"http_status": 502}
 
 
 async def test_cross_server_post_memory_server_handles_non_json_2xx(monkeypatch):
