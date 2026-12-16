@@ -14,7 +14,11 @@ from urllib.parse import urlsplit
 
 
 OFFICIAL_URL = "https://github.com/Project-N-E-K-O/N.E.K.O.git"
-BUILD_OUTPUTS = ("static/react/neko-chat", "frontend/plugin-manager/dist")
+BUILD_OUTPUTS = (
+    "static/react/neko-chat",
+    "static/dist/app-shell",
+    "frontend/plugin-manager/dist",
+)
 
 
 def git(repo, *args):
@@ -283,6 +287,7 @@ def build(repo):
     for relative, command in (
         ("frontend/plugin-manager", "build-only"),
         ("frontend/react-neko-chat", "build"),
+        ("frontend/app-shell", "build"),
     ):
         cwd = repo / relative
         subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=cwd, check=True)

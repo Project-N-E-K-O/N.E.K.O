@@ -1,0 +1,7 @@
+import { ensureAppShellRegistry } from '../runtime-registry';
+
+// Main desktop/web pet window (`templates/index.html`) shell entry.
+// Top-level evaluation MUST stay strictly side-effect-free: only register pure
+// domain factories onto `window.__NEKO_APP_SHELL__` without reading DOM,
+// network, timers, or upstream classic-script globals.
+ensureAppShellRegistry();
