@@ -122,6 +122,13 @@ from main_routers.visit_router.transport_ws import (
 )
 from main_routers.visit_router.transcript_upload import UploadJournal
 from utils.logger_config import get_module_logger
+from utils.takeover_lease import (
+    TakeoverKind,
+    TakeoverLease,
+    bind_session_manager_takeover_lease,
+    bind_takeover_token_to_lease,
+    get_takeover_lease_registry,
+)
 from utils.visit_route_state import (
     VISIT_ROUTE_KIND,
     activate_visit_route,
@@ -412,7 +419,10 @@ def is_visit_route_locked(lanlan_name: str) -> bool:
     the same character is refused instead of replacing the slot.
     """
     name = str(lanlan_name or "")
-    return name in _runtimes or get_visit_route_state(name) is not None
+    if name in _runtimes or get_visit_route_state(name) is not None:
+        return True
+    lease = get_takeover_lease_registry().get_exclusive_lease(name, kind=TakeoverKind.VISIT)
+    return lease is not None and lease.is_locked
 
 
 def _character_uid_of(lanlan_name: str) -> Optional[str]:
@@ -735,6 +745,7 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
         self.created_at = now
         self.phase = PHASE_PENDING
         self.slot: dict = {}
+        self.takeover_lease: Optional[TakeoverLease] = None
         self.liveness = VisitLiveness(side, now)
         # Waiting deadlines start by side only after joined; beforehand use capability/room-entry timers only.
         self.liveness.wait_deadline = math.inf
@@ -1177,6 +1188,10 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
             logger.warning("visit %s: takeover refused: %s", self.visit_id[:6], type(exc).__name__)
             self.request_finalize("busy")
             return False
+        if not self._bind_takeover_lease(self.takeover_token):
+            logger.warning("visit %s: takeover lease already terminated during bind", self.visit_id[:6])
+            self.request_finalize("busy")
+            return False
         try:
             # Bound waiting when pages refuse; takeover already exists but capability deadlines are not yet installed.
             await asyncio.wait_for(self.host.interrupt_ordinary_speech(), _INTERRUPT_MAIN_TURN_S)
@@ -1185,6 +1200,42 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
             self.request_finalize("busy")
             return False
         return True
+
+    def _bind_takeover_lease(self, token: Any) -> bool:
+        """Bind ``token`` to ``self.takeover_lease`` so abnormal lease end unmutes outside the lock."""
+        if self.takeover_lease is None and self.slot:
+            candidate = get_takeover_lease_registry().get_exclusive_lease(
+                self.lanlan_name, kind=TakeoverKind.VISIT
+            )
+            if candidate is not None and candidate.payload.get("state") is self.slot:
+                self.takeover_lease = candidate
+        lease = self.takeover_lease
+        if lease is None or token is None:
+            return True
+
+        def _on_released(tok: Any = token) -> None:
+            if self.takeover_token is tok:
+                self.takeover_token = None
+
+        def _is_current(tok: Any = token) -> bool:
+            return self.takeover_token is tok
+
+        mgr = getattr(self.host, "_mgr", None)
+        if mgr is not None and callable(getattr(mgr, "release_takeover", None)):
+            return bind_session_manager_takeover_lease(
+                mgr,
+                token,
+                lease,
+                is_token_current=_is_current,
+                on_released=_on_released,
+            )
+        return bind_takeover_token_to_lease(
+            lease,
+            token,
+            release_token=self.host.release_takeover,
+            is_token_current=_is_current,
+            on_released=_on_released,
+        )
 
     def _finalize_for_servers_error(self, exc: cr.VisitServersError) -> None:
         details: dict = {}
@@ -2506,6 +2557,8 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
         # Push ending only after takeover release, because the page restores ordinary input immediately and visit routing must not block it;
         # before release, finalizing rejects visit submissions with request_id for undelivered marking/text restoration.
         if input_released:
+            if self.takeover_lease is not None:
+                self.takeover_lease.enter_draining()
             if self.activated:
                 await self.push(PHASE_ENDING, reason=reason)
             else:
@@ -2553,6 +2606,8 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
                                self.visit_id[:6], type(exc).__name__)
             else:
                 self.takeover_token = None
+                if self.takeover_lease is not None:
+                    self.takeover_lease.enter_draining()
         await self.push(PHASE_ENDED, reason=reason, peer_reason=self.peer_reason)
         await self._publish_final_status()
         self._set_phase(PHASE_ENDED)
@@ -3043,6 +3098,9 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
             self._pump_task.cancel()
         self._stop_display()
         unregister_transport_session(self.transport)
+        if self.takeover_lease is not None:
+            self.takeover_lease.release()
+            self.takeover_lease = None
         slot = get_visit_route_state(self.lanlan_name)
         if slot is self.slot:
             finalize_visit_route_state(self.lanlan_name)
@@ -3220,6 +3278,9 @@ class VisitRuntime(ReceiveMixin, TalkMixin):
             _outbox_cleanups.add(cleanup)
             cleanup.add_done_callback(_outbox_cleanups.discard)
         unregister_transport_session(self.transport)
+        if self.takeover_lease is not None:
+            self.takeover_lease.release()
+            self.takeover_lease = None
         slot = get_visit_route_state(self.lanlan_name)
         if slot is self.slot:
             finalize_visit_route_state(self.lanlan_name)
@@ -3437,7 +3498,7 @@ async def start_visit(
     vid = visit_id or secrets.token_urlsafe(16)
     # No await between checking the lock and reserving it: reserve immediately so other routes cannot intervene; it is necessarily true afterward and must not be checked again.
     if is_external_route_locked(name):
-        reason = "already_visiting" if name in _runtimes or get_visit_route_state(name) else "route_owned"
+        reason = "already_visiting" if is_visit_route_locked(name) else "route_owned"
         raise VisitRefused(409, {"code": "VISIT_E_BUSY", "reason": reason})
     key = (vid, side)
     if key in _pending_visits or any(r.visit_id == vid and r.side == side for r in _runtimes.values()):
@@ -3452,6 +3513,9 @@ async def start_visit(
         status, body = cr.VisitInviteInvalid("self_invite").to_local_error()
         raise VisitRefused(status, body)
     slot = activate_visit_route(name, phase=PHASE_PENDING, visit_id=vid)
+    lease = get_takeover_lease_registry().get_exclusive_lease(name, kind=TakeoverKind.VISIT)
+    if lease is None or lease.payload.get("state") is not slot:
+        lease = None
     _pending_visits[key] = config_dir
     try:
         failure = (host.precondition_failure(allow_goodbye_silent=True)
@@ -3487,10 +3551,13 @@ async def start_visit(
         )
     except BaseException:
         _pending_visits.pop(key, None)
+        if lease is not None:
+            lease.release()
         if get_visit_route_state(name) is slot:
             finalize_visit_route_state(name)
         raise
     rt.slot = slot
+    rt.takeover_lease = lease
     rt.admitted_account = account
     rt.admitted_epoch = account_gen
     rt.start()

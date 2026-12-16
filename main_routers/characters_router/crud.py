@@ -111,9 +111,13 @@ from utils.chat_avatar_store import ChatAvatarError, remove_record as remove_cha
 from utils.config_manager.storage_roots import chat_avatar_directory
 from utils.voice_config import read_legacy_voice_id
 from utils.external_route_registry import (
-    begin_character_mutation,
-    end_character_mutation,
     is_character_lifecycle_locked,
+)
+from utils.takeover_lease import (
+    TakeoverConflictError,
+    TakeoverKind,
+    TakeoverLease,
+    get_takeover_lease_registry,
 )
 from utils.recent_file import RecentBackupCleanupError, capture_recent_generation, write_recent_payload
 from utils.language_utils import normalize_language_code
@@ -292,6 +296,38 @@ EXTERNAL_ROUTE_ACTIVE = "EXTERNAL_ROUTE_ACTIVE"
 
 VISIT_DATA_BUSY = "VISIT_DATA_BUSY"
 """``error_code`` (409) while the visit data of an earlier rename / delete is not settled, or is unreadable."""
+
+
+def _acquire_character_mutation_barriers(*names: str, owner_id: str) -> list[TakeoverLease]:
+    """Acquire explicit CHARACTER_MUTATION TakeoverLease barriers for each unique non-empty name."""
+    registry = get_takeover_lease_registry()
+    acquired: list[TakeoverLease] = []
+    seen: set[str] = set()
+    try:
+        for raw in names:
+            name = str(raw or "")
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            acquired.append(
+                registry.acquire(
+                    name,
+                    TakeoverKind.CHARACTER_MUTATION,
+                    owner_id=owner_id,
+                    allow_same_kind_supersede=False,
+                )
+            )
+    except BaseException:
+        for lease in reversed(acquired):
+            lease.release()
+        raise
+    return acquired
+
+
+def _release_character_mutation_barriers(leases: list[TakeoverLease]) -> None:
+    """Release explicit CHARACTER_MUTATION barriers in reverse acquisition order."""
+    for lease in reversed(leases):
+        lease.release()
 
 
 async def _mark_new_character_greeting_pending_safe(config_manager, character_name: str, source: str) -> tuple[bool, str]:
@@ -1290,10 +1326,7 @@ async def rename_catgirl(old_name: str, request: Request):
         return JSONResponse({'success': False, 'error': err.replace('档案名', '新档案名')}, status_code=400)
 
     async with character_config_mutation_lock:
-        try:
-            return await _rename_catgirl_serialized(old_name, new_name)
-        finally:
-            end_character_mutation(old_name, new_name)
+        return await _rename_catgirl_serialized(old_name, new_name)
 
 
 async def _aload_authoritative_characters(config_manager) -> dict:
@@ -1627,42 +1660,52 @@ async def _rename_catgirl_serialized(old_name: str, new_name: str, *, sync_commi
         # (finalization, summaries, memory erasure): renaming would leave writes under the old name (OD-13).
         return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
                              'error': '角色正在串门或小游戏中，请结束后再修改名称'}, status_code=400)
-    # No await since the check above: no new visit / mini-game may start for this character before the transaction ends.
-    begin_character_mutation(old_name, new_name)
-    from main_routers.visit_router import character_hooks as visit_hooks
+    # No await since the check above: hold explicit CHARACTER_MUTATION lease barriers so no new visit / mini-game
+    # may start for either name before the transaction finishes.
+    try:
+        mutation_barriers = _acquire_character_mutation_barriers(
+            old_name, new_name, owner_id="rename_catgirl"
+        )
+    except TakeoverConflictError:
+        return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
+                             'error': '角色正在串门或小游戏中，请结束后再修改名称'}, status_code=400)
+    try:
+        from main_routers.visit_router import character_hooks as visit_hooks
 
-    refusal = await _visit_name_refusal(_config_manager, new_name, "新档案名")
-    if refusal is not None:
-        return refusal
-    # Migrate visit data with rename: record pending_rename first, then migrate or withdraw according to actual committed configuration names.
-    try:
-        visit_marker = await visit_hooks.begin_rename(
-            _config_manager, characters, old_name, new_name, get_character_uid(characters['猫娘'][old_name]),
-        )
-    except Exception as exc:
-        logger.warning("改名前写串门迁移标记失败，已阻止改名: %s -> %s: %r", old_name, new_name, exc)
-        return JSONResponse({'success': False, 'error_code': VISIT_DATA_BUSY,
-                             'error': '串门数据正在整理或无法读取，请稍后再修改名称'}, status_code=409)
-    visit_settled = True
-    settle_cancelled = False
-    try:
-        result = await _rename_catgirl_transaction(
-            _config_manager, session_manager, characters, old_name, new_name, is_current_catgirl,
-            sync_commit=sync_commit,
-        )
-    finally:
-        if visit_marker is not None:
-            visit_settled, settle_cancelled = await _await_coroutine_to_completion(
-                visit_hooks.settle_rename(_config_manager, visit_marker),
+        refusal = await _visit_name_refusal(_config_manager, new_name, "新档案名")
+        if refusal is not None:
+            return refusal
+        # Migrate visit data with rename: record pending_rename first, then migrate or withdraw according to actual committed configuration names.
+        try:
+            visit_marker = await visit_hooks.begin_rename(
+                _config_manager, characters, old_name, new_name, get_character_uid(characters['猫娘'][old_name]),
             )
-    if not visit_settled and isinstance(result, dict) and result.get("success"):
-        # Rename committed but visit migration incomplete: retain marker for startup reconciliation.
-        result["partial_success"] = True
-        result["visit_data_migration_pending"] = True
-    if settle_cancelled:
-        # Cancellation during finalization: marker handling finished; propagate cancellation normally, like other cleanup calls.
-        raise asyncio.CancelledError
-    return result
+        except Exception as exc:
+            logger.warning("改名前写串门迁移标记失败，已阻止改名: %s -> %s: %r", old_name, new_name, exc)
+            return JSONResponse({'success': False, 'error_code': VISIT_DATA_BUSY,
+                                 'error': '串门数据正在整理或无法读取，请稍后再修改名称'}, status_code=409)
+        visit_settled = True
+        settle_cancelled = False
+        try:
+            result = await _rename_catgirl_transaction(
+                _config_manager, session_manager, characters, old_name, new_name, is_current_catgirl,
+                sync_commit=sync_commit,
+            )
+        finally:
+            if visit_marker is not None:
+                visit_settled, settle_cancelled = await _await_coroutine_to_completion(
+                    visit_hooks.settle_rename(_config_manager, visit_marker),
+                )
+        if not visit_settled and isinstance(result, dict) and result.get("success"):
+            # Rename committed but visit migration incomplete: retain marker for startup reconciliation.
+            result["partial_success"] = True
+            result["visit_data_migration_pending"] = True
+        if settle_cancelled:
+            # Cancellation during finalization: marker handling finished; propagate cancellation normally, like other cleanup calls.
+            raise asyncio.CancelledError
+        return result
+    finally:
+        _release_character_mutation_barriers(mutation_barriers)
 
 
 # Chat sync's confirmed remote rename (services layer) reuses this exact
@@ -2741,10 +2784,7 @@ async def delete_catgirl(name: str):
 
 async def _delete_catgirl_by_name(name: str):
     async with character_config_mutation_lock:
-        try:
-            return await _delete_catgirl_by_name_serialized(name)
-        finally:
-            end_character_mutation(name)
+        return await _delete_catgirl_by_name_serialized(name)
 
 
 async def _delete_synced_character(uid: str, before_delete):
@@ -2818,7 +2858,6 @@ async def _delete_synced_character(uid: str, before_delete):
             if success and switched and not committed_switch_revision:
                 mark_delete_committed()
         finally:
-            end_character_mutation(name)
             if switched and not success:
                 async def restore_previous_character():
                     nonlocal rollback_switch_revision
@@ -2956,35 +2995,44 @@ async def _delete_catgirl_by_name_serialized(name: str):
         # After switching characters, old visit / mini-game finalization or background writes may remain; deleting now would recreate data (OD-13).
         return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
                              'error': '角色正在串门或小游戏中，请结束后再删除'}, status_code=400)
-    begin_character_mutation(name)
-    from main_routers.visit_router import character_hooks as visit_hooks
-
-    # Retire visit residue: record pending_retire first, retire after deletion commits, and merely remove markers on rollback.
     try:
-        visit_item = await visit_hooks.begin_retire(
-            _config_manager, name, get_character_uid(characters["猫娘"][name]),
+        mutation_barriers = _acquire_character_mutation_barriers(
+            name, owner_id="delete_catgirl"
         )
-    except Exception as exc:
-        logger.warning("删除前写串门退役标记失败，已阻止删除: %s: %r", name, exc)
-        return JSONResponse({'success': False, 'error_code': VISIT_DATA_BUSY,
-                             'error': '串门数据正在整理或无法读取，请稍后再删除'}, status_code=409)
-    visit_settled = True
-    settle_cancelled = False
+    except TakeoverConflictError:
+        return JSONResponse({'success': False, 'error_code': EXTERNAL_ROUTE_ACTIVE,
+                             'error': '角色正在串门或小游戏中，请结束后再删除'}, status_code=400)
     try:
-        result = await _delete_catgirl_transaction(_config_manager, characters, name)
-    finally:
-        if visit_item is not None:
-            visit_settled, settle_cancelled = await _await_coroutine_to_completion(
-                visit_hooks.settle_retire(_config_manager, visit_item),
+        from main_routers.visit_router import character_hooks as visit_hooks
+
+        # Retire visit residue: record pending_retire first, retire after deletion commits, and merely remove markers on rollback.
+        try:
+            visit_item = await visit_hooks.begin_retire(
+                _config_manager, name, get_character_uid(characters["猫娘"][name]),
             )
-    if not visit_settled and isinstance(result, dict) and result.get("success"):
-        # Character deleted but visit retirement incomplete: retain the marker for next startup without restoring the character.
-        result["partial_success"] = True
-        result["visit_data_retire_pending"] = True
-    if settle_cancelled:
-        # Cancellation during finalization: marker handling finished; propagate cancellation normally, like other cleanup calls.
-        raise asyncio.CancelledError
-    return result
+        except Exception as exc:
+            logger.warning("删除前写串门退役标记失败，已阻止删除: %s: %r", name, exc)
+            return JSONResponse({'success': False, 'error_code': VISIT_DATA_BUSY,
+                                 'error': '串门数据正在整理或无法读取，请稍后再删除'}, status_code=409)
+        visit_settled = True
+        settle_cancelled = False
+        try:
+            result = await _delete_catgirl_transaction(_config_manager, characters, name)
+        finally:
+            if visit_item is not None:
+                visit_settled, settle_cancelled = await _await_coroutine_to_completion(
+                    visit_hooks.settle_retire(_config_manager, visit_item),
+                )
+        if not visit_settled and isinstance(result, dict) and result.get("success"):
+            # Character deleted but visit retirement incomplete: retain the marker for next startup without restoring the character.
+            result["partial_success"] = True
+            result["visit_data_retire_pending"] = True
+        if settle_cancelled:
+            # Cancellation during finalization: marker handling finished; propagate cancellation normally, like other cleanup calls.
+            raise asyncio.CancelledError
+        return result
+    finally:
+        _release_character_mutation_barriers(mutation_barriers)
 
 
 async def _delete_catgirl_transaction(_config_manager, characters, name: str):

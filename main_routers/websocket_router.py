@@ -67,6 +67,7 @@ from utils.external_route_registry import (
 )
 from utils.theater_activity import is_theater_active
 from utils.external_route_registry import is_external_route_active
+from utils.takeover_lease import get_takeover_lease_registry
 from utils.visit_route_state import DISPLAY_SOCKET_CONNECTION, VISIT_ROUTE_KIND, VISIT_SOCKET_BOUND_ATTR
 from utils.icebreaker_route_state import (
     finalize_icebreaker_route,
@@ -87,6 +88,41 @@ _VOICE_BINARY_HEADER_BYTES = 8
 # control: the sibling JSON branch below carries the same materialization and
 # is bounded separately (MIC_PCM_FRAME_TOO_LONG in the Core bridge).
 _VOICE_BINARY_MAX_DURATION_MS = 120
+
+
+def _is_unpatched_helper(fn, expected_module: str, expected_qualname: str) -> bool:
+    """Return True when ``fn`` is still the unpatched legacy helper from ``expected_module``."""
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == expected_module
+        and getattr(fn, "__qualname__", "") == expected_qualname
+        and not hasattr(fn, "__wrapped__")
+    )
+
+
+def _is_theater_blocking(lanlan_name: str) -> bool:
+    """Query theater activity via TakeoverLeaseRegistry while honoring module-level patches."""
+    if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
+        return get_takeover_lease_registry().is_theater_active(lanlan_name)
+    return bool(is_theater_active(lanlan_name))
+
+
+def _has_active_external_route(lanlan_name: str) -> bool:
+    """Query non-theater, non-icebreaker external routes via TakeoverLeaseRegistry."""
+    if not _is_unpatched_helper(
+        is_external_route_active,
+        "utils.external_route_registry",
+        "is_external_route_active",
+    ):
+        return bool(is_external_route_active(lanlan_name))
+    return bool(
+        get_takeover_lease_registry().has_blocking_activity(
+            lanlan_name,
+            include_theater=False,
+            include_icebreaker=False,
+        )
+        or is_external_route_active(lanlan_name)
+    )
 
 
 async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
@@ -1532,7 +1568,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # Pass input_mode to tell the session manager which mode to use.
                     # main_server preloads audio modules in the background; Python import locks wait for first import automatically.
                     mode = 'text' if input_type in _TEXT_SESSION_INPUT_TYPES else 'audio'
-                    if mode == "audio" and is_theater_active(lanlan_name):
+                    if mode == "audio" and _is_theater_blocking(lanlan_name):
                         # Server-side backstop for the frontend theater voice guard:
                         # decline before claiming the voice lease, then fail the
                         # pending start on this socket so the client does not wait
@@ -1616,8 +1652,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                 input_type = message.get("input_type")
                 if (
                     input_type in _TEXT_SESSION_INPUT_TYPES
-                    and is_theater_active(lanlan_name)
-                    and not is_external_route_active(lanlan_name)
+                    and _is_theater_blocking(lanlan_name)
+                    and not _has_active_external_route(lanlan_name)
                 ):
                     # Decline before stamping ingress so a dropped turn never
                     # counts as user engagement.
@@ -1625,8 +1661,8 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     continue
                 if (
                     input_type == "audio"
-                    and is_theater_active(lanlan_name)
-                    and not is_external_route_active(lanlan_name)
+                    and _is_theater_blocking(lanlan_name)
+                    and not _has_active_external_route(lanlan_name)
                 ):
                     # External routes own their own voice and are offered input
                     # before ordinary chat; only ordinary PCM is dropped here.
@@ -1777,7 +1813,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                             )
 
             elif action == "avatar_interaction":
-                if is_theater_active(lanlan_name):
+                if _is_theater_blocking(lanlan_name):
                     await _decline_ordinary_input_for_theater(websocket, lanlan_name, "avatar_interaction")
                     continue
                 message = _stamp_user_input_ingress(message)

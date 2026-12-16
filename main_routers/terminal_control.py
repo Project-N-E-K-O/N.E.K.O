@@ -1071,17 +1071,38 @@ def _restart_cycle_for_new_socket(roster: _Roster) -> None:
         _start_check(roster, "request")
 
 
+def _is_unpatched_helper(fn: Any, expected_module: str, expected_qualname: str) -> bool:
+    """Return True when ``fn`` is still the unpatched legacy helper from ``expected_module``."""
+    return (
+        callable(fn)
+        and getattr(fn, "__module__", "") == expected_module
+        and getattr(fn, "__qualname__", "") == expected_qualname
+        and not hasattr(fn, "__wrapped__")
+    )
+
+
 def _backend_busy_reason(roster: _Roster) -> str | None:
+    from utils.takeover_lease import TakeoverKind, get_takeover_lease_registry
+
     name = roster.lanlan_name
+    registry = get_takeover_lease_registry()
     try:
         from utils.theater_activity import is_theater_active
-        if is_theater_active(name):
+        if _is_unpatched_helper(is_theater_active, "utils.theater_activity", "is_theater_active"):
+            theater_busy = registry.is_theater_active(name)
+        else:
+            theater_busy = bool(is_theater_active(name))
+        if theater_busy:
             return "theater"
     except Exception:
         logger.debug("[%s] theater check failed", name, exc_info=True)
     try:
         from utils.game_route_state import is_game_route_active
-        if is_game_route_active(name):
+        if _is_unpatched_helper(is_game_route_active, "utils.game_route_state", "is_game_route_active"):
+            game_busy = registry.is_active(name, kind=TakeoverKind.GAME)
+        else:
+            game_busy = bool(is_game_route_active(name))
+        if game_busy:
             return "game"
     except Exception:
         logger.debug("[%s] game route check failed", name, exc_info=True)
@@ -1089,7 +1110,11 @@ def _backend_busy_reason(roster: _Roster) -> str | None:
         # The visit transport stays with the page that started it; control
         # moving away would split the visit's input from its sound and picture.
         from utils.visit_route_state import is_visit_route_active
-        if is_visit_route_active(name):
+        if _is_unpatched_helper(is_visit_route_active, "utils.visit_route_state", "is_visit_route_active"):
+            visit_busy = registry.is_active(name, kind=TakeoverKind.VISIT)
+        else:
+            visit_busy = bool(is_visit_route_active(name))
+        if visit_busy:
             return "visit"
     except Exception:
         logger.debug("[%s] visit route check failed", name, exc_info=True)

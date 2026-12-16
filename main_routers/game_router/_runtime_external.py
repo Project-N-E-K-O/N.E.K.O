@@ -6,6 +6,9 @@ from collections import OrderedDict
 from typing import Any, Dict
 from fastapi import HTTPException
 
+from .route_lifecycle import _release_game_route_lease
+from utils.takeover_lease import TakeoverKind, get_takeover_lease_registry
+
 async def _finalize_superseded_route_if_current(
     old_state: dict,
     *,
@@ -25,6 +28,8 @@ async def _finalize_superseded_route_if_current(
         await _rt.asyncio.shield(old_state["_exit_task"])
         return
     if not old_state.get("game_route_active"):
+        if old_state.get(_rt._TAKEOVER_TOKEN_KEY) is not None:
+            _rt._release_route_takeover(old_state)
         return
     _rt.logger.warning(
         "🎮 新游戏路由启动前发现旧 active route，先结束旧局: old_game=%s old_session=%s new_game=%s new_session=%s lanlan=%s",
@@ -49,18 +54,31 @@ def _deactivate_unstarted_route(state: dict, exit_reason: str) -> None:
 
 
 def _route_slot_owned_by_external(lanlan_name: str, mgr) -> bool:
-    """True when a non-game external route occupies this character.
+    """True when a non-game external route or external GAME reservation occupies this character.
 
-    The game kind is excluded: an older mini-game route is replaced by the
-    supersede flow in ``game_route_start``. Another kind keeps the slot until
-    its exit flow finishes (``is_locked``), and a takeover held by another
-    owner would make the game's own acquire fail. The slash-command entry in
-    ``main_logic/core/turn.py`` asks the same ``is_route_slot_taken``.
+    The game kind owned by game_router's own ``_game_route_states`` is
+    excluded so an older mini-game route is replaced by the supersede flow in
+    ``game_route_start``. Another kind, a character mutation barrier, or an
+    explicit non-route ``GAME`` lease keeps the slot until released, and a
+    takeover held by another owner would make the game's own acquire fail.
     """
     from . import runtime as _rt
     takeover_owner = getattr(mgr, "takeover_owner", None)
     owner = takeover_owner() if callable(takeover_owner) else None
-    return _rt.is_route_slot_taken(lanlan_name, kind="game", takeover_owner=owner)
+    if _rt.is_route_slot_taken(lanlan_name, kind="game", takeover_owner=owner):
+        return True
+    lease = get_takeover_lease_registry().get_exclusive_lease(lanlan_name)
+    if lease is None or not lease.is_locked:
+        return False
+    if lease.kind is not TakeoverKind.GAME:
+        return True
+    if not lease._legacy_managed:
+        bound_state = lease.payload.get("state")
+        if not isinstance(bound_state, dict) or not any(
+            st is bound_state for st in _rt._game_route_states.values()
+        ):
+            return True
+    return False
 
 
 async def _start_watch_speech_takeover(state: dict, manager) -> None:
@@ -75,8 +93,12 @@ async def _start_watch_speech_takeover(state: dict, manager) -> None:
         _rt._deactivate_unstarted_route(state, 'speech_takeover_failed')
         # The token was acquired under these same locks, so a mismatch is a bug:
         # force the release (logged as an error) rather than staying muted.
-        manager.release_takeover(state.pop(_rt._TAKEOVER_TOKEN_KEY, None), force=True)
-        _rt._close_takeover_callback_inbox(state, manager)
+        token = state.pop(_rt._TAKEOVER_TOKEN_KEY, None)
+        try:
+            manager.release_takeover(token, force=True)
+        finally:
+            _release_game_route_lease(state)
+            _rt._close_takeover_callback_inbox(state, manager)
         _rt.logger.warning('watch-together speech takeover failed: error_type=%s', type(exc).__name__)
         raise
 
@@ -1197,6 +1219,11 @@ async def cleanup_expired_sessions():
         await _rt.asyncio.sleep(_rt._GAME_ROUTE_HEARTBEAT_SWEEP_SECONDS)
         now = _rt.time.time()
 
+        try:
+            get_takeover_lease_registry().sweep_expired()
+        except Exception as e:
+            _rt.logger.warning("takeover lease periodic sweep failed: err=%s", e, exc_info=True)
+
         heartbeat_expired_routes = [
             (k, v) for k, v in list(_rt._game_route_states.items())
             if (
@@ -1365,5 +1392,6 @@ async def _drop_expired_route_states(now: float) -> None:
                 _rt._close_takeover_callback_inbox(state, handoff=False)
             except Exception as close_exc:
                 _rt.logger.warning("🎮 丢弃过期游戏路由时拒收暂扣回调失败: key=%s err=%s", key, close_exc)
+            _release_game_route_lease(state)
             _rt._game_route_states.pop(key, None)
             _rt.logger.info("🎮 清理过期游戏路由状态: %s", key)

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -1753,8 +1754,406 @@ def test_acquire_rejects_already_expired_ttl_lease_even_without_predecessor_hook
         assert isolated_registry.get_exclusive_lease("Lan", kind=kind, now=100.0) is None
 
 
+@pytest.mark.parametrize("claim_id", ["win-1", ""])
+def test_overdue_theater_lease_expires_and_mints_fresh_handle_on_mark_and_note(
+    isolated_registry: TakeoverLeaseRegistry,
+    claim_id: str,
+):
+    """Overdue THEATER leases must expire, run hooks unlocked, and mint a fresh handle on mark/note."""
+    hook_events: list[tuple[str, bool]] = []
+    first = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id=claim_id,
+        ttl_seconds=10.0,
+        now=100.0,
+        on_release=lambda: hook_events.append(("first", isolated_registry._lock.locked())),
+    )
+
+    # Without any prior query/sweep, mark_theater_activity at t=110.0 (overdue) must expire `first`.
+    assert isolated_registry.mark_theater_activity(
+        "Lan",
+        now=110.0,
+        activity_claim_id=claim_id,
+        ttl_seconds=10.0,
+    ) is True
+    assert first.phase is LeasePhase.EXPIRED
+    assert hook_events == [("first", False)]
+    assert isolated_registry.refresh(first, now=110.5) is False
+    assert isolated_registry.refresh_theater_lease(first, now=110.5) is False
+
+    second = isolated_registry.get_theater_lease("Lan", owner_id=claim_id, now=110.5)
+    assert second is not None
+    assert second is not first
+    assert second.lease_id != first.lease_id
+    assert second.generation > first.generation
+    assert second.phase is LeasePhase.ACTIVE
+
+    # Repeat for note_theater_session_response at t=120.0 (overdue) without prior query/sweep.
+    second.add_on_release_hook(lambda: hook_events.append(("second", isolated_registry._lock.locked())))
+    payload = {
+        "ok": True,
+        "session": {"status": "active", "story_package_id": "st1", "session_id": "s1", "lifecycle_revision": 0},
+        "participants": {"catgirl_name": "Lan"},
+    }
+    assert isolated_registry.note_theater_session_response(
+        payload,
+        now=120.0,
+        activity_claim_id=claim_id,
+        ttl_seconds=10.0,
+    ) is True
+    assert second.phase is LeasePhase.EXPIRED
+    assert hook_events == [("first", False), ("second", False)]
+
+    third = isolated_registry.get_theater_lease("Lan", owner_id=claim_id, now=120.5)
+    assert third is not None
+    assert third.lease_id != second.lease_id
+    assert third.generation > second.generation
+    assert third.phase is LeasePhase.ACTIVE
 
 
+def test_isolated_theater_lease_is_protected_from_legacy_apis_until_overdue_or_explicit(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Explicit isolated=True THEATER handles ignore legacy mark/note/clear unless overdue."""
+    events: list[tuple[str, bool]] = []
+    lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="win-iso",
+        session_scope=("story-iso", "sess-iso", 0),
+        ttl_seconds=20.0,
+        now=100.0,
+        isolated=True,
+        on_release=lambda: events.append(("iso", isolated_registry._lock.locked())),
+    )
 
+    active_payload = {
+        "ok": True,
+        "session": {
+            "status": "active",
+            "story_package_id": "story-iso",
+            "session_id": "sess-iso",
+            "lifecycle_revision": 0,
+        },
+        "participants": {"catgirl_name": "Lan"},
+    }
+    ended_payload = {
+        "ok": True,
+        "session": {
+            "status": "ended",
+            "story_package_id": "story-iso",
+            "session_id": "sess-iso",
+            "lifecycle_revision": 1,
+        },
+        "participants": {"catgirl_name": "Lan"},
+    }
+
+    # Legacy APIs must not refresh, overwrite, clear, or tombstone the isolated handle.
+    assert isolated_registry.mark_theater_activity(
+        "Lan", now=105.0, activity_claim_id="win-iso", ttl_seconds=20.0
+    ) is False
+    assert lease.last_refreshed_at == 100.0
+    assert isolated_registry.note_theater_session_response(
+        active_payload, now=106.0, activity_claim_id="win-iso", ttl_seconds=20.0
+    ) is False
+    assert lease.last_refreshed_at == 100.0
+    isolated_registry.clear_theater_activity("Lan", activity_claim_id="win-iso", now=107.0)
+    assert lease.phase is LeasePhase.ACTIVE
+    assert isolated_registry.is_theater_active("Lan", now=107.0) is True
+    assert isolated_registry.note_theater_session_response(
+        ended_payload, now=108.0, activity_claim_id="win-iso"
+    ) is True
+    assert lease.phase is LeasePhase.ACTIVE
+    assert events == []
+
+    # Explicit handle refresh updates timestamp and keeps the same handle.
+    assert isolated_registry.refresh_theater_lease(
+        lease, session_scope=("story-iso", "sess-iso", 2), now=109.0
+    ) is True
+    assert lease.last_refreshed_at == 109.0
+
+    # Explicit end_theater_session with include_isolated=True terminates the isolated handle.
+    assert isolated_registry.end_theater_session(
+        "story-iso",
+        "sess-iso",
+        2,
+        lanlan_name="Lan",
+        activity_claim_id="win-iso",
+        include_isolated=True,
+        now=110.0,
+    ) is True
+    assert lease.phase is LeasePhase.RELEASED
+    assert events == [("iso", False)]
+    assert isolated_registry.is_theater_active("Lan", now=110.0) is False
+
+    # An overdue isolated handle is expired and replaced cleanly even by legacy mark.
+    overdue_events: list[tuple[str, bool]] = []
+    overdue_iso = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="win-iso-overdue",
+        ttl_seconds=10.0,
+        now=200.0,
+        isolated=True,
+        on_release=lambda: overdue_events.append(("overdue", isolated_registry._lock.locked())),
+    )
+    assert isolated_registry.mark_theater_activity(
+        "Lan", now=210.0, activity_claim_id="win-iso-overdue", ttl_seconds=10.0
+    ) is True
+    assert overdue_iso.phase is LeasePhase.EXPIRED
+    assert overdue_events == [("overdue", False)]
+    replacement = isolated_registry.get_theater_lease("Lan", owner_id="win-iso-overdue", now=210.0)
+    assert replacement is not None
+    assert replacement.lease_id != overdue_iso.lease_id
+    assert replacement.generation > overdue_iso.generation
+
+
+def test_shared_claim_id_across_characters_isolates_session_scope_and_character_release(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Shared claim_id tracks per-(character, claim_id) sessions and defers tombstoning until last release."""
+    released_events: list[tuple[str, bool]] = []
+    lan = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.THEATER,
+        owner_id="shared-c",
+        session_scope=("story-s", "sess-lan", 0),
+        ttl_seconds=30.0,
+        now=100.0,
+        isolated=True,
+        on_release=lambda: released_events.append(("Lan", isolated_registry._lock.locked())),
+    )
+    yui = isolated_registry.acquire(
+        "Yui",
+        TakeoverKind.THEATER,
+        owner_id="shared-c",
+        session_scope=("story-s", "sess-yui", 0),
+        ttl_seconds=30.0,
+        now=100.0,
+        isolated=True,
+        on_release=lambda: released_events.append(("Yui", isolated_registry._lock.locked())),
+    )
+
+    assert isolated_registry.can_retire_cancelled_theater_start("story-s", "sess-lan", 0, "shared-c") is True
+    assert isolated_registry.can_retire_cancelled_theater_start("story-s", "sess-yui", 0, "shared-c") is True
+
+    # Ending Lan's session terminates only Lan, preserves Yui, and does not tombstone shared-c.
+    assert isolated_registry.end_theater_session(
+        "story-s",
+        "sess-lan",
+        1,
+        lanlan_name="Lan",
+        activity_claim_id="shared-c",
+        include_isolated=True,
+        now=105.0,
+    ) is True
+    assert lan.phase is LeasePhase.RELEASED
+    assert yui.phase is LeasePhase.ACTIVE
+    assert released_events == [("Lan", False)]
+    assert isolated_registry.is_theater_active("Lan", now=105.0) is False
+    assert isolated_registry.is_theater_active("Yui", now=105.0) is True
+    assert isolated_registry.refresh_theater_lease(
+        yui, session_scope=("story-s", "sess-yui", 0), now=106.0
+    ) is True
+
+    # Re-acquiring the ended sess-lan at lifecycle 0 is fenced, while Mika can still join shared-c.
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Lan",
+            TakeoverKind.THEATER,
+            owner_id="shared-c",
+            session_scope=("story-s", "sess-lan", 0),
+            now=106.5,
+            isolated=True,
+        )
+    mika = isolated_registry.acquire(
+        "Mika",
+        TakeoverKind.THEATER,
+        owner_id="shared-c",
+        session_scope=("story-s", "sess-mika", 0),
+        ttl_seconds=30.0,
+        now=107.0,
+        isolated=True,
+        on_release=lambda: released_events.append(("Mika", isolated_registry._lock.locked())),
+    )
+
+    # Character-scoped release of Yui keeps Mika alive and defers tombstoning shared-c.
+    assert yui.release(now=108.0, scope="character") is True
+    assert yui.phase is LeasePhase.RELEASED
+    assert mika.phase is LeasePhase.ACTIVE
+    assert released_events == [("Lan", False), ("Yui", False)]
+    assert isolated_registry.is_theater_active("Yui", now=108.0) is False
+    assert isolated_registry.is_theater_active("Mika", now=108.0) is True
+    assert isolated_registry.refresh_theater_lease(
+        mika, session_scope=("story-s", "sess-mika", 0), now=109.0
+    ) is True
+
+    # Releasing the final character under shared-c tombstones shared-c.
+    assert isolated_registry.release_theater_claim(
+        "Mika",
+        activity_claim_id="shared-c",
+        expected_lease=mika,
+        scope="character",
+        include_isolated=True,
+        now=110.0,
+    ) is True
+    assert mika.phase is LeasePhase.RELEASED
+    assert released_events == [("Lan", False), ("Yui", False), ("Mika", False)]
+    with pytest.raises(TakeoverConflictError):
+        isolated_registry.acquire(
+            "Mika",
+            TakeoverKind.THEATER,
+            owner_id="shared-c",
+            session_scope=("story-s", "sess-mika-new", 0),
+            now=111.0,
+            isolated=True,
+        )
+
+
+def test_release_scope_validation_rejects_unknown_scope(isolated_registry: TakeoverLeaseRegistry):
+    """Invalid release scopes fail fast with ValueError."""
+    lease = isolated_registry.acquire("Lan", TakeoverKind.THEATER, owner_id="c-val", now=100.0)
+    with pytest.raises(ValueError, match="unsupported release scope"):
+        lease.release(scope="invalid")
+    with pytest.raises(ValueError, match="unsupported release scope"):
+        isolated_registry.release_theater_claim("Lan", activity_claim_id="c-val", scope="invalid")
+
+
+def test_bind_session_manager_takeover_lease_unmutes_outside_lock_and_isolates_hook_errors(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """Bound takeover tokens auto-unmute outside the lock on abnormal end even if earlier hooks raise."""
+
+    class _ManagerDouble:
+        def __init__(self) -> None:
+            self._takeover_active = False
+            self._takeover_token = None
+            self.release_calls: list[tuple[object, bool]] = []
+
+        def acquire_takeover(self, owner: str) -> object:
+            tok = SimpleNamespace(owner=owner)
+            self._takeover_active = True
+            self._takeover_token = tok
+            return tok
+
+        def release_takeover(self, token: object) -> bool:
+            self.release_calls.append((token, isolated_registry._lock.locked()))
+            if self._takeover_token is not token:
+                return False
+            self._takeover_active = False
+            self._takeover_token = None
+            return True
+
+    # 1. Abnormal TTL expiry unmutes outside the lock even if an earlier release hook raises.
+    mgr = _ManagerDouble()
+    tok = mgr.acquire_takeover("game")
+    lease = isolated_registry.acquire(
+        "Lan", TakeoverKind.GAME, owner_id="g1", ttl_seconds=5.0, now=100.0
+    )
+
+    def _boom() -> None:
+        raise RuntimeError("earlier hook failed")
+
+    lease.add_on_release_hook(_boom)
+    cleared: list[str] = []
+    assert takeover_lease.bind_session_manager_takeover_lease(
+        mgr, tok, lease, on_released=lambda: cleared.append("cleared")
+    ) is True
+    assert isolated_registry.sweep_expired(now=105.0) == 1
+    assert lease.phase is LeasePhase.EXPIRED
+    assert mgr._takeover_active is False
+    assert mgr._takeover_token is None
+    assert mgr.release_calls == [(tok, False)]
+    assert cleared == ["cleared"]
+
+    # 2. Normal release before lease.release() makes the bound hook a silent no-op.
+    mgr2 = _ManagerDouble()
+    tok2 = mgr2.acquire_takeover("game")
+    lease2 = isolated_registry.acquire("Lan", TakeoverKind.GAME, owner_id="g2", now=110.0)
+    assert takeover_lease.bind_session_manager_takeover_lease(mgr2, tok2, lease2) is True
+    assert mgr2.release_takeover(tok2) is True
+    assert len(mgr2.release_calls) == 1
+    assert lease2.release(now=111.0) is True
+    assert len(mgr2.release_calls) == 1
+
+    # 3. Stale lease termination after a newer token replaced manager._takeover_token leaves newer token intact.
+    mgr3 = _ManagerDouble()
+    tok3_old = mgr3.acquire_takeover("game")
+    lease3 = isolated_registry.acquire("Lan", TakeoverKind.GAME, owner_id="g3", now=120.0)
+    assert takeover_lease.bind_session_manager_takeover_lease(mgr3, tok3_old, lease3) is True
+    tok3_new = mgr3.acquire_takeover("visit")
+    assert lease3.release(now=121.0) is True
+    assert mgr3._takeover_active is True
+    assert mgr3._takeover_token is tok3_new
+    assert mgr3.release_calls == []
+
+    # 4. Binding to an already-terminated lease immediately unmutes outside lock and returns False.
+    mgr4 = _ManagerDouble()
+    tok4 = mgr4.acquire_takeover("game")
+    assert takeover_lease.bind_session_manager_takeover_lease(mgr4, tok4, lease3) is False
+    assert mgr4._takeover_active is False
+    assert mgr4.release_calls == [(tok4, False)]
+
+    # 5. Context-manager exception path automatically unmutes outside the lock.
+    mgr5 = _ManagerDouble()
+    tok5 = mgr5.acquire_takeover("visit")
+    with pytest.raises(RuntimeError, match="boom"):
+        with isolated_registry.acquire("Lan", TakeoverKind.VISIT, owner_id="v5", now=130.0) as lease5:
+            assert takeover_lease.bind_session_manager_takeover_lease(mgr5, tok5, lease5) is True
+            raise RuntimeError("boom")
+    assert mgr5._takeover_active is False
+    assert mgr5.release_calls == [(tok5, False)]
+
+    # 6. Explicit is_token_current predicate is still honored even when manager exposes _takeover_token.
+    mgr6 = _ManagerDouble()
+    tok6 = mgr6.acquire_takeover("game")
+    lease6 = isolated_registry.acquire("Lan", TakeoverKind.GAME, owner_id="g6", now=140.0)
+    assert takeover_lease.bind_session_manager_takeover_lease(
+        mgr6, tok6, lease6, is_token_current=lambda _tok: False
+    ) is True
+    assert lease6.release(now=141.0) is True
+    assert mgr6._takeover_active is True
+    assert mgr6.release_calls == []
+
+
+def test_character_mutation_barrier_atomically_conflicts_with_locked_exclusive_and_evicts_expired(
+    isolated_registry: TakeoverLeaseRegistry,
+):
+    """CHARACTER_MUTATION acquire atomically rejects locked exclusive leases and succeeds once expired."""
+    expired_hooks: list[str] = []
+    game_lease = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.GAME,
+        owner_id="g-ttl",
+        ttl_seconds=10.0,
+        now=100.0,
+        on_release=lambda: expired_hooks.append("expired"),
+    )
+    with pytest.raises(TakeoverConflictError) as exc_info:
+        isolated_registry.acquire(
+            "Lan",
+            TakeoverKind.CHARACTER_MUTATION,
+            owner_id="rename",
+            allow_same_kind_supersede=False,
+            now=105.0,
+        )
+    assert exc_info.value.blocking_kind is TakeoverKind.GAME
+    assert game_lease.is_live
+    assert isolated_registry.has_barrier("Lan") is False
+
+    # Once the exclusive lease is past TTL, acquiring the barrier evicts it and succeeds atomically.
+    barrier = isolated_registry.acquire(
+        "Lan",
+        TakeoverKind.CHARACTER_MUTATION,
+        owner_id="rename",
+        allow_same_kind_supersede=False,
+        now=110.0,
+    )
+    assert game_lease.phase is LeasePhase.EXPIRED
+    assert expired_hooks == ["expired"]
+    assert barrier.is_live
+    assert isolated_registry.has_barrier("Lan") is True
+    assert barrier.release() is True
 
 

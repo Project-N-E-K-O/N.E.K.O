@@ -2,6 +2,24 @@
 
 from fastapi import HTTPException, Request
 
+from .route_lifecycle import _TAKEOVER_LEASE_KEY, _release_game_route_lease
+from utils.takeover_lease import (
+    TakeoverConflictError,
+    TakeoverKind,
+    TakeoverLease,
+    bind_session_manager_takeover_lease,
+    get_takeover_lease_registry,
+)
+
+def _has_in_flight_exit_task(state: dict) -> bool:
+    """Return True when ``state`` has an exit task that has not completed yet."""
+    exit_task = state.get("_exit_task")
+    if exit_task is None:
+        return False
+    done = getattr(exit_task, "done", None)
+    return not (callable(done) and done())
+
+
 async def _game_route_start_impl(game_type: str, request: Request):
     """Declare that the game window is open and main external inputs are hijacked."""
     from . import runtime as _rt
@@ -130,7 +148,11 @@ async def _game_route_start_impl(game_type: str, request: Request):
             for old_state in [
                 candidate
                 for candidate in list(_rt._game_route_states.values())
-                if candidate.get("game_route_active")
+                if (
+                    candidate.get("game_route_active")
+                    or _has_in_flight_exit_task(candidate)
+                    or candidate.get(_rt._TAKEOVER_TOKEN_KEY) is not None
+                )
                 and str(candidate.get("lanlan_name") or "") == lanlan_name
             ]:
                 old_game_type = str(old_state.get("game_type") or "")
@@ -168,6 +190,19 @@ async def _game_route_start_impl(game_type: str, request: Request):
                     lanlan_name,
                 )
                 return {"ok": False, "reason": "route_owned_by_external"}
+            existing_game_lease = get_takeover_lease_registry().get_exclusive_lease(
+                lanlan_name, kind=TakeoverKind.GAME
+            )
+            if existing_game_lease is not None:
+                bound_state = existing_game_lease.payload.get("state")
+                if (
+                    isinstance(bound_state, dict)
+                    and any(st is bound_state for st in _rt._game_route_states.values())
+                    and not bound_state.get("game_route_active")
+                    and bound_state.get(_rt._TAKEOVER_TOKEN_KEY) is None
+                    and not _has_in_flight_exit_task(bound_state)
+                ):
+                    existing_game_lease.release()
             if game_type == "soccer":
                 _rt._enable_game_session_debug_log(game_type, session_id, lanlan_name=lanlan_name)
             _rt._mark_game_session_debug_log_active(game_type, session_id, lanlan_name=lanlan_name)
@@ -186,12 +221,22 @@ async def _game_route_start_impl(game_type: str, request: Request):
             )
             neko_initiated = bool(data.get("nekoInitiated"))
             neko_invite_text = _rt._normalize_short_text(data.get("nekoInviteText"), max_chars=120) if neko_initiated else ""
-            state = _rt._activate_game_route(
-                game_type,
-                session_id,
-                lanlan_name,
-                data.get("game_last_full_dialogue_count"),
-            )
+            try:
+                state = _rt._activate_game_route(
+                    game_type,
+                    session_id,
+                    lanlan_name,
+                    data.get("game_last_full_dialogue_count"),
+                    allow_same_kind_supersede=False,
+                )
+            except TakeoverConflictError:
+                _rt.logger.info(
+                    "🎮 route/start 被拒：TakeoverLease 竞争冲突: game=%s session=%s lanlan=%s",
+                    game_type,
+                    session_id,
+                    lanlan_name,
+                )
+                return {"ok": False, "reason": "route_owned_by_external"}
             if route_instance_id:
                 state["_sdk_route_instance_id"] = route_instance_id
             # This start now owns the slot, so its locale is finally safe to
@@ -214,10 +259,33 @@ async def _game_route_start_impl(game_type: str, request: Request):
                     )
                 # Cannot raise TakeoverOwned: the re-check above refused any
                 # other owner and nothing has awaited since.
-                takeover_token = mgr.acquire_takeover("game", _takeover_dispatcher)
+                try:
+                    takeover_token = mgr.acquire_takeover("game", _takeover_dispatcher)
+                except Exception:
+                    _rt._deactivate_unstarted_route(state, "takeover_acquire_failed")
+                    _release_game_route_lease(state)
+                    raise
                 # Stored before any await so every exit path (route end,
                 # supersede, failed speech takeover) releases this exact token.
                 state[_rt._TAKEOVER_TOKEN_KEY] = takeover_token
+                route_lease = state.get(_TAKEOVER_LEASE_KEY)
+                if isinstance(route_lease, TakeoverLease):
+                    def _clear_bound_token(tok=takeover_token, st=state) -> None:
+                        if st.get(_rt._TAKEOVER_TOKEN_KEY) is tok:
+                            st.pop(_rt._TAKEOVER_TOKEN_KEY, None)
+
+                    bound = bind_session_manager_takeover_lease(
+                        mgr,
+                        takeover_token,
+                        route_lease,
+                        is_token_current=lambda tok, st=state: st.get(_rt._TAKEOVER_TOKEN_KEY) is tok,
+                        on_released=_clear_bound_token,
+                    )
+                    if not bound:
+                        _rt._deactivate_unstarted_route(state, "lease_terminated")
+                        state.pop(_TAKEOVER_LEASE_KEY, None)
+                        _rt._close_takeover_callback_inbox(state, mgr, handoff=False)
+                        return {"ok": False, "reason": "route_owned_by_external"}
                 if game_type in {"watch-together", "drawing_guess"}:
                     # These routes speak plugin responses themselves, so respond
                     # cues go to the route inbox instead of ordinary proactive.

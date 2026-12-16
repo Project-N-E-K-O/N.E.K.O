@@ -1,0 +1,759 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Integration tests for router consumers migrated to ``utils.takeover_lease``."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi.responses import JSONResponse
+
+import main_routers.websocket_router as websocket_router
+from main_logic.proactive_chat import contracts
+from main_routers import numeric_theater_router, terminal_control
+from main_routers.characters_router import crud as characters_crud
+from main_routers.game_router import runtime as gr_runtime
+from main_routers.game_router.route_lifecycle import (
+    _TAKEOVER_LEASE_KEY,
+    _TAKEOVER_TOKEN_KEY,
+)
+from main_routers.system_router import AUTOSTART_CSRF_TOKEN, proactive_chat_flow
+from main_routers.visit_router import runtime as visit_rtm
+from main_routers.visit_router import transport_ws as visit_transport_ws
+from tests.unit.game_route_test_helpers import (
+    TakeoverManagerDouble,
+    gr_patch_all,
+    reset_game_route_state,
+)
+from tests.unit.test_proactive_service_boundary import _wire_router_dependencies
+from tests.unit.test_theater_numeric_v2_router import _client as numeric_client
+from tests.unit.test_websocket_binary_audio import (
+    _EventWebSocket,
+    _install_protocol_endpoint,
+    _ProtocolManager,
+)
+from tests.unit.visit_runtime_harness import (
+    NOW as VISIT_NOW,
+    FakeClock,
+    finish as visit_finish,
+    make_side as visit_make_side,
+    patch_admission as visit_patch_admission,
+    start_side as visit_start_side,
+    through_gate as visit_through_gate,
+)
+from utils import (
+    external_route_registry,
+    game_route_state,
+    theater_activity,
+    visit_route_state,
+)
+from utils.takeover_lease import (
+    LeasePhase,
+    TakeoverConflictError,
+    TakeoverKind,
+    get_takeover_lease_registry,
+)
+
+
+@pytest.fixture(autouse=True)
+def _clean_registry_and_routers():
+    registry = get_takeover_lease_registry()
+    registry.reset()
+    numeric_theater_router._theater_activity_leases.clear()
+    visit_rtm._reset_for_tests()
+    visit_transport_ws._reset_for_tests()
+    visit_route_state._reset_for_tests()
+    visit_rtm.register_visit_route_kind()
+    yield
+    registry.reset()
+    numeric_theater_router._theater_activity_leases.clear()
+    visit_rtm._reset_for_tests()
+    visit_transport_ws._reset_for_tests()
+    visit_route_state._reset_for_tests()
+
+
+class _FakeRequest:
+    def __init__(self, payload: dict):
+        self._payload = payload
+        self.base_url = "http://127.0.0.1:8000/"
+        self.url = SimpleNamespace(path="/api/test")
+        self.method = "POST"
+        self.headers = {
+            "origin": "http://127.0.0.1:8000",
+            "X-CSRF-Token": AUTOSTART_CSRF_TOKEN,
+        }
+
+    async def json(self):
+        return self._payload
+
+
+class _LockObservingManager(TakeoverManagerDouble):
+    def __init__(self) -> None:
+        super().__init__()
+        self.release_lock_states: list[bool] = []
+        self.raise_on_release = False
+
+    def release_takeover(self, token, *, force: bool = False) -> bool:
+        self.release_lock_states.append(get_takeover_lease_registry()._lock.locked())
+        if self.raise_on_release:
+            raise RuntimeError("release_takeover_boom")
+        return super().release_takeover(token, force=force)
+
+
+# ---------------------------------------------------------------------------
+# Handoff (a): characters_router/crud.py explicit CHARACTER_MUTATION barriers
+# ---------------------------------------------------------------------------
+
+
+def test_character_mutation_barriers_acquire_explicit_leases_and_rollback_on_conflict():
+    """Acquiring multi-name CHARACTER_MUTATION barriers rolls back earlier names on conflict."""
+    registry = get_takeover_lease_registry()
+    blocker = registry.acquire("NewLan", TakeoverKind.GAME, owner_id="ext-game")
+    try:
+        with pytest.raises(TakeoverConflictError):
+            characters_crud._acquire_character_mutation_barriers(
+                "OldLan", "NewLan", owner_id="rename_catgirl"
+            )
+        # First barrier must have been rolled back cleanly.
+        assert registry.get_exclusive_lease("OldLan") is None
+        assert registry.get_exclusive_lease("NewLan") is blocker
+    finally:
+        blocker.release()
+
+
+@pytest.mark.asyncio
+async def test_rename_catgirl_serialized_holds_explicit_barriers_immune_to_legacy_end(monkeypatch):
+    """_rename_catgirl_serialized holds explicit CHARACTER_MUTATION leases and releases them in finally."""
+    registry = get_takeover_lease_registry()
+    observed: list[tuple[bool, bool, bool]] = []
+
+    class _FakeConfigManager:
+        def load_characters(self, *, require_authoritative: bool = False) -> dict:
+            return {
+                "当前猫娘": "Lan",
+                "猫娘": {"Lan": {"_character_uid": "uid-lan"}},
+                "主人": {"档案名": "Master"},
+            }
+
+        async def aload_characters(self, *, require_authoritative: bool = False) -> dict:
+            return self.load_characters(require_authoritative=require_authoritative)
+
+    async def _probe_refusal(_cm, _new_name: str, _label: str):
+        old_lease = registry._barriers.get("Lan")
+        new_lease = registry._barriers.get("LanNew")
+        assert old_lease is not None and not old_lease._legacy_managed
+        assert new_lease is not None and not new_lease._legacy_managed
+        # Legacy end_character_mutation must NOT prematurely clear explicit barriers.
+        external_route_registry.end_character_mutation("Lan", "LanNew")
+        observed.append((
+            old_lease.is_live,
+            new_lease.is_live,
+            registry.has_barrier("Lan") and external_route_registry.is_external_route_locked("Lan"),
+        ))
+        return JSONResponse({"success": False, "error": "stopped_for_probe"}, status_code=409)
+
+    monkeypatch.setattr(characters_crud, "get_config_manager", lambda: _FakeConfigManager())
+    monkeypatch.setattr(characters_crud, "get_session_manager", lambda: {})
+    monkeypatch.setattr(characters_crud, "_visit_name_refusal", _probe_refusal)
+
+    response = await characters_crud._rename_catgirl_serialized("Lan", "LanNew")
+    assert response.status_code == 409
+    assert observed == [(True, True, True)]
+    # Both barriers must be released in finally even on early refusal return.
+    assert registry.get_exclusive_lease("Lan") is None
+    assert registry.get_exclusive_lease("LanNew") is None
+
+
+@pytest.mark.asyncio
+async def test_delete_catgirl_serialized_handles_explicit_barrier_conflict_and_releases_on_error(monkeypatch):
+    """_delete_catgirl_by_name_serialized rejects barrier conflicts with 400 and releases barriers on failure."""
+    registry = get_takeover_lease_registry()
+
+    class _FakeConfigManager:
+        def load_characters(self, *, require_authoritative: bool = False) -> dict:
+            return {
+                "当前猫娘": "Other",
+                "猫娘": {
+                    "Lan": {"_character_uid": "uid-lan"},
+                    "Other": {"_character_uid": "uid-other"},
+                },
+                "主人": {"档案名": "Master"},
+            }
+
+        async def aload_characters(self, *, require_authoritative: bool = False) -> dict:
+            return self.load_characters(require_authoritative=require_authoritative)
+
+    monkeypatch.setattr(characters_crud, "get_config_manager", lambda: _FakeConfigManager())
+    monkeypatch.setattr(characters_crud, "is_character_lifecycle_locked", lambda _name: False)
+
+    # Pre-existing explicit barrier causes TakeoverConflictError -> 400 EXTERNAL_ROUTE_ACTIVE.
+    existing = registry.acquire("Lan", TakeoverKind.CHARACTER_MUTATION, owner_id="peer")
+    try:
+        conflict_resp = await characters_crud._delete_catgirl_by_name_serialized("Lan")
+        assert conflict_resp.status_code == 400
+        assert json.loads(conflict_resp.body)["error_code"] == characters_crud.EXTERNAL_ROUTE_ACTIVE
+    finally:
+        existing.release()
+
+    # When begin_retire fails, the acquired explicit barrier is released before returning 409.
+    held_during_retire: list[bool] = []
+    from main_routers.visit_router import character_hooks as visit_hooks
+
+    async def _failing_begin_retire(_cm, name: str, _uid: str):
+        lease = registry._barriers.get(name)
+        held_during_retire.append(lease is not None and not lease._legacy_managed)
+        raise RuntimeError("visit_retire_busy")
+
+    monkeypatch.setattr(visit_hooks, "begin_retire", _failing_begin_retire)
+    resp = await characters_crud._delete_catgirl_by_name_serialized("Lan")
+    assert resp.status_code == 409
+    assert held_during_retire == [True]
+    assert registry.has_barrier("Lan") is False
+
+
+# ---------------------------------------------------------------------------
+# Handoffs (b), (c), (d): game_router admission, supersede order, unmute, sweep
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_game_route_start_rejects_explicit_non_route_game_lease_before_touching_routes(monkeypatch):
+    """An explicit non-route GAME lease blocks /route/start without touching existing routes or takeover."""
+    registry = get_takeover_lease_registry()
+    manager = _LockObservingManager()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+
+    with reset_game_route_state():
+        external_game = registry.acquire(
+            "Lan", TakeoverKind.GAME, owner_id="external-game-reservation"
+        )
+        try:
+            result = await gr_runtime.game_route_start(
+                "drawing_guess",
+                _FakeRequest({"lanlan_name": "Lan", "session_id": "dg-blocked"}),
+            )
+            assert result == {"ok": False, "reason": "route_owned_by_external"}
+            assert gr_runtime._get_active_game_route_state("Lan") is None
+            assert manager.takeover_owner() is None
+            assert registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME) is external_game
+        finally:
+            external_game.release()
+
+
+@pytest.mark.asyncio
+async def test_game_route_start_awaits_draining_exit_task_before_acquiring_new_lease(monkeypatch):
+    """Superseding /route/start waits for a draining route's _exit_task to release its lease before acquiring."""
+    registry = get_takeover_lease_registry()
+    manager = _LockObservingManager()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", AsyncMock())
+    gr_patch_all(monkeypatch, "_submit_game_archive_to_memory", AsyncMock(return_value={"ok": True}))
+
+    gate = asyncio.Event()
+    entered_exit = asyncio.Event()
+
+    async def _slow_cancel(_state, _mgr):
+        entered_exit.set()
+        await gate.wait()
+
+    gr_patch_all(monkeypatch, "_cancel_route_game_speech", _slow_cancel)
+
+    with reset_game_route_state():
+        started_a = await gr_runtime.game_route_start(
+            "drawing_guess",
+            _FakeRequest({"lanlan_name": "Lan", "session_id": "dg-a"}),
+        )
+        assert started_a["ok"] is True
+        state_a = gr_runtime._get_active_game_route_state("Lan", "drawing_guess")
+        lease_a = state_a[_TAKEOVER_LEASE_KEY]
+        assert lease_a.phase is LeasePhase.ACTIVE
+
+        # Put route A into DRAINING via an in-flight finalize task blocked at gate.
+        exit_task = asyncio.create_task(
+            gr_runtime._finalize_game_route_state(state_a, reason="page_exit")
+        )
+        await entered_exit.wait()
+        assert state_a["game_route_active"] is False
+        assert lease_a.phase is LeasePhase.DRAINING
+
+        # Start route B concurrently; it must wait for exit_task before acquiring its lease.
+        start_b_task = asyncio.create_task(
+            gr_runtime.game_route_start(
+                "soccer",
+                _FakeRequest({"lanlan_name": "Lan", "session_id": "soc-b"}),
+            )
+        )
+        await asyncio.sleep(0.02)
+        assert not start_b_task.done()
+        assert registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME) is lease_a
+
+        # Release the gate so route A finishes teardown and releases lease_a.
+        gate.set()
+        await exit_task
+        started_b = await start_b_task
+        assert started_b["ok"] is True
+
+        state_b = gr_runtime._get_active_game_route_state("Lan", "soccer")
+        lease_b = state_b[_TAKEOVER_LEASE_KEY]
+        assert lease_a.phase is LeasePhase.RELEASED
+        assert lease_b.phase is LeasePhase.ACTIVE
+        assert lease_b.lease_id != lease_a.lease_id
+        assert manager.takeover_owner() == "game"
+
+
+def test_activate_game_route_mints_explicit_lease_without_legacy_overwrite_warning(caplog, monkeypatch):
+    """_activate_game_route acquires an explicit GAME lease and logs no spurious overwrite warning."""
+    registry = get_takeover_lease_registry()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {})
+    with reset_game_route_state():
+        with caplog.at_level(logging.WARNING, logger="utils.takeover_lease"):
+            state = gr_runtime._activate_game_route("drawing_guess", "dg-clean", "Lan")
+        lease = state[_TAKEOVER_LEASE_KEY]
+        assert not lease._legacy_managed
+        assert registry.get_exclusive_lease("Lan", kind=TakeoverKind.GAME) is lease
+        assert not any("skipped lease overwrite" in rec.message for rec in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_game_route_abnormal_lease_end_and_state_pop_unmute_outside_lock(monkeypatch):
+    """Abnormal lease termination or state-dict pop automatically unmutes manager outside the lock."""
+    manager = _LockObservingManager()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", AsyncMock())
+
+    with reset_game_route_state():
+        res1 = await gr_runtime.game_route_start(
+            "drawing_guess",
+            _FakeRequest({"lanlan_name": "Lan", "session_id": "dg-abn-1"}),
+        )
+        assert res1["ok"] is True
+        state1 = gr_runtime._get_active_game_route_state("Lan", "drawing_guess")
+        assert manager.takeover_owner() == "game"
+
+        # Case 1: Abnormal direct lease release unmutes manager outside the registry lock.
+        assert state1[_TAKEOVER_LEASE_KEY].release() is True
+        assert manager.takeover_owner() is None
+        assert _TAKEOVER_TOKEN_KEY not in state1
+        assert manager.release_lock_states == [False]
+        game_route_state._game_route_states.pop(("Lan", "drawing_guess"), None)
+        manager.release_lock_states.clear()
+
+        # Case 2: Abnormal pop from _game_route_states releases the bound explicit lease and unmutes.
+        res2 = await gr_runtime.game_route_start(
+            "drawing_guess",
+            _FakeRequest({"lanlan_name": "Lan", "session_id": "dg-abn-2"}),
+        )
+        assert res2["ok"] is True
+        state2 = gr_runtime._get_active_game_route_state("Lan", "drawing_guess")
+        lease2 = state2[_TAKEOVER_LEASE_KEY]
+        assert manager.takeover_owner() == "game"
+
+        game_route_state._game_route_states.pop(("Lan", "drawing_guess"))
+        assert lease2.phase is LeasePhase.RELEASED
+        assert manager.takeover_owner() is None
+        assert _TAKEOVER_TOKEN_KEY not in state2
+        assert manager.release_lock_states == [False]
+
+
+@pytest.mark.asyncio
+async def test_release_route_takeover_releases_lease_immediately_and_preserves_draining_on_error(monkeypatch):
+    """_release_route_takeover releases the lease right after unmute, keeping DRAINING if unmute raises."""
+    manager = _LockObservingManager()
+    gr_patch_all(monkeypatch, "get_session_manager", lambda: {"Lan": manager})
+    gr_patch_all(monkeypatch, "_push_game_window_state_change", AsyncMock())
+
+    with reset_game_route_state():
+        assert (
+            await gr_runtime.game_route_start(
+                "drawing_guess",
+                _FakeRequest({"lanlan_name": "Lan", "session_id": "dg-rel"}),
+            )
+        )["ok"] is True
+        state = gr_runtime._get_active_game_route_state("Lan", "drawing_guess")
+        lease = state[_TAKEOVER_LEASE_KEY]
+
+        gr_runtime._clear_route_activity_flags(state)
+        assert lease.phase is LeasePhase.DRAINING
+
+        # If manager.release_takeover raises, token and DRAINING lease both stay intact for retry/sweep.
+        manager.raise_on_release = True
+        with pytest.raises(RuntimeError, match="release_takeover_boom"):
+            gr_runtime._release_route_takeover(state, manager)
+        assert _TAKEOVER_TOKEN_KEY in state
+        assert lease.phase is LeasePhase.DRAINING
+
+        # Once manager.release_takeover succeeds, lease releases immediately with no duplicate unmute call.
+        manager.raise_on_release = False
+        calls_before = len(manager.release_lock_states)
+        assert gr_runtime._release_route_takeover(state, manager) is True
+        assert lease.phase is LeasePhase.RELEASED
+        assert _TAKEOVER_TOKEN_KEY not in state
+        assert len(manager.release_lock_states) == calls_before + 1
+
+
+@pytest.mark.asyncio
+async def test_cleanup_expired_sessions_invokes_periodic_takeover_lease_sweep(monkeypatch):
+    """cleanup_expired_sessions() sweeps overdue TakeoverLease entries every sweep cycle."""
+    registry = get_takeover_lease_registry()
+    expired_hooks: list[str] = []
+    lease = registry.acquire(
+        "Lan",
+        TakeoverKind.GAME,
+        owner_id="periodic-sweep",
+        ttl_seconds=1.0,
+        now=1.0,
+        on_release=lambda: expired_hooks.append("swept"),
+    )
+
+    sleeps = 0
+
+    async def _one_tick_sleep(_delay: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(gr_runtime.asyncio, "sleep", _one_tick_sleep)
+    gr_patch_all(monkeypatch, "_drop_expired_route_states", AsyncMock())
+
+    with pytest.raises(asyncio.CancelledError):
+        await gr_runtime.cleanup_expired_sessions()
+
+    assert lease.phase is LeasePhase.EXPIRED
+    assert expired_hooks == ["swept"]
+
+
+# ---------------------------------------------------------------------------
+# Handoffs (e) & (f): numeric_theater_router explicit handles & multi-char scope
+# ---------------------------------------------------------------------------
+
+
+def test_numeric_theater_claimed_requests_use_isolated_handles_immune_to_legacy_apis(tmp_path, monkeypatch):
+    """Claimed HTTP theater requests use isolated handles immune to legacy clear/mark and release via endpoint."""
+    registry = get_takeover_lease_registry()
+    client = numeric_client(tmp_path, monkeypatch)
+    name = numeric_theater_router._current_catgirl_binding(
+        numeric_theater_router.get_config_manager()
+    )["catgirl_name"]
+
+    with client:
+        start = client.post(
+            "/api/theater-numeric/session/start",
+            headers={"X-Neko-Theater-Activity": "win-iso-1"},
+            json={"story_id": "numeric_v2_contract", "session_id": "iso_sess"},
+        )
+        assert start.status_code == 200
+        assert start.json()["activity_claimed"] is True
+
+        lease = registry.get_theater_lease(name, owner_id="win-iso-1")
+        assert lease is not None
+        assert lease._isolated is True
+
+        # Legacy theater_activity calls must not clear or overwrite the isolated handle.
+        theater_activity.clear_theater_activity(name, activity_claim_id="win-iso-1")
+        assert lease.phase is LeasePhase.ACTIVE
+        assert theater_activity.is_theater_active(name) is True
+        assert theater_activity.mark_theater_activity(name, activity_claim_id="win-iso-1") is False
+
+        # Follow-up request refreshes the exact same handle in-place.
+        poll = client.get(
+            "/api/theater-numeric/session/iso_sess?story_id=numeric_v2_contract",
+            headers={"X-Neko-Theater-Activity": "win-iso-1"},
+        )
+        assert poll.status_code == 200
+        assert poll.json()["activity_claimed"] is True
+        same_lease = registry.get_theater_lease(name, owner_id="win-iso-1")
+        assert same_lease is lease
+
+        # Explicit router /session/release terminates the isolated handle cleanly.
+        rel = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "win-iso-1", "catgirl_name": name},
+        )
+        assert rel.status_code == 200
+        assert lease.phase is LeasePhase.RELEASED
+        assert registry.is_theater_active(name) is False
+
+
+def test_numeric_theater_shared_claim_release_scopes_per_character_when_catgirl_named(tmp_path, monkeypatch):
+    """POST /session/release with both claim_id and catgirl_name releases only that character, preserving peers."""
+    registry = get_takeover_lease_registry()
+    client = numeric_client(tmp_path, monkeypatch)
+
+    def _payload(catgirl: str, session_id: str) -> dict:
+        return {
+            "ok": True,
+            "session": {
+                "status": "active",
+                "story_package_id": "story-shared",
+                "session_id": session_id,
+                "lifecycle_revision": 0,
+            },
+            "participants": {"catgirl_name": catgirl},
+        }
+
+    assert numeric_theater_router._record_theater_session_activity(
+        _payload("Lan", "s-lan"), activity_claim_id="shared-win"
+    ) is True
+    assert numeric_theater_router._record_theater_session_activity(
+        _payload("Yui", "s-yui"), activity_claim_id="shared-win"
+    ) is True
+    lan_lease = registry.get_theater_lease("Lan", owner_id="shared-win")
+    yui_lease = registry.get_theater_lease("Yui", owner_id="shared-win")
+    assert lan_lease is not None and yui_lease is not None
+
+    with client:
+        # Character-scoped release drops only Lan and keeps shared-win live for Yui.
+        r1 = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "shared-win", "catgirl_name": "Lan"},
+        )
+        assert r1.status_code == 200
+        assert lan_lease.phase is LeasePhase.RELEASED
+        assert yui_lease.phase is LeasePhase.ACTIVE
+        assert registry.is_theater_active("Lan") is False
+        assert registry.is_theater_active("Yui") is True
+        assert numeric_theater_router._record_theater_session_activity(
+            _payload("Yui", "s-yui"), activity_claim_id="shared-win"
+        ) is True
+
+        # Claim-wide release (no catgirl_name) drops Yui and tombstones shared-win.
+        r2 = client.post(
+            "/api/theater-numeric/session/release",
+            json={"activity_claim_id": "shared-win"},
+        )
+        assert r2.status_code == 200
+        assert yui_lease.phase is LeasePhase.RELEASED
+        assert registry.is_theater_active("Yui") is False
+        assert numeric_theater_router._record_theater_session_activity(
+            _payload("Yui", "s-yui-2"), activity_claim_id="shared-win"
+        ) is False
+
+
+def test_numeric_theater_stale_ended_response_preserves_live_tracked_handle():
+    """A delayed active response for an ended lifecycle returns False without dropping the resumed handle."""
+    registry = get_takeover_lease_registry()
+
+    def _resp(status: str, lifecycle: int) -> dict:
+        return {
+            "ok": True,
+            "session": {
+                "status": status,
+                "story_package_id": "st-fence",
+                "session_id": "sess-fence",
+                "lifecycle_revision": lifecycle,
+            },
+            "participants": {"catgirl_name": "Lan"},
+        }
+
+    assert numeric_theater_router._record_theater_session_activity(
+        _resp("ended", 1), activity_claim_id=""
+    ) is True
+    assert numeric_theater_router._record_theater_session_activity(
+        _resp("active", 2), activity_claim_id="win-f"
+    ) is True
+    live_handle = registry.get_theater_lease("Lan", owner_id="win-f")
+    assert live_handle is not None
+
+    # Delayed lifecycle-0 active response is rejected, yet the tracked live handle stays intact.
+    assert numeric_theater_router._record_theater_session_activity(
+        _resp("active", 0), activity_claim_id="win-f"
+    ) is False
+    assert numeric_theater_router._theater_activity_leases.get(("Lan", "win-f")) is live_handle
+    assert numeric_theater_router._record_theater_session_activity(
+        _resp("active", 2), activity_claim_id="win-f"
+    ) is True
+    assert registry.get_theater_lease("Lan", owner_id="win-f") is live_handle
+
+
+# ---------------------------------------------------------------------------
+# visit_router/runtime.py: TakeoverLease tracking, DRAINING, abnormal unmute
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_visit_runtime_tracks_lease_enters_draining_and_releases_on_teardown(tmp_path, monkeypatch):
+    """VisitRuntime captures its VISIT lease, enters DRAINING after release, and releases cleanly on teardown."""
+    registry = get_takeover_lease_registry()
+    visit_patch_admission(monkeypatch)
+    clock, wall = FakeClock(1000.0), FakeClock(VISIT_NOW)
+    side = visit_make_side(tmp_path, "host", clock=clock, wall=wall)
+
+    rt = await visit_start_side(side, clock=clock, wall=wall)
+    lease = rt.takeover_lease
+    assert lease is not None
+    assert lease.kind is TakeoverKind.VISIT
+    assert lease.phase is LeasePhase.RESERVED
+
+    await visit_through_gate(rt)
+    assert rt.takeover_token is not None
+
+    # Request finalize and finish cleanly; lease must release on teardown.
+    rt.request_finalize("user_end")
+    await visit_finish(rt, clock)
+    assert lease.phase is LeasePhase.RELEASED
+    assert rt.takeover_lease is None
+    assert visit_rtm.is_visit_route_locked(rt.lanlan_name) is False
+    assert registry.get_exclusive_lease(rt.lanlan_name, kind=TakeoverKind.VISIT) is None
+
+
+@pytest.mark.asyncio
+async def test_visit_runtime_abnormal_lease_release_unmutes_host_outside_lock(tmp_path, monkeypatch):
+    """Abnormal termination of VisitRuntime.takeover_lease unmutes host outside the registry lock."""
+    registry = get_takeover_lease_registry()
+    visit_patch_admission(monkeypatch)
+    clock, wall = FakeClock(1000.0), FakeClock(VISIT_NOW)
+    side = visit_make_side(tmp_path, "host", clock=clock, wall=wall)
+
+    lock_states: list[bool] = []
+    orig_release = side.host.release_takeover
+
+    def _observing_release(token):
+        lock_states.append(registry._lock.locked())
+        return orig_release(token)
+
+    monkeypatch.setattr(side.host, "release_takeover", _observing_release)
+
+    rt = await visit_start_side(side, clock=clock, wall=wall)
+    await visit_through_gate(rt)
+    token = rt.takeover_token
+    assert token is not None
+    assert side.host.takeovers == [token]
+    assert side.host.released == []
+
+    # Abnormally release the lease directly; bound hook must unmute host outside the lock.
+    assert rt.takeover_lease is not None
+    assert rt.takeover_lease.release() is True
+    assert side.host.released == [token]
+    assert rt.takeover_token is None
+    assert lock_states == [False]
+
+    rt.request_finalize("abort")
+    await visit_finish(rt, clock)
+
+
+@pytest.mark.asyncio
+async def test_visit_start_rollback_releases_takeover_lease(tmp_path, monkeypatch):
+    """When start_visit fails after activate_visit_route, the VISIT lease is rolled back immediately."""
+    registry = get_takeover_lease_registry()
+    visit_patch_admission(monkeypatch)
+    clock, wall = FakeClock(1000.0), FakeClock(VISIT_NOW)
+    side = visit_make_side(tmp_path, "host", clock=clock, wall=wall)
+    monkeypatch.setattr(side.host, "precondition_failure", lambda **_kw: "busy_precondition")
+
+    with pytest.raises(visit_rtm.VisitRefused):
+        await visit_start_side(side, clock=clock, wall=wall)
+
+    assert registry.get_exclusive_lease(side.name, kind=TakeoverKind.VISIT) is None
+    assert visit_rtm.is_visit_route_locked(side.name) is False
+
+
+# ---------------------------------------------------------------------------
+# terminal_control, websocket_router, proactive_chat_flow native queries
+# ---------------------------------------------------------------------------
+
+
+def test_terminal_control_backend_busy_reason_reads_explicit_leases_and_honors_patches(monkeypatch):
+    """_backend_busy_reason reflects explicit leases with theater > game > visit precedence and honors patches."""
+    registry = get_takeover_lease_registry()
+    roster = SimpleNamespace(lanlan_name="Lan")
+
+    assert terminal_control._backend_busy_reason(roster) is None
+
+    visit_lease = registry.acquire("Lan", TakeoverKind.VISIT, owner_id="v1")
+    assert terminal_control._backend_busy_reason(roster) == "visit"
+
+    # Draining visit lease no longer blocks handover.
+    assert visit_lease.enter_draining() is True
+    assert terminal_control._backend_busy_reason(roster) is None
+    assert visit_lease.release() is True
+
+    game_lease = registry.acquire("Lan", TakeoverKind.GAME, owner_id="g1")
+    assert terminal_control._backend_busy_reason(roster) == "game"
+
+    theater_lease = registry.acquire("Lan", TakeoverKind.THEATER, owner_id="t1", isolated=True)
+    assert terminal_control._backend_busy_reason(roster) == "theater"
+
+    theater_lease.release()
+    assert terminal_control._backend_busy_reason(roster) == "game"
+    game_lease.release()
+    assert terminal_control._backend_busy_reason(roster) is None
+
+    # Monkeypatching legacy helper remains honored.
+    monkeypatch.setattr(game_route_state, "is_game_route_active", lambda name: name == "Lan")
+    assert terminal_control._backend_busy_reason(roster) == "game"
+
+
+@pytest.mark.asyncio
+async def test_proactive_and_websocket_consult_explicit_leases_exclude_icebreaker_and_honor_patches(monkeypatch):
+    """proactive_chat_flow and websocket_router read explicit leases, exclude ICEBREAKER, and honor patches."""
+    registry = get_takeover_lease_registry()
+    handle = AsyncMock(return_value=contracts.ProactiveChatResult(body={"delegated": True}))
+    _wire_router_dependencies(monkeypatch, handle)
+
+    # ICEBREAKER lease must NOT count as blocking external route for proactive or websocket.
+    ice = registry.acquire("Yui", TakeoverKind.ICEBREAKER, owner_id="ice-1")
+    try:
+        assert proactive_chat_flow._external_route_active_for("Yui") is False
+        assert websocket_router._has_active_external_route("Yui") is False
+    finally:
+        ice.release()
+
+    # Explicit GAME lease blocks proactive chat and counts as active external route; DRAINING does not.
+    game_lease = registry.acquire("Yui", TakeoverKind.GAME, owner_id="g-pro")
+    try:
+        assert proactive_chat_flow._external_route_active_for("Yui") is True
+        assert websocket_router._has_active_external_route("Yui") is True
+        assert game_lease.enter_draining() is True
+        assert proactive_chat_flow._external_route_active_for("Yui") is False
+        assert websocket_router._has_active_external_route("Yui") is False
+    finally:
+        game_lease.release()
+
+    # Explicit isolated THEATER lease blocks proactive chat and WebSocket ordinary voice start.
+    theater_lease = registry.acquire("Yui", TakeoverKind.THEATER, owner_id="t-pro", isolated=True)
+    lan_theater_lease = registry.acquire("Lan", TakeoverKind.THEATER, owner_id="t-ws", isolated=True)
+    try:
+        req = SimpleNamespace(json=AsyncMock(return_value={}))
+        resp = await proactive_chat_flow.proactive_chat(req)
+        body = json.loads(resp.body)
+        assert body["reason_code"] == contracts.PROACTIVE_REASON_PASS_ROUTE_ACTIVE
+        assert "theater" in body["message"]
+        handle.assert_not_awaited()
+
+        manager = _ProtocolManager()
+        ws = _EventWebSocket([{"action": "start_session", "input_type": "audio"}])
+        _install_protocol_endpoint(monkeypatch, manager=manager, websocket=ws)
+        await websocket_router.websocket_endpoint(ws, "Lan")
+        started_modes = [args for name, args in manager.calls if name == "start_session"]
+        assert started_modes == []
+        sent = [json.loads(payload) for payload in ws.sent_text]
+        assert {"type": "session_failed", "input_mode": "audio"} in sent
+        statuses = [json.loads(item["message"]) for item in sent if item.get("type") == "status"]
+        assert statuses == [{"code": "THEATER_SESSION_ACTIVE", "details": {"reason": "theater_session_active"}}]
+    finally:
+        theater_lease.release()
+        lan_theater_lease.release()
+
+    # Module-level monkeypatch on is_theater_active remains honored.
+    monkeypatch.setattr(proactive_chat_flow, "is_theater_active", lambda _name: True)
+    assert proactive_chat_flow._is_theater_blocking("Yui") is True
+    monkeypatch.setattr(websocket_router, "is_theater_active", lambda _name: True)
+    assert websocket_router._is_theater_blocking("Yui") is True
