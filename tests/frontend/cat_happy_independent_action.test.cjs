@@ -6,10 +6,12 @@ const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const ACTIONS_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-actions-and-audio.js');
+const ASSETS_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-assets-and-question.js');
 const DRAG_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
 const RETURN_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/methods-return.js');
 const PRESENTATION_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
 const ACTIONS_SOURCE = fs.readFileSync(ACTIONS_PATH, 'utf8');
+const ASSETS_SOURCE = fs.readFileSync(ASSETS_PATH, 'utf8');
 const DRAG_SOURCE = fs.readFileSync(DRAG_PATH, 'utf8');
 const RETURN_SOURCE = fs.readFileSync(RETURN_PATH, 'utf8');
 const PRESENTATION_SOURCE = fs.readFileSync(PRESENTATION_PATH, 'utf8');
@@ -611,12 +613,11 @@ test('harassment hiss plays its registry art once with the hiss voice without ov
   }), true);
   assert.equal(h.art.src, HISS_CASE.url, 'the slot URL comes from the registry profile');
   assert.equal(h.attributes.get('data-neko-cat1-visual-action'), 'hiss');
+  assert.deepEqual(h.played, [], 'hiss voice waits until the art loads');
   h.art.dispatch('load');
+  assert.deepEqual(h.played, [{ src: 'hiss.mp3', volume: 0.12 }], 'hiss voice starts immediately on the first frame without waiting for duration or a 0ms timer');
   await flush();
-  const cue = h.timers.find((timer) => timer.delay === 0 && !timer.cleared);
-  assert.ok(cue, 'the hiss is cued at the first frame');
-  cue.callback();
-  assert.deepEqual(h.played, [{ src: 'hiss.mp3', volume: 0.12 }]);
+  assert.equal(h.timers.find((timer) => timer.delay === 0 && !timer.cleared), undefined);
   const finish = h.timers.find((timer) => timer.delay === HISS_CASE.duration && !timer.cleared);
   assert.ok(finish, 'one audited cycle of the registry art');
   finish.callback();
@@ -625,15 +626,34 @@ test('harassment hiss plays its registry art once with the hiss voice without ov
   assert.equal(h.art.src, 'idle.gif?v=1');
 });
 
+test('harassment hiss starts audio immediately even when duration lookup is slow and resolves past cycle length', async () => {
+  const h = hissHarness();
+  let resolveDuration = null;
+  h.context._getNekoIdleAnimationDurationMs = () => new Promise((resolve) => {
+    resolveDuration = resolve;
+  });
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss', {
+    onTerminal: (result) => h.terminals.push(result),
+  }), true);
+  h.art.dispatch('load');
+  assert.deepEqual(h.played, [{ src: 'hiss.mp3', volume: 0.12 }], 'audio plays before duration resolves');
+  // Simulate slow fetch/parse where elapsed >= cycleMs (delayMs becomes 0).
+  h.setNow(1000 + HISS_CASE.duration + 500);
+  resolveDuration(HISS_CASE.duration);
+  await flush();
+  const finish = h.timers.find((timer) => timer.delay === 0 && !timer.cleared);
+  assert.ok(finish, 'finish timer schedules immediately once overdue');
+  finish.callback();
+  assert.deepEqual(h.terminals, ['done']);
+  assert.deepEqual(h.stopped, h.played);
+});
+
 test('harassment hiss stays silent while cat audio is disabled', async () => {
   const h = hissHarness();
   h.setAudioEnabled(false);
   assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'hiss'), true);
   h.art.dispatch('load');
   await flush();
-  const cue = h.timers.find((timer) => timer.delay === 0 && !timer.cleared);
-  assert.ok(cue);
-  cue.callback();
   assert.deepEqual(h.played, []);
   assert.equal(h.prepared.length, 1);
   assert.deepEqual(h.stopped, h.prepared, 'the prepared clip is released, never played');
@@ -645,8 +665,8 @@ test('dragging the cat mid-hiss interrupts it cleanly without forcing anger', as
     onTerminal: (result) => h.terminals.push(result),
   }), true);
   h.art.dispatch('load');
+  assert.deepEqual(h.played, [{ src: 'hiss.mp3', volume: 0.12 }]);
   await flush();
-  h.timers.find((timer) => timer.delay === 0 && !timer.cleared).callback();
   const finish = h.timers.find((timer) => timer.delay === HISS_CASE.duration);
   h.cancel({ reason: 'return-ball-drag-active' });
   assert.equal(finish.cleared, true);
@@ -1788,4 +1808,168 @@ test('outside Playground only the hiss reports playback start, and only after it
   }), true);
   await flush();
   assert.deepEqual(otherStarts, [], 'other profiles keep their acceptance-time start');
+});
+
+test('delayed visual action sound schedules before the finish timer even when duration resolves late', async () => {
+  const h = harness();
+  const played = [];
+  let resolveDuration = null;
+  h.context._getNekoCatVoiceUrl = (slot) => slot === 'cat1.oiia' ? 'oiia.wav' : '';
+  h.context.isNekoIdleCatAudioEnabled = () => true;
+  h.context._prepareNekoIdleSound = (state, src, volume) => {
+    const audio = { src, volume };
+    state.audio = audio;
+    return audio;
+  };
+  h.context._startNekoIdleSound = (_state, audio) => played.push(audio);
+  h.context._stopNekoIdleSoundAudio = (state) => { state.audio = null; };
+  h.context._getNekoIdleAnimationDurationMs = () => new Promise((resolve) => {
+    resolveDuration = resolve;
+  });
+
+  assert.equal(h.context._playNekoIdleCat1VisualAction(h.button, 'oiia', {
+    onTerminal: (result) => h.terminals.push(result),
+  }), true);
+  h.art.dispatch('load');
+  // Resolve duration past the entire 3-cycle window so both sound cue and finish are overdue.
+  h.setNow(1000 + OIIA_CASE.duration * 3 + 200);
+  resolveDuration(OIIA_CASE.duration);
+  await flush();
+  assert.ok(played.length >= 1, 'overdue sound fires instead of being skipped by an earlier finish timer');
+  const finish = h.timers.find((timer) => timer.delay === 0 && !timer.cleared);
+  assert.ok(finish);
+  finish.callback();
+  assert.deepEqual(h.terminals, ['done']);
+});
+
+test('_startNekoIdleSound logs rejection, retries once on pointerdown for NotAllowedError, and cleans up on stop', async () => {
+  const soundSlice = between(
+    ASSETS_SOURCE,
+    'function _stopNekoIdleSoundAudio(state)',
+    'function _playNekoIdleSound(state, src, volume)',
+    'idle sound helpers'
+  );
+  const warnings = [];
+  const listeners = new Map();
+  const win = {
+    getSfxGain: () => 1,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  const ctx = vm.createContext({
+    window: win,
+    console: { warn: (...args) => warnings.push(args) },
+    Event: class Event { constructor(type) { this.type = type; } },
+    isNekoIdleCatAudioEnabled: () => true,
+    _buildNekoIdleSoundUrl: (src) => src,
+  });
+  vm.runInContext(soundSlice, ctx);
+
+  // Case 1: NotAllowedError retries on next pointerdown while action is still active.
+  let playCalls = 0;
+  let errorEvents = 0;
+  const audio1 = {
+    __nekoIdleBaseVolume: 0.12,
+    volume: 0.12,
+    pause() {},
+    currentTime: 0,
+    dispatchEvent(ev) { if (ev.type === 'error') errorEvents += 1; },
+    play() {
+      playCalls += 1;
+      if (playCalls === 1) {
+        const err = new Error('user gesture required');
+        err.name = 'NotAllowedError';
+        return Promise.reject(err);
+      }
+      return Promise.resolve();
+    },
+  };
+  const state1 = { audio: audio1 };
+  ctx._startNekoIdleSound(state1, audio1);
+  await flush();
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1], 'NotAllowedError');
+  assert.equal(state1.audio, audio1, 'audio stays attached waiting for gesture retry');
+  assert.equal(errorEvents, 0);
+  assert.equal(listeners.get('pointerdown')?.size, 1);
+  for (const fn of [...listeners.get('pointerdown')]) fn();
+  await flush();
+  assert.equal(playCalls, 2, 'pointerdown retried audio.play()');
+
+  // Case 2: Stopping audio before pointerdown removes the retry listener.
+  let playCalls2 = 0;
+  const audio2 = {
+    __nekoIdleBaseVolume: 0.12,
+    volume: 0.12,
+    pause() {},
+    currentTime: 0,
+    dispatchEvent() {},
+    play() {
+      playCalls2 += 1;
+      const err = new Error('blocked');
+      err.name = 'NotAllowedError';
+      return Promise.reject(err);
+    },
+  };
+  const state2 = { audio: audio2 };
+  ctx._startNekoIdleSound(state2, audio2);
+  await flush();
+  assert.equal(listeners.get('pointerdown')?.size, 1);
+  ctx._stopNekoIdleSoundAudio(state2);
+  assert.equal(listeners.get('pointerdown')?.size, 0, 'stop cleans up pending gesture retry listener');
+  assert.equal(playCalls2, 1);
+
+  // Case 3: Non-NotAllowedError still clears state.audio and dispatches error.
+  let errorEvents3 = 0;
+  const audio3 = {
+    __nekoIdleBaseVolume: 0.12,
+    volume: 0.12,
+    pause() {},
+    currentTime: 0,
+    dispatchEvent(ev) { if (ev.type === 'error') errorEvents3 += 1; },
+    play() {
+      const err = new Error('interrupted');
+      err.name = 'AbortError';
+      return Promise.reject(err);
+    },
+  };
+  const state3 = { audio: audio3 };
+  ctx._startNekoIdleSound(state3, audio3);
+  await flush();
+  assert.equal(state3.audio, null);
+  assert.equal(errorEvents3, 1);
+});
+
+test('_getNekoIdleGifDurationMs does not permanently cache transient fetch failures', async () => {
+  const gifSlice = between(
+    DRAG_SOURCE,
+    'function _getNekoIdleGifDurationMs(src)',
+    'function _getNekoIdleAnimationDurationMs(src)',
+    'gif duration cache'
+  );
+  let attempt = 0;
+  const ctx = vm.createContext({
+    _NEKO_IDLE_RETURN_GIF_DURATION_FALLBACK_MS: 900,
+    _NEKO_IDLE_RETURN_GIF_DURATION_CACHE: new Map(),
+    _parseGifDurationMs: () => 3500,
+    fetch: async () => {
+      attempt += 1;
+      if (attempt === 1) throw new Error('network hiccup');
+      return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) };
+    },
+  });
+  vm.runInContext(gifSlice, ctx);
+
+  const first = await ctx._getNekoIdleGifDurationMs('/custom/hiss.gif');
+  assert.equal(first, 900, 'falls back on transient failure');
+  const second = await ctx._getNekoIdleGifDurationMs('/custom/hiss.gif');
+  assert.equal(second, 3500, 'retries and resolves real duration after transient failure');
+  const third = await ctx._getNekoIdleGifDurationMs('/custom/hiss.gif');
+  assert.equal(third, 3500);
+  assert.equal(attempt, 2, 'caches successful parse once recovered');
 });
