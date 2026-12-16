@@ -131,3 +131,70 @@ async def test_registered_policy_is_local_to_one_role_and_preserves_raw_evidence
 
     assert [system for system, _ in seen] == [instruction, instruction, INSTRUCTION]
     assert [body for _, body in seen] == [{"question": QUESTION, "facts": facts}] * 3
+
+
+@pytest.mark.parametrize("name", ["playlist_choice", "playlist"])
+@pytest.mark.parametrize("custom", [False, True])
+async def test_unregister_retires_the_resolved_question_and_its_follow_up(create, name, custom):
+    owner, host, reason = create()
+    issue = _choice()
+    remove = supervisor.register(
+        owner, name, lambda turn: issue if turn.text == QUESTION else None,
+        **({"policy": supervisor.Policy(require_all=True)} if custom else {}),
+    )
+    read = say(owner, QUESTION)
+    item = host.last
+    await collect(host)
+    assert json.loads(read())["advice"]["suggestion"] == "Wait"
+    follow = say(owner, FOLLOW)
+    assert json.loads(follow())["advice"]["suggestion"] == "Wait"
+
+    remove()
+    assert follow() is None
+    assert host.last is None and host.read(item) is None
+    assert say(owner, FOLLOW) is None
+    reason.assert_awaited_once()
+
+
+@pytest.mark.parametrize("registered", ["unrelated", "same_default", "custom"])
+async def test_unregister_does_not_drop_an_independent_offer(create, registered):
+    owner, host, reason = create()
+    issue = _choice()
+    name = issue.purpose if registered == "same_default" else "playlist"
+    remove = supervisor.register(owner, name, lambda turn: None)
+    if registered == "custom":
+        supervisor.register(owner, issue.purpose, lambda turn: None, policy=supervisor.Policy(require_all=True))
+    item = supervisor.offer(owner, issue, source="specialist")
+    await collect(host)
+    remove()
+    assert host.read(item)["suggestion"] == "Wait"
+    assert supervisor.offer(owner, issue, source="brainstem") is item
+    assert host.last is None
+    reason.assert_awaited_once()
+
+
+async def test_unregister_does_not_decline_the_issue_or_remove_another_registration(create):
+    owner, host, reason = create()
+    issue = _choice()
+    policy = supervisor.Policy(require_all=True)
+
+    def resolve(turn):
+        return issue if turn.text == QUESTION else None
+
+    old_remove = supervisor.register(owner, issue.purpose, resolve, policy=policy)
+    old = supervisor.offer(owner, issue, source="specialist")
+    await collect(host)
+    assert host.read(old) is not None
+    old_remove()
+    assert host.read(old) is None
+
+    new_remove = supervisor.register(owner, issue.purpose, resolve, policy=policy)
+    current = supervisor.offer(owner, issue, source="brainstem")
+    assert current is not None and current is not old
+    old_remove()
+    assert say(owner, QUESTION) and host.last is current
+    await collect(host)
+    assert host.read(current)["suggestion"] == "Wait"
+    new_remove()
+    assert host.read(current) is None
+    assert reason.await_count == 2

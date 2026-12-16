@@ -39,6 +39,13 @@ class Question:
     advice: bool = True
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class _Binding:
+    """Identity belongs to this registration, even if the callbacks are reused."""
+    resolve: Callable[[expression.Turn], Issue | Question | None]
+    policy: Policy
+
+
 @dataclass(slots=True, eq=False, repr=False)
 class Review:
     issue: Issue
@@ -48,6 +55,7 @@ class Review:
     sources: set[str]
     reload_generation: int = field(kw_only=True)
     policy: Policy = field(kw_only=True)
+    bindings: set[_Binding] = field(default_factory=set, kw_only=True)
     proposed: bool = False
     status: str = "pending"
     request_id: str = ""
@@ -77,7 +85,7 @@ class Reviews:
             reasoner, is_current=self._valid_request, max_calls=limit,
             budget=resources.inference_budget,
         )
-        self.resolvers: dict[str, tuple[Callable, Policy]] = {}
+        self.resolvers: dict[str, _Binding] = {}
         self.last: Review | None = None
         self._closed = False
         self._interrupt_marker = None
@@ -108,14 +116,14 @@ class Reviews:
         signal.add_done_callback(changed)
         item.watchers.append((signal, changed))
 
-    def _drop(self, item):
+    def _drop(self, item, *, withdraw=True):
         if self._reviews.get(item.issue.purpose) is not item:
             return
         del self._reviews[item.issue.purpose]
         if item is self.last:
             self.last = None
-        # Reload alone must not suppress a fresh review of the same facts.
-        if item.reload_generation == self.owner.reload_generation:
+        # Removing a binding or reloading a role is not a refusal of the issue.
+        if withdraw and item.reload_generation == self.owner.reload_generation:
             self._withdrawn.append((item.issue.purpose, item.issue.key))
         if item.timer is not None:
             item.timer.cancel()
@@ -176,11 +184,13 @@ class Reviews:
         except SessionError:
             return None
         binding = self.resolvers.get(issue.purpose)
-        policy = binding[1] if binding else _DEFAULT
+        policy = binding.policy if binding else _DEFAULT
         item = Review(
             issue, next(self._serial), domain, reasoning, {source}, proposed,
             reload_generation=self.owner.reload_generation, policy=policy,
         )
+        if binding and policy is not _DEFAULT:
+            item.bindings.add(binding)
         self._reviews[issue.purpose] = item
         try:
             self._watch(item, domain, 1)
@@ -243,7 +253,7 @@ class Reviews:
     def observe_stage(self, *, source: str) -> Review | None:
         """Existing work and hobby producers share one per-role observer."""
         binding = self.resolvers.get("stage_time")
-        observe = binding[1].observe if binding else None
+        observe = binding.policy.observe if binding else None
         return observe(source) if observe else None
 
     def consider(self, issue: Issue | None, *, declined: bool) -> bool:
@@ -275,20 +285,22 @@ class Reviews:
             return None
         bindings = tuple(self.resolvers.values())
         if turn.source == "text":
-            for _, policy in bindings:
-                if policy.prepare:
-                    reader = policy.prepare(self, turn)
+            for binding in bindings:
+                if binding.policy.prepare:
+                    reader = binding.policy.prepare(self, turn)
                     if reader is not None:
                         return reader
         previous = self.last
         match = None
+        resolved_by = None
         if follow_up(turn.text) and previous is not None and self.valid(previous):
             match = previous.issue
         else:
-            for resolve, _ in bindings:
+            for binding in bindings:
                 with suppress(Exception):
-                    match = resolve(turn)
+                    match = binding.resolve(turn)
                 if isinstance(match, (Issue, Question)):
+                    resolved_by = binding
                     break
         if not turn.current():
             return None
@@ -301,6 +313,8 @@ class Reviews:
         self._clear(keep=item)
         if item is None:
             return None
+        if resolved_by is not None:
+            item.bindings.add(resolved_by)
 
         def read():
             if not turn.current() or not self.valid(item):
@@ -368,15 +382,15 @@ def register(owner, name: str, resolver: Callable[[expression.Turn], Issue | Que
         return lambda: None
     if not name or not callable(resolver) or name in host.resolvers or not isinstance(policy, Policy):
         raise ValueError("expected unique domain and synchronous resolver")
-    binding = (resolver, policy)
+    binding = _Binding(resolver, policy)
     host.resolvers[name] = binding
 
     def unregister():
         if host.resolvers.get(name) is binding:
             del host.resolvers[name]
-            previous = host._reviews.get(name)
-            if previous is not None and previous.policy is policy and policy is not _DEFAULT:
-                host._drop(previous)
+            for item in tuple(host._reviews.values()):
+                if binding in item.bindings:
+                    host._drop(item, withdraw=False)
 
     return unregister
 
