@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -64,6 +64,47 @@ class DispatchSkipped(Exception):
         self.reason = reason
 
 
+class _ProactiveCall:
+    """Keep at most one numeric snapshot per attempt, including streamed replies."""
+
+    def __init__(self, client):
+        self._client = client
+        self.counts = None
+
+    def _observe(self, response):
+        metadata = getattr(response, "response_metadata", None)
+        primary = metadata.get("token_usage") if isinstance(metadata, dict) else None
+        for usage in (primary, getattr(response, "usage_metadata", None)):
+            if not isinstance(usage, dict) or not usage:
+                continue
+            from utils.token_tracker.receipts import reported_token_counts
+
+            counts = reported_token_counts(usage)
+            if counts is None:
+                continue
+            inputs, outputs, cached, written = counts
+            # Some later snapshots only update completion counts. Carry over
+            # cache data for the same input only if the new value is missing.
+            if self.counts is not None and self.counts[0] == inputs:
+                if cached is None:
+                    cached = self.counts[2]
+                if written is None:
+                    written = self.counts[3]
+            self.counts = inputs, outputs, cached, written
+            return
+
+    async def ainvoke(self, *args, **kwargs):
+        response = await self._client.ainvoke(*args, **kwargs)
+        self._observe(response)
+        return response
+
+    async def astream(self, *args, **kwargs):
+        async with aclosing(self._client.astream(*args, **kwargs)) as stream:
+            async for chunk in stream:
+                self._observe(chunk)
+                yield chunk
+
+
 @dataclass(frozen=True, slots=True)
 class ProactiveDispatch:
     role_id: str
@@ -97,4 +138,13 @@ class ProactiveDispatch:
             with pool.attempt(self.role_id, "proactive") as admitted:
                 if not admitted:
                     raise DispatchSkipped(PROACTIVE_REASON_PASS_BUSY)
-                yield llm
+                call = _ProactiveCall(llm)
+                try:
+                    yield call
+                finally:
+                    if call.counts is not None:
+                        inputs, outputs, cached, written = call.counts
+                        pool.record_usage(
+                            self.role_id, "proactive", input_tokens=inputs, output_tokens=outputs,
+                            cached_tokens=cached, cache_write_tokens=written,
+                        )

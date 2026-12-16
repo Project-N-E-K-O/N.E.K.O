@@ -135,3 +135,19 @@ async def test_cancel_and_failure_do_not_leak_a_slot_or_charge_a_denied_call():
     assert report["classes"]["proactive"]["cancelled"] == 1
     row = report["classes"]["deliberation"]
     assert (row["attempts"], row["rolling"], row["busy"], row["local_refused"], row["failed"]) == (1, 1, 1, 1, 1)
+
+
+@pytest.mark.parametrize("usage, expected", [
+    ({"input_tokens": 4, "output_tokens": 2, "cache_read_input_tokens": 7,
+      "cache_creation_input_tokens": 1}, (12, 2, 7, 1)),
+    ({"prompt_tokens": 12, "input_tokens": 4, "completion_tokens": 2,
+      "cache_read_input_tokens": 7, "cache_creation_input_tokens": 1}, (12, 2, 7, 1)),
+    ({"input_tokens": 4, "output_tokens": 0, "input_tokens_details": {"cached_tokens": 0}}, (4, 0, 0, None)),
+    ({"input_tokens": 4, "output_tokens": 0, "cache_read_input_tokens": -1}, None),
+    ({"prompt_tokens": True, "completion_tokens": 0}, None),
+    ({"prompt_tokens": 5}, None),
+])
+def test_usage_requires_reported_totals_and_counts_input_cache_once(usage, expected):
+    from utils.token_tracker.receipts import reported_token_counts
+
+    assert reported_token_counts(usage) == expected

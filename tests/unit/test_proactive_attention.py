@@ -204,3 +204,82 @@ async def test_stream_releases_original_turn_on_busy_or_user_input(pool, monkeyp
     assert pool.diagnostics()["active"] == 0
     release.assert_awaited_once_with(mgr, "s")
     await runtime.close_all([mgr])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["missing", "zero", "retry"])
+async def test_phase_one_records_only_reported_usage_per_attempt(pool, monkeypatch, case):
+    metadata = {}
+    if case == "zero":
+        metadata["token_usage"] = {"prompt_tokens": 0, "completion_tokens": 0}
+    if case == "retry":
+        metadata["token_usage"] = {
+            "prompt_tokens": 6, "completion_tokens": 3,
+            "prompt_tokens_details": {"cached_tokens": 0, "cache_creation_input_tokens": 2},
+        }
+    alternate = {"input_tokens": 4, "output_tokens": 2} if case == "zero" else None
+    reply = SimpleNamespace(content="ok", response_metadata=metadata, usage_metadata=alternate)
+    ask = AsyncMock(side_effect=[TimeoutError(), reply] if case == "retry" else [reply])
+
+    @asynccontextmanager
+    async def client():
+        yield SimpleNamespace(ainvoke=ask)
+
+    async def build(*args, **kwargs):
+        return client()
+
+    monkeypatch.setattr(generation, "_make_proactive_llm", build)
+    monkeypatch.setattr(generation, "_proactive_llm_retry_error_types", lambda: (TimeoutError,))
+    answer = await generation._llm_call_with_retry(
+        dispatch=ProactiveDispatch("A", lambda: True), model_config=None, proactive_lang="en",
+        lanlan_name="Yui", system_prompt="Synthetic", label="test",
+    )
+    row = pool.snapshot()["proactive"]
+    assert answer == "ok" and row["active"] == 0
+    assert row["attempts"] == ask.await_count == (2 if case == "retry" else 1)
+    assert row["usage_reports"] == int(case != "missing")
+    assert (row["input_tokens"], row["output_tokens"]) == ((6, 3) if case == "retry" else (0, 0))
+    assert row["cache_read_reports"] == row["cache_write_reports"] == int(case == "retry")
+    assert (row["cached_tokens"], row["cache_write_tokens"]) == (0, 2 if case == "retry" else 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preempt", [False, True])
+async def test_phase_two_records_last_snapshot_even_when_stream_stops(pool, monkeypatch, preempt):
+    current = True
+    dispatch = ProactiveDispatch("A", lambda: current)
+
+    async def stream(messages):
+        nonlocal current
+        first = {"input_tokens": 5, "output_tokens": 1, "input_tokens_details": {"cached_tokens": 2}}
+        yield SimpleNamespace(
+            content="[CHAT]Hello!", usage_metadata=first, response_metadata={"token_usage": {"total_tokens": 6}},
+        )
+        if preempt:
+            current = False
+            yield SimpleNamespace(content="stale", response_metadata={})
+            pytest.fail("the obsolete stream continued")
+        final = {"prompt_tokens": 5, "completion_tokens": 3}
+        for content in (" Again.", ""):
+            yield SimpleNamespace(content=content, usage_metadata=first, response_metadata={"token_usage": final})
+        yield SimpleNamespace(content="", response_metadata={})
+
+    @asynccontextmanager
+    async def client():
+        yield SimpleNamespace(astream=stream)
+
+    monkeypatch.setattr(generation, "_release_proactive_turn", AsyncMock(return_value=False))
+    monkeypatch.setattr(generation, "count_tokens", len)
+    result = await generation._generate_phase2_stream(
+        current=dispatch.current, mgr=_manager(), proactive_sid="s", lanlan_name="Yui",
+        messages=[], make_llm=dispatch.wrap(AsyncMock(return_value=client())),
+        phase2_use_vision=False, phase2_disable_thinking=True, conversation_model="synthetic",
+        expects_source_tag=True, proactive_lang="en", master_name="Local", human_text="test", screenshot_b64=None,
+    )
+    if preempt:
+        assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+    else:
+        assert result.result is None and result.response_text == "Hello! Again."
+    row = pool.snapshot()["proactive"]
+    assert row["active"] == 0 and row["attempts"] == row["usage_reports"] == 1
+    assert (row["input_tokens"], row["output_tokens"], row["cached_tokens"]) == (5, 1 if preempt else 3, 2)
