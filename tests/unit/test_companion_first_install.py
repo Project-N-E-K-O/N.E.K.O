@@ -235,12 +235,30 @@ async def test_first_work_uses_the_original_choice(tmp_path, monkeypatch, profil
     owner = runtime.get_runtime(manager)
     try:
         studio = owner.component("life")
+        now = 0
+        studio.desk.clock = lambda: now
         _say(owner, "/neko work")
         await studio.settle()
         assert not owner.component("work").timer.timer_in_use()
         expected = profile in ("new", "opt_in", "reopen", "no_links", "model_only")
         assert (studio.work is not None) == expected
         assert HobbyLedger(*studio.identity, create=False).path.exists() == expected
+        if profile == "new":
+            original = studio.work
+            first = _say(owner, "/neko desk")
+            await studio.settle()
+            assert json.loads(first())["title"] == original.title
+            now = 30
+            _say(owner, "/neko leisure")
+            await studio.settle()
+            now = 330
+            _say(owner, "/neko work")
+            await studio.settle()
+            resumed = _say(owner, "/neko desk")
+            await studio.settle()
+            assert json.loads(resumed())["title"] == original.title
+            assert studio.work.id == original.id and studio.work.seconds == 30
+            assert studio.pending_seconds() == 0 and not studio.desk.timer.timer_in_use()
     finally:
         await owner.aclose()
     assert (path.read_bytes() if path.exists() else None) == before
