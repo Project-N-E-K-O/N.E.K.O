@@ -326,7 +326,9 @@ class ChatChatGPT(ChatOpenAI):
         from utils.token_tracker.hooks import _record_usage_from_response
         from utils.token_tracker.call_context import _current_call_type
         usage = state.usage
-        if not usage:
+        # Count completed calls even when no usage was reported. The daily
+        # recorder accepts an empty dict without changing the public receipt.
+        if not usage and not state.completed:
             return
         # Keep the daily ledger's known subtotal local to its one write. The
         # stream and normalized reply must retain the original partial receipt.

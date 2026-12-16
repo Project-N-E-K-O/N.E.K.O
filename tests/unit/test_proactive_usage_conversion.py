@@ -16,6 +16,7 @@ from tests.unit.test_proactive_attention import pool as pool
     ("usage", "expected"),
     [
         (None, (0, 0, 0)),
+        ({}, (0, 0, 0)),
         ({"total_tokens": 9}, (0, 0, 0)),
         ({"input_tokens": 6}, (0, 0, 0)),
         ({"output_tokens": 3}, (0, 0, 0)),
@@ -28,7 +29,7 @@ from tests.unit.test_proactive_attention import pool as pool
         ({"input_tokens": 6, "output_tokens": 3}, (1, 6, 3)),
     ],
     ids=[
-        "missing", "total-only", "input-only", "output-only", "null-input", "null-output",
+        "missing", "empty", "total-only", "input-only", "output-only", "null-input", "null-output",
         "cache-without-input", "boolean", "negative", "zero", "complete",
     ],
 )
@@ -101,6 +102,8 @@ def test_anthropic_merged_usage_counts_cache_exactly_once():
 @pytest.mark.parametrize(
     ("usage", "expected", "reported"),
     [
+        (None, (0, 0, 0, 0), None),
+        ({}, (0, 0, 0, 0), None),
         ({"input_tokens": 6, "input_tokens_details": {"cached_tokens": 2}}, (6, 0, 6, 2), None),
         ({"output_tokens": 3}, (0, 3, 3, 0), None),
         ({"input_tokens": 6, "total_tokens": 0}, (6, 0, 0, 0), None),
@@ -108,7 +111,7 @@ def test_anthropic_merged_usage_counts_cache_exactly_once():
         ({"input_tokens": 0, "output_tokens": 0}, (0, 0, 0, 0), (0, 0, None, None)),
         ({"input_tokens": 6, "output_tokens": 3}, (6, 3, 9, 0), (6, 3, None, None)),
     ],
-    ids=["input-only", "output-only", "explicit-zero-total", "total-only", "zero", "complete"],
+    ids=["missing", "empty", "input-only", "output-only", "explicit-zero-total", "total-only", "zero", "complete"],
 )
 def test_chatgpt_daily_total_does_not_change_reported_usage(monkeypatch, usage, expected, reported):
     from utils.llm_client.chatgpt_client import ChatChatGPT, ResponseState
@@ -119,8 +122,13 @@ def test_chatgpt_daily_total_does_not_change_reported_usage(monkeypatch, usage, 
     tracker = SimpleNamespace(record=lambda **fields: records.append(fields))
     monkeypatch.setattr(hooks.TokenTracker, "get_instance", lambda: tracker)
     state = ResponseState()
-    chunk, = state.feed({"type": "response.completed", "response": {"status": "completed", "usage": usage}})
+    response = {"status": "completed"}
+    if usage is not None:
+        response["usage"] = usage
+    chunk, = state.feed({"type": "response.completed", "response": response})
     before = dict(state.usage)
+    if not usage:
+        assert before == {}
     ChatChatGPT._record_usage(SimpleNamespace(model="fixture"), state)
 
     record, = records
@@ -129,3 +137,14 @@ def test_chatgpt_daily_total_does_not_change_reported_usage(monkeypatch, usage, 
     assert state.usage == chunk.usage_metadata == before
     assert ChatChatGPT._response(state.raw("fixture")).response_metadata["token_usage"] == before
     assert reported_token_counts(before) == reported
+
+
+def test_chatgpt_without_completion_or_counts_has_no_daily_record(monkeypatch):
+    from utils.llm_client.chatgpt_client import ChatChatGPT, ResponseState
+    from utils.token_tracker import hooks
+
+    def unexpected_record(**kwargs):
+        pytest.fail("No completed turn or usage was reported")
+
+    monkeypatch.setattr(hooks.TokenTracker, "get_instance", lambda: SimpleNamespace(record=unexpected_record))
+    ChatChatGPT._record_usage(SimpleNamespace(model="fixture"), ResponseState())
