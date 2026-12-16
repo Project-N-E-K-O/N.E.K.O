@@ -377,11 +377,11 @@ def test_old_toggles_in_the_in_page_window_follow_values_that_change_while_it_is
     merged = merged_cell.locator("input")
     interrupt = interrupt_cell.locator("input")
     assert merged_cell.get_attribute("id") == "live2d-toggle-merge-messages"
-    assert merged_cell.get_attribute("role") == "switch"
+    assert merged_cell.get_attribute("role") is None
     assert merged.get_attribute("id") == "live2d-merge-messages"
     assert merged.get_attribute("data-neko-setting") == "mergeMessagesEnabled"
     assert interrupt_cell.get_attribute("id") == "live2d-toggle-focus-mode"
-    assert interrupt_cell.get_attribute("role") == "switch"
+    assert interrupt_cell.get_attribute("role") is None
     assert interrupt.get_attribute("id") == "live2d-focus-mode"
     assert interrupt.get_attribute("data-neko-setting") == "allowInterrupt"
     assert merged.is_checked() is False
@@ -396,8 +396,8 @@ def test_old_toggles_in_the_in_page_window_follow_values_that_change_while_it_is
     )
     assert merged.is_checked() is True
     assert interrupt.is_checked() is False
-    assert merged_cell.get_attribute("aria-checked") == "true"
-    assert interrupt_cell.get_attribute("aria-checked") == "false"
+    assert merged_cell.get_attribute("aria-checked") is None
+    assert interrupt_cell.get_attribute("aria-checked") is None
 
     # A click now writes directly to NekoSettingsStore without invoking any legacy toggle builder/click.
     page.evaluate("window.__fake.writes.length = 0")

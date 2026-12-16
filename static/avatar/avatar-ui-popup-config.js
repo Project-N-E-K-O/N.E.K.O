@@ -32,6 +32,27 @@ function createSettingsPopupShowSync(prefix) {
         ['capture-self-ui-mask', 'captureSelfUiMaskEnabled', 'captureSelfUiMaskEnabled', 'popup', 'defaultTrue']
     ];
 
+    const SYNC_KEYS = new Set([
+        'mouseTrackingEnabled',
+        'activityContextPromptEnabled',
+        'privacyMode'
+    ]);
+    for (let i = 0; i < SYNC_SPECS.length; i++) {
+        SYNC_KEYS.add(SYNC_SPECS[i][1]);
+        SYNC_KEYS.add(SYNC_SPECS[i][2]);
+    }
+    const shouldSyncForDetail = (detail) => {
+        if (!detail || !detail.key) return true;
+        if (SYNC_KEYS.has(detail.key)) return true;
+        if (typeof window !== 'undefined' && Array.isArray(window.CHAT_MODE_CONFIG)) {
+            for (let i = 0; i < window.CHAT_MODE_CONFIG.length; i++) {
+                const cfg = window.CHAT_MODE_CONFIG[i];
+                if (cfg && cfg.globalVarName === detail.key) return true;
+            }
+        }
+        return false;
+    };
+
     const getStore = () => (typeof window !== 'undefined' && window.NekoSettingsStore ? window.NekoSettingsStore : null);
     const readStoreValue = (settingsStore, key) => {
         if (!settingsStore || !key) return undefined;
@@ -150,7 +171,8 @@ function createSettingsPopupShowSync(prefix) {
         if (existing && typeof existing.off === 'function') {
             try { existing.off(); } catch (_) {}
         }
-        const off = currentStore.subscribe(() => {
+        const off = currentStore.subscribe((detail) => {
+            if (!shouldSyncForDetail(detail)) return;
             syncIfVisible();
         });
         subscriptions[prefix] = { store: currentStore, syncFn: syncIfVisible, off };

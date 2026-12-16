@@ -313,11 +313,14 @@ function createFakeDom() {
         }
 
         click() {
-            // Mirror native <label> behavior wrapping an <input type="checkbox">.
+            // Mirror native <label> behavior wrapping an <input type="checkbox">,
+            // including browser capture-phase click dispatch on document for <label> and synthesized <input>.
             if (this.tagName === 'LABEL') {
                 const input = this.querySelector('input');
                 if (input && input.type === 'checkbox') {
                     if (input.disabled) return;
+                    dispatchDocCapture({ type: 'click', target: this, bubbles: true });
+                    dispatchDocCapture({ type: 'click', target: input, bubbles: true });
                     input.checked = !input.checked;
                     input.dispatchEvent({ type: 'change', bubbles: true });
                     return;
@@ -325,10 +328,12 @@ function createFakeDom() {
             }
             if (this.tagName === 'INPUT' && this.type === 'checkbox') {
                 if (this.disabled) return;
+                dispatchDocCapture({ type: 'click', target: this, bubbles: true });
                 this.checked = !this.checked;
                 this.dispatchEvent({ type: 'change', bubbles: true });
                 return;
             }
+            dispatchDocCapture({ type: 'click', target: this, bubbles: true });
             this.dispatchEvent({ type: 'click', bubbles: true });
         }
 
@@ -376,6 +381,11 @@ function createFakeDom() {
     documentElement.appendChild(body);
 
     const docListeners = new Map();
+    const dispatchDocCapture = (ev) => {
+        const list = docListeners.get(ev.type);
+        if (!list) return;
+        for (const fn of Array.from(list)) fn.call(document, ev);
+    };
     const document = {
         head,
         body,
@@ -618,31 +628,38 @@ test('runtime guard: quick panel pillRow and settings window preserve dual ancho
         navBtn.click();
     }
 
-    // All migrated settings controls must expose BOTH outer id="${prefix}-toggle-${id}" (role="switch")
+    // All migrated settings controls must expose BOTH outer id="${prefix}-toggle-${id}"
     // and inner <input type="checkbox" id="${prefix}-${id}" data-neko-setting="${key}">.
+    // switchRow keeps role="switch" on outer; checkCell (<label class="nk-check">) MUST NOT set role="switch"
+    // so it never triggers static/neko-ui.js LEGACY_HOSTS (.nk-check[role="switch"]) double/triple paw-flash.
     const expectedAnchors = [
-        ['focus-mode', 'allowInterrupt'],
-        ['merge-messages', 'mergeMessagesEnabled'],
-        ['avatar-reaction-bubble', 'avatarReactionBubbleEnabled'],
-        ['mouse-tracking-toggle', 'mouseTrackingEnabled'],
-        ['auto-cat', 'autoCatEnabled'],
-        ['cat-audio', 'catAudioEnabled'],
-        ['gravity-cat', 'gravityCatEnabled'],
-        ['capture-self-ui-mask', 'captureSelfUiMaskEnabled'],
-        ['screenshot-local-save', 'screenshotLocalSave'],
-        ['visit-enabled', 'visitEnabled'],
-        ['visit-voice', 'visitVoiceEnabled'],
+        ['focus-mode', 'allowInterrupt', false],
+        ['merge-messages', 'mergeMessagesEnabled', false],
+        ['avatar-reaction-bubble', 'avatarReactionBubbleEnabled', false],
+        ['mouse-tracking-toggle', 'mouseTrackingEnabled', false],
+        ['auto-cat', 'autoCatEnabled', false],
+        ['cat-audio', 'catAudioEnabled', false],
+        ['gravity-cat', 'gravityCatEnabled', false],
+        ['capture-self-ui-mask', 'captureSelfUiMaskEnabled', false],
+        ['screenshot-local-save', 'screenshotLocalSave', false],
+        ['visit-enabled', 'visitEnabled', true],
+        ['visit-voice', 'visitVoiceEnabled', false],
     ];
 
-    for (const [legacyId, storeKey] of expectedAnchors) {
+    for (const [legacyId, storeKey, isSwitchRow] of expectedAnchors) {
         const outer = document.getElementById(`live2d-toggle-${legacyId}`);
         const input = document.getElementById(`live2d-${legacyId}`);
         assert.ok(outer, `missing outer anchor #live2d-toggle-${legacyId}`);
-        assert.equal(outer.getAttribute('role'), 'switch', `outer #live2d-toggle-${legacyId} must have role="switch"`);
+        if (isSwitchRow) {
+            assert.equal(outer.getAttribute('role'), 'switch', `switchRow outer #live2d-toggle-${legacyId} must have role="switch"`);
+            assert.equal(input.closest('[role="switch"]'), outer, `#live2d-${legacyId} must resolve closest('[role="switch"]') to outer anchor`);
+        } else {
+            assert.equal(outer.getAttribute('role'), null, `checkCell outer #live2d-toggle-${legacyId} must NOT have role="switch" (avoids neko-ui.js LEGACY_HOSTS double flash)`);
+            assert.equal(outer.matches('.nk-check[role="switch"]'), false);
+        }
         assert.ok(input, `missing inner checkbox #live2d-${legacyId}`);
         assert.equal(input.type, 'checkbox', `#live2d-${legacyId} must be a checkbox`);
         assert.equal(input.dataset.nekoSetting, storeKey, `#live2d-${legacyId} must carry data-neko-setting="${storeKey}"`);
-        assert.equal(input.closest('[role="switch"]'), outer, `#live2d-${legacyId} must resolve closest('[role="switch"]') to outer anchor`);
     }
 
     // Toggling settings-window proactiveChatEnabled must write directly to NekoSettingsStore without synthetic quick-panel click.
@@ -724,7 +741,7 @@ test('runtime guard: screenshotLocalSave stays hidden remotely and reveals/persi
     await new Promise((r) => setTimeout(r, 20));
     assert.deepEqual(postBodies, [{ enabled: true }]);
     assert.equal(localInput.checked, true);
-    assert.equal(localEntry.getAttribute('aria-checked'), 'true');
+    assert.equal(localEntry.getAttribute('role'), null);
     const changeEvents = local.dispatchedEvents.filter((e) => e.type === 'neko-screenshot-local-save-changed');
     assert.equal(changeEvents.length, 1);
     assert.equal(changeEvents[0].detail.enabled, true);
@@ -735,7 +752,6 @@ test('runtime guard: screenshotLocalSave stays hidden remotely and reveals/persi
     localEntry.click();
     await new Promise((r) => setTimeout(r, 20));
     assert.equal(localInput.checked, true, 'failed POST must roll back checkbox');
-    assert.equal(localEntry.getAttribute('aria-checked'), 'true');
     assert.equal(local.toasts.length, 1, 'failed POST must display failure toast');
 
     // Disable with 403 local_access_required -> re-hides control and shows failure toast.
@@ -848,7 +864,7 @@ test('regression probes 1A/1B: input.updateStyle preserves caller-written checke
     const onShowMmd = mmdEnv.sandbox.createSettingsPopupShowSync('mmd');
     onShowMmd.call({ _getMouseTrackingState: () => false }, popup, 'settings');
     assert.equal(trackingInput.checked, false, 'PROBE 1A: input.updateStyle must not overwrite MMD mouseTracking=false back to true');
-    assert.equal(trackingOuter.getAttribute('aria-checked'), 'false');
+    assert.equal(trackingOuter.getAttribute('role'), null);
     assert.ok(settingsRoot);
 
     // PROBE 1B: NekoSettingsStore absent (pre-load fallback) while window.proactiveChatEnabled=true.
@@ -894,7 +910,6 @@ test('regression probe 2: settlesLater screenshotLocalSave disables control imme
     entry.click();
     assert.equal(env.window.NekoSettingsStore.isPending('screenshotLocalSave'), true);
     assert.equal(input.checked, true, 'optimistic checked state must show immediately');
-    assert.equal(entry.getAttribute('aria-checked'), 'true');
     assert.equal(input.disabled, true, 'PROBE 2: input must be disabled while settlesLater POST is in flight');
     assert.equal(entry.getAttribute('aria-disabled'), 'true', 'PROBE 2: outer aria-disabled must be true while in flight');
 
@@ -1050,7 +1065,6 @@ test('regression Greptile P1: storage event during pending screenshotLocalSave w
         assert.equal(availableGets - getsBeforeClick, 1, `loadPopup=${loadPopup}: exactly 1 reconciliation GET must run after pending write settles`);
         assert.equal(env.toasts.length, 1, `loadPopup=${loadPopup}: failed POST must still notify user via toast`);
         assert.equal(input.checked, true, `loadPopup=${loadPopup}: UI must reconcile to server enabled=true after 500 rollback`);
-        assert.equal(entry.getAttribute('aria-checked'), 'true');
         assert.equal(input.disabled, false);
     }
 });
@@ -1235,7 +1249,6 @@ test('regression #535/#541: close settings, switch tab, reopen privacy, or exter
         assert.equal(availableGets - getsBeforeClick, 1, `PROBE_Z loadPopup=${loadPopup}: exactly 1 reconciliation GET after POST 500`);
         assert.equal(env.window.NekoSettingsStore.get('screenshotLocalSave'), true);
         assert.equal(input2.checked, true, `PROBE_Z loadPopup=${loadPopup}: reopened checkbox must reconcile to true`);
-        assert.equal(entry2.getAttribute('aria-checked'), 'true');
         assert.equal(input2.disabled, false);
     }
 
@@ -1279,7 +1292,6 @@ test('regression #535/#541: close settings, switch tab, reopen privacy, or exter
         assert.equal(availableGets - getsBeforeExternal, 1, 'external_store_set_no_popup: exactly 1 reconciliation GET');
         assert.equal(env.window.NekoSettingsStore.get('screenshotLocalSave'), true);
         assert.equal(input.checked, true);
-        assert.equal(entry.getAttribute('aria-checked'), 'true');
     }
 
     // 5. Non-page provider (desktop) storage event stays fail-closed (0 GETs, available remains false).
@@ -1311,5 +1323,120 @@ test('regression #535/#541: close settings, switch tab, reopen privacy, or exter
         await new Promise((r) => setTimeout(r, 20));
         assert.equal(availableGets, 0, 'non-page provider must not trigger fallback /api/screenshot/available GET on storage event');
         assert.equal(env.window.nekoScreenshotLocalSaveSettings.getState().available, false);
+    }
+});
+
+test('regression cloud-pr-review R1: checkCell fires single paw flash via real neko-ui.js, popup-config filters unrelated keys, and quick panel claims/reclaims anchors', async () => {
+    // 1. Must-fix 4948279133: clicking a declarative checkCell (<label class="nk-check">) triggers
+    //    real static/neko-ui.js flash (is-just-lit) / flashOff (is-just-unlit) EXACTLY ONCE (never 2-3x via LEGACY_HOSTS).
+    {
+        const env = createHarness();
+        // Enable animations and async 2-frame rAF so static/neko-ui.js playMoment + LEGACY_HOSTS run like a real browser.
+        env.window.matchMedia = () => ({ matches: false });
+        env.window.requestAnimationFrame = (fn) => setTimeout(fn, 0);
+        env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'chat');
+        const cell = env.document.getElementById('live2d-toggle-merge-messages');
+        const input = env.document.getElementById('live2d-merge-messages');
+        const mark = cell.querySelector('.nk-pawmark');
+        assert.ok(cell && input && mark);
+        assert.equal(cell.getAttribute('role'), null, 'checkCell must not set role="switch" on outer <label class="nk-check">');
+        assert.equal(cell.matches('.nk-check[role="switch"]'), false);
+
+        const flashLog = [];
+        const origAdd = mark.classList.add.bind(mark.classList);
+        mark.classList.add = (...names) => {
+            for (const n of names) {
+                if (n === 'is-just-lit' || n === 'is-just-unlit') flashLog.push(n);
+            }
+            return origAdd(...names);
+        };
+
+        // Click label to turn ON (false -> true): flush >2 rAF ticks.
+        cell.click();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(input.checked, true);
+        assert.deepEqual(flashLog, ['is-just-lit'], 'enabling checkCell must trigger paw flash exactly once');
+
+        // Click label again to turn OFF (true -> false).
+        flashLog.length = 0;
+        cell.click();
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(input.checked, false);
+        assert.deepEqual(flashLog, ['is-just-unlit'], 'disabling checkCell must trigger paw flashOff exactly once');
+        if (typeof mark._nekoFlashDone === 'function') mark._nekoFlashDone();
+    }
+
+    // 2. Optional #1 (avatar-ui-popup-config.js:153): store subscription filters out unrelated high-frequency keys (e.g. voiceVolume).
+    {
+        const env = createHarness();
+        const popup = env.document.createElement('div');
+        popup.id = 'live2d-popup-settings';
+        popup.style.display = 'flex';
+        let quickSyncCalls = 0;
+        popup._nkQuickSync = () => { quickSyncCalls += 1; };
+        env.body.appendChild(popup);
+
+        const subscribers = [];
+        env.window.NekoSettingsStore = {
+            provider: 'page',
+            has: (k) => k === 'proactiveChatEnabled' || k === 'proactiveVisionEnabled' || k === 'voiceVolume',
+            get: () => true,
+            getDisplayState: () => ({ value: true, available: true, pending: false }),
+            subscribe: (fn) => {
+                subscribers.push(fn);
+                return () => {
+                    const idx = subscribers.indexOf(fn);
+                    if (idx >= 0) subscribers.splice(idx, 1);
+                };
+            },
+        };
+        const onShow = env.sandbox.createSettingsPopupShowSync('live2d');
+        onShow.call({}, popup, 'settings');
+        assert.equal(quickSyncCalls, 1);
+        assert.equal(subscribers.length, 1);
+
+        // Unrelated high-frequency key must NOT trigger full popup sync.
+        subscribers[0]({ key: 'voiceVolume', value: 75 });
+        subscribers[0]({ key: 'menuOpacity', value: 80 });
+        assert.equal(quickSyncCalls, 1, 'unrelated store keys must be ignored by popup show sync');
+
+        // Relevant key, alias key (privacyMode), and broadcast (no key) MUST sync.
+        subscribers[0]({ key: 'proactiveChatEnabled', value: true });
+        assert.equal(quickSyncCalls, 2);
+        subscribers[0]({ key: 'privacyMode', value: false });
+        assert.equal(quickSyncCalls, 3);
+        subscribers[0]({});
+        assert.equal(quickSyncCalls, 4);
+    }
+
+    // 3. Optional #2 (avatar-ui-menu.js:136): quick panel takes priority for shared tutorial anchors even when built
+    //    while settings window is already open, and settings reclaims them once quick panel is removed.
+    {
+        const env = createHarness();
+        const settingsRoot = env.window.NekoAvatarMenu.openSettings({}, 'live2d', 'chat');
+        const settingsChatSwitch = settingsRoot.querySelector('[data-neko-setting="proactiveChatEnabled"]').closest('[role="switch"]');
+        const settingsChatInput = settingsRoot.querySelector('[data-neko-setting="proactiveChatEnabled"]');
+        assert.equal(settingsChatSwitch.id, 'live2d-toggle-proactive-chat', 'settings window holds anchor when quick panel is absent');
+        assert.equal(settingsChatInput.id, 'live2d-proactive-chat');
+
+        // Now build quick panel while settings window is still open -> quick panel claims canonical tutorial anchors with 0 duplicate IDs.
+        const quickPopup = env.document.createElement('div');
+        quickPopup.id = 'live2d-popup-settings';
+        env.body.appendChild(quickPopup);
+        env.window.NekoAvatarMenu.buildQuickPanel({}, 'live2d', quickPopup);
+
+        const quickChatOuter = env.document.getElementById('live2d-toggle-proactive-chat');
+        const quickChatInput = env.document.getElementById('live2d-proactive-chat');
+        assert.ok(quickChatOuter && quickChatInput);
+        assert.notEqual(quickChatOuter, settingsChatSwitch, 'quick panel must take priority for #live2d-toggle-proactive-chat');
+        assert.equal(settingsChatSwitch.id, '', 'settings window must release duplicate outer id');
+        assert.equal(settingsChatInput.id, '', 'settings window must release duplicate input id');
+
+        // Remove quick panel -> next settings _nkSync() cleanly reclaims canonical anchor IDs.
+        quickPopup.remove();
+        settingsChatSwitch._nkSync();
+        assert.equal(settingsChatSwitch.id, 'live2d-toggle-proactive-chat', 'settings window must reclaim outer anchor after quick panel disconnects');
+        assert.equal(settingsChatInput.id, 'live2d-proactive-chat');
+        assert.equal(env.document.getElementById('live2d-toggle-proactive-chat'), settingsChatSwitch);
     }
 });

@@ -8,7 +8,8 @@
  *
  * 设置项的读写统一走读写层（static/app/app-settings-store.js / window.NekoSettingsStore）：
  * - 快捷面板与页内「设置」窗口的所有开关均采用声明式控件（pillRow / switchRow / checkCell），
- *   读写与副作用全部收口到 NekoSettingsStore，并同步保留外层 id="${prefix}-toggle-${id}"（role="switch"）
+ *   读写与副作用全部收口到 NekoSettingsStore，并同步保留外层 id="${prefix}-toggle-${id}"
+ *   （pillRow / switchRow 保持 role="switch"，checkCell 保持原生 checkbox 语义以免命中 neko-ui.js 旧勾选格动画钩子）
  *   与内层原生 <input type="checkbox" id="${prefix}-${id}" data-neko-setting="${key}"> 供教程与测试锚定；
  * - 和桌面端独立设置窗口共用同一套声明式控件与状态契约。
  *
@@ -124,37 +125,57 @@
     // ── 声明式开关锚点与快捷行 ──────────────────────────────
     // 统一为 pillRow / switchRow / checkCell 补齐外层容器 id="${prefix}-toggle-${legacyId}"
     // 与内层原生 <input type="checkbox" id="${prefix}-${legacyId}" data-neko-setting="${key}">。
-    // 同一文档里已存在同名 id（如快捷面板与设置窗同屏呈现主动搭话/看屏幕）时不重复赋 id，避免非法重名。
+    // 快捷面板（preferAnchor=true）对同名锚点享有优先权（若设置窗先开着且占用了 id，先释放设置窗的 id 再由快捷面板接管）；
+    // 设置窗在原持有者断开 DOM 后，下次 _nkSync() 会自动补领回锚点，全程保证文档内 0 重名 id。
     function bindControlAnchors(outer, input, opts, control) {
-        if (!opts) return;
+        if (!opts) return () => {};
         if (input && opts.key) {
             input.dataset.nekoSetting = opts.key;
         }
         if (input && opts.inverted !== undefined) {
             input.dataset.nekoInverted = opts.inverted ? 'true' : 'false';
         }
-        if (opts.prefix && opts.legacyId) {
+        const claimAnchors = () => {
+            if (!opts.prefix || !opts.legacyId || typeof document === 'undefined' || typeof document.getElementById !== 'function') {
+                return;
+            }
             const outerId = `${opts.prefix}-toggle-${opts.legacyId}`;
             const inputId = `${opts.prefix}-${opts.legacyId}`;
-            if (outer && !document.getElementById(outerId)) {
-                outer.id = outerId;
+            if (outer && outer.id !== outerId) {
+                const existingOuter = document.getElementById(outerId);
+                if (opts.preferAnchor === true) {
+                    if (existingOuter && existingOuter !== outer) existingOuter.removeAttribute('id');
+                    outer.id = outerId;
+                } else if (!existingOuter || !existingOuter.isConnected) {
+                    outer.id = outerId;
+                }
             }
-            if (input && !document.getElementById(inputId)) {
-                input.id = inputId;
+            if (input && input.id !== inputId) {
+                const existingInput = document.getElementById(inputId);
+                if (opts.preferAnchor === true) {
+                    if (existingInput && existingInput !== input) existingInput.removeAttribute('id');
+                    input.id = inputId;
+                } else if (!existingInput || !existingInput.isConnected) {
+                    input.id = inputId;
+                }
             }
-        }
+        };
+        claimAnchors();
         // input.updateStyle 供 createSettingsPopupShowSync 等调用方在写入 input.checked 后刷新视觉/ARIA，
         // 绝不反调 opts.get() 覆写刚写入的 input.checked（避免覆盖 MMD 鼠标跟踪或无 store 回退值）；
         // 主动从 NekoSettingsStore 拉取刷新仍走 outer._nkSync。
         if (input && outer) {
             input.updateStyle = () => {
                 const checked = input.checked === true;
-                outer.setAttribute('aria-checked', checked ? 'true' : 'false');
+                if (outer.getAttribute('role') === 'switch') {
+                    outer.setAttribute('aria-checked', checked ? 'true' : 'false');
+                }
                 if (control && typeof control.setChecked === 'function') {
                     control.setChecked(checked);
                 }
             };
         }
+        return claimAnchors;
     }
 
     // 快捷面板里的开关行：行首图标 + 名字 + 右侧原生胶囊开关（NekoUI.createSwitch）。
@@ -187,14 +208,16 @@
             row.setAttribute('aria-disabled', disabled ? 'true' : 'false');
             row.tabIndex = disabled ? -1 : 0;
         };
+        let claimAnchors = () => {};
         const sync = () => {
+            claimAnchors();
             const on = !!opts.get();
             row.setAttribute('aria-checked', on ? 'true' : 'false');
             control.setChecked(on);
             syncDisabled();
             if (typeof opts.onSync === 'function') opts.onSync(row, control);
         };
-        bindControlAnchors(row, control.input, opts, control);
+        claimAnchors = bindControlAnchors(row, control.input, Object.assign({}, opts, { preferAnchor: true }), control);
 
         onActivate(row, () => {
             if (row.getAttribute('aria-disabled') === 'true') return;
@@ -285,15 +308,15 @@
     }
 
     // 小开关（勾选格）。opts 和 switchRow 一样：key（读写层里的键）或者自己写 get / set，titleKey/title、hintKey/hint、isDisabled、after
+    // 外层 <label class="nk-check"> 不设 role="switch"（原生 checkbox 语义落在内层 input 上），
+    // 避免命中 static/neko-ui.js 全局点击捕获里的旧勾选格兼容选择器 .nk-check[role="switch"] 导致爪印动画连播 2～3 次。
     function checkCell(options) {
         const opts = bound(options);
-        let cell = null;
         const control = window.NekoUI.createCheck({
             titleKey: opts.titleKey, title: opts.title,
             hintKey: opts.hintKey, hint: opts.hint,
             onChange: (checked) => {
                 const done = opts.set(checked);
-                if (cell) cell.setAttribute('aria-checked', checked ? 'true' : 'false');
                 // settlesLater：值要等答复才变，勾选框已经按新值画了，但禁用态（如在途防重入）需立即同步，答复回来再全量对齐
                 if (!opts.settlesLater) sync();
                 else syncDisabled();
@@ -309,20 +332,20 @@
                 if (typeof opts.after === 'function') opts.after();
             }
         });
-        cell = control.element;
-        cell.setAttribute('role', 'switch');
+        const cell = control.element;
         applyTip(cell, opts);
         const syncDisabled = () => {
             control.setDisabled(typeof opts.isDisabled === 'function' && opts.isDisabled());
         };
+        let claimAnchors = () => {};
         const sync = () => {
+            claimAnchors();
             const checked = !!opts.get();
             control.setChecked(checked);
             syncDisabled();
-            cell.setAttribute('aria-checked', checked ? 'true' : 'false');
             if (typeof opts.onSync === 'function') opts.onSync(cell, control);
         };
-        bindControlAnchors(cell, control.input, opts, control);
+        claimAnchors = bindControlAnchors(cell, control.input, opts, control);
         cell._nkSync = sync;
         sync();
         if (opts.key) follow(cell, [opts.key].concat(opts.watch || []));
@@ -372,14 +395,16 @@
             row.setAttribute('aria-disabled', disabled ? 'true' : 'false');
             row.tabIndex = disabled ? -1 : 0;
         };
+        let claimAnchors = () => {};
         const sync = () => {
+            claimAnchors();
             const on = !!opts.get();
             row.setAttribute('aria-checked', on ? 'true' : 'false');
             control.setChecked(on);
             syncDisabled();
             if (typeof opts.onSync === 'function') opts.onSync(row, control);
         };
-        bindControlAnchors(row, control.input, opts, control);
+        claimAnchors = bindControlAnchors(row, control.input, opts, control);
 
         onActivate(row, () => {
             if (row.getAttribute('aria-disabled') === 'true') return;
