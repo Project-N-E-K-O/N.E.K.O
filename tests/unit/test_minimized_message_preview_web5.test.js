@@ -193,6 +193,7 @@ async function createWeb5Harness(t, options = {}) {
     forceSyncBoundsNoChange = false,
     onSyncBounds = null,
     onDispatchCommand = null,
+    reducedMotion = true,
   } = options;
 
   const dom = new JSDOM(
@@ -285,7 +286,39 @@ async function createWeb5Harness(t, options = {}) {
 
   w.appState = { lanlan_name: 'Lan', gameRouteStateRevision: 0 };
   w.fetch = () => Promise.resolve({ ok: true, json: () => Promise.resolve({ active: false }) });
-  w.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  w.matchMedia = (query) => ({
+    matches: query === '(prefers-reduced-motion: reduce)' ? reducedMotion : true,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+  });
+  if (!reducedMotion) {
+    w.HTMLElement.prototype.animate = function animate(_keyframes, animOpts = {}) {
+      const duration = Math.max(0, Number(animOpts && animOpts.duration) || 0);
+      let settled = false;
+      let resolveFinished;
+      let rejectFinished;
+      const finished = new Promise((resolve, reject) => {
+        resolveFinished = resolve;
+        rejectFinished = reject;
+      });
+      const timerId = w.setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolveFinished();
+      }, duration);
+      return {
+        finished,
+        cancel() {
+          if (settled) return;
+          settled = true;
+          w.clearTimeout(timerId);
+          rejectFinished(new Error('Animation cancelled'));
+        },
+      };
+    };
+  }
   w.ResizeObserver = class {
     constructor(callback) {
       this.callback = callback;
@@ -2204,4 +2237,198 @@ test('PR #4945 review R6: visibilitychange retries deferred shrink, rejected pre
   await flush();
   assert.equal(updateRejectPage.isOpen(), false, 'failed replaceOpenPreview room reserve must close open preview');
   assert.equal(updateRejectPage.shell.hasAttribute('data-minimized-message-unread'), true, 'new message must remain unread when open preview relayout fails');
+});
+
+test('PR #4945 verifier #808 P1: aborted showPreview during in-flight 90ms close animation still shrinks same-window view (scenarios A/B/C/D)', async (t) => {
+  // Scenario A: preview open -> Escape starts 90ms close animation -> hover mid-close ->
+  // syncBounds('preview-room') rejected with hostDragActive=true -> old close .then() invalidated ->
+  // must arm pendingDragShrinkCleanup and shrink when hostDragActive returns false.
+  let dragRejectRoom = false;
+  let expandedA = null;
+  const pageA = await createWeb5Harness(t, {
+    reducedMotion: false,
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && dragRejectRoom) {
+        dragRejectRoom = false;
+        state.bounds = { ...expandedA };
+        state.seq += 1;
+        state.hostDragActive = true;
+        return {
+          accepted: false,
+          reason: 'host-drag-active',
+          snapshot: buildCurrentSnapshot('host-drag-active'),
+        };
+      }
+      return null;
+    },
+  });
+  const initA = { ...pageA.state.bounds };
+  pageA.setMessage({ key: 'p1-a', text: 'closing animation interrupted by hostDragActive' });
+  await pageA.hoverBall();
+  await pageA.deliverViewportResizeObserver();
+  assert.equal(pageA.isOpen(), true);
+  expandedA = { ...pageA.state.bounds };
+  assert.ok(expandedA.height > initA.height);
+
+  pageA.w.dispatchEvent(new pageA.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await pageA.clock.advance(30);
+  assert.equal(pageA.isOpen(), false, 'view.isOpen() flips synchronously when close animation starts');
+  assert.equal(pageA.bubble().hidden, false, 'panel remains visible during 90ms closing animation');
+
+  dragRejectRoom = true;
+  await pageA.hoverBall();
+  assert.equal(pageA.bubble().hidden, true, 'aborted reopen hides closing panel');
+  assert.equal(pageA.isOpen(), false);
+  // Advance past the original 90ms animation; V3-9 forbids preview-closed while hostDragActive=true.
+  await pageA.clock.advance(100);
+  assert.deepEqual(pageA.syncBoundsCalls.map((c) => c.reason), ['preview-room', 'preview-open', 'preview-room']);
+  assert.equal(pageA.state.bounds.height, expandedA.height);
+
+  // Ending host drag must execute the deferred preview-closed shrink!
+  pageA.pushSnapshot({ hostDragActive: false, visible: true });
+  assert.deepEqual(
+    pageA.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room', 'preview-closed'],
+    'Scenario A: ending drag after mid-close aborted reopen must send preview-closed',
+  );
+  assert.equal(pageA.state.bounds.width, initA.width);
+  assert.equal(pageA.state.bounds.height, initA.height);
+
+  // Scenario B (both immediate-accept and reject-while-hidden->visible recovery):
+  // mid-close hover -> syncBounds('preview-room') returns visible:false with viewportChanged:false ->
+  // must still trigger requestPreviewClosedShrink() and recover once visible:true if rejected while hidden.
+  let hideOnRoomB = false;
+  let rejectCloseWhileHiddenB = false;
+  let expandedB = null;
+  const pageB = await createWeb5Harness(t, {
+    reducedMotion: false,
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state, buildCurrentSnapshot }) => {
+      if (reason === 'preview-room' && hideOnRoomB) {
+        hideOnRoomB = false;
+        rejectCloseWhileHiddenB = true;
+        state.bounds = { ...expandedB };
+        state.seq += 1;
+        state.visible = false;
+        return {
+          accepted: true,
+          viewportChanged: false,
+          bounds: { ...state.bounds },
+          viewportRevision: state.viewportRevision,
+          snapshot: buildCurrentSnapshot('hidden-during-reopen'),
+        };
+      }
+      if (reason === 'preview-closed' && rejectCloseWhileHiddenB) {
+        rejectCloseWhileHiddenB = false;
+        state.bounds = { ...expandedB };
+        return { accepted: false, reason: 'surface-hidden' };
+      }
+      return null;
+    },
+  });
+  const initB = { ...pageB.state.bounds };
+  pageB.setMessage({ key: 'p1-b', text: 'closing animation interrupted by visible:false without viewportChanged' });
+  await pageB.hoverBall();
+  await pageB.deliverViewportResizeObserver();
+  assert.equal(pageB.isOpen(), true);
+  expandedB = { ...pageB.state.bounds };
+  assert.ok(expandedB.height > initB.height);
+
+  pageB.w.dispatchEvent(new pageB.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await pageB.clock.advance(30);
+  assert.equal(pageB.bubble().hidden, false);
+
+  hideOnRoomB = true;
+  await pageB.hoverBall();
+  assert.equal(pageB.bubble().hidden, true);
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room', 'preview-closed'],
+    'Scenario B: mid-close visible:false (viewportChanged=false) must still attempt preview-closed',
+  );
+  await pageB.clock.advance(100);
+  assert.equal(pageB.state.bounds.height, expandedB.height, 'rejected hidden preview-closed stays armed until visible');
+
+  pageB.pushSnapshot({ visible: true, hostDragActive: false });
+  assert.deepEqual(
+    pageB.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room', 'preview-closed', 'preview-closed'],
+    'Scenario B: restoring visible:true retries deferred preview-closed shrink',
+  );
+  assert.equal(pageB.state.bounds.width, initB.width);
+  assert.equal(pageB.state.bounds.height, initB.height);
+
+  // Scenario C: mid-close hover -> syncBounds('preview-room') transiently rejected with { accepted: false, reason: 'busy' }
+  // while canPreview() stays true -> must hide panel and send preview-closed immediately (no duplicate after 90ms).
+  let busyRejectRoomC = false;
+  let expandedC = null;
+  const pageC = await createWeb5Harness(t, {
+    reducedMotion: false,
+    text: { width: 200, height: 120 },
+    onSyncBounds: ({ reason, state }) => {
+      if (reason === 'preview-room' && busyRejectRoomC) {
+        busyRejectRoomC = false;
+        state.bounds = { ...expandedC };
+        return { accepted: false, reason: 'busy' };
+      }
+      return null;
+    },
+  });
+  const initC = { ...pageC.state.bounds };
+  pageC.setMessage({ key: 'p1-c', text: 'closing animation interrupted by busy preview-room rejection' });
+  await pageC.hoverBall();
+  await pageC.deliverViewportResizeObserver();
+  assert.equal(pageC.isOpen(), true);
+  expandedC = { ...pageC.state.bounds };
+  assert.ok(expandedC.height > initC.height);
+
+  pageC.w.dispatchEvent(new pageC.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await pageC.clock.advance(30);
+  assert.equal(pageC.bubble().hidden, false);
+
+  busyRejectRoomC = true;
+  await pageC.hoverBall();
+  assert.equal(pageC.bubble().hidden, true);
+  assert.equal(pageC.isOpen(), false);
+  assert.deepEqual(
+    pageC.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room', 'preview-closed'],
+    'Scenario C: mid-close busy rejection must immediately send preview-closed',
+  );
+  assert.equal(pageC.state.bounds.width, initC.width);
+  assert.equal(pageC.state.bounds.height, initC.height);
+
+  await pageC.clock.advance(100);
+  assert.deepEqual(
+    pageC.syncBoundsCalls.map((c) => c.reason),
+    ['preview-room', 'preview-open', 'preview-room', 'preview-closed'],
+    'Scenario C: invalidated close animation completion must not emit duplicate preview-closed',
+  );
+
+  // Scenario D (control): successful reopen during mid-close animation hides panel while waiting for viewport,
+  // reopens cleanly when viewport settles, and survives past the invalidated 90ms close animation.
+  const pageD = await createWeb5Harness(t, {
+    reducedMotion: false,
+    text: { width: 200, height: 120 },
+  });
+  pageD.setMessage({ key: 'p1-d', text: 'successful reopen mid-close animation' });
+  await pageD.hoverBall();
+  await pageD.deliverViewportResizeObserver();
+  assert.equal(pageD.isOpen(), true);
+  // Chromium commits the tightened preview-open viewport before close starts.
+  pageD.setCssViewport(pageD.state.bounds.width, pageD.state.bounds.height);
+
+  pageD.w.dispatchEvent(new pageD.w.KeyboardEvent('keydown', { key: 'Escape' }));
+  await pageD.clock.advance(30);
+  assert.equal(pageD.bubble().hidden, false);
+
+  await pageD.hoverBall();
+  assert.equal(pageD.bubble().hidden, false, 'stale close callback leaves reopening preview panel visible while awaiting viewport');
+  await pageD.deliverViewportResizeObserver();
+  assert.equal(pageD.isOpen(), true);
+  assert.equal(pageD.bubble().hidden, false);
+  await pageD.clock.advance(100);
+  assert.equal(pageD.isOpen(), true, 'reopened preview stays open after old close animation time elapses');
+  assert.equal(pageD.bubble().hidden, false);
 });

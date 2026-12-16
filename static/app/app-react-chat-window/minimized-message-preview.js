@@ -1138,13 +1138,14 @@
                 return true;
             }
             const hadPendingDragShrinkCleanup = pendingDragShrinkCleanup;
+            const wasClosingPanel = Boolean(panel && !panel.hidden && !view.isOpen());
             const syncResult = reserveSameWindowPreviewRoom();
             // syncBounds 同步回包可能已携带 visible:false / hostDragActive:true 等状态，必须立即复核。
             if (!canPreview() || !hasPreviewContent()) {
                 hovering = false;
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
-                if (I.minimized && (hadPendingDragShrinkCleanup || (syncResult.applied && syncResult.viewportChanged))) {
+                if (I.minimized && (hadPendingDragShrinkCleanup || wasClosingPanel || (syncResult.applied && syncResult.viewportChanged))) {
                     requestPreviewClosedShrink();
                 }
                 return false;
@@ -1152,6 +1153,9 @@
             if (!syncResult.applied) {
                 stopLegacyHiddenWatch();
                 if (panel) panel.hidden = true;
+                if (I.minimized && wasClosingPanel) {
+                    requestPreviewClosedShrink();
+                }
                 return false;
             }
             pendingDragShrinkCleanup = false;
