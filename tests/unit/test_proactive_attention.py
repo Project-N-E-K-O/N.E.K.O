@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from main_logic.proactive_chat import contracts, generation, service
-from main_logic.proactive_chat.attention import DispatchSkipped, Opportunity, ProactiveDispatch
+from main_logic.proactive_chat.attention import DispatchSkipped, FirstOutputGuard, Opportunity, ProactiveDispatch
 from main_logic.role_runtime import composition, expression, resources, runtime
 from main_logic.session_state import SessionStateMachine
 
@@ -215,11 +215,16 @@ async def test_stream_skips_busy_or_stale_opening_without_user_preemption(pool, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["busy", "disabled", "success", "fallback", "cancelled", "error", "stale", "work"])
+@pytest.mark.parametrize(
+    "case",
+    ["busy", "disabled", "success", "session", "fallback", "cancelled", "error", "stale", "work"],
+)
 async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, case):
     if case == "disabled":
         monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
     mgr = _manager()
+    if case in {"success", "session"}:
+        mgr.session = object()
 
     def in_partition():
         return any(session.kind == "messenger" for session in opening.owner.kernel.list_sessions())
@@ -242,7 +247,12 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
             raise asyncio.CancelledError
         if case == "error":
             raise RuntimeError("synthetic failure")
-        return SimpleNamespace(succeeded=case == "success", text="ok")
+        if case in {"success", "session"}:
+            assert in_partition()
+        if case == "session":
+            # The role remains live. Only its underlying conversation changes.
+            mgr.session = object()
+        return SimpleNamespace(succeeded=case in {"success", "session"}, text="ok")
 
     async def complete(**kwargs):
         assert pool.snapshot()["proactive"]["active"] == 0
@@ -257,7 +267,9 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
     monkeypatch.setattr(generation, "_generate_phase2_stream", fallback)
     monkeypatch.setattr(generation, "_finalize_messenger_phase2_output", finish)
     monkeypatch.setattr(generation, "_release_proactive_turn", release)
+    model_reply = Mock()
     phase = generation._run_phase2_generation(
+        on_model_reply=model_reply,
         dispatch=dispatch, round_is_current=dispatch.current if dispatch else None, mgr=mgr, proactive_sid="s",
         model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
         lanlan_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
@@ -281,13 +293,18 @@ async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool,
         elif case == "stale":
             assert (await phase).result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
             release.assert_awaited_once_with(mgr, "s")
-        elif case == "work":
+        elif case in {"work", "session"}:
             assert (await phase).result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
             assert not opening.current() and not mgr.state.is_proactive_preempted("s")
             release.assert_not_awaited()
         else:
             assert (await phase).result.body == {"done": True}
         assert messenger.await_count == int(case not in {"busy", "stale", "work"})
+        if case in {"success", "session"}:
+            assert opening.owner.input_revision == opening.turn and not in_partition()
+            guard = FirstOutputGuard.for_turn(dispatch)
+            assert guard() == (case == "success")
+            assert model_reply.call_count == int(case == "success")
         assert finish.await_count == int(case == "success")
         assert fallback.await_count == int(case in {"fallback", "disabled"})
         counts = pool.snapshot()["proactive"]
