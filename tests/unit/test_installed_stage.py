@@ -267,6 +267,57 @@ async def test_failed_or_completed_work_cannot_take_an_edit_for_the_old_stage(pr
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", [ADOPT, BUDGET])
+async def test_stage_receipt_survives_unavailable_post_commit_snapshot(project, monkeypatch, action):
+    owner, life, _ = project
+    _say(owner, "/neko work")
+    await _settle(owner)
+    if action == BUDGET:
+        _say(owner, ADOPT)
+        await _settle(owner)
+    book = HobbyLedger(*life.identity, create=False)
+
+    def unavailable(*args, **kwargs):
+        raise OSError("snapshot unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(HobbyLedger, "snapshot", unavailable)
+        read = _say(owner, action)
+        await _settle(owner)
+        assert book.saved_stage_goal().pending
+        if action == BUDGET:
+            assert book.saved_stage_budget().remaining_s == 600
+        assert life.settled_draft() is None
+        assert json.loads(read())["role_observation"] == {"project_request": "applied"}
+
+    _say(owner, "/neko desk")
+    await _settle(owner)
+    assert life.settled_draft().goal == book.saved_stage_goal()
+    assert life.work.budget == book.saved_stage_budget()
+
+
+@pytest.mark.asyncio
+async def test_completed_edit_keeps_receipt_while_another_save_is_running(project, work_clock):
+    owner, life, _ = project
+    for action in ("/neko work", ADOPT):
+        _say(owner, action)
+        await _settle(owner)
+    read = _say(owner, BUDGET)
+    await _settle(owner)
+    assert json.loads(read())["role_observation"]["project_request"] == "applied"
+    work_clock.seconds = 90
+    life._timer.cancel()
+    life._save()
+    assert life.writing
+    assert json.loads(read())["role_observation"] == {"project_request": "applied"}
+    await _settle(owner)
+    refreshed = json.loads(read())["role_observation"]
+    assert refreshed["project_request"] == "applied" and refreshed["remaining_s"] == 510
+    _say(owner, "/neko leisure")
+    assert read() is None
+
+
+@pytest.mark.asyncio
 async def test_disabled_runtime_ignores_explicit_stage_input(project, monkeypatch):
     owner, life, _ = project
     _say(owner, "/neko work")

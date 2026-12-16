@@ -128,7 +128,7 @@ class _Stage:
             active = life.work
             if (not active or not active.goal or active.id != work.id
                     or active.selection != work.selection or life.writing):
-                return unavailable
+                return _line({"project_request": result}) if edit else unavailable
             facts = _facts(active)
             if edit:
                 facts["project_request"] = result

@@ -25,6 +25,25 @@ _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
 _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
 
 
+@dataclass(slots=True)
+class _StageEdit:
+    """The writer records the transaction result before refreshing its read view."""
+
+    expected: Work
+    update: Callable[[HobbyLedger, Work], bool]
+    committed: bool = False
+
+    def apply(self, ledger: HobbyLedger) -> bool:
+        current = ledger.read()
+        # Settlement can change seconds, but a different selection, adoption
+        # or budget revision invalidates this request.
+        if (current is None or current.complete or current.goal != self.expected.goal
+                or getattr(current.budget, "revision", None) != getattr(self.expected.budget, "revision", None)):
+            return False
+        self.committed = self.update(ledger, current) is True
+        return self.committed
+
+
 @dataclass(frozen=True)
 class _Change:
     command: str
@@ -34,8 +53,7 @@ class _Change:
     sample: CoverSample | None = None
     recent: tuple[str, str] | None = None
     disposition: str | None = None
-    expected: Work | None = None
-    update: Callable[[HobbyLedger, Work], bool] | None = None
+    edit: _StageEdit | None = None
     receipt: asyncio.Future | None = None
     session: object | None = field(default=None, repr=False)
 
@@ -215,7 +233,7 @@ class Studio:
         # writer belongs to the next slice, never to the previous allocation.
         self._checkpoint()
         receipt = asyncio.get_running_loop().create_future()
-        self._submit(_Change("stage", self.today(), expected=expected, update=update, receipt=receipt))
+        self._submit(_Change("stage", self.today(), edit=_StageEdit(expected, update), receipt=receipt))
         return await receipt
 
     def _apply(self, change):
@@ -234,13 +252,7 @@ class Studio:
         ledger = self._ledger
         outcome = "ready"
         if command == "stage":
-            current = ledger.read()
-            prior = change.expected
-            # A settlement in this stage can change seconds, but a different
-            # selection, adoption or budget revision invalidates this request.
-            if (current is None or current.complete or current.goal != prior.goal
-                    or getattr(current.budget, "revision", None) != getattr(prior.budget, "revision", None)
-                    or change.update(ledger, current) is not True):
+            if change.edit is None or not change.edit.apply(ledger):
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
             ledger.visit(change.day, choice=_CHOOSE.get(command), disposition=change.disposition)
@@ -355,13 +367,11 @@ class Studio:
         try:
             while self._queue:
                 change = self._queue.popleft()
-                updated = False
                 try:
                     if change.receipt is not None and (change.receipt.cancelled() or self._closed):
                         continue
                     await self._perform(change)
                     refresh |= change.recent is None
-                    updated = self._outcome == "ready"
                 except (OSError, sqlite3.Error, ValueError):
                     self._clear("unavailable")
                 except Exception:
@@ -370,7 +380,7 @@ class Studio:
                 finally:
                     self._pending = max(0, self._pending - change.seconds)
                     if change.receipt is not None and not change.receipt.done():
-                        change.receipt.set_result(updated)
+                        change.receipt.set_result(change.edit is not None and change.edit.committed)
         finally:
             self._worker = None
         # A final credit and a new selection can be in the same queue. The
