@@ -325,11 +325,18 @@ class ChatChatGPT(ChatOpenAI):
         # once per request, including usage reported on an incomplete response.
         from utils.token_tracker.hooks import _record_usage_from_response
         from utils.token_tracker.call_context import _current_call_type
-        if state.usage:
-            _record_usage_from_response(
-                SimpleNamespace(model=self.model, usage=state.usage),
-                _current_call_type.get('unknown'),
-            )
+        usage = state.usage
+        if not usage:
+            return
+        # Keep the daily ledger's known subtotal local to its one write. The
+        # stream and normalized reply must retain the original partial receipt.
+        if "total_tokens" not in usage and ("prompt_tokens" in usage or "completion_tokens" in usage):
+            subtotal = usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)
+            usage = {**usage, "total_tokens": subtotal}
+        _record_usage_from_response(
+            SimpleNamespace(model=self.model, usage=usage),
+            _current_call_type.get('unknown'),
+        )
 
     async def _events(self, messages, **overrides):
         token = await asyncio.to_thread(self.credential_store.access_token)
