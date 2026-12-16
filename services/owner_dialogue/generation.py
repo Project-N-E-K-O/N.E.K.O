@@ -1,10 +1,14 @@
 """Bounded text generation with exactly one read-only tool: recall_memory."""
+import asyncio
 import json
+import re
 
 from config import platform_settings as limits
 from utils.llm_client import create_chat_llm, ChatOpenAI
 from utils.llm_client.generation import GenerationStream
 from utils.llm_client.thinking import strip_thinking_segments
+from utils.llm_client.tool_support import classify_tools_refusal
+from .budget import budget_dialogue_messages, dialogue_context_window
 
 _RECALL = {"type": "function", "function": {
     "name": "recall_memory", "description": "查找主人与当前角色已保存的记忆。只读，不执行任务。",
@@ -13,7 +17,9 @@ _RECALL = {"type": "function", "function": {
 
 
 async def generate_reply(config, messages, *, recall, check):
-    client = create_chat_llm(**config, streaming=True, max_retries=0,
+    context_window = dialogue_context_window(config)
+    client_config = {key: value for key, value in config.items() if key != "context_window"}
+    client = create_chat_llm(**client_config, streaming=True, max_retries=0,
                              max_completion_tokens=limits.DIALOGUE_MAX_OUTPUT_TOKENS,
                              timeout=limits.DIALOGUE_TIMEOUT_SECONDS)
     try:
@@ -23,27 +29,47 @@ async def generate_reply(config, messages, *, recall, check):
             text, reasoning, deltas = [], [], []
             size = 0
             finish_reason = None
-            async with GenerationStream(client, messages, overrides={  # noqa: LLM_INPUT_BUDGET  # OwnerDialogue caps persona, memory, history and text; recall capped too
-                "tools": [_RECALL], "tool_choice": "auto" if turn == 0 else "none",
-            }) as stream:
-                async for chunk in stream:
-                    if chunk.finish_reason:
-                        finish_reason = chunk.finish_reason
-                    size += len(chunk.content or "") + len(chunk.reasoning_content or "")
-                    size += len(json.dumps(chunk.tool_call_deltas or [], ensure_ascii=False))
-                    if size > limits.DIALOGUE_MAX_CONTEXT_CHARS:
-                        raise ValueError("model_response_too_large")
-                    text.append(chunk.content or "")
-                    reasoning.append(chunk.reasoning_content or "")
-                    deltas.append(chunk.tool_call_deltas)
+            overrides = {"tools": [_RECALL], "tool_choice": "auto" if turn == 0 else "none"}
+            # Budget the complete wire request again after recall, not individual
+            # components independently. Tokenizer initialization stays off-loop.
+            request_messages = await asyncio.to_thread(
+                budget_dialogue_messages, messages, overrides, context_window)
+            plain_text = False
+            for attempt in range(2):
+                await check()
+                received_any = False
+                try:
+                    async with GenerationStream(client, request_messages, overrides=overrides) as stream:  # noqa: LLM_INPUT_BUDGET  # budget_dialogue_messages includes tools and reserves output
+                        async for chunk in stream:
+                            received_any = True  # Even an empty/usage chunk forbids retry.
+                            if chunk.finish_reason:
+                                finish_reason = chunk.finish_reason
+                            size += len(chunk.content or "") + len(chunk.reasoning_content or "")
+                            size += len(json.dumps(chunk.tool_call_deltas or [], ensure_ascii=False))
+                            if size > limits.DIALOGUE_MAX_CONTEXT_CHARS:
+                                raise ValueError("model_response_too_large")
+                            text.append(chunk.content or "")
+                            reasoning.append(chunk.reasoning_content or "")
+                            deltas.append(chunk.tool_call_deltas)
+                    break
+                except Exception as exc:
+                    if attempt or received_any or classify_tools_refusal(exc) is None:
+                        raise
+                    # Same bounded messages, once, without either tools parameter.
+                    # This is a final text response, never another recall round.
+                    overrides = {}
+                    plain_text = True
             await check()
             if finish_reason == "content_filter":
                 raise ValueError("dialogue_content_filtered")
             content = strip_thinking_segments("".join(text))
+            # The shared desktop stripper intentionally keeps unmatched opens.
+            # Buffered independent replies must not publish a length-cut thought.
+            content = re.split(r"<think(?:ing)?>", content, maxsplit=1, flags=re.IGNORECASE)[0].strip()
             calls = ChatOpenAI.collect_tool_calls(deltas)
             if not calls:
                 return content
-            if turn or len(calls) != 1 or calls[0].name != "recall_memory":
+            if plain_text or turn or len(calls) != 1 or calls[0].name != "recall_memory":
                 raise ValueError("unsupported_dialogue_tool")
             call = calls[0]
             args = json.loads(call.arguments)

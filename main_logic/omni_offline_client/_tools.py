@@ -16,6 +16,7 @@
 import json
 
 from utils.llm_client.messages import message_metadata
+from utils.llm_client.tool_support import classify_tools_refusal
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
 from ._turn_context import _TurnContextMixin, is_turn_context_message
@@ -66,18 +67,6 @@ from config.prompts.prompts_tool import (
     TOOL_IMAGE_RECALL_HINT,
     TOOL_ROUND_PROMPT_PLACEHOLDER,
     normalize_tool_image_locale,
-)
-
-
-# Phrasing in rejected-tools errors indicating only this request's combination is unsupported.
-_TOOLS_REFUSAL_REQUEST_QUALIFIERS = (
-    "with image",
-    "with vision",
-    "with audio",
-    "in combination with",
-    "together with",
-    "when using",
-    "for this request",
 )
 
 
@@ -514,33 +503,7 @@ class _ToolingMixin(_TurnContextMixin):
                     return True
         return False
 
-    @staticmethod
-    def _classify_openai_tools_refusal(exc: BaseException) -> Optional[str]:
-        """How an endpoint refused the ``tools`` parameter, if it did.
-
-        ``"model"``: the model has no tool support at all (Ollama vision models:
-        400 "... does not support tools"), so every later request would fail
-        the same way. ``"request"``: tools were refused for something specific
-        to this request (e.g. "tool use is not supported with images"); plain
-        text turns may still use them. ``None``: not a tools refusal.
-        """
-        msg = str(exc or "").lower()
-        model_wide = "does not support tools" in msg or "does not support function" in msg
-        loose = ("tools" in msg and "not support" in msg) or (
-            "tool use" in msg and ("unsupported" in msg or "not supported" in msg)
-        )
-        if not (model_wide or loose):
-            return None
-        # Check request conditions first: with images / in combination with … limits rejection to that
-        # combination, even with does not support tools or this model. Text-only turns
-        # still support tools, so never persist session-wide rejection.
-        if any(qualifier in msg for qualifier in _TOOLS_REFUSAL_REQUEST_QUALIFIERS):
-            return "request"
-        # Explicit model-focused wording (... not supported by / for this model) is also
-        # model-wide, avoiding rejection/resending on every subsequent turn.
-        if model_wide or "this model" in msg:
-            return "model"
-        return "request"
+    _classify_openai_tools_refusal = staticmethod(classify_tools_refusal)
 
     def _resident_permissions_for_request(self, messages):
         """Snapshot checks for the actual payload before another reader can prune entries."""

@@ -138,3 +138,19 @@ async def test_request_overrides_cannot_replace_screen_consent_guard():
     with pytest.raises(TypeError, match="duplicate before_cache_retry"):
         await anext(stream)
     invoked.assert_not_called()
+
+
+@pytest.mark.parametrize("message,expected", [
+    ("model does not support tools", "model"),
+    ("model does not support function calling", "model"),
+    ("tool use is not supported with images", "request"),
+    ("this model does not support tools with vision", "request"),
+    ("tools are not supported for this model", "model"),
+    ("unauthorized", None),
+    ("upstream timeout", None),
+])
+def test_desktop_and_independent_dialogue_share_tools_classifier(message, expected):
+    from utils.llm_client.tool_support import classify_tools_refusal
+    assert desktop._ToolingMixin._classify_openai_tools_refusal is classify_tools_refusal
+    assert headless.classify_tools_refusal is classify_tools_refusal
+    assert classify_tools_refusal(RuntimeError(message)) == expected
