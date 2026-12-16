@@ -2366,6 +2366,7 @@ class PluginRuntimeRegistry:
                                 self._frozen_plugins.add(new_id)
                         if migrated_host is not None:
                             self._frozen_plugins.discard(new_id)
+                        target_is_frozen = new_id in self._frozen_plugins
                     with self._frozen_states_lock:
                         old_frozen_blob = self._frozen_states.pop(old_id, None)
                         if old_frozen_blob is not None and new_id not in self._frozen_states:
@@ -2419,6 +2420,16 @@ class PluginRuntimeRegistry:
                         rec.last_error = None
                         rec.lifecycle_generation += 1
                         rec.updated_at = now
+
+                    if target_is_frozen and migrated_host is None:
+                        frozen_rec = self._ensure_record_locked(new_id)
+                        frozen_rec.execution_handle = None
+                        frozen_rec.execution_mode = None
+                        frozen_rec.pool_id = None
+                        if frozen_rec.state is not PluginLifecycleState.FROZEN:
+                            frozen_rec.state = PluginLifecycleState.FROZEN
+                            frozen_rec.lifecycle_generation += 1
+                        frozen_rec.updated_at = now
 
         if migrated_host is not None:
             _track_host_for_fork_scrub(migrated_host)

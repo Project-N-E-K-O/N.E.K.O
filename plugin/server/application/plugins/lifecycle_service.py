@@ -136,6 +136,7 @@ from plugin.server.infrastructure.autostart_approvals import (
 )
 from plugin.utils import parse_bool_config
 from plugin.utils.asyncio_utils import await_cancellation_safe
+from utils.asyncio_executor import to_thread_through_cancellation
 
 logger = get_logger("server.application.plugins.lifecycle")
 
@@ -2518,10 +2519,6 @@ class PluginLifecycleService:
                 await asyncio.to_thread(_project_source_dir_sync, plugin_id) is not None
                 and await asyncio.to_thread(host_obj.is_alive)
             ):
-                state.runtime_registry.abort_stop(
-                    plugin_id,
-                    restore_manual_stop=was_manually_stopped,
-                )
                 raise _to_domain_error(
                     code="PLUGIN_STOP_FAILED",
                     message="Project plugin process is still running; registration was retained",
@@ -2651,10 +2648,18 @@ class PluginLifecycleService:
             ) from exc
         finally:
             if stop_entered and not host_detached:
-                state.runtime_registry.abort_stop(
-                    plugin_id,
-                    restore_manual_stop=was_manually_stopped,
-                )
+                try:
+                    await to_thread_through_cancellation(
+                        state.runtime_registry.abort_stop,
+                        plugin_id,
+                        restore_manual_stop=was_manually_stopped,
+                    )
+                except TimeoutError as rollback_exc:
+                    logger.warning(
+                        "stop_plugin rollback timed out acquiring registry lock: plugin_id={}, err={}",
+                        plugin_id,
+                        rollback_exc,
+                    )
 
     @serialized_plugin_operation
     async def set_plugin_auto_start(

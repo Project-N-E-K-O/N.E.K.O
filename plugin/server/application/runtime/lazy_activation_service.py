@@ -38,6 +38,7 @@ from plugin.core.tenant_policy_types import (
     _VALID_ACTIVATION_MODES,
 )
 from plugin.logging_config import get_logger
+from utils.asyncio_executor import to_thread_through_cancellation
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.autostart_approvals import (
@@ -1735,11 +1736,10 @@ class LazyActivationService:
                 self._registry.attach_host(plugin_id, cur_host, invalidate_cache=False)
             self._registry.begin_freeze(plugin_id)
 
-        await asyncio.to_thread(_enter_freezing_state_sync)
-
         freeze_succeeded = False
         freeze_failure_error: str | None = None
         try:
+            await to_thread_through_cancellation(_enter_freezing_state_sync)
             # Re-confirm can_freeze after closing trigger admission under the
             # operation lock so work started between pre-probe and lock acquisition
             # can still veto the freeze.
@@ -1788,7 +1788,18 @@ class LazyActivationService:
             if not freeze_succeeded:
                 if callable(abort_freeze):
                     abort_freeze()
-                self._registry.abort_freeze(plugin_id, error=freeze_failure_error)
+                try:
+                    await to_thread_through_cancellation(
+                        self._registry.abort_freeze,
+                        plugin_id,
+                        error=freeze_failure_error,
+                    )
+                except TimeoutError as rollback_exc:
+                    logger.warning(
+                        "Idle freeze rollback timed out for plugin '{}': {}",
+                        plugin_id,
+                        rollback_exc,
+                    )
 
         scheduled_wake = (
             _ScheduledWake(
