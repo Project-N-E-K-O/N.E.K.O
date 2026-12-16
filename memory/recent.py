@@ -14,6 +14,7 @@
 
 from utils.config_manager import get_config_manager
 from utils.token_tracker import set_call_type
+from main_logic.role_runtime import settings as runtime_settings
 from memory.thinking_llm import (
     aclose_quietly,
     describe_output,
@@ -1187,7 +1188,32 @@ def _stamp_summary_boundary(history: list, boundary_id: str | None, target: int 
         )
 
 
-def _history_with_pending(history, pending, file_path=None):
+class _AppendRows:
+    """Keep the disk prefix alongside its model view for one locked append only."""
+
+    def __init__(self, rows=None):
+        self.raw = None
+        if runtime_settings.enabled():
+            self.raw = [] if rows is None else rows
+        self.boundary = None
+
+    def payload(self, merged):
+        if self.raw is None:
+            return messages_to_dict(merged)
+        # The append owns only the suffix. If the existing pending ledger
+        # moved a marker, apply that exact decision to the raw prefix too.
+        if self.boundary is not None:
+            target, boundary_id = self.boundary
+            if target is not None:
+                row = self.raw[target]
+                if "type" in row and "data" in row and not isinstance(row["data"], dict):
+                    # Legacy scalar data needs a container for its first marker.
+                    row["data"] = {"content": row["data"]}
+            recent_file.replace_stored_summary_boundary(self.raw, target, boundary_id)
+        return self.raw + messages_to_dict(merged[len(self.raw):])
+
+
+def _history_with_pending(history, pending, file_path=None, *, append_rows=None):
     """Apply a queued settlement to its original prefix, never to a later cache append."""
     result = list(history)
     if isinstance(pending, recent_file.RecentPending) and pending.replaces_boundary:
@@ -1195,6 +1221,8 @@ def _history_with_pending(history, pending, file_path=None):
         target = _pending_boundary_target(result, pending, file_path)
         if target is not None or not pending.disk_boundary_id:
             _stamp_summary_boundary(result, pending.disk_boundary_id, target)
+            if append_rows is not None:
+                append_rows.boundary = (target, pending.disk_boundary_id)
     result.extend(pending)
     return result
 
@@ -1905,6 +1933,7 @@ class CompressedRecentHistoryManager:
 
     def _load_history_unlocked(
         self, file_path, lanlan_name, *, require_readable=False, preserve_invalid=False, pending_append=None,
+        raw_rows=None,
     ) -> tuple[str, list]:
         """Read and parse the recent file. The caller MUST already hold the file lock.
 
@@ -1963,7 +1992,10 @@ class CompressedRecentHistoryManager:
                 return invalid("JSON 根节点不是列表")
 
             try:
-                return (RECENT_READ_OK, messages_from_dict(file_content))
+                history = messages_from_dict(file_content)
+                if raw_rows is not None:
+                    raw_rows.extend(file_content)
+                return (RECENT_READ_OK, history)
             except (TypeError, ValueError, KeyError):
                 return invalid("消息格式无效", reset=False)
         except json.JSONDecodeError as exc:
@@ -2224,13 +2256,14 @@ class CompressedRecentHistoryManager:
                 if not isinstance(rows, list):
                     raise RecentHistoryPendingError("Invalid recent history during rename")
                 disk_history = messages_from_dict(rows)
-                history = _history_with_pending(disk_history, pending, file_path)
+                stored = _AppendRows(rows)
+                history = _history_with_pending(disk_history, pending, file_path, append_rows=stored)
                 if pending.after_flush(history).disk_boundary_id:
                     # Sync or trimming may have removed the only matching turn.
                     # Rename ends this session. Retire the unverified marker on
                     # this copy and clear the ledger only after persisting any text.
                     pending.clear_disk_boundary()
-                payload = messages_to_dict(history)
+                payload = stored.payload(history)
                 if time.monotonic() >= worker_deadline:
                     raise TimeoutError
                 if pending or pending.disk_boundary_id:
@@ -2274,10 +2307,11 @@ class CompressedRecentHistoryManager:
                     # Transient provenance for a refused disk write. Neither
                     # metadata nor messages_to_dict exposes this on disk.
                     message._recent_context = recent_context
+            stored = _AppendRows()
             previous_recovery = pending.corrupt_revision, pending.corrupt_appends
             status, history = self._load_history_unlocked(
                 file_path, lanlan_name, preserve_invalid=bool(boundary_id or resume_boundary_id),
-                pending_append=pending if new_messages else None,
+                pending_append=pending if new_messages else None, raw_rows=stored.raw,
             )
             if (pending.corrupt_revision, pending.corrupt_appends) != previous_recovery:
                 # Save progress (including an I/O reset) on the accepted batch
@@ -2326,10 +2360,12 @@ class CompressedRecentHistoryManager:
             recovered = status == _RECENT_READ_BACKED_UP
             # Never transfer an unverified disk marker to a later message.
             # Keep its intent on write failure, retire it only after replacement.
-            merged = list(pending) if recovered else _history_with_pending(history, pending, file_path)
+            merged = list(pending) if recovered else _history_with_pending(
+                history, pending, file_path, append_rows=stored,
+            )
             try:
                 recent_file.write_recent_payload_unlocked(
-                    file_path, messages_to_dict(merged),
+                    file_path, stored.payload(merged),
                 )
             except Exception as e:
                 # Persistence failure means target not replaced (_replace_with_busy_retry is atomic_write_text's
@@ -2772,17 +2808,20 @@ class CompressedRecentHistoryManager:
         with recent_file.recent_file_access(
             file_path, expected_generation=expected_generation,
         ) as file_path:
-            presence, history, pending = self._keyed_presence_unlocked(file_path, lanlan_name, key)
+            stored = _AppendRows()
+            presence, history, pending = self._keyed_presence_unlocked(
+                file_path, lanlan_name, key, raw_rows=stored.raw,
+            )
             if presence != 'absent':
                 return presence
-            merged = _history_with_pending(history, pending, file_path) + list(new_messages)
-            recent_file.write_recent_payload_unlocked(file_path, messages_to_dict(merged))
+            merged = _history_with_pending(history, pending, file_path, append_rows=stored) + list(new_messages)
+            recent_file.write_recent_payload_unlocked(file_path, stored.payload(merged))
             # Previously pending batches persisted together with this write.
             self._set_pending_batches(lanlan_name, pending.after_flush(merged), file_path)
             self._cache_history_view(file_path, lanlan_name, merged)
             return 'written'
 
-    def _keyed_presence_unlocked(self, file_path, lanlan_name, key) -> tuple[str, list, list]:
+    def _keyed_presence_unlocked(self, file_path, lanlan_name, key, *, raw_rows=None) -> tuple[str, list, list]:
         """``('present'|'retired'|'absent', history, pending)`` of ``key``. The caller holds the file lock.
 
         The single place both :meth:`keyed_state` and :meth:`append_keyed`
@@ -2790,7 +2829,7 @@ class CompressedRecentHistoryManager:
         "already written" differently. Raises when the file or the retired-key
         sidecar cannot be read (never guessed as absent).
         """
-        status, history = self._load_history_unlocked(file_path, lanlan_name)
+        status, history = self._load_history_unlocked(file_path, lanlan_name, raw_rows=raw_rows)
         if status == RECENT_READ_UNREADABLE:
             raise RuntimeError(f"recent history of {lanlan_name!r} unreadable")
         pending = recent_file.get_recent_pending_unlocked(file_path)

@@ -1,0 +1,110 @@
+"""Synthetic recent history across append, marker replacement and reopening."""
+
+import asyncio
+from copy import deepcopy
+import json
+from pathlib import Path
+
+import pytest
+
+from memory import recent
+from tests.unit.test_recent_file_lock import _make_manager
+from utils import recent_file
+from utils.llm_client import AIMessage, HumanMessage, messages_from_dict, messages_to_dict
+
+
+pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+MARKER = recent_file.RECENT_SUMMARY_BOUNDARY_META_KEY
+
+
+@pytest.fixture
+def archive(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.setattr(recent, "assert_cloudsave_writable", lambda *args, **kwargs: None)
+    manager, name, path = _make_manager(tmp_path)
+    rows = [
+        {"type": "human", "legacy": 1, "data": {
+            "content": [{"type": "text", "text": " 原句\n🖋 "}, {"type": "extension", "value": 5}],
+            "future": {"v": "old"}, "additional_kwargs": {},
+            "metadata": {"memory_message_id": "synthetic-one", MARKER: "first"},
+        }},
+        {"role": "assistant", "content": "second", "unknown": [1, None],
+         "metadata": {"memory_message_id": "synthetic-two"}},
+    ]
+    Path(path).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    return manager, name, Path(path), rows
+
+
+def _read(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("setting", [None, "0", "1"])
+async def test_append_and_reopen(archive, tmp_path, monkeypatch, setting):
+    manager, name, path, rows = archive
+    if setting is None:
+        monkeypatch.delenv("NEKO_ROLE_RUNTIME")
+    else:
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", setting)
+    await manager.update_history([HumanMessage("third")], name, compress=False)
+    expected = rows if setting == "1" else messages_to_dict(messages_from_dict(rows))
+    assert _read(path) == expected + messages_to_dict([HumanMessage("third")])
+    reopened, _, _ = _make_manager(tmp_path)
+    assert [m.content for m in reopened.get_recent_history(name)] == [
+        rows[0]["data"]["content"], "second", "third",
+    ]
+
+
+async def test_settle_previous_turn_then_move_marker_to_new_message(archive):
+    manager, name, path, rows = archive
+    await manager.update_history([], name, compress=False, boundary_id="second")
+    expected = deepcopy(rows)
+    del expected[0]["data"]["metadata"][MARKER]
+    expected[1]["metadata"][MARKER] = "second"
+    assert _read(path) == expected
+    await manager.update_history([HumanMessage("third")], name, compress=False, boundary_id="third")
+    del expected[1]["metadata"][MARKER]
+    assert _read(path) == expected + messages_to_dict([HumanMessage("third", metadata={MARKER: "third"})])
+
+
+async def test_failed_write_retries_once_across_keyed_append(archive, monkeypatch):
+    manager, name, path, rows = archive
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recent_file, "write_recent_payload_unlocked", fail)
+        with pytest.raises(recent.RecentHistoryPendingError):
+            await manager.update_history([HumanMessage("queued")], name, compress=False,
+                                         boundary_id="pending", defer_summary=True)
+    assert _read(path) == rows
+    key = "visit-debrief:" + "a" * 22
+    note = AIMessage("note", metadata={recent_file.RECENT_IDEMPOTENCY_META_KEY: key})
+    assert await manager.append_keyed([note], name, key) == "written"
+    assert await manager.append_keyed([note], name, key) == "present"
+    expected = deepcopy(rows)
+    del expected[0]["data"]["metadata"][MARKER]
+    assert _read(path) == expected + messages_to_dict([HumanMessage("queued", metadata={MARKER: "pending"}), note])
+
+
+async def test_legacy_scalar_is_wrapped_only_when_it_needs_a_marker(archive):
+    manager, name, path, _ = archive
+    scalar = {"type": "human", "data": "  原句\n", "extension": {"v": 1}}
+    path.write_text(json.dumps([scalar]), encoding="utf-8")
+    await manager.update_history([], name, compress=False, boundary_id="settle")
+    assert _read(path) == [{**scalar, "data": {"content": scalar["data"], "metadata": {MARKER: "settle"}}}]
+
+
+async def test_flush_before_rename_keeps_unchanged_disk_prefix(archive, monkeypatch):
+    manager, name, path, rows = archive
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recent_file, "write_recent_payload_unlocked", fail)
+        await manager.update_history([HumanMessage("pending")], name, compress=False)
+    assert _read(path) == rows
+    await manager.flush_pending_for_rename(name, deadline=asyncio.get_running_loop().time() + 10)
+    assert _read(path) == rows + messages_to_dict([HumanMessage("pending")])
