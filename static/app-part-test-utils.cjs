@@ -735,7 +735,12 @@ function tokenizeJsForEsm(source) {
             let isExpr = false;
             if (prevTok && prevTok.type === 'punct' && prevTok.value === ')' && prevTok.afterFunctionExprParen) {
                 isExpr = true;
-            } else if (isExprStartBefore(prevTok, startLine, false)) {
+            } else if (
+                prevTok
+                && prevTok.type === 'ident'
+                && !prevTok.isPropertyAccess
+                && (prevTok.value === 'extends' || prevTok.value === 'new')
+            ) {
                 kind = 'object';
                 isExpr = true;
             } else if (
@@ -743,6 +748,9 @@ function tokenizeJsForEsm(source) {
                 && pendingClassExprStack[pendingClassExprStack.length - 1].depth === frameStack.length
             ) {
                 isExpr = pendingClassExprStack.pop().isExpr;
+            } else if (isExprStartBefore(prevTok, startLine, false)) {
+                kind = 'object';
+                isExpr = true;
             }
             if (pendingFunctionExpr && frameStack.length <= pendingFunctionExpr.depth) {
                 pendingFunctionExpr = null;

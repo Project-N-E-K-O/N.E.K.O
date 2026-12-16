@@ -1148,7 +1148,14 @@ def test_node_ts_transpilation_tier4_builtin_fallback_without_esbuild(tmp_path: 
                 "class DeclExtendsExpr extends class {} {}",
                 "/clsdecl/.test('clsdecl') && (classDeclExtendsHit = true);",
                 "void DeclExtendsExpr;",
-                "export const regexChecks = [blockHit, bareBlockHit, elseBlockHit, switchBlockHit, fnDeclHit, classDeclExtendsHit];",
+                "let classOfHit = false;",
+                "export class of {}",
+                "/{/.test('{') && (classOfHit = true);",
+                "let classExtendsOfHit = false;",
+                "export class ExtendsOf extends of {}",
+                "/{/.test('{') && (classExtendsOfHit = true);",
+                "export const afterContextualClassOf = 4;",
+                "export const regexChecks = [blockHit, bareBlockHit, elseBlockHit, switchBlockHit, fnDeclHit, classDeclExtendsHit, classOfHit, classExtendsOfHit];",
                 "export default { valueOf() { return 20; } } / 4;",
             ]
         )
@@ -1403,7 +1410,10 @@ assert.equal(Number.isNaN(objDivExports.classExtendsObjDiv), true);
 assert.equal(objDivExports.afterClassExtendsObjDiv, 4);
 assert.equal(new objDivExports.ClassFieldDemo().class, 6);
 assert.equal(objDivExports.afterClassFieldDiv, 4);
-assert.deepEqual(Array.from(objDivExports.regexChecks), [true, true, true, true, true, true]);
+assert.equal(typeof objDivExports.of, 'function');
+assert.equal(typeof objDivExports.ExtendsOf, 'function');
+assert.equal(objDivExports.afterContextualClassOf, 4);
+assert.deepEqual(Array.from(objDivExports.regexChecks), [true, true, true, true, true, true, true, true]);
 assert.equal(objDivExports.default, 5);
 
 // 10b. `for await (...)` loop header treats a following `/` as a regex literal, preserving subsequent top-level exports.
