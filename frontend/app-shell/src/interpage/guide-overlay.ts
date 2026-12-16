@@ -45,11 +45,18 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
     rt.yuiGuidePcOverlayRunIdOverride = '';
     rt.yuiGuidePcOverlayEndedRunId = '';
     let yuiGuidePcOverlayLifecycleEpoch = 0;
+    let yuiGuidePcOverlayLifecycleInvalidationEpoch = 0;
     rt.getYuiGuidePcOverlayLifecycleEpoch = function (): number {
         return yuiGuidePcOverlayLifecycleEpoch;
     };
+    rt.getYuiGuidePcOverlayLifecycleInvalidationEpoch = function (): number {
+        return yuiGuidePcOverlayLifecycleInvalidationEpoch;
+    };
     rt.yuiGuidePcOverlayLifecycleClosed = false;
     let yuiGuidePcOverlayLifecycleRunId = '';
+    rt.getYuiGuidePcOverlayLifecycleRunId = function (): string {
+        return yuiGuidePcOverlayLifecycleRunId;
+    };
     let yuiGuidePcOverlaySequence = 0;
     let yuiGuidePcOverlayDeferredReconciliationTimer = 0;
     rt.yuiGuidePcOverlaySpotlights = [];
@@ -285,6 +292,8 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         ) {
             return false;
         }
+        const wasClosed = rt.yuiGuidePcOverlayLifecycleClosed === true;
+        const previousRunId = yuiGuidePcOverlayLifecycleRunId;
         if (
             yuiGuidePcOverlayLifecycleEpoch === 0
             || rt.yuiGuidePcOverlayLifecycleClosed
@@ -292,17 +301,33 @@ export function initGuideOverlay(rt: InterpageRuntime): void {
         ) {
             yuiGuidePcOverlayLifecycleEpoch += 1;
         }
+        // Only treat reopening from closed state or replacing an already-bound
+        // tutorial run as a lifecycle invalidation; cold-start 0 -> 1 binding
+        // for the same run keeps queued clicks alive.
+        if (
+            wasClosed
+            || (runId && previousRunId && runId !== previousRunId)
+        ) {
+            yuiGuidePcOverlayLifecycleInvalidationEpoch += 1;
+        }
         rt.yuiGuidePcOverlayLifecycleClosed = false;
         yuiGuidePcOverlayLifecycleRunId = runId || yuiGuidePcOverlayLifecycleRunId;
         rt.yuiGuidePcOverlayEndedRunId = '';
+        if (typeof rt.reconcilePendingYuiGuideAvatarToolClickOnLifecycleChange === 'function') {
+            rt.reconcilePendingYuiGuideAvatarToolClickOnLifecycleChange();
+        }
         return true;
     }
 
     function closeYuiGuidePcOverlayLifecycle(): void {
         clearYuiGuidePcOverlayDeferredReconciliation();
         yuiGuidePcOverlayLifecycleEpoch += 1;
+        yuiGuidePcOverlayLifecycleInvalidationEpoch += 1;
         rt.yuiGuidePcOverlayLifecycleClosed = true;
         yuiGuidePcOverlayLifecycleRunId = '';
+        if (typeof rt.cancelPendingYuiGuideAvatarToolClick === 'function') {
+            rt.cancelPendingYuiGuideAvatarToolClick();
+        }
     }
 
     function isYuiGuideMessageForCurrentLifecycle(message: Record<string, any> | null | undefined): boolean {

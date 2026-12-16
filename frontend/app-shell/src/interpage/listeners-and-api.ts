@@ -72,6 +72,9 @@ export function initListenersAndApi(rt: InterpageRuntime): void {
         }
         rt.clearYuiGuideChatFlushTimer();
         rt.clearIcebreakerBridgeFlushTimer();
+        if (typeof rt.cancelPendingYuiGuideAvatarToolClick === 'function') {
+            rt.cancelPendingYuiGuideAvatarToolClick();
+        }
         // A failed terminal deliberately retains the last positive heartbeat so
         // its next tick can retry the unavailable state.
         if (compactSurfaceTerminalPosted) rt.stopIdleChatCompactSurfaceHeartbeat();
