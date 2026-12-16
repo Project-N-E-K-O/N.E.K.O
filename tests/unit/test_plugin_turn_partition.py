@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from main_logic.core.tool_calling import ToolCallingMixin
-from main_logic.role_runtime.runtime import get_runtime
+from main_logic.role_runtime.runtime import get_runtime, interrupt
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolRegistry, ToolResult
 
 
@@ -72,13 +72,29 @@ async def test_disabled_or_builtin_keeps_normal_dispatch(chat, monkeypatch):
 
 
 @pytest.mark.parametrize("before", [True, False])
-async def test_superseded_plugin_turn_never_replays_or_projects_old_body(chat, before):
-    async def wait(_):
-        if before:
+@pytest.mark.parametrize("change", ["session", "input"])
+async def test_superseded_plugin_turn_never_replays_or_projects_old_body(chat, monkeypatch, before, change):
+    host = get_runtime(chat)
+    fork = Mock(wraps=host.kernel.fork)
+    publish = Mock(wraps=host.kernel.publish)
+    monkeypatch.setattr(host.kernel, "fork", fork)
+    monkeypatch.setattr(host.kernel, "publish", publish)
+
+    def advance():
+        if change == "input":
+            session, revision = chat.session, host.input_revision
+            interrupt(chat)
+            assert chat.session is session and host.input_revision == revision + 1
+        else:
             chat.session = object()
 
+    async def wait(_):
+        if before:
+            advance()
+
     async def local(call):
-        chat.session = object()
+        if not before:
+            advance()
         return ToolResult("c1", "score", {"score": 3})
 
     chat._push_focus_thinking = wait
@@ -86,7 +102,8 @@ async def test_superseded_plugin_turn_never_replays_or_projects_old_body(chat, b
     result = await ask(chat)
     error = "plugin_unavailable" if before else "plugin_outcome_unknown"
     assert result.is_error and result.output == {"error": error, "retry": False}
-    assert chat.tool_registry.execute.await_count == int(not before)
+    assert chat.tool_registry.execute.await_count == fork.call_count == int(not before)
+    publish.assert_not_called()
     assert not any(s.kind == "plugin_call" for s in get_runtime(chat).kernel.list_sessions())
 
 
@@ -107,8 +124,10 @@ def _register_local(mgr, handler):
     ))
 
 
-@pytest.mark.parametrize("replace_session", [True, False])
+@pytest.mark.parametrize("replace_session", [True, False, pytest.param(None, id="no-session")])
 async def test_local_plugin_checks_the_invoking_session_before_fork(chat, monkeypatch, replace_session):
+    if replace_session is None:
+        chat.session = None
     host = get_runtime(chat)
     fork = Mock(wraps=host.kernel.fork)
     monkeypatch.setattr(host.kernel, "fork", fork)

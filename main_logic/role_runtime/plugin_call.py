@@ -5,7 +5,7 @@ from __future__ import annotations
 from main_logic.tool_calling import ToolResult
 
 from .partitions import Partition
-from .runtime import get_runtime
+from .runtime import SessionScope, get_runtime
 from .sessions import SessionError
 
 
@@ -26,11 +26,13 @@ def capture(manager, session, call):
     if host is None:
         return None
     parent = host.root
+    scope = SessionScope(host)
+    input_revision, generation = host.input_revision, host.reload_generation
 
     def current():
         return (
-            host.current() and host.root is parent
-            and getattr(manager, "session", None) is session
+            scope.current(host, input_revision, generation)
+            and host.root is parent and getattr(manager, "session", None) is session
             and manager.tool_registry.get(call.name) is tool
         )
 
