@@ -909,6 +909,10 @@ class LifecycleMixin:
         lifetime indefinitely; N copies accumulate after repeated reloads.
         """
         self._manager_shutdown = True
+        if getattr(self, "_role_runtime", None) is not None:
+            from main_logic.role_runtime.runtime import retire
+
+            retire(self)
         task = self._idle_session_reset_task
         if task is not None and not task.done():
             task.cancel()

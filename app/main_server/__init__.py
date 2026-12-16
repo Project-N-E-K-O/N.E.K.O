@@ -1538,6 +1538,23 @@ async def on_shutdown():
         # Skip subsequent async steps only on total-budget exhaustion, then reraise the first cancellation.
         shutdown_cancellation: asyncio.CancelledError | None = workshop_shutdown_cancellation
         cancellation_budget = _ShutdownCancellationBudget()
+        # Revoke all active roles before the bounded shutdown step can be skipped.
+        from main_logic.role_runtime.settings import enabled as role_runtime_enabled
+
+        if role_runtime_enabled():
+            from main_logic.role_runtime.runtime import begin_shutdown, close_all
+
+            owners = [mgr for _, mgr in _iter_session_managers()
+                      if getattr(mgr, "_role_runtime", None) is not None]
+            begin_shutdown(owners)
+            shutdown_cancellation = await _run_shutdown_step(
+                lambda: close_all(()),
+                what="role runtime cleanup",
+                deadline_monotonic=time.monotonic() + 3.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+
         # Finalize visits first: seal uploads before finalized state, without leave, within VISIT_SHUTDOWN_BUDGET_S;
         # expiry cannot block later hooks, and unfinished work remains for startup backfill.
         try:
