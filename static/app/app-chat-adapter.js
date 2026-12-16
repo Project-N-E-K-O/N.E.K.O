@@ -59,13 +59,29 @@
         captionSegmentId: typeof window._nekoCompactCaptionSegmentId === 'string'
             ? window._nekoCompactCaptionSegmentId
             : '',
-        requestId: null
+        requestId: null,
+        turnVersionFresh: false
     };
 
     var _subscribers = [];
     var _drainWaiters = [];
     var _legacyGlobalWriteCounts = {};
     var _turnSeq = 0;
+    var _suspendedSwitchTurnId = null;
+
+    function _maybeRestoreSuspendedSwitchTurnId(hasRestoredTurnData) {
+        if (!_suspendedSwitchTurnId || _state.turnId || !hasRestoredTurnData) return;
+        var appState = window.appState;
+        if (appState && Object.prototype.hasOwnProperty.call(appState, 'assistantTurnId')) {
+            var activeAppTurnId = appState.assistantTurnId ? String(appState.assistantTurnId) : '';
+            if (activeAppTurnId !== _suspendedSwitchTurnId) {
+                _suspendedSwitchTurnId = null;
+                return;
+            }
+        }
+        _state.turnId = _suspendedSwitchTurnId;
+        _suspendedSwitchTurnId = null;
+    }
 
     function _isQueueDrained() {
         return !_state.isProcessingQueue && _state.queue.length === 0;
@@ -191,10 +207,13 @@
     function _maybeResolveDrainedWaiters() {
         if (!_isQueueDrained()) return;
         var currentVersion = _state.version;
+        var currentTurnId = _state.turnId;
         _resolveDrainWaiters(
             { drained: true, cancelled: false },
             function (waiter) {
-                return waiter.version === currentVersion;
+                if (waiter.version !== currentVersion) return false;
+                if (waiter.turnId && waiter.turnId !== currentTurnId) return false;
+                return true;
             }
         );
     }
@@ -207,7 +226,7 @@
         var requestedTurnId = (turnId !== undefined && turnId !== null && String(turnId).trim())
             ? String(turnId).trim()
             : null;
-        if (requestedTurnId && _state.turnId && _state.turnId !== requestedTurnId) {
+        if (requestedTurnId && _state.turnId !== requestedTurnId) {
             return Promise.resolve({ drained: false, cancelled: true });
         }
         if (_isQueueDrained()) {
@@ -268,6 +287,7 @@
             var next = typeof val === 'number' && !isNaN(val) ? val : (Number(val) || 0);
             _state.version = next;
             if (next !== prev) {
+                _state.turnVersionFresh = false;
                 _cancelDrainWaiters(function (w) { return w.version !== next; });
                 _notifySubscribers({ type: 'legacy-write', field: '_realisticGeminiVersion' });
             }
@@ -318,6 +338,9 @@
             _recordLegacyGlobalWrite('_geminiTurnFullText');
             var prev = _state.fullText;
             _state.fullText = val == null ? '' : String(val);
+            if (_state.fullText) {
+                _maybeRestoreSuspendedSwitchTurnId(true);
+            }
             if (_state.fullText !== prev) {
                 _notifySubscribers({ type: 'legacy-write', field: '_geminiTurnFullText' });
             }
@@ -330,6 +353,9 @@
             _recordLegacyGlobalWrite('_geminiTurnEndSealed');
             var prev = _state.endSealed;
             _state.endSealed = Boolean(val);
+            if (_state.endSealed) {
+                _maybeRestoreSuspendedSwitchTurnId(true);
+            }
             if (_state.endSealed !== prev) {
                 _notifySubscribers({ type: 'legacy-write', field: '_geminiTurnEndSealed' });
             }
@@ -342,6 +368,9 @@
             _recordLegacyGlobalWrite('currentGeminiMessage');
             var prev = _state.activeBubble;
             _state.activeBubble = val || null;
+            if (_state.activeBubble) {
+                _maybeRestoreSuspendedSwitchTurnId(true);
+            }
             if (_state.activeBubble !== prev) {
                 _notifySubscribers({ type: 'legacy-write', field: 'currentGeminiMessage' });
             }
@@ -353,6 +382,9 @@
         function (val) {
             _recordLegacyGlobalWrite('currentTurnGeminiBubbles');
             _state.turnBubbles = Array.isArray(val) ? val : [];
+            if (_state.turnBubbles.length > 0) {
+                _maybeRestoreSuspendedSwitchTurnId(true);
+            }
             _notifySubscribers({ type: 'legacy-write', field: 'currentTurnGeminiBubbles' });
         }
     );
@@ -362,6 +394,9 @@
         function (val) {
             _recordLegacyGlobalWrite('currentTurnGeminiAttachments');
             _state.turnAttachments = Array.isArray(val) ? val : [];
+            if (_state.turnAttachments.length > 0) {
+                _maybeRestoreSuspendedSwitchTurnId(true);
+            }
             _notifySubscribers({ type: 'legacy-write', field: 'currentTurnGeminiAttachments' });
         }
     );
@@ -432,13 +467,12 @@
             _recordLegacyGlobalWrite('_nekoAssistantTurnId');
             var prev = _state.turnId;
             var next = val ? String(val) : null;
+            _suspendedSwitchTurnId = null;
             _state.turnId = next;
-            if (next && next !== prev) {
+            if (next !== prev) {
                 _cancelDrainWaiters(function (w) {
                     return Boolean(w.turnId && w.turnId !== next);
                 });
-            }
-            if (next !== prev) {
                 _notifySubscribers({ type: 'legacy-write', field: '_nekoAssistantTurnId' });
             }
         }
@@ -1224,12 +1258,19 @@
     }
 
     function _resetReactChatSwitchState() {
+        // app-character.js calls this BEFORE socket teardown and only snapshots
+        // five display fields for rollback; stash prior turnId so a failed switch
+        // rollback restores turnId & compact captions without reviving cancelled queue work.
+        var priorTurnId = _state.turnId;
         pipelineReset('character-switch');
+        _suspendedSwitchTurnId = priorTurnId;
     }
 
     function pipelineReset(reason) {
         var resolvedReason = reason ? String(reason) : 'manual';
+        _suspendedSwitchTurnId = null;
         _state.version += 1;
+        _state.turnVersionFresh = false;
         _state.queue = [];
         _state.processingOwner = null;
         _state.isProcessingQueue = false;
@@ -1298,13 +1339,16 @@
         }
         var msgId = nextReactMessageId('assistant');
         var timeStr = getCurrentTimeString();
+        var bubbleStatus = (options && options.status)
+            ? String(options.status)
+            : (_state.endSealed ? 'sent' : 'streaming');
         var previousTurnId = _state.turnId;
         var msg = null;
         if (explicitTurnId) {
             _state.turnId = explicitTurnId;
         }
         try {
-            msg = buildMessage(msgId, 'assistant', getCurrentAssistantName(), timeStr, cleanSentence, 'streaming');
+            msg = buildMessage(msgId, 'assistant', getCurrentAssistantName(), timeStr, cleanSentence, bubbleStatus);
         } finally {
             if (explicitTurnId) {
                 _state.turnId = previousTurnId || null;
@@ -1349,6 +1393,7 @@
         ref._stableTime = timeStr;
 
         _state.spokenAwaitingBubble = false;
+        _state.turnVersionFresh = false;
         _state.activeBubble = ref;
         if (!Array.isArray(_state.turnBubbles)) _state.turnBubbles = [];
         _state.turnBubbles.push(ref);
@@ -1409,9 +1454,12 @@
                 var itemText = getRealisticQueueItemText(item);
                 if (itemText && (_state.version || 0) === queueVersion) {
                     createGeminiBubble(itemText, {
-                        turnId: getRealisticQueueItemTurnId(item)
+                        turnId: getRealisticQueueItemTurnId(item),
+                        status: _state.endSealed ? 'sent' : 'streaming'
                     });
-                    _state.lastBubbleTime = Date.now();
+                    if ((_state.version || 0) === queueVersion && _state.processingOwner === processingOwner) {
+                        _state.lastBubbleTime = Date.now();
+                    }
                 }
             }
         } finally {
@@ -1436,10 +1484,10 @@
 
     function renderStructuredGeminiMessage(fullText) {
         var host = getHost();
-        if (!host) return;
+        if (!host) return 'failed';
 
         var cleanFullText = normalizeGeminiText(fullText).replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
-        if (!cleanFullText) return;
+        if (!cleanFullText) return 'failed';
 
         var existingBubbles = Array.isArray(_state.turnBubbles)
             ? _state.turnBubbles.slice()
@@ -1488,7 +1536,7 @@
                 _applySpokenStreamTextToMessageObject(msg);
             }
             var appendedToHost = appendHostMessageSafely(host, msg, 'render_structured_gemini_message');
-            if (!appendedToHost) return;
+            if (!appendedToHost) return 'failed';
             _commitPreparedTaskOutcomes(preparedStructuredNew);
             removeCollapsedBubbles();
 
@@ -1498,7 +1546,7 @@
             _state.activeBubble = ref;
             _state.turnBubbles = [ref];
             markAssistantVisibleResponseForAchievement();
-            return;
+            return 'created';
         }
 
         // 升级现有气泡（若 activeBubble 指向待折叠旧气泡则对齐到保留气泡）
@@ -1523,8 +1571,10 @@
                 removeCollapsedBubbles();
                 _state.turnBubbles = [existing];
                 _state.activeBubble = existing;
+                return 'updated';
             }
         }
+        return 'failed';
     }
 
     // ======================== _flushPendingRealisticQueue（新增辅助函数） ========================
@@ -1532,27 +1582,37 @@
     // async processRealisticQueue 循环失效。
     // 用于 isNewMessage 开始新一轮或模式切换时，确保旧轮句子不被丢弃。
     function _flushPendingRealisticQueue() {
+        var flushVersion = _state.version || 0;
         // 无论队列是否为空，都要先释放处理锁，避免 stale owner 阻塞下一轮。
         _state.isProcessingQueue = false;
         _state.processingOwner = null;
         var queue = _state.queue;
         if (!Array.isArray(queue) || queue.length === 0) {
             _maybeResolveDrainedWaiters();
-            return;
+            return true;
         }
         var items = queue.slice();
         _state.queue = [];
-        // 同步创建所有待排队的 bubble
+        // 同步创建所有待排队的 bubble；每条提交前复查 version，若订阅者同步 reset()/beginTurn()
+        // 使批次失效，立刻停止并跳过失效批次的排空通知。
         for (var i = 0; i < items.length; i++) {
+            if ((_state.version || 0) !== flushVersion) {
+                return false;
+            }
             try {
                 createGeminiBubble(getRealisticQueueItemText(items[i]), {
-                    turnId: getRealisticQueueItemTurnId(items[i])
+                    turnId: getRealisticQueueItemTurnId(items[i]),
+                    status: _state.endSealed ? 'sent' : 'streaming'
                 });
             } catch (_) {}
+        }
+        if ((_state.version || 0) !== flushVersion) {
+            return false;
         }
         _maybeResolveDrainedWaiters();
         window.dispatchEvent(new Event('neko-realistic-queue-idle'));
         if (window.nekoReplyTail) window.nekoReplyTail.changed();
+        return true;
     }
 
     // ======================== appendMessage（覆盖核心） ========================
@@ -1587,10 +1647,16 @@
             // 超长回复切换至小模型摘要后的纯口播片（ui_enabled === false && tts_enabled === true）：
             // 只累积到 spokenStreamText 并推进字幕/胶囊口播流，绝不重复拼入主气泡正文。
             if (uiEnabled === false && ttsEnabled === true) {
-                if (isNewMessage || _state.endSealed) {
-                    _flushPendingRealisticQueue();
-                    _state.version = (_state.version || 0) + 1;
-                    _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
+                var startNewSpokenSegment = isNewMessage || _state.endSealed;
+                var reuseFreshSpokenTurnVersion = _state.turnVersionFresh === true && isNewMessage && !_state.endSealed;
+                _state.turnVersionFresh = false;
+                if (startNewSpokenSegment) {
+                    _suspendedSwitchTurnId = null;
+                    if (!reuseFreshSpokenTurnVersion) {
+                        _flushPendingRealisticQueue();
+                        _state.version = (_state.version || 0) + 1;
+                        _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
+                    }
                     _state.fullText = '';
                     _state.spokenText = '';
                     _state.pendingMusicCommand = '';
@@ -1601,10 +1667,18 @@
                     _state.turnBubbles = [];
                     _state.turnAttachments = [];
                     _state.activeBubble = null;
-                    beginCompactCaptionSegment();
-                    if (typeof window.beginSubtitleTurn === 'function') {
-                        window.beginSubtitleTurn();
+                    if (!reuseFreshSpokenTurnVersion) {
+                        beginCompactCaptionSegment();
+                        if (typeof window.beginSubtitleTurn === 'function') {
+                            window.beginSubtitleTurn();
+                        }
                     }
+                } else if (!_state.turnId && _suspendedSwitchTurnId
+                    && window.appState && window.appState.assistantTurnId
+                    && String(window.appState.assistantTurnId) === _suspendedSwitchTurnId) {
+                    _state.turnId = _suspendedSwitchTurnId;
+                    _suspendedSwitchTurnId = null;
+                    if (!resolvedTurnId) resolvedTurnId = _state.turnId;
                 }
                 _state.spokenSplit = true;
                 var prevSpoken = typeof _state.spokenText === 'string' ? _state.spokenText : '';
@@ -1651,12 +1725,17 @@
             // sealed && !isNewMessage 即为 Path B 的虚拟"段起点"，与
             // Path A 的 isNewMessage=true 统一走同一套 per-segment reset。
             var startNewSegment = isNewMessage || !!_state.endSealed;
+            var reuseFreshTurnVersion = _state.turnVersionFresh === true && isNewMessage && !_state.endSealed;
+            _state.turnVersionFresh = false;
             if (startNewSegment) {
+                _suspendedSwitchTurnId = null;
                 // 同步渲染旧队列中所有待处理句子，防止 processRealisticQueue
                 // 的 async 循环因 version 变更而静默丢弃队列中剩余的句子。
-                _flushPendingRealisticQueue();
-                _state.version = (_state.version || 0) + 1;
-                _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
+                if (!reuseFreshTurnVersion) {
+                    _flushPendingRealisticQueue();
+                    _state.version = (_state.version || 0) + 1;
+                    _cancelDrainWaiters(function (w) { return w.version !== _state.version; });
+                }
                 _state.fullText = '';
                 _state.spokenText = '';
                 _state.spokenSplit = false;
@@ -1665,7 +1744,9 @@
                 _state.structuredStreaming = false;
                 _state.isStructured = false;
                 _state.endSealed = false;
-                beginCompactCaptionSegment();
+                if (!reuseFreshTurnVersion) {
+                    beginCompactCaptionSegment();
+                }
                 // Per-segment scoping for cleanup. response_discarded /
                 // user-activity-cancel 都只针对当前 in-flight response item，
                 // 不应跨段抹掉已经完成的上一段气泡 —— per-segment 才对。
@@ -1675,12 +1756,19 @@
                 _state.turnBubbles = [];
                 _state.turnAttachments = [];
                 _state.activeBubble = null;
+                bubbleCountBefore = 0;
                 // 字幕闸门 reset：上一段 turn_end 触发的 translateAndShowSubtitle
                 // 会把 isCurrentTurnFinalized 置 true；不重置就会把本段首个
                 // chunk 的 updateSubtitleStreamingText 静默丢弃。
-                if (typeof window.beginSubtitleTurn === 'function') {
+                if (!reuseFreshTurnVersion && typeof window.beginSubtitleTurn === 'function') {
                     window.beginSubtitleTurn();
                 }
+            } else if (!_state.turnId && _suspendedSwitchTurnId
+                && window.appState && window.appState.assistantTurnId
+                && String(window.appState.assistantTurnId) === _suspendedSwitchTurnId) {
+                _state.turnId = _suspendedSwitchTurnId;
+                _suspendedSwitchTurnId = null;
+                if (!resolvedTurnId) resolvedTurnId = _state.turnId;
             }
             var prevFull = typeof _state.fullText === 'string' ? _state.fullText : '';
             _state.fullText = prevFull + normalizeGeminiText(text);
@@ -1787,14 +1875,19 @@
 
             // structured text detection
             if (looksLikeStructuredRichText(streamingText) || looksLikeStructuredRichText(combined)) {
+                var hadActiveRealisticQueue = _state.isProcessingQueue || (_state.queue && _state.queue.length > 0);
                 _state.structuredStreaming = true;
                 _state.buffer = combined;
                 _state.queue = [];
                 _state.isProcessingQueue = false;
                 _state.processingOwner = null;
-                renderStructuredGeminiMessage(streamingText || combined);
+                var structuredRenderResult = renderStructuredGeminiMessage(streamingText || combined);
                 _maybeResolveDrainedWaiters();
-                createdVisibleBubble = _state.turnBubbles.length > bubbleCountBefore;
+                if (hadActiveRealisticQueue) {
+                    window.dispatchEvent(new Event('neko-realistic-queue-idle'));
+                    if (window.nekoReplyTail) window.nekoReplyTail.changed();
+                }
+                createdVisibleBubble = structuredRenderResult === 'created';
                 _notifySubscribers({ type: 'chunk', sender: sender, isNewMessage: !!isNewMessage, structured: true, createdVisibleBubble: createdVisibleBubble });
                 return createdVisibleBubble;
             }
@@ -1933,7 +2026,9 @@
         }
         var nextTurnId = opts.turnId ? String(opts.turnId).trim() : ('turn-' + Date.now() + '-' + (++_turnSeq));
         var nextRequestId = opts.requestId ? String(opts.requestId).trim() : null;
+        _suspendedSwitchTurnId = null;
         _state.version += 1;
+        _state.turnVersionFresh = true;
         _cancelDrainWaiters();
         _state.turnId = nextTurnId;
         _state.requestId = nextRequestId;
@@ -1971,11 +2066,20 @@
         if (opts.version !== undefined && opts.version !== _state.version) {
             return false;
         }
+        var rawTurnId = opts.turnId !== undefined
+            ? opts.turnId
+            : (opts.options && (opts.options.turnId !== undefined ? opts.options.turnId : opts.options.turn_id));
+        var explicitTurnId = (rawTurnId !== undefined && rawTurnId !== null && String(rawTurnId).trim())
+            ? String(rawTurnId).trim()
+            : '';
+        if (explicitTurnId && _state.turnId !== explicitTurnId) {
+            return false;
+        }
         var sender = opts.sender !== undefined ? opts.sender : 'gemini';
         var isNewMessage = opts.isNewMessage !== undefined ? opts.isNewMessage : false;
         var mergedOptions = Object.assign({}, opts.options || {});
-        if (opts.turnId !== undefined && mergedOptions.turnId === undefined && mergedOptions.turn_id === undefined) {
-            mergedOptions.turnId = opts.turnId;
+        if (explicitTurnId && mergedOptions.turnId === undefined && mergedOptions.turn_id === undefined) {
+            mergedOptions.turnId = explicitTurnId;
         }
         return appendMessage(text, sender, isNewMessage, mergedOptions);
     }
@@ -1983,25 +2087,41 @@
     function ingestSpokenStreamText(text, turnId, opts) {
         opts = opts || {};
         if (opts.version !== undefined && opts.version !== _state.version) {
-            return;
+            return false;
+        }
+        var explicitTurnId = (turnId !== undefined && turnId !== null && String(turnId).trim())
+            ? String(turnId).trim()
+            : '';
+        if (explicitTurnId && _state.turnId !== explicitTurnId) {
+            return false;
         }
         var isNewMessage = opts.isNewMessage === true;
         appendMessage(text, 'gemini', isNewMessage, {
             ui_enabled: false,
             tts_enabled: true,
             tts_cutover: opts.ttsCutover === true,
-            turn_id: turnId !== undefined ? turnId : undefined
+            turn_id: explicitTurnId || undefined
         });
+        return true;
     }
 
     function sealTurnEnd(turnId) {
-        var resolvedTurnId = (turnId !== undefined && turnId !== null && String(turnId).trim())
+        var explicitTurnId = (turnId !== undefined && turnId !== null && String(turnId).trim())
             ? String(turnId).trim()
-            : getCurrentAssistantTurnId();
-        if (_state.activeBubble) {
-            setReactMessageStatus(_state.activeBubble, 'assistant', 'sent');
+            : '';
+        if (explicitTurnId && _state.turnId !== explicitTurnId) {
+            return false;
+        }
+        var resolvedTurnId = explicitTurnId || getCurrentAssistantTurnId();
+        var bubblesToFinalize = Array.isArray(_state.turnBubbles) ? _state.turnBubbles.slice() : [];
+        if (_state.activeBubble && bubblesToFinalize.indexOf(_state.activeBubble) === -1) {
+            bubblesToFinalize.push(_state.activeBubble);
+        }
+        for (var bi = 0; bi < bubblesToFinalize.length; bi++) {
+            setReactMessageStatus(bubblesToFinalize[bi], 'assistant', 'sent');
         }
         _state.endSealed = true;
+        _state.turnVersionFresh = false;
         _state.pendingMusicCommand = '';
         if (_state.structuredStreaming) {
             _state.buffer = '';
@@ -2023,11 +2143,15 @@
             type: 'turn-sealed',
             turnId: resolvedTurnId || null
         });
+        return true;
     }
 
     function flushNow() {
-        _flushPendingRealisticQueue();
-        _notifySubscribers({ type: 'flush', reason: 'manual' });
+        var completed = _flushPendingRealisticQueue();
+        if (completed) {
+            _notifySubscribers({ type: 'flush', reason: 'manual' });
+        }
+        return completed;
     }
 
     // ======================== setReactMessageStatus（覆盖） ========================

@@ -10,10 +10,14 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const APP_CHAT_PATH = path.join(ROOT, 'static', 'app', 'app-chat.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
+const REACT_HOST_GEOMETRY_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'geometry-and-messages.js');
+const REACT_HOST_ACTIONS_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'message-bundle-actions-and-prompts.js');
 
 const APP_CHAT_SOURCE = fs.readFileSync(APP_CHAT_PATH, 'utf8');
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
+const REACT_HOST_GEOMETRY_SOURCE = fs.readFileSync(REACT_HOST_GEOMETRY_PATH, 'utf8');
+const REACT_HOST_ACTIONS_SOURCE = fs.readFileSync(REACT_HOST_ACTIONS_PATH, 'utf8');
 
 const ALL_16_STREAMING_GLOBALS = [
     '_realisticGeminiQueue',
@@ -622,20 +626,49 @@ test('avatar update events are registered once (no duplicate listeners from app-
     assert.equal((h.addedListeners['neko:tutorial-chat-identity-changed'] || []).length, 1);
     assert.equal((h.addedListeners['chat-avatar-display-updated'] || []).length, 1);
 
-    // Direct yui-guide- message without turnId never gets a fabricated turnId
-    h.host.appendMessage({
+    // Exercise the REAL React chat host appendMessage path (geometry-and-messages + message-bundle-actions-and-prompts)
+    // while an active assistant turnId is set on the pipeline: yui-guide- direct host calls must NOT inherit/fabricate turnId.
+    const realHostI = {
+        _sortKeySeq: 0,
+        state: { messages: [], _galgameRequestSeq: 0 },
+        renderWindow() {},
+        isCatLocalChatActive() { return false; },
+    };
+    const hostWin = {
+        __appReactChatWindowParts: realHostI,
+        appState: { lanlan_name: 'Neko' },
+        _nekoAssistantTurnId: 'active-real-turn',
+        addEventListener() {},
+        dispatchEvent() { return true; },
+    };
+    hostWin.window = hostWin;
+    const hostCtx = vm.createContext({
+        window: hostWin,
+        console: { log() {}, warn() {}, error() {} },
+        Date,
+        document: { addEventListener() {}, documentElement: { dataset: {} } },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        setTimeout() { return 1; },
+        clearTimeout() {},
+    });
+    vm.runInContext(REACT_HOST_GEOMETRY_SOURCE, hostCtx, { filename: 'geometry-and-messages.js' });
+    vm.runInContext(REACT_HOST_ACTIONS_SOURCE, hostCtx, { filename: 'message-bundle-actions-and-prompts.js' });
+    realHostI.renderWindow = () => {};
+    realHostI.appendMessage({
         id: 'yui-guide-step-1',
         role: 'assistant',
         author: 'Yui',
         blocks: [{ type: 'text', text: 'Welcome!' }],
         status: 'streaming',
     });
-    assert.equal(h.messages[0].turnId, undefined);
+    assert.equal(realHostI.state.messages.length, 1);
+    assert.equal(realHostI.state.messages[0].id, 'yui-guide-step-1');
+    assert.equal(realHostI.state.messages[0].turnId, undefined);
 
-    // Calling appendMessage without setting turnId also leaves turnId undefined
+    // Calling adapter appendMessage without setting turnId also leaves turnId undefined
     assert.equal(h.window._nekoAssistantTurnId, null);
     h.window.appendMessage('No turn id message', 'gemini', true);
-    assert.equal(h.messages[1].turnId, undefined);
+    assert.equal(h.messages[0].turnId, undefined);
 });
 
 test('legacy global write counter tracks external writes only and dev warnings stay gated off by default', () => {
@@ -686,6 +719,8 @@ test('sealTurnEnd flushes buffered realistic tail into draining phase and ingest
     assert.equal(sealDrainResult.cancelled, false);
     assert.equal(h.messages.length, 2);
     assert.equal(h.messages[1].blocks[0].text, 'Buffered tail.');
+    assert.equal(h.messages[0].status, 'sent', 'earlier bubble must be finalized on sealTurnEnd');
+    assert.equal(h.messages[1].status, 'sent', 'post-seal tail bubble must exit streaming status');
     assert.equal(pipeline.getSnapshot().phase, 'sealed');
     assert.equal(pipeline.isInFlight(), false);
 
@@ -698,4 +733,246 @@ test('sealTurnEnd flushes buffered realistic tail into draining phase and ingest
     assert.equal(pipeline.getSpokenText(), 'Spoken part one and part two');
     assert.equal(h.subtitleUpdates[h.subtitleUpdates.length - 1], 'Spoken part one and part two');
     assert.equal(h.captionEvents[h.captionEvents.length - 1].text, 'Spoken part one and part two');
+});
+
+test('failed character switch rollback restores turnId and compact captions without reviving cancelled queue work', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Simulate active turn on old socket (S.assistantTurnId + _nekoAssistantTurnId)
+    h.window.appState.assistantTurnId = 'turn-old-socket';
+    h.window._nekoAssistantTurnId = 'turn-old-socket';
+    h.window.appendMessage('First sentence. Queued second sentence. ', 'gemini', true);
+    await h.flushMicrotasks();
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].turnId, 'turn-old-socket');
+
+    // Waiter on the cancelled realistic queue
+    const cancelledWaiter = pipeline.whenDrained('turn-old-socket');
+
+    // Step 1: app-character.js snapshots only the 5 display fields
+    const previousChatTurnState = {
+        currentGeminiMessage: h.window.currentGeminiMessage,
+        _geminiTurnFullText: h.window._geminiTurnFullText,
+        _geminiTurnEndSealed: Boolean(h.window._geminiTurnEndSealed),
+        currentTurnGeminiBubbles: h.window.currentTurnGeminiBubbles.slice(),
+        currentTurnGeminiAttachments: h.window.currentTurnGeminiAttachments.slice(),
+    };
+
+    // Step 2: app-character.js runs pre-switch reset (clears turnId & cancels queue)
+    h.window._resetReactChatSwitchState();
+    h.window.currentGeminiMessage = null;
+    h.window._geminiTurnFullText = '';
+    h.window._geminiTurnEndSealed = false;
+    h.window.currentTurnGeminiBubbles = [];
+    h.window.currentTurnGeminiAttachments = [];
+    assert.equal(h.window._nekoAssistantTurnId, null);
+    const waiterRes = await cancelledWaiter;
+    assert.equal(waiterRes.drained, false);
+    assert.equal(waiterRes.cancelled, true);
+
+    // Step 3: switch fails before socket teardown -> app-character.js rolls back only the 5 fields
+    h.window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
+    h.window._geminiTurnFullText = previousChatTurnState._geminiTurnFullText;
+    h.window._geminiTurnEndSealed = previousChatTurnState._geminiTurnEndSealed;
+    h.window.currentTurnGeminiBubbles = previousChatTurnState.currentTurnGeminiBubbles;
+    h.window.currentTurnGeminiAttachments = previousChatTurnState.currentTurnGeminiAttachments;
+
+    // turnId is restored automatically while cancelled queue stays empty
+    assert.equal(h.window._nekoAssistantTurnId, 'turn-old-socket');
+    assert.equal(h.window._realisticGeminiQueue.length, 0);
+
+    // Advance timers: cancelled second sentence from before switch must NOT revive
+    await h.advanceTime(5000);
+    assert.equal(h.messages.length, 1, 'cancelled queue work must not revive after rollback');
+
+    // Continuation chunk from old socket still updates compact captions and tags turnId
+    const captionsBefore = h.captionEvents.length;
+    h.window.appendMessage('Resumed continuation. ', 'gemini', false);
+    await h.flushMicrotasks();
+    assert.ok(h.captionEvents.length > captionsBefore, 'compact captions must keep updating after failed-switch rollback');
+    assert.equal(h.captionEvents[h.captionEvents.length - 1].turnId, 'turn-old-socket');
+    assert.equal(h.messages[h.messages.length - 1].turnId, 'turn-old-socket');
+
+    // Negative check: if switch succeeded and cleared S.assistantTurnId, rollback must NOT resurrect stale turnId
+    h.window._resetReactChatSwitchState();
+    h.window.appState.assistantTurnId = null;
+    h.window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
+    assert.equal(h.window._nekoAssistantTurnId, null, 'cleared S.assistantTurnId must not resurrect old turnId');
+});
+
+test('beginTurn version stays valid across isNewMessage:true first chunk and subsequent chunks for text and spoken streams', () => {
+    const h = createPipelineHarness({ mergeMessages: true });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Text stream: capture V right after beginTurn(), pass { version: V, isNewMessage: true } on first chunk
+    pipeline.beginTurn({ turnId: 'turn-ver-text' });
+    const vText = pipeline.getSnapshot().version;
+    assert.equal(
+        pipeline.ingestTextChunk('Hello ', { version: vText, isNewMessage: true }),
+        true,
+        'first chunk with captured version and isNewMessage:true must succeed',
+    );
+    assert.equal(pipeline.getSnapshot().version, vText, 'first chunk must not self-invalidate turn version');
+    assert.equal(
+        pipeline.ingestTextChunk('world!', { version: vText, isNewMessage: false }),
+        false,
+    );
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].blocks[0].text, 'Hello world!');
+
+    // Spoken stream: capture V right after beginTurn(), pass { version: V, isNewMessage: true } on first spoken chunk
+    pipeline.beginTurn({ turnId: 'turn-ver-spoken' });
+    const vSpoken = pipeline.getSnapshot().version;
+    pipeline.ingestSpokenStreamText('Spoken part 1', 'turn-ver-spoken', { version: vSpoken, isNewMessage: true });
+    assert.equal(pipeline.getSnapshot().version, vSpoken, 'first spoken chunk must not self-invalidate turn version');
+    pipeline.ingestSpokenStreamText('part 2', 'turn-ver-spoken', { version: vSpoken, ttsCutover: true });
+    assert.equal(h.window._geminiTurnSpokenText, 'Spoken part 1 part 2');
+
+    // After reset(), old version vSpoken is genuinely invalidated and dropped
+    pipeline.reset('character-switch');
+    pipeline.ingestSpokenStreamText('stale spoken', 'turn-ver-spoken', { version: vSpoken });
+    assert.equal(h.window._geminiTurnSpokenText, '');
+    assert.equal(
+        pipeline.ingestTextChunk('stale text', { version: vText, isNewMessage: false }),
+        false,
+    );
+});
+
+test('named whenDrained cancels after reset or null turnId clear while unnamed whenDrained still checks queue', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // After reset(), current turnId is null -> whenDrained('turn-A') MUST report cancelled, not drained
+    pipeline.beginTurn({ turnId: 'turn-A' });
+    pipeline.reset('character-switch');
+    const afterResetNamed = await pipeline.whenDrained('turn-A');
+    assert.equal(afterResetNamed.drained, false);
+    assert.equal(afterResetNamed.cancelled, true);
+
+    // Unnamed whenDrained() still reflects empty queue
+    const afterResetUnnamed = await pipeline.whenDrained();
+    assert.equal(afterResetUnnamed.drained, true);
+    assert.equal(afterResetUnnamed.cancelled, false);
+
+    // Clearing window._nekoAssistantTurnId = null cancels registered named waiters, leaving unnamed waiter intact
+    pipeline.beginTurn({ turnId: 'turn-B' });
+    pipeline.ingestTextChunk('One. Two. ', { isNewMessage: false });
+    await h.flushMicrotasks();
+    const namedWaiter = pipeline.whenDrained('turn-B');
+    const unnamedWaiter = pipeline.whenDrained();
+    h.window._nekoAssistantTurnId = null;
+
+    const namedRes = await namedWaiter;
+    assert.equal(namedRes.drained, false);
+    assert.equal(namedRes.cancelled, true);
+
+    await h.advanceTime(2500);
+    const unnamedRes = await unnamedWaiter;
+    assert.equal(unnamedRes.drained, true);
+    assert.equal(unnamedRes.cancelled, false);
+});
+
+test('synchronous reset inside bubble-created subscriber stops flushNow batch and prevents stale lastBubbleTime overwrite', async () => {
+    // 1) flushNow() stops emitting remaining items and skips idle/flush notifications if subscriber calls reset()
+    const h1 = createPipelineHarness({ mergeMessages: false, startNow: 500000 });
+    const p1 = h1.window.AssistantTurnPipeline;
+    p1.beginTurn({ turnId: 'turn-flush-reset' });
+    h1.window._realisticGeminiQueue.push(
+        { text: 'First queued.', turnId: 'turn-flush-reset' },
+        { text: 'Second queued should drop.', turnId: 'turn-flush-reset' },
+    );
+    const events1 = [];
+    let resetTriggered = false;
+    p1.subscribe((snap, evt) => {
+        events1.push(evt.type);
+        if (!resetTriggered && evt.type === 'bubble-created') {
+            resetTriggered = true;
+            p1.reset('character-switch');
+        }
+    });
+    const completed = p1.flushNow();
+    assert.equal(completed, false);
+    assert.equal(h1.messages.length, 1, 'second queued bubble must not be emitted after subscriber reset');
+    assert.equal(h1.window.currentGeminiMessage, null, 'activeBubble must stay cleared after reset');
+    assert.equal(h1.idleEvents.length, 0, 'invalidated flush batch must not emit neko-realistic-queue-idle');
+    assert.equal(events1.includes('flush'), false, 'invalidated flush batch must not emit flush subscriber event');
+
+    // 2) processRealisticQueue must not overwrite reset lastBubbleTime when subscriber resets in bubble-created
+    const h2 = createPipelineHarness({ mergeMessages: false, startNow: 600000 });
+    const p2 = h2.window.AssistantTurnPipeline;
+    p2.beginTurn({ turnId: 'turn-worker-reset' });
+    let workerResetDone = false;
+    p2.subscribe((_snap, evt) => {
+        if (!workerResetDone && evt.type === 'bubble-created') {
+            workerResetDone = true;
+            p2.reset('character-switch');
+        }
+    });
+    p2.ingestTextChunk('Trigger worker reset. Second sentence. ', { isNewMessage: false });
+    await h2.flushMicrotasks();
+    assert.equal(h2.window._lastBubbleTime, 0, 'stale worker must not overwrite cleared lastBubbleTime after reset');
+});
+
+test('structured conversion emits neko-realistic-queue-idle only when busy and reports createdVisibleBubble accurately across segments', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Segment 1: create 1 normal bubble + 1 queued sentence (queue is busy)
+    pipeline.beginTurn({ turnId: 'turn-struct-seg' });
+    pipeline.ingestTextChunk('Intro one. Queued two. ', { isNewMessage: false });
+    await h.flushMicrotasks();
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.idleEvents.length, 0);
+
+    // Structured chunk arrives while realistic queue is busy -> clears queue and dispatches idle ONCE
+    const upgraded = pipeline.ingestTextChunk('```js\nconst a = 1;\n```\n', { isNewMessage: false });
+    assert.equal(upgraded, false, 'upgrading existing bubble must report createdVisibleBubble=false');
+    assert.equal(h.idleEvents.length, 1, 'busy-to-idle structured conversion must emit neko-realistic-queue-idle');
+
+    // Subsequent structured chunk while queue is already idle must NOT emit duplicate idle event
+    pipeline.ingestTextChunk('const b = 2;\n', { isNewMessage: false });
+    assert.equal(h.idleEvents.length, 1, 'already-idle structured update must not re-emit neko-realistic-queue-idle');
+
+    // Seal segment 1 (1 bubble exists), then start segment 2 directly with markdown -> must report createdVisibleBubble=true!
+    pipeline.sealTurnEnd('turn-struct-seg');
+    const createdInSeg2 = h.window.appendMessage('```py\nprint(1)\n```\n', 'gemini', true);
+    assert.equal(createdInSeg2, true, 'first structured bubble in a new segment must report createdVisibleBubble=true');
+});
+
+test('controlled write entry points reject mismatched explicit turnId before mutating active turn state', () => {
+    const h = createPipelineHarness({ mergeMessages: true });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    pipeline.beginTurn({ turnId: 'turn-B' });
+    const vB = pipeline.getSnapshot().version;
+    assert.equal(pipeline.ingestTextChunk('Turn B text.', { version: vB, turnId: 'turn-B' }), true);
+    assert.equal(h.messages.length, 1);
+    assert.equal(h.messages[0].status, 'streaming');
+
+    // Mismatched turnId on ingestTextChunk (direct or nested in options) must be rejected without touching state
+    assert.equal(pipeline.ingestTextChunk('Stale A', { version: vB, turnId: 'turn-A' }), false);
+    assert.equal(pipeline.ingestTextChunk('Stale A opt', { version: vB, options: { turn_id: 'turn-A' } }), false);
+    assert.equal(h.window._geminiTurnFullText, 'Turn B text.');
+
+    // Mismatched turnId on ingestSpokenStreamText must be rejected without touching spoken state
+    assert.equal(pipeline.ingestSpokenStreamText('Stale spoken A', 'turn-A', { version: vB }), false);
+    assert.equal(h.window._geminiTurnSpokenSplit, false);
+
+    // Mismatched turnId on sealTurnEnd must NOT mark B as sent or seal B
+    assert.equal(pipeline.sealTurnEnd('turn-A'), false);
+    assert.equal(h.window._geminiTurnEndSealed, false);
+    assert.equal(h.messages[0].status, 'streaming');
+
+    // Matching turnId seals B cleanly
+    assert.equal(pipeline.sealTurnEnd('turn-B'), true);
+    assert.equal(h.window._geminiTurnEndSealed, true);
+    assert.equal(h.messages[0].status, 'sent');
+
+    // Omitted turnId still seals the current active turn
+    pipeline.beginTurn({ turnId: 'turn-C' });
+    assert.equal(pipeline.ingestTextChunk('Turn C text.', { isNewMessage: false }), true);
+    assert.equal(pipeline.sealTurnEnd(), true);
+    assert.equal(h.window._geminiTurnEndSealed, true);
+    assert.equal(h.messages[1].status, 'sent');
 });
