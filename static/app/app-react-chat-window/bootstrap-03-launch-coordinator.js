@@ -881,7 +881,7 @@
             inFlightBootIntent = null;
             bootPromise = null;
             if (bootPhase === 'booting') {
-                bootPhase = 'idle';
+                bootPhase = openTransitionsCount > 0 ? 'ready' : 'idle';
             }
             var machine = getMachine();
             if (!machine) return;

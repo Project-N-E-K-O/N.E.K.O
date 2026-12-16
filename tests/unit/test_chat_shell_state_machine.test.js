@@ -2458,3 +2458,105 @@ test('setViewProps routes minimized through setChatSurfaceMode (honoring audio l
   assert.equal(host.getState().minimized, true);
   assert.equal(page.w.localStorage.getItem('neko.reactChatWindow.chatSurfaceMode'), 'full', 'theater override must not overwrite persisted user preference');
 });
+
+test('setViewProps expanded mode cancels in-flight full collapse started via setViewProps(minimized) without openWindow', async (t) => {
+  const page = await createHostPage(t, { web: true, sameWindow: false, dataInitialMode: 'full' });
+  const host = page.w.reactChatWindowHost;
+  await host.openWindow({ source: 'user' });
+  await page.clock.advance(50);
+  assert.equal(host.getChatSurfaceMode(), 'full');
+
+  host.setViewProps({ chatSurfaceMode: 'minimized' });
+  assert.equal(page.parts.isMinimizeTransitioning, true);
+  assert.equal(page.shell.classList.contains('is-collapsing'), true);
+
+  // Expanded viewProps arrives before the 420ms collapse finishes (without calling openWindow).
+  host.setViewProps({ chatSurfaceMode: 'compact', compactChatState: 'input' });
+  assert.equal(page.parts.isMinimizeTransitioning, false);
+  assert.equal(page.shell.classList.contains('is-collapsing'), false);
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(page.props.compactChatState, 'input');
+
+  await page.clock.advance(1000);
+  assert.equal(page.shell.classList.contains('is-minimized'), false, 'cancelled full collapse must not overwrite compact/input');
+  assert.equal(host.getChatSurfaceMode(), 'compact');
+  assert.equal(page.props.compactChatState, 'input');
+});
+
+test('closing a window that became visible during initial boot keeps bootPhase ready so late auto is ignored', async (t) => {
+  const openGate = deferred();
+  const dispatchedOpens = [];
+  const desktopHost = {
+    chatSurface: {
+      getLatestSnapshot: () => ({
+        protocolVersion: 1,
+        seq: 1,
+        visible: false,
+        renderActive: false,
+        surfaceMode: 'compact',
+        effectiveSurfaceMode: 'compact',
+        suppressions: [],
+        ownerLease: null,
+        hostKind: 'pet',
+      }),
+      dispatchCommand: (command) => {
+        if (command.kind === 'request-open') {
+          dispatchedOpens.push(command.source);
+          return openGate.promise;
+        }
+        return Promise.resolve({
+          accepted: true,
+          snapshot: {
+            protocolVersion: 1,
+            seq: 3,
+            visible: false,
+            renderActive: false,
+            surfaceMode: 'compact',
+            effectiveSurfaceMode: 'compact',
+            suppressions: ['user-closed'],
+            ownerLease: null,
+            hostKind: 'pet',
+          },
+        });
+      },
+    },
+  };
+
+  const page = await createHostPage(t, { sameWindow: true, desktopHost });
+  const host = page.w.reactChatWindowHost;
+
+  const pBoot = host.openWindow({ source: 'auto' });
+  await flush();
+  assert.deepEqual(dispatchedOpens, ['auto']);
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'booting');
+
+  // Host pushes visible:true before request-open IPC replies -> window is shown (openTransitionsCount = 1), still booting.
+  page.w.dispatchEvent(new page.w.CustomEvent('neko:chat-surface-state-snapshot', {
+    detail: {
+      protocolVersion: 1,
+      seq: 2,
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      effectiveSurfaceMode: 'compact',
+      suppressions: [],
+      ownerLease: null,
+      hostKind: 'pet',
+    },
+  }));
+  assert.equal(page.overlay.hidden, false);
+  assert.equal(host.getLaunchCoordinatorState().openTransitionsCount, 1);
+
+  // User closes while initial request-open IPC is still pending -> bootPhase must preserve 'ready' (not drop back to 'idle').
+  host.closeWindow();
+  await flush();
+  assert.equal(host.getLaunchCoordinatorState().bootPhase, 'ready');
+  openGate.resolve({ accepted: true });
+  await pBoot;
+
+  // Late auto open after close MUST be ignored without sending another request-open.
+  const lateAuto = await host.openWindow({ source: 'auto' });
+  assert.equal(lateAuto.ignored, true);
+  assert.equal(lateAuto.reason, 'already-ready-auto');
+  assert.deepEqual(dispatchedOpens, ['auto']);
+});
