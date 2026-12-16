@@ -37,7 +37,7 @@ import re
 from typing import Any, TypeVar
 
 from fastapi import HTTPException, routing as fastapi_routing
-from starlette.routing import compile_path
+from starlette.routing import Mount, compile_path
 
 from ._shared import logger, validate_lanlan_name
 from .task_registry import (
@@ -66,6 +66,8 @@ class CharacterWriteMode(str, Enum):
 
 
 CHARACTER_WRITE_POLICY_ATTR = "_character_write_policy"
+
+_POLICY_GENERATION = 0
 
 _RouteHandlerT = TypeVar("_RouteHandlerT", bound=Callable[..., Any])
 
@@ -126,7 +128,9 @@ def character_write_policy(
     policy = CharacterWritePolicy(mode=mode, param=param, reason=reason)
 
     def _decorate(func: _RouteHandlerT) -> _RouteHandlerT:
+        global _POLICY_GENERATION
         setattr(func, CHARACTER_WRITE_POLICY_ATTR, policy)
+        _POLICY_GENERATION += 1
         return func
 
     return _decorate
@@ -160,11 +164,29 @@ class _CompiledRouteMatch:
     path_rule: CompiledPathWriteRule | None
 
 
-def _iter_http_routes(
+@dataclass(frozen=True)
+class _RouteContainerWatch:
+    """Lightweight structural fingerprint for one FastAPI/Starlette route container."""
+
+    owner: Any
+    routes: Any
+    route_count: int
+    router: Any
+    routes_version: int | None
+
+
+def _iter_route_match_items(
     routes: Any,
     prefix: str = "",
-) -> Iterator[tuple[str, Any]]:
-    """Yield ``(full_path_template, leaf_route)`` across flat, tree-router, and Mount layouts."""
+) -> Iterator[tuple[str, Any, Any]]:
+    """Yield ordered leaf routes and ``Mount`` dispatch boundaries.
+
+    Yields either ``("route", full_path_template, leaf_route)`` or
+    ``("mount_barrier", mount_path_regex, None)``. Emitting a method-independent
+    barrier right after each ``Mount``'s children preserves Starlette's dispatch
+    boundary: requests matching a ``Mount`` prefix enter the mounted sub-app and
+    never fall through to lower-precedence top-level routes on 404/405.
+    """
     if not routes:
         return
     iter_contexts = getattr(fastapi_routing, "iter_route_contexts", None)
@@ -181,13 +203,98 @@ def _iter_http_routes(
         else:
             full_path = prefix
         underlying = getattr(route, "original_route", route)
-        nested_routes = getattr(underlying, "routes", None)
         endpoint = getattr(route, "endpoint", None)
+        if isinstance(underlying, Mount) and endpoint is None:
+            nested_routes = getattr(underlying, "routes", None)
+            if nested_routes:
+                yield from _iter_route_match_items(nested_routes, prefix=full_path)
+            barrier_template = f"{full_path.rstrip('/')}/{{path:path}}"
+            yield "mount_barrier", compile_path(barrier_template)[0], None
+            continue
+        nested_routes = getattr(underlying, "routes", None)
         if nested_routes is not None and endpoint is None:
-            yield from _iter_http_routes(nested_routes, prefix=full_path)
+            yield from _iter_route_match_items(nested_routes, prefix=full_path)
             continue
         if isinstance(full_path, str) and full_path:
-            yield full_path, route
+            yield "route", full_path, route
+
+
+def _iter_http_routes(
+    routes: Any,
+    prefix: str = "",
+) -> Iterator[tuple[str, Any]]:
+    """Yield ``(full_path_template, leaf_route)`` across flat, tree-router, and Mount layouts."""
+    for kind, path_or_regex, route in _iter_route_match_items(routes, prefix=prefix):
+        if kind == "route":
+            yield path_or_regex, route
+
+
+def _collect_route_container_watches(
+    app: Any,
+) -> tuple[_RouteContainerWatch, ...] | None:
+    """Collect O(containers) route-table watches so cache hits avoid walking all routes."""
+    watches: list[_RouteContainerWatch] = []
+    seen_route_ids: set[int] = set()
+
+    def _visit(owner: Any, routes: Any, router: Any) -> bool:
+        if routes is None:
+            return True
+        routes_id = id(routes)
+        if routes_id in seen_route_ids:
+            return True
+        if getattr(owner, "routes", None) is not routes:
+            return False
+        try:
+            route_count = len(routes)
+        except TypeError:
+            return False
+        seen_route_ids.add(routes_id)
+        watches.append(
+            _RouteContainerWatch(
+                owner=owner,
+                routes=routes,
+                route_count=route_count,
+                router=router,
+                routes_version=(
+                    getattr(router, "_routes_version", None)
+                    if router is not None
+                    else None
+                ),
+            )
+        )
+        for item in routes:
+            orig_router = getattr(item, "original_router", None)
+            if orig_router is not None:
+                if not _visit(
+                    orig_router,
+                    getattr(orig_router, "routes", None),
+                    orig_router,
+                ):
+                    return False
+                continue
+            if getattr(item, "endpoint", None) is not None:
+                continue
+            nested_app = getattr(item, "app", None)
+            if nested_app is not None and hasattr(nested_app, "routes"):
+                nested_routes = getattr(nested_app, "routes", None)
+                nested_router = getattr(nested_app, "router", None)
+                if not _visit(nested_app, nested_routes, nested_router):
+                    return False
+            elif not isinstance(item, Mount) and hasattr(item, "routes"):
+                if not _visit(
+                    item,
+                    getattr(item, "routes", None),
+                    getattr(item, "router", None),
+                ):
+                    return False
+        return True
+
+    root_routes = getattr(app, "routes", None)
+    if root_routes is None:
+        return None
+    if not _visit(app, root_routes, getattr(app, "router", None)):
+        return None
+    return tuple(watches)
 
 
 class CharacterLifecycleGate:
@@ -240,8 +347,10 @@ class CharacterLifecycleGate:
         self._releasing_counts: dict[str, int] = {}
 
         # Lazily compiled path-write rules derived from app.routes metadata.
-        # Stores only immutable metadata/compiled regexes (never live containers).
-        self._compiled_route_signature: tuple[Any, ...] | None = None
+        # Cache hits validate only O(routers/mounts) container watches with zero
+        # route-tree traversal or per-request allocation.
+        self._compiled_policy_generation: int = -1
+        self._compiled_container_watches: tuple[_RouteContainerWatch, ...] | None = None
         self._compiled_path_rules: tuple[CompiledPathWriteRule, ...] = ()
         self._compiled_match_rules_by_method: dict[
             str, tuple[_CompiledRouteMatch, ...]
@@ -330,6 +439,33 @@ class CharacterLifecycleGate:
 
     # ── Declarative route write-policy compilation & matching ────────────
 
+    def invalidate_compiled_routes(self) -> None:
+        """Drop cached compiled route rules so the next lookup recompiles."""
+        self._compiled_policy_generation = -1
+        self._compiled_container_watches = None
+        self._compiled_path_rules = ()
+        self._compiled_match_rules_by_method = {}
+
+    def _is_route_cache_fresh(self, app: Any) -> bool:
+        """Return True iff the bound app's router containers are unchanged."""
+        watches = self._compiled_container_watches
+        if not watches or watches[0].owner is not app:
+            return False
+        if self._compiled_policy_generation != _POLICY_GENERATION:
+            return False
+        for watch in watches:
+            if getattr(watch.owner, "routes", None) is not watch.routes:
+                return False
+            if len(watch.routes) != watch.route_count:
+                return False
+            if (
+                watch.router is not None
+                and getattr(watch.router, "_routes_version", None)
+                != watch.routes_version
+            ):
+                return False
+        return True
+
     def _ensure_compiled_route_rules(
         self,
     ) -> tuple[
@@ -340,29 +476,36 @@ class CharacterLifecycleGate:
         app = self._current_app()
         if app is None:
             return (), {}
-        leaf_routes = tuple(_iter_http_routes(getattr(app, "routes", None)))
-        signature = (
-            id(app),
-            tuple(
-                (
-                    id(getattr(route, "original_route", route)),
-                    full_path,
-                    tuple(sorted(getattr(route, "methods", None) or ())),
-                    id(endpoint := getattr(route, "endpoint", None)),
-                    get_route_write_policy(endpoint),
-                )
-                for full_path, route in leaf_routes
-            ),
-        )
-        if signature == self._compiled_route_signature:
+        if self._is_route_cache_fresh(app):
             return (
                 self._compiled_path_rules,
                 self._compiled_match_rules_by_method,
             )
 
+        policy_generation = _POLICY_GENERATION
+        watches = _collect_route_container_watches(app)
+        ordered_items = tuple(_iter_route_match_items(getattr(app, "routes", None)))
+
         path_rules: list[CompiledPathWriteRule] = []
-        by_method: dict[str, list[_CompiledRouteMatch]] = {}
-        for full_path, route in leaf_routes:
+        compiled_sequence: list[
+            tuple[frozenset[str] | None, _CompiledRouteMatch]
+        ] = []
+        all_methods: set[str] = set()
+
+        for kind, path_or_regex, route in ordered_items:
+            if kind == "mount_barrier":
+                compiled_sequence.append(
+                    (
+                        None,
+                        _CompiledRouteMatch(
+                            path_regex=path_or_regex,
+                            path_rule=None,
+                        ),
+                    )
+                )
+                continue
+
+            full_path = path_or_regex
             methods = frozenset(
                 str(m).upper()
                 for m in (getattr(route, "methods", None) or ())
@@ -399,19 +542,32 @@ class CharacterLifecycleGate:
                 )
                 path_rules.append(compiled_path_rule)
 
-            entry = _CompiledRouteMatch(
-                path_regex=path_regex,
-                path_rule=compiled_path_rule,
+            all_methods.update(methods)
+            compiled_sequence.append(
+                (
+                    methods,
+                    _CompiledRouteMatch(
+                        path_regex=path_regex,
+                        path_rule=compiled_path_rule,
+                    ),
+                )
             )
-            for method_name in methods:
-                by_method.setdefault(method_name, []).append(entry)
+
+        by_method: dict[str, list[_CompiledRouteMatch]] = {
+            method_name: [] for method_name in all_methods
+        }
+        for methods_or_none, entry in compiled_sequence:
+            target_methods = all_methods if methods_or_none is None else methods_or_none
+            for method_name in target_methods:
+                by_method[method_name].append(entry)
 
         compiled_paths = tuple(path_rules)
         compiled_by_method = {
             method_name: tuple(entries)
             for method_name, entries in by_method.items()
         }
-        self._compiled_route_signature = signature
+        self._compiled_policy_generation = policy_generation
+        self._compiled_container_watches = watches
         self._compiled_path_rules = compiled_paths
         self._compiled_match_rules_by_method = compiled_by_method
         return compiled_paths, compiled_by_method

@@ -18,6 +18,7 @@ from app import memory_server
 from app.memory_server import (
     browser_routes,
     external_import_routes,
+    lifecycle_gate as lifecycle_gate_module,
     refine_loops,
     review,
     routes,
@@ -32,6 +33,7 @@ from app.memory_server.lifecycle_gate import (
     get_route_write_policy,
 )
 from app.memory_server.task_registry import CharacterTaskKind, CharacterTaskRegistry, SlotBinding
+from memory.reflection import ReflectionEngine
 
 _FASTAPI_DOC_PATHS = frozenset({
     "/openapi.json",
@@ -129,6 +131,125 @@ def _callee_names(func) -> set[str]:
             elif isinstance(target, ast.Name):
                 names.add(target.id)
     return names
+
+
+def _is_optional_write_guard_with(node: ast.AST) -> bool:
+    """Return True if ``node`` is a ``with guard_render_writes(runtime._optional_character_write)``."""
+    if not isinstance(node, (ast.With, ast.AsyncWith)):
+        return False
+    for item in node.items:
+        expr = item.context_expr
+        if not isinstance(expr, ast.Call):
+            continue
+        func = expr.func
+        func_name = (
+            func.id
+            if isinstance(func, ast.Name)
+            else func.attr if isinstance(func, ast.Attribute) else None
+        )
+        if func_name != "guard_render_writes" or len(expr.args) != 1:
+            continue
+        arg = expr.args[0]
+        is_optional_guard_ref = (
+            isinstance(arg, ast.Attribute)
+            and arg.attr == "_optional_character_write"
+            and isinstance(arg.value, ast.Name)
+            and arg.value.id == "runtime"
+        ) or (
+            isinstance(arg, ast.Name)
+            and arg.id == "_optional_character_write"
+        )
+        if is_optional_guard_ref:
+            return True
+    return False
+
+
+def _call_name(call: ast.Call) -> str | None:
+    target = call.func
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    if isinstance(target, ast.Name):
+        return target.id
+    return None
+
+
+def _assert_allowed_writes_strictly_guarded(
+    endpoint,
+    allowed: frozenset[str],
+    path: str,
+) -> None:
+    """Verify every allowed optional write runs strictly under ``guard_render_writes(runtime._optional_character_write)``."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(endpoint)))
+    fn_nodes = [
+        node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    assert len(fn_nodes) == 1
+    root_fn = fn_nodes[0]
+
+    # Identify nested helpers whose bodies invoke any allowed optional write.
+    nested_write_helpers: set[str] = set()
+    for stmt in root_fn.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            helper_calls = {
+                name
+                for sub in ast.walk(stmt)
+                if isinstance(sub, ast.Call)
+                and (name := _call_name(sub)) is not None
+            }
+            if helper_calls & allowed:
+                nested_write_helpers.add(stmt.name)
+
+    guarded_with_count = 0
+    unguarded_writes: list[str] = []
+    unguarded_helper_refs: list[str] = []
+    guarded_helper_refs: set[str] = set()
+
+    def _scan(node: ast.AST, in_guard: bool) -> None:
+        nonlocal guarded_with_count
+        if node is not root_fn and isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            # Nested helper bodies are checked via their reference sites below;
+            # skip descending into their definition unless they aren't tracked.
+            if node.name in nested_write_helpers:
+                return
+        if _is_optional_write_guard_with(node):
+            guarded_with_count += 1
+            for child in node.body:
+                _scan(child, True)
+            return
+        if isinstance(node, ast.Call):
+            name = _call_name(node)
+            if name in allowed and not in_guard:
+                unguarded_writes.append(name)
+        elif isinstance(node, ast.Name) and node.id in nested_write_helpers:
+            if in_guard:
+                guarded_helper_refs.add(node.id)
+            else:
+                unguarded_helper_refs.append(node.id)
+        for child in ast.iter_child_nodes(node):
+            _scan(child, in_guard)
+
+    _scan(root_fn, False)
+
+    assert guarded_with_count >= 1, (
+        f"Guarded optional-write GET {path} must enter "
+        f"with guard_render_writes(runtime._optional_character_write)"
+    )
+    assert unguarded_writes == [], (
+        f"Guarded optional-write GET {path} invokes {unguarded_writes} "
+        f"outside guard_render_writes(runtime._optional_character_write)"
+    )
+    assert unguarded_helper_refs == [], (
+        f"Guarded optional-write GET {path} references write helper(s) "
+        f"{unguarded_helper_refs} outside guard_render_writes(runtime._optional_character_write)"
+    )
+    assert nested_write_helpers <= guarded_helper_refs, (
+        f"Guarded optional-write GET {path} defines write helper(s) "
+        f"{sorted(nested_write_helpers - guarded_helper_refs)} not invoked inside guard"
+    )
 
 
 def _app_route_policies():
@@ -287,9 +408,7 @@ def test_unannotated_and_readonly_get_routes_have_no_direct_character_writes():
                 f"unexpected write helper(s): {sorted(forbidden)}"
             )
             if allowed:
-                assert "guard_render_writes" in calls, (
-                    f"Guarded optional-write GET {path} must wrap writes in guard_render_writes"
-                )
+                _assert_allowed_writes_strictly_guarded(endpoint, allowed, path)
 
     assert len(unannotated_paths) >= 10, f"unannotated={unannotated_paths}"
     assert "/internal/knowledge/availability" in unannotated_paths
@@ -351,8 +470,10 @@ def test_character_write_policy_validation_and_identity_preservation():
 
 
 @pytest.mark.unit
-def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidates_cache():
-    """Standalone gate honors FastAPI route precedence, Mounts, dynamic ops, and invalidation."""
+def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidates_cache(
+    monkeypatch,
+):
+    """Standalone gate honors FastAPI route precedence, Mounts, zero-walk cache hits, and invalidation."""
     probe_app = FastAPI()
     gate = CharacterLifecycleGate(app=probe_app)
 
@@ -371,16 +492,30 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
     async def _dynamic_op(lanlan_name: str):
         return {"name": lanlan_name}
 
-    # Consecutive calls hit the compiled-rule cache without rebuilding.
+    # Consecutive calls hit the compiled-rule cache with zero route-tree walk.
     rules_first = gate.compiled_path_write_rules()
+    walk_calls = 0
+    real_iter_items = lifecycle_gate_module._iter_route_match_items
+
+    def _counting_iter_items(routes_arg, prefix=""):
+        nonlocal walk_calls
+        if not prefix:
+            walk_calls += 1
+        return real_iter_items(routes_arg, prefix=prefix)
+
+    monkeypatch.setattr(
+        lifecycle_gate_module,
+        "_iter_route_match_items",
+        _counting_iter_items,
+    )
     rules_second = gate.compiled_path_write_rules()
     assert rules_first is rules_second
-
-    # Earlier EXEMPT literal route wins over later parameterized PATH route.
     assert gate.match_path_write("/items/global", "POST") is None
     assert gate.match_path_write("/items/alice", "POST") == "alice"
     assert gate.match_path_write("/items/ alice ", "POST") == "alice"
     assert gate.match_path_write("/items/alice", "GET") is None
+    assert walk_calls == 0
+
     assert gate.derived_scoped_write_ops() == frozenset({"dynamic_op"})
     assert gate.derived_scoped_write_ops(prefix="/internal/memory") == frozenset({"dynamic_op"})
 
@@ -392,10 +527,12 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
 
     rules_after_add = gate.compiled_path_write_rules()
     assert rules_after_add is not rules_first
+    assert walk_calls == 1
     assert gate.match_path_write("/internal/memory/bob/nested/op2", "POST") == "bob"
     assert gate.derived_scoped_write_ops() == frozenset({"dynamic_op", "nested/op2"})
+    assert walk_calls == 1
 
-    # Tree-router APIRouter via include_router is traversed and matched.
+    # Tree-router APIRouter via include_router is traversed, matched, and watched.
     included_router = APIRouter(prefix="/included")
 
     @included_router.post("/write/{lanlan_name}")
@@ -405,9 +542,22 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
 
     probe_app.include_router(included_router)
     assert gate.match_path_write("/included/write/dave", "POST") == "dave"
+    walks_before_sub_hit = walk_calls
     assert gate.compiled_path_write_rules() is gate.compiled_path_write_rules()
+    assert walk_calls == walks_before_sub_hit
 
-    # Mounted sub-apps with custom path param names are compiled recursively.
+    # Adding a route to an already-included APIRouter invalidates automatically.
+    @included_router.post("/write2/{lanlan_name}")
+    @character_write_policy(CharacterWriteMode.PATH)
+    async def _included_write2(lanlan_name: str):
+        return {"name": lanlan_name}
+
+    assert gate.match_path_write("/included/write2/erin", "POST") == "erin"
+    assert walk_calls == walks_before_sub_hit + 1
+
+    # Mounted sub-apps compile recursively AND enforce Starlette's Mount
+    # dispatch boundary so unmatched sub-app paths never fall through to later
+    # top-level routes (turning a sub-app 404/405 into a 409).
     sub_app = FastAPI()
 
     @sub_app.post("/act/{character_name}")
@@ -416,15 +566,69 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
         return {"name": character_name}
 
     probe_app.mount("/mounted", sub_app)
-    assert gate.match_path_write("/mounted/act/carol", "POST") == "carol"
 
-    # Mutating a handler's policy attribute invalidates cache via signature check.
+    # Register an opaque ASGI Mount (no .routes attribute) as well.
+    async def _opaque_asgi_app(_scope, _receive, _send):
+        return None
+
+    probe_app.mount("/opaque", _opaque_asgi_app)
+
+    @probe_app.post("/mounted/other/{lanlan_name}")
+    @character_write_policy(CharacterWriteMode.PATH)
+    async def _shadowed_after_mount_post(lanlan_name: str):
+        return {"name": lanlan_name}
+
+    @probe_app.put("/mounted/other/{lanlan_name}")
+    @character_write_policy(CharacterWriteMode.PATH)
+    async def _shadowed_after_mount_put(lanlan_name: str):
+        return {"name": lanlan_name}
+
+    @probe_app.post("/opaque/{lanlan_name}")
+    @character_write_policy(CharacterWriteMode.PATH)
+    async def _shadowed_after_opaque_mount(lanlan_name: str):
+        return {"name": lanlan_name}
+
+    @probe_app.post("/mounted2/{lanlan_name}")
+    @character_write_policy(CharacterWriteMode.PATH)
+    async def _sibling_prefix_after_mount(lanlan_name: str):
+        return {"name": lanlan_name}
+
+    assert gate.match_path_write("/mounted/act/carol", "POST") == "carol"
+    assert gate.match_path_write("/mounted/other/alice", "POST") is None
+    assert gate.match_path_write("/mounted/other/alice", "PUT") is None
+    assert gate.match_path_write("/opaque/alice", "POST") is None
+    assert gate.match_path_write("/mounted2/alice", "POST") == "alice"
+
+    # Cache hits remain zero-walk even with sub-app and opaque ASGI mounts.
+    walks_after_mounts = walk_calls
+    assert gate.match_path_write("/mounted/act/carol", "POST") == "carol"
+    assert gate.match_path_write("/mounted/other/alice", "POST") is None
+    assert walk_calls == walks_after_mounts
+
+    # Adding a route to an already-mounted sub-app invalidates automatically.
+    @sub_app.post("/act2/{character_name}")
+    @character_write_policy(CharacterWriteMode.PATH, param="character_name")
+    async def _mounted_action2(character_name: str):
+        return {"name": character_name}
+
+    assert gate.match_path_write("/mounted/act2/frank", "POST") == "frank"
+    assert walk_calls == walks_after_mounts + 1
+
+    # Re-decorating with character_write_policy invalidates automatically.
+    character_write_policy(
+        CharacterWriteMode.EXEMPT,
+        reason="disabled in test",
+    )(_char_item)
+    assert gate.match_path_write("/items/alice", "POST") is None
+
+    # Raw attribute mutation honors explicit invalidate_compiled_routes().
     setattr(
         _char_item,
         CHARACTER_WRITE_POLICY_ATTR,
-        CharacterWritePolicy(CharacterWriteMode.EXEMPT, reason="disabled in test"),
+        CharacterWritePolicy(CharacterWriteMode.PATH),
     )
-    assert gate.match_path_write("/items/alice", "POST") is None
+    gate.invalidate_compiled_routes()
+    assert gate.match_path_write("/items/alice", "POST") == "alice"
 
     # A PATH policy referencing a non-existent path param fails loudly on compile.
     bad_app = FastAPI()
@@ -437,6 +641,81 @@ def test_standalone_gate_derives_rules_respects_precedence_mounts_and_invalidate
 
     with pytest.raises(ValueError, match="missing path parameter"):
         bad_gate.compiled_path_write_rules()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_get_settings_exempt_get_skips_optional_suppression_write_when_character_held(
+    monkeypatch,
+):
+    """EXEMPT GET /get_settings/{lanlan_name} skips optional suppression writes while held."""
+    name = "只读设置门控角色"
+    monkeypatch.setattr(review, "_publication_held_derived_task_names", {name})
+    monkeypatch.setattr(runtime, "_active_character_requests", {})
+    monkeypatch.setattr(runtime, "_active_character_request_events", {})
+
+    async def _fake_aload_characters():
+        return {"猫娘": {name: {}}}
+
+    async def _fake_empty_list(_lanlan_name: str):
+        return []
+
+    async def _fake_render_markdown(_lanlan_name: str, _pending, _confirmed):
+        return f"# Persona for {_lanlan_name}"
+
+    load_calls: list[str] = []
+    save_calls: list[str] = []
+
+    async def _recording_load_reflections(lanlan_name: str):
+        load_calls.append(lanlan_name)
+        return []
+
+    async def _recording_save_reflections(lanlan_name: str, active):
+        save_calls.append(lanlan_name)
+
+    fake_persona_manager = SimpleNamespace(
+        arender_persona_markdown=_fake_render_markdown,
+    )
+    real_reflection_engine = ReflectionEngine(
+        fact_store=SimpleNamespace(),
+        persona_manager=fake_persona_manager,
+    )
+    monkeypatch.setattr(runtime, "reflection_engine", real_reflection_engine)
+    monkeypatch.setattr(runtime, "persona_manager", fake_persona_manager)
+    monkeypatch.setattr(runtime._config_manager, "aload_characters", _fake_aload_characters)
+    monkeypatch.setattr(
+        real_reflection_engine,
+        "_aload_reflections_full",
+        _recording_load_reflections,
+    )
+    monkeypatch.setattr(
+        real_reflection_engine,
+        "asave_reflections",
+        _recording_save_reflections,
+    )
+    monkeypatch.setattr(
+        real_reflection_engine,
+        "aget_pending_reflections",
+        _fake_empty_list,
+    )
+    monkeypatch.setattr(
+        real_reflection_engine,
+        "aget_confirmed_reflections",
+        _fake_empty_list,
+    )
+
+    # 1. Held character: GET succeeds for rendering, optional suppression write is skipped.
+    rendered_while_held = await routes.get_settings(name)
+    assert rendered_while_held == f"# Persona for {name}"
+    assert load_calls == []
+    assert save_calls == []
+
+    # 2. Live character: optional suppression refresh runs inside the render guard.
+    review._publication_held_derived_task_names.discard(name)
+    rendered_while_live = await routes.get_settings(name)
+    assert rendered_while_live == f"# Persona for {name}"
+    assert load_calls == [name]
+    assert save_calls == []
 
 
 @pytest.mark.unit
