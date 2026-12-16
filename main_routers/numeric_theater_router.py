@@ -89,7 +89,13 @@ from utils.cloudsave_runtime import (
     cloudsave_writable_transaction,
 )
 from utils.character_memory import character_config_mutation_lock
-from utils.theater_activity import can_retire_cancelled_start, clear_theater_activity, note_theater_session_response
+from utils.takeover_lease import (
+    LeasePhase,
+    TakeoverConflictError,
+    TakeoverKind,
+    TakeoverLease,
+    get_takeover_lease_registry,
+)
 
 
 class _NumericTheaterRoute(APIRoute):
@@ -134,6 +140,172 @@ _turn_request_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionar
 # used to rely on the global lock (restart replacement, resume, package deletion).
 # Lock order: memory operation lock -> character lock -> story guard.
 _memory_operation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+# Track explicit TakeoverKind.THEATER handles keyed by (catgirl_name, claim_id)
+# so requests refresh/release by handle generation and stay isolated from legacy
+# theater_activity mutations when carrying a claim_id.
+_theater_activity_leases: dict[tuple[str, str], TakeoverLease] = {}
+
+
+def _is_active_revoked_fence(
+    registry,
+    lease_key: tuple[str, str],
+    lease: TakeoverLease,
+) -> bool:
+    """Return True while a REVOKED tracked handle still fences a live higher-generation lease."""
+    if lease.phase is not LeasePhase.REVOKED:
+        return False
+    char_name, claim_id = lease_key
+    router_live_ids = {
+        tracked.lease_id
+        for (_, cid), tracked in _theater_activity_leases.items()
+        if cid == claim_id and tracked.is_live
+    }
+    return registry.has_newer_live_theater_lease(
+        char_name,
+        owner_id=claim_id,
+        after_generation=lease.generation,
+        exclude_lease_ids=router_live_ids,
+    )
+
+
+def _prune_dead_theater_leases() -> None:
+    """Drop terminated handles from the router-local theater lease index.
+
+    Preserves REVOKED handles while a live higher-generation lease still exists
+    in the registry so repeated or claim-only release calls stay idempotently
+    fenced without leaking dead entries once that lease finishes.
+    """
+    registry = get_takeover_lease_registry()
+    for lease_key, lease in list(_theater_activity_leases.items()):
+        if lease.is_live:
+            continue
+        if _is_active_revoked_fence(registry, lease_key, lease):
+            continue
+        _theater_activity_leases.pop(lease_key, None)
+
+
+def _parse_theater_activity_payload(response: Any) -> tuple[str, str, str, int, Any] | None:
+    """Extract (catgirl_name, story_id, session_id, lifecycle, status) from a valid theater response."""
+    if not isinstance(response, Mapping) or response.get("ok") is not True:
+        return None
+    session = response.get("session")
+    participants = response.get("participants")
+    if not isinstance(session, Mapping) or not isinstance(participants, Mapping):
+        return None
+    catgirl_name = str(participants.get("catgirl_name") or "").strip()
+    if not catgirl_name:
+        return None
+    story_id = str(session.get("story_package_id") or "").strip()
+    session_id = str(session.get("session_id") or "").strip()
+    lifecycle = session.get("lifecycle_revision", 0)
+    if not isinstance(lifecycle, int) or isinstance(lifecycle, bool):
+        lifecycle = 0
+    return catgirl_name, story_id, session_id, lifecycle, session.get("status")
+
+
+def _release_renamed_session_aliases(
+    registry,
+    *,
+    catgirl_name: str,
+    activity_claim_id: str,
+    story_id: str,
+    session_id: str,
+) -> None:
+    """Release stale old-name handles for the same claim and session after a rename."""
+    if not activity_claim_id or not session_id:
+        return
+    target_identity = (story_id, session_id)
+    for other_key in [
+        k for k in list(_theater_activity_leases)
+        if k[1] == activity_claim_id and k[0] != catgirl_name
+    ]:
+        other_name, _ = other_key
+        other_scope = registry.get_theater_lease_session_scope(
+            other_name, owner_id=activity_claim_id
+        )
+        if other_scope is None or other_scope[:2] != target_identity:
+            continue
+        other_lease = _theater_activity_leases.get(other_key)
+        if other_lease is not None:
+            registry.release_theater_claim(
+                other_name,
+                activity_claim_id=activity_claim_id,
+                expected_lease=other_lease,
+                scope="character",
+                include_isolated=True,
+            )
+            if (
+                _theater_activity_leases.get(other_key) is other_lease
+                and not _is_active_revoked_fence(registry, other_key, other_lease)
+            ):
+                _theater_activity_leases.pop(other_key, None)
+
+
+def _record_theater_session_activity(response: Any, *, activity_claim_id: str = "") -> bool:
+    """Acquire, refresh, or end an explicit TakeoverKind.THEATER lease from a session payload."""
+    parsed = _parse_theater_activity_payload(response)
+    if parsed is None:
+        return False
+    catgirl_name, story_id, session_id, lifecycle, status = parsed
+    registry = get_takeover_lease_registry()
+    scope = (story_id, session_id, lifecycle) if session_id else None
+
+    if status == "ended":
+        registry.end_theater_session(
+            story_id,
+            session_id,
+            lifecycle,
+            lanlan_name=catgirl_name,
+            activity_claim_id=activity_claim_id,
+            include_isolated=True,
+        )
+        _prune_dead_theater_leases()
+        return True
+
+    lease_key = (catgirl_name, activity_claim_id)
+    tracked = _theater_activity_leases.get(lease_key)
+    if tracked is not None:
+        if registry.refresh_theater_lease(tracked, session_scope=scope):
+            _release_renamed_session_aliases(
+                registry,
+                catgirl_name=catgirl_name,
+                activity_claim_id=activity_claim_id,
+                story_id=story_id,
+                session_id=session_id,
+            )
+            return True
+        if (
+            tracked.is_live
+            and registry.get_theater_lease(catgirl_name, owner_id=activity_claim_id) is tracked
+        ):
+            return False
+        if (
+            _theater_activity_leases.get(lease_key) is tracked
+            and not _is_active_revoked_fence(registry, lease_key, tracked)
+        ):
+            _theater_activity_leases.pop(lease_key, None)
+
+    try:
+        lease = registry.acquire(
+            catgirl_name,
+            TakeoverKind.THEATER,
+            owner_id=activity_claim_id,
+            session_scope=scope,
+            isolated=bool(activity_claim_id),
+        )
+    except TakeoverConflictError:
+        _prune_dead_theater_leases()
+        return False
+    _theater_activity_leases[lease_key] = lease
+    _release_renamed_session_aliases(
+        registry,
+        catgirl_name=catgirl_name,
+        activity_claim_id=activity_claim_id,
+        story_id=story_id,
+        session_id=session_id,
+    )
+    _prune_dead_theater_leases()
+    return True
 
 
 def _track_theater_activity(handler):
@@ -151,7 +323,7 @@ def _track_theater_activity(handler):
             return _error("numeric_activity_claim_invalid", 400)
         response = await handler(*args, **kwargs)
         if kwargs.get("claim_activity", True):
-            claimed = note_theater_session_response(response, activity_claim_id=claim)
+            claimed = _record_theater_session_activity(response, activity_claim_id=claim)
             if claim and isinstance(response, dict):
                 response["activity_claimed"] = bool(claimed)
         return response
@@ -1279,7 +1451,7 @@ async def end_numeric_session(request: Request):
                     raise NumericV2StoreRevisionConflictError("numeric_base_revision_mismatch")
                 stored = current
             else:
-                if payload.get("cancelled_start") is True and not can_retire_cancelled_start(
+                if payload.get("cancelled_start") is True and not get_takeover_lease_registry().can_retire_cancelled_theater_start(
                     story_id, session_id, current.session.lifecycle_revision,
                     str(request.headers.get("X-Neko-Theater-Activity", "")).strip(),
                 ):
@@ -1401,14 +1573,17 @@ async def resume_numeric_session(request: Request, claim_activity: bool = True):
 
 @router.post("/session/release")
 async def release_numeric_session_activity(request: Request):
-    """Drop one character's server-side theater activity signal when its capsule exits.
+    """Drop one exiting capsule's server-side theater activity signal.
 
-    Only the character the exiting window performed with is released, so another
-    window's performance keeps its voice/proactive guard. The name is the
-    ``participants.catgirl_name`` this window received from its own session
-    responses, which is exactly the key those responses registered activity
-    under (a later rename does not re-key the registry). Clearing an unknown
-    name is a no-op, and the signal fails open by TTL anyway.
+    When ``activity_claim_id`` is present, releases that window's claim across
+    any character alias (including migrated leases after a server-side rename
+    that the browser has not observed yet) while keeping other open windows'
+    claims intact. If the router's tracked handle for that claim was superseded
+    (``LeasePhase.REVOKED``) by a still-live higher-generation lease, release
+    remains idempotently fenced (across repeated and claim-only requests) until
+    the superseding lease finishes. Unnamed legacy callers without a claim
+    release the supplied ``catgirl_name`` (or its untouched rename-migrated
+    legacy lease) and fail open by TTL anyway.
     """
 
     payload = await _json_object(request)
@@ -1424,7 +1599,99 @@ async def release_numeric_session_activity(request: Request):
     claim = str(payload.get("activity_claim_id") or "").strip()
     if len(claim) > 160 or (not catgirl_name and not claim) or len(catgirl_name) > 256:
         return _error("numeric_release_character_required", 400)
-    clear_theater_activity(catgirl_name, activity_claim_id=claim)
+    registry = get_takeover_lease_registry()
+    if claim:
+        # An activity_claim_id uniquely identifies one exiting theater window;
+        # releasing it with scope="claim" retires every character alias recorded
+        # under that claim (including rename-migrated leases) and tombstones the
+        # claim, while keeping a REVOKED tracked handle idempotently fenced for
+        # as long as a live higher-generation lease exists for that claim.
+        tracked_keys = [k for k in _theater_activity_leases if k[1] == claim]
+        has_revoked_fence = any(
+            _is_active_revoked_fence(registry, lease_key, _theater_activity_leases[lease_key])
+            for lease_key in tracked_keys
+            if lease_key in _theater_activity_leases
+        )
+        tracked = _theater_activity_leases.get((catgirl_name, claim)) if catgirl_name else None
+        if tracked is not None:
+            if has_revoked_fence:
+                if not _is_active_revoked_fence(registry, (catgirl_name, claim), tracked):
+                    released = registry.release_theater_claim(
+                        catgirl_name,
+                        activity_claim_id=claim,
+                        expected_lease=tracked,
+                        scope="character",
+                        include_isolated=True,
+                    )
+                    if (
+                        released
+                        and _theater_activity_leases.get((catgirl_name, claim)) is tracked
+                    ):
+                        _theater_activity_leases.pop((catgirl_name, claim), None)
+            else:
+                released = registry.release_theater_claim(
+                    catgirl_name,
+                    activity_claim_id=claim,
+                    expected_lease=tracked,
+                    scope="claim",
+                    include_isolated=True,
+                )
+                if released:
+                    for lease_key in tracked_keys:
+                        _theater_activity_leases.pop(lease_key, None)
+                elif not any(
+                    _is_active_revoked_fence(
+                        registry, lease_key, _theater_activity_leases[lease_key]
+                    )
+                    for lease_key in tracked_keys
+                    if lease_key in _theater_activity_leases
+                ):
+                    for lease_key in tracked_keys:
+                        _theater_activity_leases.pop(lease_key, None)
+                    registry.release_theater_claim(
+                        "",
+                        activity_claim_id=claim,
+                        scope="claim",
+                        include_isolated=True,
+                    )
+        elif not has_revoked_fence:
+            for lease_key in tracked_keys:
+                _theater_activity_leases.pop(lease_key, None)
+            registry.release_theater_claim(
+                "",
+                activity_claim_id=claim,
+                scope="claim",
+                include_isolated=True,
+            )
+    else:
+        lease_key = (catgirl_name, "")
+        tracked = _theater_activity_leases.get(lease_key)
+        if tracked is not None:
+            released = registry.release_theater_claim(
+                catgirl_name,
+                activity_claim_id="",
+                expected_lease=tracked,
+                include_isolated=True,
+            )
+            if released:
+                if _theater_activity_leases.get(lease_key) is tracked:
+                    _theater_activity_leases.pop(lease_key, None)
+            elif not _is_active_revoked_fence(registry, lease_key, tracked):
+                if _theater_activity_leases.get(lease_key) is tracked:
+                    _theater_activity_leases.pop(lease_key, None)
+                if registry.get_theater_lease(catgirl_name, owner_id="") is None:
+                    registry.release_theater_claim(
+                        catgirl_name,
+                        activity_claim_id="",
+                        include_isolated=True,
+                    )
+        else:
+            registry.release_theater_claim(
+                catgirl_name,
+                activity_claim_id="",
+                include_isolated=True,
+            )
+    _prune_dead_theater_leases()
     return {"ok": True}
 
 

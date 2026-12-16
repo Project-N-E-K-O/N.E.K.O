@@ -43,7 +43,11 @@ from enum import Enum
 from typing import Any, Awaitable, Callable, Dict
 
 from utils.logger_config import get_module_logger
-from utils.takeover_lease import get_takeover_lease_registry
+from utils.takeover_lease import (
+    TakeoverKind,
+    get_takeover_lease_registry,
+    normalize_takeover_kind,
+)
 
 logger = get_module_logger(__name__)
 
@@ -209,6 +213,19 @@ def is_external_route_locked(
             return True
     if lease_registry.is_locked(lanlan_name, exclude_kind=exclude_kind, explicit_only=True):
         return True
+    # ICEBREAKER is not registered in _kinds and still activates via the legacy
+    # icebreaker_route_state view; recognize its EXCLUSIVE lease (with exact-key
+    # lookup) so turn.py's slash-command pre-check (is_route_slot_taken),
+    # game_router /route/start, visit_router, and is_character_lifecycle_locked
+    # stay aligned with TakeoverLeaseRegistry.
+    if normalize_takeover_kind(exclude_kind) is not TakeoverKind.ICEBREAKER:
+        exclusive = lease_registry.get_exclusive_lease(lanlan_name)
+        if (
+            exclusive is not None
+            and exclusive.kind is TakeoverKind.ICEBREAKER
+            and exclusive.is_locked
+        ):
+            return True
     return False
 
 
