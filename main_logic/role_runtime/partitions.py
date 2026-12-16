@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from collections.abc import Iterator
 from typing import Protocol
@@ -69,7 +69,7 @@ class Partition:
             >= self.concurrency
         ):
             raise SessionError("partition unavailable")
-        branch = kernel.fork(
+        with kernel.scoped_fork(
             host.root,
             self.kind,
             permissions={"publish", "share"},
@@ -77,12 +77,8 @@ class Partition:
             ttl=self.ttl,
             max_bytes=self.max_bytes,
             preemptible=preemptible,
-        )
-        try:
+        ) as branch:
             yield branch
-        finally:
-            with suppress(SessionError):
-                kernel.destroy(branch)
 
     async def wait_read(
         self, host: _PartitionHost | None, branch: SessionHandle | None, request, *,
@@ -128,25 +124,54 @@ class Partition:
                     return False
             return (changed is None or not changed.done()) and loop.time() < deadline and current()
 
+        ready = asyncio.Event() if disconnected is not None else None
+
+        async def observe():
+            # Only the first successful check admits the read. Later checks
+            # must not block the deadline, task completion or revision changes.
+            while live():
+                if await disconnected():
+                    return
+                ready.set()
+                await asyncio.sleep(poll)
+
         async def start():
+            if ready is not None:
+                await ready.wait()
             return await request(live) if live() else None
 
-        if not live() or (disconnected is not None and await disconnected()):
-            return None
-        task = asyncio.create_task(start(), name=name)
-        pending = {task, changed} if changed is not None else {task}
+        workers = []
         try:
-            # Revision loss wakes immediately. Other inputs have no common signal.
-            while not task.done():
-                if not live() or (disconnected is not None and await disconnected()):
+            if not live():
+                return None
+            task = asyncio.create_task(start(), name=name)
+            workers.append(task)
+            observer = None
+            if ready is not None:
+                observer = asyncio.create_task(observe())
+                workers.append(observer)
+            pending = set(workers)
+            if changed is not None:
+                pending.add(changed)
+            try:
+                while live():
+                    if observer is not None and observer.done():
+                        observer.result()
+                        return None
+                    if task.done():
+                        break
+                    await asyncio.wait(
+                        pending, timeout=min(poll, deadline - loop.time()),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                else:
                     return None
-                await asyncio.wait(pending, timeout=min(poll, deadline - loop.time()),
-                                   return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for worker in workers:
+                    if not worker.done():
+                        worker.cancel()
+                await asyncio.gather(*workers, return_exceptions=True)
             return task.result() if live() else None
         finally:
-            if not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            elif not task.cancelled():
-                # A transport error and revocation can complete together.
-                task.exception()
+            if changed is not None:
+                changed.cancel()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 
@@ -37,18 +37,47 @@ def _current(db: sqlite3.Connection, role: str) -> tuple[int, bytes | None]:
     return generation, payload
 
 
+@contextmanager
+def _checkpoint(path: Path, *, write: bool):
+    # A hot rollback journal after a process crash requires write access.
+    # mode=rw never creates a missing database.
+    target = path if write else path.resolve().as_uri() + "?mode=rw"
+    try:
+        with closing(sqlite3.connect(target, uri=not write)) as db, db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='role_sessions' COLLATE NOCASE"
+            ).fetchone()
+            if not table:
+                # Only a pristine database can be an interrupted first save.
+                if (
+                    db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+                    or db.execute("PRAGMA schema_version").fetchone() != (0,)
+                ):
+                    raise CheckpointError("missing checkpoint schema")
+                if not write:
+                    yield None
+                    return
+                db.execute(
+                    "CREATE TABLE role_sessions (role TEXT PRIMARY KEY,"
+                    " generation INTEGER NOT NULL, payload BLOB NOT NULL, digest BLOB NOT NULL)"
+                )
+            yield db
+    except sqlite3.DatabaseError as exc:
+        # Extended result codes carry SQLite's primary code in the low byte.
+        # Preserve lock, I/O and other operational failures for the caller.
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+        if code not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise
+        raise CheckpointError("invalid checkpoint database") from exc
+
+
 def load(path: Path, role: str) -> tuple[int, dict | None]:
     if not path.exists():
         return 0, None
-    # A hot rollback journal after a process crash requires write access.
-    # mode=rw never creates a missing database.
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True)) as db:
-        db.execute("BEGIN")
-        if not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-            # First save still in progress or interrupted before its first commit.
-            if db.execute("PRAGMA schema_version").fetchone() == (0,):
-                return 0, None
-            raise CheckpointError("missing checkpoint schema")
+    with _checkpoint(path, write=False) as db:
+        if db is None:
+            return 0, None
         generation, data = _current(db, role)
     if data is None:
         return generation, None
@@ -66,12 +95,7 @@ def save(path: Path, role: str, expected: int, state: dict) -> int:
         state, ensure_ascii=False, allow_nan=False, separators=(",", ":")
     ).encode()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS role_sessions (role TEXT PRIMARY KEY,"
-            " generation INTEGER NOT NULL, payload BLOB NOT NULL, digest BLOB NOT NULL)"
-        )
+    with _checkpoint(path, write=True) as db:
         generation, _ = _current(db, role)
         if generation != expected:
             raise CheckpointError("session checkpoint changed, reload before writing")

@@ -217,3 +217,136 @@ async def test_prepared_watchers_follow_the_registration_outcome(outcome):
     assert first.done() and second.done()
     with pytest.raises(SessionError):
         group.watch(0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["revision", "projection", "prepared"])
+async def test_cancelling_one_waiter_keeps_the_other_listeners_current(kind):
+    kernel = SessionKernel("lan")
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    if kind == "prepared":
+        group = kernel.fork_group(
+            root, (Leaf("facts", 30, 256, {"round": 1}),),
+            permissions=OUTPUT, ttl=30, prepare_only=True,
+        )
+
+        def watch():
+            return group.watch(0)
+
+        invalidate = group.discard
+    else:
+        branch = kernel.fork(root, "game", permissions=OUTPUT)
+        revision = kernel.publish(branch, {"round": 1}) if kind == "projection" else 0
+
+        def watch():
+            if revision:
+                return kernel.watch_projection(branch, revision)[0]
+            return kernel.watch_revision(branch, revision)
+
+        def invalidate():
+            kernel.cancel(branch)
+
+    cancelled, other = watch(), watch()
+    cancelled.cancel()
+    later = watch()
+    assert not other.done() and not later.done()
+    invalidate()
+    assert cancelled.cancelled()
+    assert other.done() and later.done()
+    assert other.result() is None and later.result() is None
+
+
+def test_partition_cleanup_follows_a_resumed_registration():
+    kernel = SessionKernel("lan")
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
+    partition = Partition("game", priority=30, ttl=30, max_bytes=256)
+    with partition.work(host) as branch:
+        kernel.pause(branch)
+        resumed = kernel.resume(branch, permissions=OUTPUT)
+        assert kernel.query(resumed).status == "active"
+    assert kernel.list_sessions() == (kernel.query(root),)
+    with partition.work(host) as replacement:
+        assert replacement.session_id != resumed.session_id
+        kernel.destroy(replacement)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["invalid", "other_table"])
+async def test_unrecognised_checkpoint_has_a_stable_error_and_preserves_the_file(tmp_path, kind):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "original.sqlite"
+    if kind == "invalid":
+        path.write_bytes(b"this is unrelated text")
+    else:
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE unrelated (id INTEGER)")
+            db.commit()
+    before = path.read_bytes()
+    with pytest.raises(CheckpointError):
+        await SessionKernel.load(path, role_id="lan")
+    with pytest.raises(CheckpointError):
+        await SessionKernel("lan").save(path)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", ["deadline", "request", "revision", "cancel"])
+async def test_local_read_observes_completion_while_a_callback_is_suspended(finish):
+    import asyncio
+
+    kernel = SessionKernel("lan")
+    root = kernel.create("expression", permissions=ROOT, priority=100)
+    host = SimpleNamespace(kernel=kernel, root=root, current=lambda: True)
+    partition = Partition("game", priority=30, ttl=0.15 if finish == "deadline" else 10, max_bytes=256)
+    started, checked = asyncio.Event(), asyncio.Event()
+    closed, drained = asyncio.Event(), asyncio.Event()
+    never = asyncio.Event()
+    first = True
+
+    async def delayed():
+        nonlocal first
+        if first and finish != "deadline":
+            first = False
+            return False
+        checked.set()
+        try:
+            await never.wait()
+        finally:
+            closed.set()
+
+    async def request(live):
+        started.set()
+        try:
+            if finish == "request":
+                await checked.wait()
+                return "ready"
+            await never.wait()
+        finally:
+            drained.set()
+
+    with partition.work(host) as branch:
+        async with asyncio.timeout(2):
+            reading = asyncio.create_task(partition.wait_read(
+                host, branch, request, current=host.current, disconnected=delayed, poll=0.01,
+            ))
+            try:
+                await checked.wait()
+                if finish == "revision":
+                    await started.wait()
+                    kernel.cancel(branch)
+                if finish == "cancel":
+                    await started.wait()
+                    reading.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await reading
+                else:
+                    assert await reading == ("ready" if finish == "request" else None)
+                assert closed.is_set()
+                assert started.is_set() == drained.is_set() == (finish != "deadline")
+            finally:
+                reading.cancel()
+                await asyncio.gather(reading, return_exceptions=True)
+    assert kernel.list_sessions() == (kernel.query(root),)

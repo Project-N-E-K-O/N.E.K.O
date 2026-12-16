@@ -39,7 +39,7 @@ class Leaf:
 def cancel_on_change(
     changed: asyncio.Future[None], *, interruptible: Callable[[], bool] | None = None,
 ) -> Iterator[None]:
-    """Bind a disposable in-task read to one shared kernel revision signal.
+    """Bind a disposable in-task read to its kernel revision subscription.
 
     The caller owns its deadline and checks domain authority. A veto lets
     transport cleanup finish, but never admits a result after revocation.
@@ -171,17 +171,24 @@ class _Session:
     expires: float | None = None
     progress: bytes | None = None
     preemptible: bool = False
-    projection_changed: asyncio.Future[None] | None = None
+    projection_changed: set[asyncio.Future[None]] | None = None
 
     def signal(self) -> asyncio.Future[None]:
+        """Each reader owns its wait and can cancel it without waking peers."""
+        signal = asyncio.get_running_loop().create_future()
         if self.projection_changed is None:
-            self.projection_changed = asyncio.get_running_loop().create_future()
-        return self.projection_changed
+            self.projection_changed = set()
+        self.projection_changed.add(signal)
+        signal.add_done_callback(self.projection_changed.discard)
+        return signal
 
     def notify_change(self) -> None:
-        signal, self.projection_changed = self.projection_changed, None
-        if signal is not None and not signal.done():
-            signal.set_result(None)
+        signals, self.projection_changed = self.projection_changed, None
+        if signals is not None:
+            # done() must be visible immediately, before callbacks run.
+            for signal in signals:
+                if not signal.done():
+                    signal.set_result(None)
 
     def current(self, expected: int | None) -> bool:
         return expected is None or (
@@ -475,6 +482,17 @@ class SessionKernel:
         )
         return self._register_one(row)
 
+    @contextmanager
+    def scoped_fork(self, parent: SessionHandle, kind: str, **options) -> Iterator[SessionHandle]:
+        """Release this registration even if a resume rotates its execution handle."""
+        branch = self.fork(parent, kind, **options)
+        row = self._require(branch)
+        try:
+            yield branch
+        finally:
+            if self._sessions.get(branch.session_id) is row:
+                self.destroy(row.handle)
+
     def query(self, handle: SessionHandle) -> SessionInfo | None:
         self._tick()
         row = self._find(handle)
@@ -509,8 +527,8 @@ class SessionKernel:
     def watch_revision(self, source: SessionHandle, revision: int) -> asyncio.Future[None]:
         """Host signal for invalidation, including before the first publication.
 
-        This does not grant a read or advance lazy deadlines. The owner keeps
-        its original deadline. Future callbacks always run off the mutation stack.
+        The caller owns this subscription and should cancel it when finished.
+        The owner keeps its original deadline. Callbacks run off the mutation stack.
         """
         self._tick()
         row = self._require(source, "active")
@@ -519,7 +537,7 @@ class SessionKernel:
         return row.signal()
 
     def watch_projection(self, source: SessionHandle, revision: int) -> tuple[asyncio.Future[None], float]:
-        """Host-only signal shared by readers of one published projection.
+        """An independent subscription to changes of one published projection.
 
         No callbacks run on the transition stack. The caller must also honor
         the remaining lifetime because kernel expiry is lazy.
