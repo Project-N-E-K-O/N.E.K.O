@@ -164,7 +164,11 @@ const exports = provideKnowledgeExports({
 const updates = provideKnowledgeUpdates(() => packs.value,
   () => drawerOpen.value || sourceDialogOpen.value || packDrawerOpen.value || importing.value || exports.publicationOpen
     || pendingPacks.size > 0 || pendingJobs.size > 0 || Boolean(exports.deleting),
-  refreshAfterMutation)
+  activated => {
+    refreshAfterMutation()
+    // A fast update can finish before the jobs list ever observes it in progress.
+    if (activated && activeTab.value === 'entries') void loadEntries()
+  })
 watch(packsLoaded, loaded => { if (loaded) void updates.check() }, { once: true })
 
 const overviewGate = createOverviewRequestGate()

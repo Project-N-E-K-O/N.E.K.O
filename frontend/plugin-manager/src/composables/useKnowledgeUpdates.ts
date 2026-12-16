@@ -3,7 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { knowledgeApi, createKnowledgePublicationId, type KnowledgePack, type KnowledgeUpdate } from '@/api/knowledge'
 
-function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, refresh: () => void) {
+function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, refresh: (activated: boolean) => void) {
   const { t } = useI18n()
   const items = ref<KnowledgeUpdate[]>([])
   const visible = ref(false)
@@ -16,8 +16,8 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   // Only one catalogue request can be in flight. Keep changed keys even after a job settles.
   let changedDuringCheck: Set<string> | undefined
   let checking: ReturnType<typeof readUpdates> | undefined
-  let manualRetry = false
-  let claiming = false
+  const manualRetry = ref(false)
+  const claiming = ref(false)
   let automatic = false
   let acknowledged = false
   // Remember what actually opened even if Memory loses the write or its reply.
@@ -46,30 +46,32 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
   }
   async function retry(key: string) {
     // The author may have published again since a failed download.
-    if (manualRetry) return
-    manualRetry = true
-    const joined = Boolean(checking)
-    let result = await check(true)
-    // The older check may have skipped this pack while its previous job was active.
-    if (joined && result && !result.incomplete && !running.value[key] && !result.items.some(row => row.pack_id === key)) {
-      result = await check(true)
-    }
-    manualRetry = false
-    if (disposed || !result) return
-    if (!result.incomplete || result.items.some(row => row.pack_id === key)) {
-      if (find(key)) open(available.value.filter(row => row.pack_id === key))
-      else ElMessage.info(t('knowledge.reasons.market_update_conflict'))
-    }
-    // The dialog has priority. The visibility watcher claims other notices after it closes.
-    waiting.value = result.items.some(row => row.unread && row.pack_id !== key)
+    if (manualRetry.value) return
+    manualRetry.value = true
+    try {
+      const joined = Boolean(checking)
+      let result = await check(true)
+      if (disposed || !result) return
+      // The older check may have skipped this pack while its previous job was active.
+      if (joined && !result.incomplete && !running.value[key] && !result.items.some(row => row.pack_id === key)) {
+        result = await check(true)
+      }
+      // A failed follow-up leaves the last successful catalogue and its other notices intact.
+      waiting.value = items.value.some(row => row.unread && row.pack_id !== key)
+      if (disposed || !result) return
+      if (!result.incomplete || result.items.some(row => row.pack_id === key)) {
+        if (find(key)) open(available.value.filter(row => row.pack_id === key))
+        else ElMessage.info(t('knowledge.reasons.market_update_conflict'))
+      }
+    } finally { manualRetry.value = false }
   }
   function manual(key?: string) {
-    waiting.value = false
     if (key && failed.value[key]) { void retry(key); return }
+    waiting.value = false
     open(available.value.filter(item => !key || item.pack_id === key))
   }
   function release(rows: KnowledgeUpdate[]) {
-    if (rows.length) void knowledgeApi.notices('release', owner, rows).catch(() => {})
+    if (rows.length) return knowledgeApi.notices('release', owner, rows).catch(() => {})
   }
   function recordDisplay(action: 'shown' | 'manual', rows: KnowledgeUpdate[]) {
     void knowledgeApi.notices(action, owner, rows)
@@ -90,21 +92,24 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
     close()
   }
   function close() {
-    if (automatic && !acknowledged) release(shown.value)
+    if (automatic && !acknowledged) void release(shown.value)
     visible.value = false
     automatic = false
   }
 
   // A late network result must not cover an import, publication or another window.
-  watch([waiting, blocked, hidden, visible], async () => {
-    if (!waiting.value || claiming || blocked() || hidden.value || visible.value) return
-    claiming = true
+  const canPrompt = () => waiting.value && !manualRetry.value && !blocked() && !hidden.value && !visible.value
+  watch([canPrompt, claiming], async ([ready, busy]) => {
+    if (!ready || busy) return
+    claiming.value = true
+    const catalogue = items.value
     const unread = available.value.filter(item => item.unread)
     try {
       if (!unread.length) { waiting.value = false; return }
       const { pack_ids } = await knowledgeApi.notices('claim', owner, unread)
       const rows = unread.filter(row => pack_ids.includes(row.pack_id))
-      if (disposed || blocked() || hidden.value || visible.value || !waiting.value) release(rows)
+      // A retry can replace the catalogue before a previous claim returns.
+      if (disposed || !canPrompt() || catalogue !== items.value) await release(rows)
       else {
         waiting.value = false
         // A failed write can outlive its claim. Retry with the fresh claim, without reopening.
@@ -112,8 +117,12 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
         if (retry.length) recordDisplay('shown', retry)
         open(rows.filter(row => !displayed.has(noticeKey(row)) && find(row.pack_id)), true)
       }
-    } catch { waiting.value = false; incomplete.value = true }
-    finally { claiming = false }
+    } catch {
+      if (catalogue === items.value) {
+        waiting.value = false
+        incomplete.value = true
+      }
+    } finally { claiming.value = false }
   })
 
   let timer: number | undefined
@@ -130,6 +139,7 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       const state = await knowledgeApi.updateProgress()
       if (disposed) return
       let settled = false
+      let activated = false
       let recover = false
       for (const [key, target] of snapshot) {
         // A concurrent check may already have replaced this target.
@@ -148,6 +158,7 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
         }
         const name = packs().find(p => p.pack_id === key)?.source?.name || key
         if (!broken && state.installed[key] === target) {
+          activated = true
           ElMessage.success(name + ' · ' + t('knowledge.updatedPack'))
           items.value = items.value.filter(item => item.pack_id !== key)
           delete failed.value[key]
@@ -162,7 +173,7 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
         settled = true
       }
       pollDelay = settled ? 1200 : Math.min(8000, pollDelay * 2)
-      if (settled) refresh()
+      if (settled) refresh(activated)
       if (recover) await check(true)
     } catch {
       incomplete.value = true
@@ -195,7 +206,7 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       }
       pollDelay = 1200
       poll()
-      if (!retrying && !manualRetry) waiting.value = result.items.some(item => item.unread)
+      if (!retrying && !manualRetry.value) waiting.value = result.items.some(item => item.unread)
       // A settled job and its successor can share a pack ID. Verify against local progress
       // before restarting polling, and keep any changes made during this second read.
       if (confirm.length) {
@@ -235,7 +246,7 @@ function createUpdates(packs: () => KnowledgePack[], blocked: () => boolean, ref
       close()
       pollDelay = 1200
       poll()
-      refresh()
+      refresh(false)
     } catch { ElMessage.error(t('knowledge.updateFailed')) }
     finally { submitted.value = false }
   }
