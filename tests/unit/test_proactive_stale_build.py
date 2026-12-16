@@ -1,12 +1,13 @@
 """A stale Phase 2 build releases the turn and any object handed to the caller."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from main_logic.proactive_chat import contracts, generation
-from main_logic.proactive_chat.attention import ProactiveDispatch
+from main_logic.proactive_chat.attention import Opportunity, ProactiveDispatch
 from main_logic.role_runtime import resources
 
 
@@ -46,6 +47,19 @@ async def test_stale_opportunity_during_phase_two_build_preserves_preemption(mon
             pytest.fail("stale opportunity reached generation")
         raise RuntimeError("stale local build")
 
+    result, release = await _run_draft(monkeypatch, mgr, current, build, rewrite)
+    assert not live and not mgr.state.is_proactive_preempted("s")
+    assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+    # Only the opening expired. Do not synthesize user input to end this round.
+    release.assert_not_awaited()
+    assert pool.diagnostics()["active"] == 0
+    if at_handoff:
+        closed.assert_awaited_once_with()
+    else:
+        closed.assert_not_awaited()
+
+
+async def _run_draft(monkeypatch, mgr, current, build, rewrite):
     if rewrite:
         # Supply a local draft and force a rewrite without reading any history.
         draft = generation.Phase2Generation(None, "[CHAT] A", "A", "CHAT")
@@ -56,10 +70,10 @@ async def test_stale_opportunity_during_phase_two_build_preserves_preemption(mon
         corpus = SimpleNamespace(
             apreload=AsyncMock(),
             score_unanswered_proactive_draft=lambda *a, **kw: None,
-            score_draft=lambda *a, **kw: (generation.ANTI_REPEAT_REGEN_THRESHOLD, {"A": 1.0}),
+            score_draft=Mock(side_effect=[(generation.ANTI_REPEAT_REGEN_THRESHOLD, {"A": 1.0}), (0.0, {})]),
         )
         monkeypatch.setattr("memory.anti_repeat.get_anti_repeat_corpus", lambda: corpus)
-        monkeypatch.setattr(generation, "record_anti_repeat_decision", lambda *a, **kw: None)
+        monkeypatch.setattr(generation, "record_anti_repeat_decision", Mock())
 
     release = AsyncMock(return_value=False)
     monkeypatch.setattr(generation, "_make_proactive_llm", build)
@@ -75,12 +89,54 @@ async def test_stale_opportunity_during_phase_two_build_preserves_preemption(mon
         selected_music_link=None, selected_meme_link=None, music_content=None, meme_content=None,
         is_playing_music=False, music_cooldown=False,
     )
-    assert not live and not mgr.state.is_proactive_preempted("s")
-    assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
-    # Only the opening expired. Do not synthesize user input to end this round.
+    return result, release
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", ["return", "cleanup", "never"])
+async def test_rewrite_rechecks_work_before_scoring_and_recording(monkeypatch, expire):
+    pool = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    mgr = SimpleNamespace(state=SimpleNamespace(is_proactive_preempted=lambda *_: False))
+    work = SimpleNamespace(revision=1)
+    owner = SimpleNamespace(manager=mgr, current=lambda: True, input_revision=0, component=lambda key: work)
+    opening = Opportunity(owner, owner.input_revision, work, work.revision, None)
+    closed = AsyncMock()
+
+    async def rewrite(messages):
+        assert opening.current()
+        if expire == "return":
+            work.revision += 1
+        return SimpleNamespace(content="[CHAT] Another idea.")
+
+    invoke = AsyncMock(side_effect=rewrite)
+
+    @asynccontextmanager
+    async def client():
+        try:
+            yield SimpleNamespace(ainvoke=invoke)
+        finally:
+            if expire == "cleanup":
+                work.revision += 1
+            await closed()
+
+    score = Mock(wraps=generation._score_regenerated_draft)
+    monkeypatch.setattr(generation, "_score_regenerated_draft", score)
+    build = AsyncMock(return_value=client())
+    result, release = await _run_draft(monkeypatch, mgr, opening.current, build, rewrite=True)
+    invoke.assert_awaited_once()
+    closed.assert_awaited_once()
     release.assert_not_awaited()
     assert pool.diagnostics()["active"] == 0
-    if at_handoff:
-        closed.assert_awaited_once_with()
+    if expire == "never":
+        assert result.result is None
+        assert result.response_text == "Another idea."
+        score.assert_called_once()
+        generation.record_anti_repeat_decision.assert_called_once()
+        assert generation.record_anti_repeat_decision.call_args.args[1].outcome == "regen_guard_passed"
     else:
-        closed.assert_not_awaited()
+        assert not opening.current() and not mgr.state.is_proactive_preempted("s")
+        assert result.result is not None
+        assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+        score.assert_not_called()
+        generation.record_anti_repeat_decision.assert_not_called()

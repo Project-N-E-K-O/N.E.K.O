@@ -1872,6 +1872,18 @@ async def _guard_phase2_output(
             used_vision_image=used_vision_image,
         )
 
+    def expired_draft() -> Phase2GuardedOutput | None:
+        # Until delivery, the round owner can discard a stale candidate without
+        # recording a repeat decision or announcing a user turn.
+        if current is None or current():
+            return None
+        return Phase2GuardedOutput(
+            result=ProactiveChatResult(body=_proactive_pass_body(PROACTIVE_REASON_DELIVERY_PREEMPTED))
+        )
+
+    if (expired := expired_draft()) is not None:
+        return expired
+
     music_only_pending = (
         "music" in active_channels
         and selected_music_link is not None
@@ -2041,6 +2053,9 @@ async def _guard_phase2_output(
     except Exception as exc:  # pragma: no cover - defensive
         active_logger.debug("[AntiRepeat] corpus unavailable: %s", exc)
         anti_repeat_corpus = None
+
+    if (expired := expired_draft()) is not None:
+        return expired
 
     if anti_repeat_corpus is not None and not exempt_text_dedup:
         try:
@@ -2258,6 +2273,9 @@ async def _guard_phase2_output(
                     )
                 )
             )
+
+        if (expired := expired_draft()) is not None:
+            return expired
 
         cleaned = (regen_text or "").strip()
         # Unwrapping drops envelope fields such as ``"source":"[PASS]"``, so

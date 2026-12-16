@@ -3,7 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -354,3 +354,62 @@ async def test_phase_two_records_last_snapshot_even_when_stream_stops(pool, monk
     row = pool.snapshot()["proactive"]
     assert row["active"] == 0 and row["attempts"] == row["usage_reports"] == 1
     assert (row["input_tokens"], row["output_tokens"], row["cached_tokens"]) == (5, 1 if preempt else 3, 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [False, True])
+async def test_output_guard_rechecks_work_revision_after_preload(pool, monkeypatch, expire):
+    mgr = _manager()
+    owner = runtime.get_runtime(mgr)
+    work = owner.attach("work", SimpleNamespace(
+        revision=0, read=lambda: {"mode": "leisure", "initiative": "steady", "quiet": False},
+    ))
+    opening = Opportunity.capture(mgr)
+
+    async def preload(_name):
+        await asyncio.sleep(0)
+        if expire:
+            work.revision += 1
+
+    corpus = SimpleNamespace(
+        apreload=AsyncMock(side_effect=preload),
+        score_unanswered_proactive_draft=Mock(return_value=None),
+        score_draft=Mock(return_value=(0.0, {})),
+    )
+    record = Mock()
+    release = AsyncMock()
+    build = AsyncMock()
+    monkeypatch.setattr("memory.anti_repeat.get_anti_repeat_corpus", lambda: corpus)
+    monkeypatch.setattr(
+        generation, "_find_similar_recent_proactive_chat", Mock(return_value=generation.ProactiveSimilarityMatch()),
+    )
+    monkeypatch.setattr(generation, "record_anti_repeat_decision", record)
+    monkeypatch.setattr(generation, "_release_proactive_turn", release)
+    try:
+        assert opening.allowed()
+        output = await generation._guard_phase2_output(
+            current=opening.current, mgr=mgr, proactive_sid="s", lanlan_name="Yui",
+            response_text="Draft", full_text="[CHAT] Draft", source_tag="CHAT", active_channels=[],
+            selected_music_link=None, selected_meme_link=None, music_content=None, meme_content=None,
+            is_playing_music=False, music_cooldown=False, expects_source_tag=True, make_llm=build,
+            messages=[], human_text="test", screenshot_b64=None, phase2_use_vision=False,
+            phase2_disable_thinking=True, proactive_lang="en", master_name="Local",
+        )
+        corpus.apreload.assert_awaited_once_with("Yui")
+        assert not mgr.state.is_proactive_preempted("s")
+        release.assert_not_awaited()
+        build.assert_not_awaited()
+        record.assert_not_called()
+        if expire:
+            assert not opening.current()
+            assert output.result is not None
+            assert output.result.body["reason_code"] == contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED
+            corpus.score_unanswered_proactive_draft.assert_not_called()
+            corpus.score_draft.assert_not_called()
+        else:
+            assert opening.current()
+            assert output.result is None and output.response_text == "Draft"
+            corpus.score_unanswered_proactive_draft.assert_called_once()
+            corpus.score_draft.assert_called_once_with("Yui", "Draft")
+    finally:
+        await owner.aclose()

@@ -347,3 +347,42 @@ async def test_first_output_rechecks_opening_inside_lock(monkeypatch, case):
         assert mgr.state.owner is TurnOwner.NONE
     finally:
         await runtime.close_all([mgr])
+
+
+async def test_expired_draft_skips_dedup_at_guard_entry(monkeypatch):
+    mgr = await _claimed_turn()
+    lifecycle = ProactiveLifecycle(mgr, SessionEvent.PROACTIVE_DONE, "Yui", screenshot_request_id="old-round")
+    view = {"mode": "leisure", "initiative": "steady", "quiet": False}
+    work = runtime.get_runtime(mgr).attach("work", SimpleNamespace(revision=0, read=lambda: view))
+    opening = Opportunity.capture(mgr)
+    assert opening.allowed()
+    text = "A synthetic thought."
+    match = Mock(return_value=generation.ProactiveSimilarityMatch(True, 1.0, text, text))
+    record, model = Mock(), AsyncMock()
+    monkeypatch.setattr(generation, "_proactive_directive_hits", lambda *_: [])
+    monkeypatch.setattr(generation, "_find_similar_recent_proactive_chat", match)
+    monkeypatch.setattr(generation, "record_anti_repeat_decision", record)
+    try:
+        view["mode"] = "work"
+        work.revision += 1
+        assert not opening.current() and lifecycle.owns_round()
+        output = await generation._guard_phase2_output(
+            current=opening.current, mgr=mgr, proactive_sid="s", lanlan_name="Yui",
+            response_text=text, full_text="[CHAT]" + text, source_tag="CHAT", active_channels=[],
+            selected_music_link=None, selected_meme_link=None, music_content=None, meme_content=None,
+            is_playing_music=False, music_cooldown=False, expects_source_tag=True, make_llm=model,
+            messages=[], human_text="", screenshot_b64=None, phase2_use_vision=False,
+            phase2_disable_thinking=True, proactive_lang="en", master_name="Local",
+        )
+        assert output.result.body["action"] == "pass"
+        assert (output.result.body["reason_code"], match.call_count, record.call_count) == (
+            contracts.PROACTIVE_REASON_DELIVERY_PREEMPTED, 0, 0,
+        )
+        model.assert_not_called()
+        assert mgr.state.owner is TurnOwner.PROACTIVE
+        mgr.send_user_activity.assert_not_awaited()
+        await lifecycle.finalize(output.result)
+        assert mgr.state.phase is ProactivePhase.IDLE
+        assert mgr.state.owner is TurnOwner.NONE
+    finally:
+        await runtime.close_all([mgr])
