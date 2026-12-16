@@ -26,6 +26,18 @@ const chatMirrorSource = (() => {
             return null;
         }
     }
+    if (process.env.MUSIC_UI_SOURCE_PATH) {
+        if (/\bwindow\.__nekoMirrorChatAppend\s*=(?!=)/.test(source)) {
+            return null;
+        }
+        const siblingMirrorPath = path.resolve(
+            path.dirname(process.env.MUSIC_UI_SOURCE_PATH),
+            '../app/cross-window-chat-mirror.js'
+        );
+        if (fs.existsSync(siblingMirrorPath)) {
+            return fs.readFileSync(siblingMirrorPath, 'utf8');
+        }
+    }
     return fs.readFileSync(path.join(root, 'static/app/cross-window-chat-mirror.js'), 'utf8');
 })();
 
