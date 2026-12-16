@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import aclosing, asynccontextmanager
+from contextlib import aclosing, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -94,12 +94,16 @@ class _ProactiveCall:
             return
 
     async def ainvoke(self, *args, **kwargs):
-        response = await self._client.ainvoke(*args, **kwargs)
+        # Forward only. service._merge_phase1_parts_within_token_budget limits candidates,
+        # and Phase 2 repairs reuse the assembled system message.
+        response = await self._client.ainvoke(*args, **kwargs)  # noqa: LLM_INPUT_BUDGET
         self._observe(response)
         return response
 
     async def astream(self, *args, **kwargs):
-        async with aclosing(self._client.astream(*args, **kwargs)) as stream:
+        # Forward only. Phase2PromptContext gets one Phase 1 pick and the profile slice
+        # capped by USER_PROFILE_PROACTIVE_P2_RENDER_MAX_TOKENS.
+        async with aclosing(self._client.astream(*args, **kwargs)) as stream:  # noqa: LLM_INPUT_BUDGET
             async for chunk in stream:
                 self._observe(chunk)
                 yield chunk
@@ -113,6 +117,17 @@ class ProactiveDispatch:
     def _check(self):
         if not self.current():
             raise DispatchSkipped(PROACTIVE_REASON_DELIVERY_PREEMPTED)
+
+    @contextmanager
+    def attempt(self):
+        """Recheck the round after preparation and reserve one actual generation."""
+        from main_logic.role_runtime.resources import inference_budget as pool
+
+        self._check()
+        with pool.attempt(self.role_id, "proactive") as admitted:
+            if not admitted:
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_BUSY)
+            yield
 
     def wrap(self, build):
         """Keep the original async client factory contract, including retries."""
@@ -134,10 +149,7 @@ class ProactiveDispatch:
             client = await build(*args, **kwargs)
         async with client as llm:
             # A user input can retire this round during client construction.
-            self._check()
-            with pool.attempt(self.role_id, "proactive") as admitted:
-                if not admitted:
-                    raise DispatchSkipped(PROACTIVE_REASON_PASS_BUSY)
+            with self.attempt():
                 call = _ProactiveCall(llm)
                 try:
                     yield call

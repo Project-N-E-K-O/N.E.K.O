@@ -1,5 +1,6 @@
 """Synthetic turns at the ordinary proactive service and model boundaries."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -204,6 +205,69 @@ async def test_stream_releases_original_turn_on_busy_or_user_input(pool, monkeyp
     assert pool.diagnostics()["active"] == 0
     release.assert_awaited_once_with(mgr, "s")
     await runtime.close_all([mgr])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["busy", "disabled", "success", "fallback", "cancelled", "error"])
+async def test_messenger_respects_shared_slot_and_releases_before_fallback(pool, monkeypatch, case):
+    if case == "disabled":
+        monkeypatch.setenv("NEKO_ROLE_RUNTIME", "0")
+    mgr = _manager()
+    mgr.state = SimpleNamespace(is_proactive_preempted=lambda sid: False)
+    opening = Opportunity.capture(mgr)
+    dispatch = ProactiveDispatch(opening.owner.kernel.role_id, opening.current) if opening else None
+
+    async def request(*args, **kwargs):
+        assert pool.snapshot()["proactive"]["active"] == (0 if case == "disabled" else 1)
+        if case == "cancelled":
+            raise asyncio.CancelledError
+        if case == "error":
+            raise RuntimeError("synthetic failure")
+        return SimpleNamespace(succeeded=case == "success", text="ok")
+
+    async def complete(**kwargs):
+        assert pool.snapshot()["proactive"]["active"] == 0
+        return generation.Phase2Generation(result=contracts.ProactiveChatResult(body={"done": True}))
+
+    messenger = AsyncMock(side_effect=request)
+    fallback = AsyncMock(side_effect=complete)
+    finish = AsyncMock(side_effect=complete)
+    release = AsyncMock(return_value=False)
+    monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *args, **kwargs: True)
+    monkeypatch.setattr(generation, "request_messenger_proactive_turn", messenger)
+    monkeypatch.setattr(generation, "_generate_phase2_stream", fallback)
+    monkeypatch.setattr(generation, "_finalize_messenger_phase2_output", finish)
+    monkeypatch.setattr(generation, "_release_proactive_turn", release)
+    phase = generation._run_phase2_generation(
+        dispatch=dispatch, round_is_current=dispatch.current if dispatch else None, mgr=mgr, proactive_sid="s",
+        model_config=SimpleNamespace(conversation_model="synthetic", vision_model="", image_choice=None),
+        lanlan_name="Yui", proactive_lang="en", master_name="Local", system_prompt="test",
+        dynamic_context="", screenshot_b64=None, focus_thinking=False, expects_source_tag=True,
+        active_channels=[], selected_music_link=None, selected_meme_link=None, music_content=None,
+        meme_content=None, is_playing_music=False, music_cooldown=False,
+        messenger_privacy_mode_check=AsyncMock(return_value=False),
+    )
+    try:
+        if case in {"busy", "disabled"}:
+            with pool.attempt("B", "deliberation") as admitted:
+                assert admitted
+                result = await phase
+                assert pool.diagnostics()["active"] == 1  # B still owns its slot.
+            if case == "busy":
+                assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_BUSY
+                release.assert_awaited_once_with(mgr, "s")
+        elif case in {"cancelled", "error"}:
+            with pytest.raises(asyncio.CancelledError if case == "cancelled" else RuntimeError):
+                await phase
+        else:
+            assert (await phase).result.body == {"done": True}
+        assert messenger.await_count == int(case != "busy")
+        assert finish.await_count == int(case == "success")
+        assert fallback.await_count == int(case in {"fallback", "disabled"})
+        assert pool.snapshot()["proactive"]["attempts"] == int(case not in {"busy", "disabled"})
+        assert pool.diagnostics()["active"] == 0
+    finally:
+        await runtime.close_all([mgr])
 
 
 @pytest.mark.asyncio

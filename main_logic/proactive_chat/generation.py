@@ -17,7 +17,7 @@
 
 import asyncio
 import json
-from contextlib import aclosing, suppress
+from contextlib import aclosing, nullcontext, suppress
 import logging
 import re
 from dataclasses import dataclass
@@ -1184,11 +1184,17 @@ async def _run_phase2_generation(
             for_owner_block=clean_for_owner,
             log=active_logger,
         )
-        messenger_outcome = await request_messenger_proactive_turn(
-            messenger_payload,
-            lanlan_name=lanlan_name,
-            log=active_logger,
-        )
+        # Return the shared slot before any fallback starts its own call.
+        try:
+            with dispatch.attempt() if dispatch is not None else nullcontext():
+                messenger_outcome = await request_messenger_proactive_turn(
+                    messenger_payload,
+                    lanlan_name=lanlan_name,
+                    log=active_logger,
+                )
+        except DispatchSkipped as skipped:
+            await _release_proactive_turn(mgr, proactive_sid)
+            return Phase2GuardedOutput(result=ProactiveChatResult(body=_proactive_pass_body(skipped.reason)))
         if messenger_outcome.succeeded and on_model_reply is not None:
             on_model_reply()
             on_model_reply = None
