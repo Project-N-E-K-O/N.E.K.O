@@ -688,7 +688,7 @@
             });
             mirrorChan = {
                 postMessage: function (payload) {
-                    bus.publish(THEATER_MIRROR_BUS_TOPIC, payload, { targetScope: 'pet' });
+                    return bus.publish(THEATER_MIRROR_BUS_TOPIC, payload, { targetScope: 'pet' });
                 },
                 close: function () {
                     if (typeof unsub === 'function') { unsub(); unsub = null; }
@@ -706,14 +706,81 @@
         return !!(state.active && mirrorChan && Date.now() - mirrorAliveAt < 3500
             && c && typeof c.enabled === 'function' && c.enabled() && desktopRuntimeRole() === 'compact');
     }
+    function buildTrimmedMirrorProps(viewProps, keepHistoryCount) {
+        var tp = viewProps && viewProps.theaterPresentation;
+        if (!tp || !Array.isArray(tp.history)) return viewProps;
+        return Object.assign({}, viewProps, {
+            theaterPresentation: Object.assign({}, tp, {
+                history: tp.history.slice(tp.history.length - keepHistoryCount)
+            })
+        });
+    }
+    function publishMirrorProps(viewProps) {
+        var wireMessage = { t: 'props', props: viewProps, sessionId: state.sessionId };
+        var res;
+        try {
+            res = mirrorChan.postMessage(wireMessage);
+        } catch (_) {
+            return false;
+        }
+        if (!(res && typeof res === 'object' && res.ok === false)) {
+            return true;
+        }
+        if (res.reason === 'payload-too-large') {
+            var tp = viewProps && viewProps.theaterPresentation;
+            var history = tp && Array.isArray(tp.history) ? tp.history : null;
+            if (history && history.length > 1) {
+                var bus = getCrossWindowBus();
+                var lo = 1, hi = history.length - 1, best = 0;
+                if (bus && typeof bus.validateMessage === 'function') {
+                    while (lo <= hi) {
+                        var mid = Math.floor((lo + hi) / 2);
+                        var candidate = {
+                            t: 'props',
+                            props: buildTrimmedMirrorProps(viewProps, mid),
+                            sessionId: state.sessionId
+                        };
+                        var check = bus.validateMessage({
+                            protocolVersion: 1,
+                            topic: THEATER_MIRROR_BUS_TOPIC,
+                            targetScope: 'pet',
+                            payload: candidate
+                        });
+                        if (check && check.ok) {
+                            best = mid;
+                            lo = mid + 1;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    if (best > 0) {
+                        try {
+                            var retryRes = mirrorChan.postMessage({
+                                t: 'props',
+                                props: buildTrimmedMirrorProps(viewProps, best),
+                                sessionId: state.sessionId
+                            });
+                            return !(retryRes && typeof retryRes === 'object' && retryRes.ok === false);
+                        } catch (_) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
     function mirrorProps(viewProps) {
         if (!mirrorActive()) { if (mirrorHidden) releaseMirror(); return; }
         // The session is part of the key: a replaced session with identical props still reaches the mirror.
         var key = state.sessionId + '\u0001' + JSON.stringify(viewProps);
         if (key !== mirrorLast) {
-            mirrorLast = key;
             // The session travels with the box, and comes back with every input from it.
-            try { mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId }); } catch (_) {}
+            if (!publishMirrorProps(viewProps)) {
+                releaseMirror();
+                return;
+            }
+            mirrorLast = key;
         }
         if (!mirrorHidden && state.phase !== 'loading') {
             mirrorHidden = true;

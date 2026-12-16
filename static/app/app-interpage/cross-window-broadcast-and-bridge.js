@@ -505,11 +505,25 @@
             var existing = _pendingYuiGuideChatReplay[i];
             if (!existing || existing.action !== action) continue;
             if (entryMessageId && existing.messageId === entryMessageId) {
+                var mergedPayload = cloned;
+                if (action === 'yui_guide_update_chat_message') {
+                    var prevPatch = existing.payload && existing.payload.patch && typeof existing.payload.patch === 'object'
+                        ? existing.payload.patch
+                        : null;
+                    var nextPatch = cloned.patch && typeof cloned.patch === 'object'
+                        ? cloned.patch
+                        : null;
+                    if (prevPatch && nextPatch) {
+                        mergedPayload = Object.assign({}, existing.payload, cloned, {
+                            patch: Object.assign({}, prevPatch, nextPatch)
+                        });
+                    }
+                }
                 _pendingYuiGuideChatReplay[i] = {
                     action: action,
                     messageId: entryMessageId,
-                    timestamp: cloned.timestamp,
-                    payload: cloned,
+                    timestamp: mergedPayload.timestamp,
+                    payload: mergedPayload,
                     recordedAt: now
                 };
                 replaced = true;

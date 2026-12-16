@@ -1161,7 +1161,11 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
     pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
         action: 'yui_guide_update_chat_message',
         messageId: 'tut-1',
-        patch: { blocks: [{ type: 'text', text: 'streamed-v1' }] },
+        patch: {
+            status: 'sent',
+            actions: [{ id: 'act-1', label: 'Continue' }],
+            blocks: [{ type: 'text', text: 'streamed-v1' }],
+        },
         timestamp: 1002,
     });
     pet.win.__appInterpageParts.nekoBroadcastChannel.postMessage({
@@ -1190,10 +1194,12 @@ test('app-interpage replays buffered tutorial chat messages to reloaded or late-
 
     await new Promise((resolve) => setTimeout(resolve, 25));
 
-    // /chat_full recovered BOTH same-ms appends + coalesced latest streamed update!
+    // /chat_full recovered BOTH same-ms appends + merged partial update patches (preserving status & actions + latest blocks)!
     assert.deepEqual(fullAppends.map((m) => m.id), ['tut-1', 'tut-2'], 'late-opened /chat_full must recover all same-ms tutorial appends');
-    const finalText = (fullUpdates[0]?.patch?.blocks?.[0]?.text) || fullAppends[0]?.blocks?.[0]?.text;
-    assert.equal(finalText, 'streamed-final', 'replayed tutorial message must include latest coalesced update');
+    assert.equal(fullUpdates.length, 1);
+    assert.equal(fullUpdates[0].patch.status, 'sent', 'earlier patch status field must be preserved when merged');
+    assert.equal(fullUpdates[0].patch.actions?.[0]?.id, 'act-1', 'earlier patch actions field must be preserved when merged');
+    assert.equal(fullUpdates[0].patch.blocks?.[0]?.text, 'streamed-final', 'later patch blocks field must override cleanly');
 
     // Already-synced compact window deduplicated replay via _appliedYuiGuideChatMessageIds (zero duplicate append).
     assert.deepEqual(compactAppends.map((m) => m.id), ['tut-1', 'tut-2'], 'already-synced chat window must not duplicate replayed tutorial messages');
@@ -1314,4 +1320,114 @@ test('request_avatar_capture preserves >512 KiB sourceDataUrl in pure Web via lo
     assert.equal(ipcResults[0].sourceDataUrl, '');
     // Verify Electron IPC relay NEVER received any >512 KiB message!
     assert.ok(relay.publishCalls.every((c) => Buffer.byteLength(JSON.stringify(c.payload), 'utf8') <= 512 * 1024));
+});
+
+test('app-theater-runtime trims oversized >512 KiB mirror history to stay live and restores local chat window if still unpublishable', async () => {
+    const relay = createPcPr3HostRelay();
+    const petReg = relay.registerPeer(1, 'pet');
+    const chatReg = relay.registerPeer(2, 'compact-chat');
+
+    const pet = createWindowSandbox({ pathname: '/', hostBus: petReg.hostBus, isElectronPet: true });
+    const chat = createWindowSandbox({ pathname: '/chat', hostBus: chatReg.hostBus });
+
+    // Configure compact desktop chat host with curtain mirror enabled.
+    chat.win.document.body.classList.add('neko-electron-runtime');
+    chat.win.document.body.classList.add('electron-chat-window');
+    chat.win.document.body.getAttribute = (attr) => (attr === 'data-chat-host-kind' ? 'compact' : null);
+    chat.win.lanlan_config = { lanlan_name: 'Neko' };
+    chat.win.nekoGalCurtain = { enabled: () => true };
+
+    let hideCalls = 0;
+    let showCalls = 0;
+    chat.win.nekoChatWindow = {
+        hide() { hideCalls += 1; },
+        show() { showCalls += 1; },
+    };
+    chat.win.reactChatWindowHost = {
+        setViewProps() {},
+        openWindow() {},
+        closeWindow() {},
+        setOnTheaterSubmit() {},
+        setOnTheaterSuggestedInputSelect() {},
+        setOnTheaterEnd() {},
+    };
+
+    const bigPerformanceHistory = Array.from({ length: 300 }, (_, i) => ({
+        revision: i + 1,
+        input_text: `第${i}轮：` + '猫'.repeat(600),
+    }));
+    let currentPerformanceHistory = bigPerformanceHistory;
+
+    pet.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(BUS_SRC, 'cross-window-bus.js');
+    chat.run(THEATER_TRANSPORT_SRC, 'theater_transport.js');
+    chat.win.nekoTheaterTransport = Object.assign({}, chat.win.nekoTheaterTransport, {
+        requestJson: async () => ({
+            ok: true,
+            story_title: 'Long Theater',
+            participants: { catgirl_name: 'Neko', player_name: 'Player' },
+            session: {
+                session_id: 'sess-long-1',
+                story_id: 'story-long',
+                status: 'active',
+                revision: 1,
+                performance_history: currentPerformanceHistory,
+            },
+        }),
+    });
+    chat.run(THEATER_RUNTIME_SRC, 'app-theater-runtime.js');
+
+    const petMirrorInbox = [];
+    pet.win.nekoCrossWindowBus.subscribe('theater-mirror', (env) => petMirrorInbox.push(env.payload));
+
+    // Launch the 300-entry (>550 KiB UTF-8) theater session on compact chat.
+    pet.win.nekoCrossWindowBus.publish(
+        'theater-runtime',
+        chat.win.nekoTheaterTransport.createMessage('theater-selector', {
+            action: 'theater:launch-request',
+            launch_id: 'launch-long-1',
+            story_id: 'story-long',
+            session_id: 'sess-long-1',
+            revision: 1,
+        }),
+        { targetScope: 'chat' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(chat.win.nekoTheaterRuntime.isActive(), true);
+
+    // Part A: Pet curtain announces alive -> mirrorProps trims older history entries so snapshot fits <= 512 KiB and delivers!
+    pet.win.nekoCrossWindowBus.publish(
+        'theater-mirror',
+        { t: 'alive', sessionId: 'sess-long-1', on: false },
+        { targetScope: 'chat' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    const deliveredProps = petMirrorInbox.filter((m) => m && m.t === 'props');
+    assert.equal(deliveredProps.length, 1, 'oversized 300-entry history must be tail-trimmed to fit <= 512 KiB and publish');
+    const mirroredHistory = deliveredProps[0].props.theaterPresentation.history;
+    assert.ok(mirroredHistory.length > 0 && mirroredHistory.length < 300, `expected trimmed tail history, got ${mirroredHistory.length}`);
+    assert.equal(mirroredHistory[mirroredHistory.length - 1].id, 'player-300', 'newest turn must be preserved in trimmed mirror');
+    assert.equal(hideCalls, 1, 'compact chat window hides only after mirror publication succeeds');
+    assert.equal(chat.win.__nekoGalChatHidden, true);
+
+    // Part B: If even a single entry exceeds 512 KiB (or bus rejects), mirrorProps must NOT stay hidden:
+    // it propagates failure and calls releaseMirror() to restore the local compact chat window + send 'stop'.
+    currentPerformanceHistory = [{ revision: 1, input_text: '巨'.repeat(200_000) }];
+    pet.win.nekoCrossWindowBus.publish(
+        'theater-runtime',
+        chat.win.nekoTheaterTransport.createMessage('theater-selector', {
+            action: 'theater:launch-request',
+            launch_id: 'launch-giant-2',
+            story_id: 'story-long',
+            session_id: 'sess-long-1',
+            revision: 1,
+        }),
+        { targetScope: 'chat' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    assert.equal(chat.win.__nekoGalChatHidden, false, 'unpublishable snapshot must restore local compact chat window');
+    assert.ok(showCalls >= 1, 'nekoChatWindow.show() must be called to recover from failed mirror publish');
+    assert.ok(petMirrorInbox.some((m) => m && m.t === 'stop'), 'releaseMirror must send stop to pet curtain');
 });
