@@ -2933,6 +2933,7 @@ class TurnMixin:
         chat_original_text: str | None = None,
         chat_request_id: str | None = None,
         chat_input_source: str | None = None,
+        on_role_advice: Callable[[Callable[[], str | None]], None] | None = None,
     ):
         """Sync transcript text into queues/cache and push it to the frontend.
 
@@ -3083,7 +3084,7 @@ class TurnMixin:
                 if getattr(self, "_role_runtime", None) is not None:
                     from main_logic.role_runtime.expression import observe_voice
 
-                    observe_voice(self, record_transcript_text)
+                    observe_voice(self, record_transcript_text, on_role_advice=on_role_advice)
                 # Only genuine nonempty, echo-filtered voice messages refresh true-message timestamps
                 # used for mini-game implicit dismissal, excluding echoes/noise.
                 # Use captured arrival time, not current time, so takeover-dispatch awaits

@@ -115,6 +115,7 @@ async def test_real_typed_entry_projects_after_recall_and_drops_on_replacement(m
     monkeypatch.setattr(fixtures, "_make_callback_media_manager", manager_with_role)
     seen = await _drive_text_turn(monkeypatch)
     assert len(turns) == 1 and turns[0].source == "text"
+    assert turns[0].can_read_advice
     assert turns[0].text == "芙宁娜是谁"
     assert turns[0].revision == openings[0].turn + 1 and not openings[0].current()
     context = seen["turn_context"]
@@ -157,6 +158,49 @@ async def test_shared_request_view_rechecks_advice_and_leaves_history_intact(mon
     assert "ask" in _saved(client)
 
 
+async def test_independent_transcript_reads_only_ready_advice_for_this_turn(monkeypatch):
+    from main_logic import core
+    from tests.unit.test_core_game_route_memory_contract import _make_transcript_manager
+    from tests.unit.test_turn_context_request_view import _context
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    monkeypatch.setattr(core, "dispatch_text_user_message", lambda *_: None)
+    manager = _make_transcript_manager()
+    manager._fire_task = lambda coro: coro.close()
+    owner = _owner(monkeypatch, manager)
+    read = Mock(return_value="ready-plan")
+    prepare = Mock(return_value=read)
+    expression.register(owner, "plan", prepare)
+    slot = []
+    base = _context()
+
+    def accept(reader):
+        # The rest of transcript handling may already yield to the event loop.
+        context = expression.with_advice(base, reader)
+        slot.append((context, context.request_ephemeral(), prepare.call_count))
+
+    await manager.handle_input_transcript(
+        "first", source="independent_asr", on_role_advice=accept,
+    )
+    [(context, initial, preparations)] = slot
+    assert initial is base.ephemeral
+    assert preparations == 0
+
+    await asyncio.sleep(0)
+    prepare.assert_called_once()
+    turn = prepare.call_args.args[0]
+    assert turn.can_read_advice and turn.text == "first"
+    read.assert_not_called()
+    assert context.request_ephemeral().content == "ready-plan\n" + base.ephemeral.content
+    assert context.resident is base.resident and context.resident_ids == base.resident_ids
+    assert base.read_advice is None
+
+    runtime.interrupt(manager)
+    assert context.request_ephemeral() is base.ephemeral
+    read.assert_called_once()
+    prepare.assert_called_once()
+
+
 async def test_accepted_voice_expires_text_without_waiting_or_sending_an_extra_turn(monkeypatch):
     from main_logic import core
     from tests.unit.test_core_game_route_memory_contract import (
@@ -185,6 +229,7 @@ async def test_accepted_voice_expires_text_without_waiting_or_sending_an_extra_t
     assert [(t.source, t.text, t.revision) for t in turns] == [
         ("text", "earlier", 0), ("voice", "声音里的下一句", 1),
     ]
+    assert not turns[1].can_read_advice
     assert manager.session.primed == []
     assert manager._session_turn_count == 1
     assert manager.sync_message_queue.messages == [{

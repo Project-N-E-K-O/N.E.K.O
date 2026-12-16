@@ -19,6 +19,7 @@ class Turn:
     text: str = field(repr=False)
     source: Literal["text", "voice"]
     revision: int
+    can_read_advice: bool = field(default=True, kw_only=True)
     _scope: SessionScope = field(init=False, repr=False, compare=False)
     _reload_generation: int = field(init=False, repr=False)
 
@@ -115,7 +116,7 @@ class Expression:
     def revoke(self) -> None:
         self.sources.clear()
 
-    def prepare(self, turn: Turn) -> Reader | None:
+    def prepare(self, turn: Turn, pending: _Prepared | None = None) -> Reader | None:
         readers = []
         for name, entry in sorted(self.sources.items(), key=lambda pair: -pair[1].priority):
             if not turn.current():
@@ -133,7 +134,10 @@ class Expression:
                 continue
         if not readers:
             return None
-        return _Prepared(turn, self.sources, readers)
+        if pending is None:
+            return _Prepared(turn, self.sources, readers)
+        pending.readers = readers
+        return pending
 
 
 def install(owner: RoleRuntime) -> Expression:
@@ -173,8 +177,10 @@ def begin(owner: RoleRuntime | None, text: str, source: Literal["text", "voice"]
     return expression.prepare(Turn(owner, text, source, owner.input_revision))
 
 
-def observe_voice(manager, text: str) -> None:
-    """A final transcript invalidates prior advice. Native audio never waits for a reader."""
+def observe_voice(
+    manager, text: str, *, on_role_advice: Callable[[Reader], None] | None = None,
+) -> None:
+    """Notify local observers without delaying the transcript or starting a turn."""
     from .runtime import interrupt
 
     owner = manager._role_runtime
@@ -183,27 +189,39 @@ def observe_voice(manager, text: str) -> None:
     interrupt(manager)
     expression = owner.component("expression")
     if expression is not None and expression.sources:
-        turn = Turn(owner, text, "voice", owner.input_revision)
-        # Capture the revision now. A newer input before the next loop tick
-        # makes this observation stale. No user turn or provider update is sent.
-        asyncio.get_running_loop().call_soon(expression.prepare, turn)
+        turn = Turn(owner, text, "voice", owner.input_revision, can_read_advice=on_role_advice is not None)
+        # Bind this turn now. The reader remains empty until the next tick.
+        pending = _Prepared(turn, expression.sources, []) if on_role_advice is not None else None
+        asyncio.get_running_loop().call_soon(expression.prepare, turn, pending)
+        if pending is not None and on_role_advice is not None:
+            on_role_advice(pending)
+
+
+def with_advice(turn_context, reader: Reader | None):
+    """Project a live reader into the space left by the original recall."""
+    if reader is None:
+        return turn_context
+    from main_logic.omni_offline_client import TurnContext
+
+    context = turn_context if turn_context is not None else TurnContext()
+    if isinstance(reader, _Prepared):
+        base = getattr(context.ephemeral, "content", "")
+        resident = getattr(context.resident, "content", "")
+        if not isinstance(base, str) or not isinstance(resident, str):
+            return turn_context
+        try:
+            room = 6144 - len(base.encode("utf-8")) - len(resident.encode("utf-8")) - bool(base)
+        except UnicodeEncodeError:
+            return turn_context
+        if room <= 0:
+            return turn_context
+        reader = partial(reader.project, min(_LIVE_BYTES, room))
+    return replace(context, read_advice=reader)
 
 
 def attach(kwargs: dict, read: Reader) -> None:
     """Add this turn's reader without altering recall data or provider arguments."""
-    from main_logic.omni_offline_client import TurnContext
-
-    context = kwargs.get("turn_context") or TurnContext()
-    if isinstance(read, _Prepared):
-        base = getattr(context.ephemeral, "content", "")
-        resident = getattr(context.resident, "content", "")
-        if not isinstance(base, str) or not isinstance(resident, str):
-            return
-        try:
-            room = 6144 - len(base.encode("utf-8")) - len(resident.encode("utf-8")) - bool(base)
-        except UnicodeEncodeError:
-            return
-        if room <= 0:
-            return
-        read = partial(read.project, min(_LIVE_BYTES, room))
-    kwargs["turn_context"] = replace(context, read_advice=read)
+    context = kwargs.get("turn_context")
+    updated = with_advice(context, read)
+    if updated is not context:
+        kwargs["turn_context"] = updated
