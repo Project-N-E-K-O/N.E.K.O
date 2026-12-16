@@ -116,6 +116,42 @@ def test_resolve_and_normalize_on_disk(tmp_path):
     assert canonical.read_bytes() == b"face"
 
 
+@pytest.mark.unit
+def test_failed_normalize_rename_keeps_writing_to_the_existing_file(tmp_path, monkeypatch):
+    from utils import character_memory
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(character_memory, "two_step_samefile_rename", refuse)
+    (tmp_path / "YUI.json").write_text("{}", encoding="utf-8")
+    # Writing to the exact name instead would add a second, shadowing sidecar
+    # on case-sensitive filesystems.
+    assert normalize_card_asset_path(tmp_path / "Yui.json", "Yui", ["Yui"]) == tmp_path / "YUI.json"
+    assert sorted(os.listdir(tmp_path)) == ["YUI.json"]
+
+
+@pytest.mark.unit
+def test_delete_keeps_a_face_shared_with_another_characters_case_variant(tmp_path):
+    from main_routers.characters_router import crud
+
+    (tmp_path / "MIO.png").write_bytes(b"mio")
+    try:
+        os.symlink(tmp_path / "MIO.png", tmp_path / "Yui.png")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not available")
+    cm = SimpleNamespace(
+        card_faces_dir=tmp_path,
+        card_face_meta_path=lambda name: tmp_path / f"{name}.json",
+    )
+    assert crud._find_card_asset_co_owner_sync(
+        cm, "Yui", tmp_path / "Yui.png", is_meta=False, existing_names=["Yui", "Mio"],
+    ) == "Mio"
+    assert crud._find_card_asset_co_owner_sync(
+        cm, "Yui", tmp_path / "Yui.png", is_meta=False, existing_names=["Yui", "Rin"],
+    ) is None
+
+
 def _fs_ignores_case(directory: Path) -> bool:
     probe = directory / ".case-probe-a"
     probe.write_bytes(b"")

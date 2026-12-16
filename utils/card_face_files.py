@@ -174,8 +174,8 @@ def normalize_card_asset_path(
     Called before writing so the saved file ends up named after the character.
     The rename goes through a temporary name, which is required to change only
     the case on case-insensitive filesystems. A failed rename is logged and the
-    caller still writes to ``canonical`` (on such filesystems that lands in the
-    old-cased file, which the readers above still find).
+    existing file is returned, so the caller writes into it instead of creating
+    a second file under the exact name that would shadow it.
     """
     canonical = Path(canonical)
     current = resolve_card_asset_path(canonical, name, character_names)
@@ -188,6 +188,7 @@ def normalize_card_asset_path(
         logger.info("card face file renamed to match character name: %s -> %s", current.name, canonical.name)
     except OSError as exc:
         logger.warning("could not rename card face file %s -> %s: %s", current, canonical, exc)
+        return current
     return canonical
 
 
@@ -227,7 +228,7 @@ def normalize_card_face_files(
     name: str,
     character_names: CharacterNames = None,
 ) -> tuple[Path, Path]:
-    """Normalize both the PNG and the sidecar of ``name``; return their exact paths."""
+    """Normalize both the PNG and the sidecar of ``name``; return the paths to write to."""
     if callable(character_names):
         # Read the roster lazily, and at most once for both files.
         loader = character_names

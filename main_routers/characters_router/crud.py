@@ -1449,7 +1449,7 @@ def _find_card_asset_co_owner_sync(
     names = (
         [str(name) for name in existing_names if isinstance(name, str) and name]
         if existing_names is not None
-        else iter_authoritative_catgirl_names(config_manager)
+        else list(iter_authoritative_catgirl_names(config_manager))
     )
     faces_dir = getattr(config_manager, "card_faces_dir", None)
     meta_fn = getattr(config_manager, "card_face_meta_path", None)
@@ -1464,7 +1464,11 @@ def _find_card_asset_co_owner_sync(
                     other_path = Path(candidate)
         elif isinstance(faces_dir, (str, os.PathLike)):
             other_path = Path(faces_dir) / f"{other_name}.png"
-        if other_path is not None and paths_refer_to_same_entry(other_path, asset_path):
+        if other_path is None:
+            continue
+        # Another character's asset may sit under a name differing only in case.
+        candidates = {other_path, resolve_card_asset_path(other_path, other_name, names)}
+        if any(paths_refer_to_same_entry(candidate, asset_path) for candidate in candidates):
             return other_name
     return None
 
