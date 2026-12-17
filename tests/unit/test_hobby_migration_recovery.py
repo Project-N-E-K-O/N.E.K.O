@@ -740,3 +740,44 @@ def test_restore_restarts_with_the_hobby_number_after_rename(tmp_path, monkeypat
             assert (tmp_path / "saved-B" / _BOOK.name).read_bytes() == b
     assert Path(load_storage_policy(manager)["selected_root"]) == source
     assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == b
+
+
+@pytest.mark.unit
+def test_hobby_restore_preserves_an_empty_directory_created_just_before_the_move(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(migration.load_storage_migration(manager)))
+    backup = transaction / "backup"
+    move = migration._move_entry_keeping_mode
+    newcomer = None
+
+    def occupy_name(entry, destination, **kwargs):
+        nonlocal newcomer
+        if entry == backup / _ENTRY and destination == target / _ENTRY:
+            destination.mkdir()
+            newcomer = destination.stat()
+        return move(entry, destination, **kwargs)
+
+    with monkeypatch.context() as race:
+        race.setattr(migration, "_move_entry_keeping_mode", occupy_name)
+        result = migration.run_pending_storage_migration(manager)
+
+    assert newcomer is not None and os.path.samestat(newcomer, (target / _ENTRY).stat())
+    assert not any((target / _ENTRY).iterdir())
+    assert (source / _BOOK).read_bytes() == (transaction / "trash" / _BOOK).read_bytes() == a
+    assert (backup / _BOOK).read_bytes() == b
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    assert migration.is_storage_migration_pending(result["payload"])
+    assert result["error_code"] == "migration_publish_conflict"
+
+    separate = tmp_path / "new-empty-directory"
+    (target / _ENTRY).rename(separate)
+    retry = migration.run_pending_storage_migration(manager)
+    assert retry["error_code"] == "migration_requires_newer_version"
+    assert os.path.samestat(newcomer, separate.stat()) and not any(separate.iterdir())
+    assert not transaction.exists() and (target / _BOOK).read_bytes() == b
+    assert _kept_book(manager, target).read_bytes() == a
