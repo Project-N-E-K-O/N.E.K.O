@@ -3855,13 +3855,14 @@ def run_pending_storage_migration(
         # and missing sources retain their original recovery paths above.
         # A sync may have removed the last work from the source after it
         # was checked. Keep the original root selected on a reader-only build.
+        work_upgrade_required = (
+            "migration_requires_newer_version",
+            "当前版本无法迁移作品。请选回原始目录，更新到支持作品迁移的版本后再发起迁移。",
+        )
         if _has_recovery_only_content(source_root) or (
             payload.get("retained_hobby_paths") and not _is_migrated_runtime_entry("companion/hobbies")
         ):
-            return _finish_failure(
-                "migration_requires_newer_version",
-                "当前版本无法迁移作品。请选回原始目录，更新到支持作品迁移的版本后再发起迁移。",
-            )
+            return _finish_failure(*work_upgrade_required)
 
         target_has_reusable_content = _root_has_reusable_content(target_root, config_manager=config_manager)
         use_existing_target = (
@@ -3869,12 +3870,11 @@ def run_pending_storage_migration(
             and target_has_reusable_content
             and selection_source in {"legacy", POLICY_SELECTION_SOURCE_RECOVERED}
         )
-        confirmed_existing_target_content = resuming_v1_copy or bool(
-            payload.get("confirmed_existing_target_content")
-        )
-
-        if not confirmed_existing_target_content and (
-            (target_has_reusable_content and not use_existing_target) or _has_recovery_only_content(target_root)
+        # A v1 partial copy can account for ordinary target data only.
+        # Works were not copied by v1 and need the user's actual confirmation.
+        if not payload.get("confirmed_existing_target_content") and (
+            (target_has_reusable_content and not use_existing_target and not resuming_v1_copy)
+            or _has_recovery_only_content(target_root)
         ):
             raise StorageMigrationError(
                 "target_confirmation_required",
@@ -4279,6 +4279,11 @@ def run_pending_storage_migration(
                         "target_changed_during_migration",
                         "沿用的目标 config 在迁移期间被修改，已停止迁移。",
                     )
+
+            # A sync may have restored works which this build cannot stage.
+            # The caller rolls back any entries already published.
+            if _has_recovery_only_content(source_root):
+                raise StorageMigrationError(*work_upgrade_required)
 
         _require_sources_unchanged()
 
