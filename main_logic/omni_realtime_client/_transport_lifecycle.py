@@ -21,6 +21,7 @@ Patchable symbols on ``_transport`` are resolved lazily via function-local
 
 from ._shared import Any, Callable, _IMAGE_ANALYSIS_PENDING_DESCRIPTION, asyncio, json
 from ._protocol_capabilities import _response_id_text
+from ._transport_contract import RealtimeTransportKind, resolve_realtime_transport_adapter
 
 _ATTACHED_TRANSPORT = object()
 
@@ -1351,8 +1352,7 @@ class _TransportLifecycleMixin:
 
     def _detach_for_failed_transport(self, reason: str):
         generation = self._connection_generation
-        ws, self.ws = self.ws, None
-        gemini_context = self._gemini_context_manager if self._is_gemini else None
+        ws, gemini_context = resolve_realtime_transport_adapter(self).seize_teardown_handles(self)
         tool_tasks = self._advance_tool_scope()
         return self._close_failed_transport_impl(reason, generation, ws, tool_tasks, gemini_context)
 
@@ -1403,8 +1403,7 @@ class _TransportLifecycleMixin:
         attached_transport = ws is _transport_facade._ATTACHED_TRANSPORT
         if attached_transport:
             generation = getattr(self, "_connection_generation", None)
-            ws, self.ws = self.ws, None
-            gemini_context = self._gemini_context_manager if self._is_gemini else None
+            ws, gemini_context = resolve_realtime_transport_adapter(self).seize_teardown_handles(self)
             self._fatal_error_occurred = True
             # Arm recovery before the first await. The receive loop can wake as
             # soon as the socket is detached and must still be able to report
@@ -1503,7 +1502,8 @@ class _TransportLifecycleMixin:
         )
         tool_tasks = self._advance_tool_scope()
         if (
-            self._is_gemini
+            resolve_realtime_transport_adapter(self).kind
+            is RealtimeTransportKind.GEMINI_LIVE
             and gemini_context is not None
             and gemini_close_task is None
         ):
@@ -1611,17 +1611,25 @@ class _TransportLifecycleMixin:
             await self._retry_gemini_contexts(retired_gemini_contexts)
             return
 
-        # Gemini uses different cleanup
-        if self._is_gemini:
-            if gemini_close_task is not None:
-                await asyncio.shield(gemini_close_task)
-            else:
-                await self._close_gemini()
-            await self._retry_gemini_contexts(retired_gemini_contexts)
-            return
+        await resolve_realtime_transport_adapter(self).finish_close(
+            self,
+            ws,
+            gemini_context,
+            gemini_close_task,
+            retired_gemini_contexts,
+        )
 
-        await self._release_retired_connection(ws, gemini_context, gemini_close_task)
-
+    async def _finish_close_gemini(
+        self,
+        gemini_close_task,
+        retired_gemini_contexts=(),
+    ) -> None:
+        """Complete Gemini Live SDK teardown after shared close cleanup."""
+        if gemini_close_task is not None:
+            await asyncio.shield(gemini_close_task)
+        else:
+            await self._close_gemini()
+        await self._retry_gemini_contexts(retired_gemini_contexts)
 
     async def _release_retired_connection(
         self,
@@ -1630,24 +1638,38 @@ class _TransportLifecycleMixin:
         gemini_close_task=None,
     ) -> None:
         """Physically release the connection a teardown seized."""
+        await resolve_realtime_transport_adapter(self).release_retired_connection(
+            self,
+            ws,
+            gemini_context,
+            gemini_close_task,
+        )
+
+    async def _release_retired_gemini_connection(
+        self,
+        ws,
+        gemini_context=None,
+        gemini_close_task=None,
+    ) -> None:
+        """Release a detached Gemini Live context without double-exiting it."""
+        # A Gemini session is released through the context manager that
+        # opened it, not by closing a socket. On the replacement path that
+        # context is no longer reachable from the client — connect()
+        # overwrote the field — so the reference we seized is the only one
+        # left, and dropping it would leave the SDK connection open with
+        # nobody to exit it.
+        if gemini_close_task is not None:
+            # Already being exited by an in-flight teardown of its own
+            # (the proactive quarantine close); awaiting it is how we avoid
+            # a second __aexit__ on the same one-shot context.
+            await asyncio.shield(gemini_close_task)
+        elif gemini_context is not None:
+            await self._close_gemini_context(gemini_context, ws)
+
+    async def _release_retired_websocket_connection(self, ws) -> None:
+        """Close the seized WebSocket along with any previously failed sockets."""
         from . import _transport as _transport_facade
 
-
-        if self._is_gemini:
-            # A Gemini session is released through the context manager that
-            # opened it, not by closing a socket. On the replacement path that
-            # context is no longer reachable from the client — connect()
-            # overwrote the field — so the reference we seized is the only one
-            # left, and dropping it would leave the SDK connection open with
-            # nobody to exit it.
-            if gemini_close_task is not None:
-                # Already being exited by an in-flight teardown of its own
-                # (the proactive quarantine close); awaiting it is how we avoid
-                # a second __aexit__ on the same one-shot context.
-                await asyncio.shield(gemini_close_task)
-            elif gemini_context is not None:
-                await self._close_gemini_context(gemini_context, ws)
-            return
         if ws is not None:
             transports = [ws]
         else:

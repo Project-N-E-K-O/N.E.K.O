@@ -32,6 +32,7 @@ from ._shared import (
     logger,
     time,
 )
+from ._transport_contract import resolve_realtime_transport_adapter
 
 
 @dataclass(frozen=True)
@@ -155,7 +156,7 @@ class _ToolingMixin:
             return False
         if owner.scope_generation != getattr(self, "_tool_scope_generation", 0):
             return False
-        live_session = self._gemini_session if self._is_gemini else self.ws
+        live_session = resolve_realtime_transport_adapter(self).live_handle(self)
         if owner.provider_session is not live_session:
             return False
         if owner.host_turn_id is None:
@@ -184,7 +185,7 @@ class _ToolingMixin:
     def _tool_task_connection_is_current(self, owner: _ToolTaskOwner) -> bool:
         """Keep cancellation on the captured connection, independent of turn scope."""
 
-        live_session = self._gemini_session if self._is_gemini else self.ws
+        live_session = resolve_realtime_transport_adapter(self).live_handle(self)
         return bool(
             owner.connection_generation == self._connection_generation
             and owner.provider_session is live_session
@@ -795,9 +796,10 @@ class _ToolingMixin:
         """Push the current tools list to the connected session
         mid-conversation. Caller is responsible for calling this only
         after the session is connected."""
-        if not self.ws and not self._gemini_session:
+        transport = resolve_realtime_transport_adapter(self)
+        if not transport.is_connected(self):
             return
-        if self._is_gemini:
+        if not transport.capabilities.supports_mid_session_tool_update:
             # Gemini Live API does not support session.update mid-session;
             # tool list is fixed at connect time. Log + ignore.
             logger.info("apply_tools_to_session: Gemini Live does not support mid-session tools update — ignoring")

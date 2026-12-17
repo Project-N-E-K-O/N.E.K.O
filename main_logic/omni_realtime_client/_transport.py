@@ -71,6 +71,10 @@ from ._protocol_capabilities import (
     ID_BEARING_RESPONSE_CONTENT_EVENT_TYPES,
     _response_id_text,
 )
+from ._transport_contract import (
+    RealtimeTransportAdapter,
+    resolve_realtime_transport_adapter,
+)
 from ._transport_ingress import _TransportIngressMixin
 from ._transport_lifecycle import _ATTACHED_TRANSPORT, _TransportLifecycleMixin
 from ._transport_media import _TransportMediaMixin
@@ -242,6 +246,10 @@ class RealtimeImagePayloadTooLargeError(RuntimeError):
 class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLifecycleMixin):
     _WS_FRAME_LIMIT = OMNI_WS_FRAME_LIMIT_BYTES  # safe threshold below 256KB server cap
 
+    def _realtime_transport(self) -> RealtimeTransportAdapter:
+        """Return the stateless transport adapter matching this client's mode."""
+        return resolve_realtime_transport_adapter(self)
+
 
 
 
@@ -301,12 +309,20 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         if self._audio_processor is None:
             self._audio_processor = self._create_audio_processor()
 
-        # Gemini uses google-genai SDK, not raw WebSocket
-        if self._is_gemini:
-            await self._connect_gemini(instructions, native_audio)
-            self._response_arbiter.reset_connection_state()
-            return
+        # Dispatch to the active transport adapter (Gemini Live SDK vs raw WebSocket).
+        await self._realtime_transport().connect(
+            self,
+            instructions,
+            native_audio=native_audio,
+        )
 
+    async def _connect_websocket(
+        self,
+        instructions: str,
+        *,
+        native_audio: bool = True,
+    ) -> None:
+        """Establish a raw WebSocket realtime session and push initial session.update."""
         # Fully reset state when starting a connection.
         self._silence_reset_pending = False
         self._last_silence_clear_speech_time = 0.0
@@ -568,9 +584,9 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         if self._fatal_error_occurred:
             return False
 
-        # Gemini does not send WebSocket-style events;
-        # it uses session.send_client_content() / session.send_realtime_input().
-        if self._is_gemini:
+        # Non-JSON transports (e.g., Gemini Live SDK) do not send WebSocket-style events;
+        # they use dedicated SDK methods such as send_client_content / send_realtime_input.
+        if not self._realtime_transport().capabilities.uses_json_events:
             # Dedicated methods handle Gemini events; return directly here.
             # Gemini does not support events such as session.update / conversation.item.create.
             logger.debug(f"Gemini mode: skipping WebSocket event {event.get('type', 'unknown')}")
@@ -961,9 +977,10 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
         self._is_first_transcript_chunk = True
 
     async def handle_messages(self) -> None:
-        # Gemini uses different message handling
-        if self._is_gemini:
-            await self._handle_messages_gemini()
+        # Non-JSON transports (Gemini Live SDK) run their own receive loop.
+        transport = self._realtime_transport()
+        if not transport.capabilities.uses_json_events:
+            await transport.run_receive_loop(self)
             return
 
         try:
