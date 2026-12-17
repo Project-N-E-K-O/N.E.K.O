@@ -442,11 +442,15 @@ async def test_there_is_no_other_way_to_write_a_status():
     # The source must hold exactly one UPDATE that can write the status column:
     # the one inside the transition. ``update`` builds its SET list from
     # validated names, which exclude it.
-    import inspect
+    from pathlib import Path
 
     from nekopower.host import ledger as module
 
-    source = inspect.getsource(module)
+    assert module.__file__ is not None
+    pkg_dir = Path(module.__file__).resolve().parent
+    py_files = sorted(pkg_dir.glob("*.py"))
+    assert py_files, f"no source files found under {pkg_dir}"
+    source = "\n".join(path.read_text(encoding="utf-8") for path in py_files)
     # A third one gives the commissions of an earlier build their sessions,
     # and names the one column it writes. A fourth notes that a commission
     # rests, and a fifth takes that back; each names the two it writes. So
