@@ -428,6 +428,8 @@ class BrowserHost:
                 raise
             code = 1000
         except (TimeoutError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
+            # Reject timed-out or invalid frames with the default 1008 in finally.
+            # Avoid echoing the exception: it may contain the subtitle itself.
             pass
         except Exception:
             # Configuration and provider failures can contain sensitive data.
@@ -446,6 +448,8 @@ class BrowserHost:
                 async with asyncio.timeout(0.25):
                     await socket.close(code=code)
             except (TimeoutError, RuntimeError, WebSocketDisconnect, OSError):
+                # A close frame is best-effort after releasing the viewer. The
+                # tab may already be gone; never retry or mask caller cancellation.
                 pass
 
 
