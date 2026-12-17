@@ -917,10 +917,19 @@ async def _finalize_messenger_phase2_output(
     )
 
 
-async def _messenger_candidate(mgr, payload, *, lanlan_name, log, preempted, dispatch=None, on_model_reply=None):
+async def _messenger_candidate(
+    mgr, payload, *, lanlan_name, log, preempted, dispatch=None, on_model_reply=None,
+    live_consent_check: Callable[[], bool] | None = None,
+):
     from main_logic.role_runtime.settings import enabled
 
+    partitioned = enabled()
+
     async def request():
+        # A partition schedules this callback after the payload was prepared.
+        # Recheck the same round before either charging or sending its visual material.
+        if partitioned and live_consent_check is not None and not live_consent_check():
+            raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY)
         # A partition can expire before its callback starts. Charge only the actual attempt.
         with dispatch.attempt() if dispatch is not None else nullcontext():
             outcome = await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
@@ -930,7 +939,7 @@ async def _messenger_candidate(mgr, payload, *, lanlan_name, log, preempted, dis
             on_model_reply()
         return outcome
 
-    if not enabled():
+    if not partitioned:
         return await request()
     from main_logic.role_runtime.execution import read_messenger
 
@@ -1194,7 +1203,7 @@ async def _run_phase2_generation(
         if vision_consent_required and not live_consent_check():
             vision_declined = True
 
-        if vision_consent_required and vision_declined:
+        async def _skip_visual_messenger() -> Phase2GuardedOutput:
             active_logger.info(
                 "[%s] vision consent revoked before proactive messenger turn",
                 lanlan_name,
@@ -1208,6 +1217,9 @@ async def _run_phase2_generation(
                     )
                 )
             )
+
+        if vision_consent_required and vision_declined:
+            return await _skip_visual_messenger()
 
         if _messenger_preempted():
             return await _skip_messenger(preempted=True)
@@ -1244,8 +1256,13 @@ async def _run_phase2_generation(
             messenger_outcome = await _messenger_candidate(
                 mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger,
                 preempted=_messenger_preempted, dispatch=dispatch, on_model_reply=_mark_messenger_reply,
+                live_consent_check=(
+                    live_consent_check if vision_consent_required or messenger_payload.get("images") else None
+                ),
             )
         except DispatchSkipped as skipped:
+            if skipped.reason == PROACTIVE_REASON_PASS_PRIVACY:
+                return await _skip_visual_messenger()
             return Phase2GuardedOutput(result=_dispatch_pass(skipped))
         silence_since_after_messenger = _proactive_silence_since(mgr)
         user_took_over = user_took_over or (

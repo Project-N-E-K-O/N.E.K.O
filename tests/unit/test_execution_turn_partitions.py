@@ -197,6 +197,83 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
     assert not branches(host)
 
 
+@pytest.mark.parametrize("material", ["image", "screen_text", "plain"])
+@pytest.mark.parametrize("switch", ["unchanged", "off", "off_on"])
+async def test_messenger_screen_change_before_partition_request(manager, monkeypatch, material, switch):
+    from types import SimpleNamespace
+
+    from main_logic.proactive_chat import contracts
+    from main_logic.proactive_chat.attention import ProactiveDispatch
+    from main_logic.role_runtime import resources
+    from utils import preferences
+
+    manager.state = SimpleNamespace(is_proactive_preempted=lambda _: False)
+    manager._proactive_vision_enabled = True
+    manager._proactive_vision_revocation_epoch = 0
+    host = get_runtime(manager)
+    pool = resources.InferenceBudget(max_concurrent=1)
+    monkeypatch.setattr(resources, "inference_budget", pool)
+    monkeypatch.setattr(preferences, "aload_global_conversation_settings", AsyncMock(return_value={}))
+    monkeypatch.setattr(generation, "should_use_messenger_proactive", lambda *a, **kw: True)
+    request = AsyncMock(return_value=MessengerTurnOutcome(True, text="local reply"))
+    done = generation.Phase2Generation(result=contracts.ProactiveChatResult(body={"done": True}))
+    fallback = AsyncMock(return_value=done)
+    release = AsyncMock(return_value=False)
+    monkeypatch.setattr(generation, "request_messenger_proactive_turn", request)
+    monkeypatch.setattr(generation, "_generate_phase2_stream", fallback)
+    monkeypatch.setattr(generation, "_finalize_messenger_phase2_output", AsyncMock(return_value=done))
+    monkeypatch.setattr(generation, "_release_proactive_turn", release)
+
+    def switch_screen():
+        if switch != "unchanged":
+            manager._proactive_vision_enabled = False
+            manager._proactive_vision_revocation_epoch += 1
+            if switch == "off_on":
+                manager._proactive_vision_enabled = True
+
+    build = generation.build_messenger_turn_payload
+    marker = "SYNTHETIC-SCREEN-NOTE"
+
+    def capture(**kwargs):
+        payload = build(**kwargs)
+        assert bool(payload["images"]) == (material == "image")
+        assert (marker in payload["prompt_text"]) == (material == "screen_text")
+        # Queued after preparation, before the partition's scheduled request.
+        asyncio.get_running_loop().call_soon(switch_screen)
+        return payload
+
+    monkeypatch.setattr(generation, "build_messenger_turn_payload", capture)
+    context = generation.Phase2PromptContext(
+        music_playing_hint="", character_prompt="", inner_thoughts="", state_section="",
+        memory_context="", recent_chats_section="", screen_section=marker if material == "screen_text" else "",
+        external_section="", music_section="", meme_section="", source_instruction="", output_format_section="",
+    )
+    reply = Mock()
+    try:
+        result = await generation._run_phase2_generation(
+            dispatch=ProactiveDispatch(host.kernel.role_id, lambda: True), mgr=manager, proactive_sid="s",
+            model_config=SimpleNamespace(conversation_model="local", vision_model="local", has_vision_model=True),
+            lanlan_name=manager.lanlan_name, proactive_lang="en", master_name="Local", system_prompt="local",
+            dynamic_context="", screenshot_b64="data:image/png;base64,VEVTVA==" if material == "image" else None,
+            focus_thinking=False, expects_source_tag=True, active_channels=[], selected_music_link=None,
+            selected_meme_link=None, music_content=None, meme_content=None, is_playing_music=False,
+            music_cooldown=False, messenger_privacy_mode_check=AsyncMock(return_value=False),
+            vision_consent_required=material == "screen_text", prompt_context=context, on_model_reply=reply,
+        )
+        stopped = switch != "unchanged" and material != "plain"
+        assert manager._proactive_vision_revocation_epoch == int(switch != "unchanged")
+        assert request.await_count == reply.call_count == int(not stopped)
+        assert pool.snapshot()["proactive"]["attempts"] == int(not stopped)
+        assert pool.diagnostics()["active"] == 0
+        fallback.assert_not_awaited()
+        assert not branches(host)
+        if stopped:
+            release.assert_awaited_once_with(manager, "s")
+            assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_PRIVACY
+    finally:
+        await host.aclose()
+
+
 @pytest.mark.parametrize("mode", ["disabled", "no_profile"])
 async def test_legacy_runtime_runs_each_original_once(manager, monkeypatch, mode):
     if mode == "disabled":
