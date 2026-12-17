@@ -4367,6 +4367,8 @@
     return shotTypeLabelKey(event.shot_type) || event.kind;
   }
   function suppressPlayerAimFallback(event) {
+    // Debug events preview local lines directly, without a chat request.
+    if (debugMode) return false;
     // Only the server knows the current role's hint choice. Local aim lines
     // can coach shot timing, so don't choose one without that decision.
     return event && (event.kind === 'long_aim' || event.kind === 'very_long_aim')
@@ -4433,8 +4435,7 @@
     var shouldCall = shouldCallLLMDuel(event);
     if (event.local_voice_already_spoken) return;
     if (debugMode) {
-      var localLine = pickChatFallbackLine(null, event);
-      if (localLine) speakLine(localLine, {}, event);
+      speakLine(pickLine(getFallbackLineKey(event)), {}, event);
       return;
     }
     if (!shouldCall) {

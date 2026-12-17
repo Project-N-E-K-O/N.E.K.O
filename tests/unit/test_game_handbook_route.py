@@ -2,12 +2,14 @@
 
 import asyncio
 import threading
+import time
 from itertools import count
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from main_routers import game_router
+from main_routers.game_router._runtime_chat import _run_game_chat
 from tests.unit.game_route_test_helpers import gr_patch_all
 from tests.unit.test_game_library import label, match as match
 from tests.unit.test_life_text_ingress import chat as chat
@@ -125,7 +127,56 @@ async def test_typed_hint_preference_reaches_the_current_game(playing, chat):
     assert chat.manager._send_turn_end_to_frontend.await_args.args[0]["request_id"] == "req-0"
 
 
-@pytest.mark.parametrize("outcome", ["failed", "exception", "saved", "round", "window", "role", "exit", "replaced"])
+@pytest.mark.parametrize("command", [None, "这局别剧透", "这款游戏以后只陪我玩，不主动讲攻略"])
+async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, command, monkeypatch):
+    from main_logic.role_runtime import game_hint
+    from main_routers.game_router import runtime as games
+    from utils import game_route_state
+
+    send, model = playing
+    name = chat.manager.lanlan_name
+    state = match()
+    state.update(lanlan_name=name, session_id="m1")
+    gr_patch_all(monkeypatch, "_game_route_states", game_route_state._game_route_states)
+    choice = game_hint.choice(chat, state)
+    await choice.pending
+    assert choice.disabled is False
+    gr_patch_all(monkeypatch, "_refresh_game_session_instructions", AsyncMock())
+
+    async def respond(_text, turn_context):
+        assert "badminton.startTutorial.charge" in turn_context.request_ephemeral().content
+        if command:
+            # The model already saw the tutorial when the typed opt-out arrived.
+            await send(command)
+            pending = chat.component("games").choice.pending
+            if pending is not None:
+                await pending
+                assert chat.component("games").choice.disabled is True
+        chunks.append("注意蓄力")
+
+    chunks = []
+    session = Mock(stream_text=AsyncMock(side_effect=respond))
+    entry = dict(lanlan_name=name, game_type="badminton", session_id="m1", session=session,
+                 reply_chunks=chunks, lanlan_prompt="", user_language="zh-CN",
+                 last_activity=time.time(), lock=asyncio.Lock(), instructions="stub")
+    monkeypatch.setitem(games._game_sessions, games._game_session_key(name, "badminton", "m1"), entry)
+    event = {"kind": "long_aim", "mode": "duel", "aim_duration": 6.1,
+             "currentState": {"game": "badminton", "mode": "duel"}}
+    result = await _run_game_chat("badminton", "m1", event, lanlan_name=name, expected_route_state=state)
+    assert not result.get("error"), result
+    session.stream_text.assert_awaited_once()
+    model.assert_not_awaited()
+    if command:
+        assert result["line"] == "" and result.get("skipped")
+        assert result["suppress_fallback"] and result["control"] == {}
+        assert chunks == []
+    else:
+        assert result["line"] == "注意蓄力"
+
+
+@pytest.mark.parametrize("outcome", [
+    "failed", "exception", "saved", "language", "next_chat", "round", "window", "role", "exit", "replaced",
+])
 async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat, match, monkeypatch, outcome):
     from main_logic import game_hint_preferences
 
@@ -157,7 +208,11 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
         pending = games.choice.pending
         assert pending and not pending.done()
 
-        if outcome == "round":
+        if outcome == "language":
+            manager.user_language = "en"
+        elif outcome == "next_chat":
+            await asyncio.wait_for(send("你刚才是不是在放水？"), timeout=2)
+        elif outcome == "round":
             match(activation="later")
         elif outcome == "window":
             manager.websocket = Mock()
@@ -176,10 +231,14 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     notices = [item.args[0] for item in manager.send_status.await_args_list]
     commands = 2 if outcome == "replaced" else 1
     assert store.call_count == manager._send_turn_end_to_frontend.await_count == commands
-    model.assert_not_awaited()
-    if outcome in ("failed", "exception"):
+    if outcome == "next_chat":
+        model.assert_awaited_once()
+        assert model.await_args.args[2]["userText"] == "你刚才是不是在放水？"
+    else:
+        model.assert_not_awaited()
+    if outcome in ("failed", "exception", "language"):
         assert len(notices) == 2
-        assert notices[1] and notices[1] == label("zh-CN", "hintNotSaved")
+        assert notices[1] and notices[1] == label(manager.user_language, "hintNotSaved")
     else:
         assert notices == [accepted] * commands
 

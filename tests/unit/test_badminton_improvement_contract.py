@@ -1944,7 +1944,10 @@ async def test_badminton_player_aim_fallback_without_a_hint_decision(monkeypatch
         const buildBadmintonCurrentStatePayload = () => ({}), shotTypeLabelKey = () => '';
         const lines = [], pickLine = key => key, speakLine = line => lines.push(line), moodStyleLine = line => line;
         let debugMode = false, reply;
-        const post = () => reply === 'error' ? Promise.reject(new Error('offline')) : Promise.resolve(reply);
+        const post = () => {
+            if (debugMode) throw new Error('Local debug events must not request chat');
+            return reply === 'error' ? Promise.reject(new Error('offline')) : Promise.resolve(reply);
+        };
         async function play(kind, response, local = false) {
             reply = response;
             debugMode = local;
@@ -1958,6 +1961,8 @@ async def test_badminton_player_aim_fallback_without_a_hint_decision(monkeypatch
                 await play('long_aim', 'error'),
                 await play('very_long_aim', 'error'),
                 await play('long_aim', null, true),
+                await play('very_long_aim', null, true),
+                replaceUnexpectedChineseFallbackLine('wrong locale', {kind: 'long_aim', aim_duration: 7}),
                 await play('long_aim', {line: 'Meow'}),
                 await play('shot_missed', {line: ''}),
                 await play('shot_missed', {suppress_fallback: true}),
@@ -1970,7 +1975,8 @@ async def test_badminton_player_aim_fallback_without_a_hint_decision(monkeypatch
     result = run_node_script(node, script, cwd=str(ROOT), capture_output=True, text=True, check=False, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     fallback = [] if enabled else ["long_aim"]
-    assert json.loads(result.stdout) == [fallback] * 4 + [
+    assert json.loads(result.stdout) == [fallback] * 3 + [
+        ["long_aim"], ["long_aim"], "long_aim",
         ["Meow"], ["shot_missed"], [], "" if enabled else "long_aim", "long_aim",
     ]
 

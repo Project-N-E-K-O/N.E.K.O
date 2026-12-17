@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections.abc import Callable
 
 from utils.game_followup import asks_current_score, asks_last_round
 from utils.game_observation import valid_fact, valid_id
@@ -131,12 +132,12 @@ class _Games:
             await asyncio.shield(self.choice.pending)
 
 
-async def aim_options(manager, state, event) -> dict:
-    """Only enrich the already scheduled first long-aim reaction."""
+async def aim_options(manager, state, event) -> tuple[dict, Callable[[], bool] | None]:
+    """Prepare a long-aim reaction and keep its delivery tied to this hint choice."""
     owner = getattr(manager, "_role_runtime", None)
     games = owner.component("games") if owner else None
     if games is None or not state or _live(manager.lanlan_name) is not state:
-        return {}
+        return {}, None
     snapshot = event.get("currentState")
     elapsed = event.get("aim_duration")
     mode = state.get("mode")
@@ -144,17 +145,21 @@ async def aim_options(manager, state, event) -> dict:
             or type(elapsed) not in (int, float) or not 6 <= elapsed < 10
             or type(snapshot) is not dict or snapshot.get("game") != "badminton"
             or mode not in ("duel", "spectator") or event.get("mode") != mode or snapshot.get("mode") != mode):
-        return {}
+        return {}, None
     activation = state["_route_activation_id"]
+    command = games.command
     choice = None if games.paused == activation else game_hint.choice(owner, state)
     if choice and choice.pending is not None:
         # This is an automatic background reaction only. An unknown preference
         # never grants an unsolicited hint. Cache a late read for the next cue.
         await asyncio.wait({choice.pending}, timeout=0.1)
 
+    def same_match():
+        return (owner.current() and _live(manager.lanlan_name) is state
+                and state.get("_route_activation_id") == activation and state.get("mode") == mode)
+
     def read():
-        if (not owner.current() or _live(manager.lanlan_name) is not state
-                or state.get("_route_activation_id") != activation or state.get("mode") != mode):
+        if not same_match():
             return None
         if (games.paused == activation or choice is None or games.choice is not choice
                 or choice.disabled is not False):
@@ -166,7 +171,9 @@ async def aim_options(manager, state, event) -> dict:
 
     options = {"turn_context": TurnContext(advice_locale=getattr(manager, "user_language", None))}
     expression.attach(options, read)
-    return options
+    # A later hint command supersedes this reply even if the player quickly
+    # restores the old setting. Unrelated chat does not change the command.
+    return options, lambda: same_match() and games.command == command
 
 
 def install(owner) -> None:
@@ -221,9 +228,12 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
     def same_turn():
         return scope.current(owner, revision, generation) and getattr(manager, "websocket", None) is socket
 
-    def current():
+    def same_match():
         return (same_turn() and _live(manager.lanlan_name) is state and state.get("game_type") == game
-                and state.get("_route_activation_id") == activation and _language(manager) == language)
+                and state.get("_route_activation_id") == activation)
+
+    def current():
+        return same_match() and _language(manager) == language
 
     if route is not None:
         await manager.send_user_activity()
@@ -232,13 +242,15 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
         attempted = await games.handbook.show(
             owner, state, op, language, current, on_dispatch_attempted=on_dispatch_attempted,
         )
-    elif current():
+    elif same_match():
         selection = games.choice
         persistent = game_hint.preference(game, text) is not None
 
         async def notice(key):
-            label = await asyncio.to_thread(get_locale_text, language, "companionSession.gameHandbook." + key, "")
-            if label and current() and (not persistent or games.choice is selection):
+            locale = _language(manager)
+            label = await asyncio.to_thread(get_locale_text, locale, "companionSession.gameHandbook." + key, "")
+            if (label and same_match() and _language(manager) == locale
+                    and (not persistent or games.choice is selection)):
                 await manager.send_status(label)
                 return True
             return False
@@ -252,7 +264,7 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             attempted = await notice("hintChoice")
             # A fast write can finish during the acknowledgement. Register
             # only after it, so an error can never precede its acceptance.
-            if persistent and current() and games.choice is selection:
+            if persistent and same_match() and games.choice is selection:
                 if selection.pending is not None:
                     selection.on_failure = failed
                 elif selection.disabled is None:
