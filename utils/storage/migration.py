@@ -1378,6 +1378,69 @@ def _ensure_transaction_dirs_not_linked(transaction_root: Path) -> None:
         _require_recovery_directory(path)
 
 
+def _hobby_directory_info(path: Path) -> os.stat_result:
+    _require_recovery_directory(path)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise OSError("Cannot identify the work directory")
+    return info
+
+
+def _hobby_identity(info: os.stat_result) -> dict[str, int]:
+    return {"dev": info.st_dev, "ino": info.st_ino}
+
+
+def _same_hobby_directory(info: os.stat_result, receipt: Any) -> bool:
+    return (
+        isinstance(receipt, dict)
+        and bool(info.st_ino)
+        and (info.st_dev, info.st_ino) == (receipt.get("dev"), receipt.get("ino"))
+    )
+
+
+def _move_hobby_directory(
+    source: Path,
+    destination: Path,
+    *,
+    checkpoint: Callable[..., None],
+    slot: str,
+    token: str = "",
+    **updates: Any,
+) -> None:
+    """Only a returned rename can establish a new directory number.
+
+    An interrupted rename must be resolved from its original identity.
+    A reported failure before any move leaves nothing to resolve on restart.
+    """
+    info = _hobby_directory_info(source)
+    before = _hobby_identity(info)
+    borrowed = not info.st_mode & stat.S_IWUSR
+    retaining = slot in ("stage", "trash")
+    pending = retaining or (slot == "withdraw" and borrowed)
+    if pending:
+        receipt = {**before, "slot": slot, "token": token}
+        if borrowed:
+            receipt["mode"] = stat.S_IMODE(info.st_mode)
+        checkpoint(retaining_hobby=receipt, **updates)
+    try:
+        _move_entry_keeping_mode(source, destination, overwrite=not retaining)
+    except OSError as exc:
+        if pending and (isinstance(exc, FileExistsError) or _path_is_absent(destination)):
+            # This call failed before moving anything. Do not leave a pending
+            # receipt needing an inode on a volume which reports zero.
+            current = _hobby_directory_info(source)
+            if stat.S_IMODE(current.st_mode) == stat.S_IMODE(info.st_mode):
+                checkpoint(retaining_hobby={})
+        raise
+    if not _path_is_absent(source):
+        raise OSError("Work directory still present after rename")
+    after = _hobby_identity(_hobby_directory_info(destination))
+    if slot == "restore" and before != after:
+        checkpoint(restoring_hobby=after)
+    elif slot == "withdraw" and pending:
+        checkpoint(retaining_hobby={})
+
+
 def _keep_hobby_copy(
     *,
     payload: dict[str, Any],
@@ -1394,13 +1457,6 @@ def _keep_hobby_copy(
     entry = "companion/hobbies"
     parent = target_root / "companion"
 
-    def directory_info(path: Path) -> os.stat_result:
-        _require_recovery_directory(path)
-        info = path.lstat()
-        if not stat.S_ISDIR(info.st_mode):
-            raise OSError("Cannot identify the work directory")
-        return info
-
     def confirm(path: Path) -> None:
         kept = list(payload.get("retained_hobby_paths") or [])
         checkpoint(retaining_hobby={}, retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])))
@@ -1410,18 +1466,22 @@ def _keep_hobby_copy(
         if slot is None:
             if not pending:
                 return
-            token = pending["token"]
-            if pending["slot"] not in ("stage", "trash") or not re.fullmatch("[0-9a-f]{12}", token):
-                raise ValueError("Invalid pending work retention")
             slot = pending["slot"]
-            _require_recovery_parents(entry, transaction_root / slot, target_root)
-            previous = transaction_root / slot / entry
-            destination = parent / f"hobbies.neko-kept-{token}"
-            expected = (pending["dev"], pending["ino"])
+            if slot == "withdraw":
+                _require_recovery_parents(entry, target_root, transaction_root / "trash")
+                previous = target_root / entry
+                destination = transaction_root / "trash" / entry
+            else:
+                token = pending["token"]
+                if slot not in ("stage", "trash") or not re.fullmatch("[0-9a-f]{12}", token):
+                    raise ValueError("Invalid pending work retention")
+                _require_recovery_parents(entry, transaction_root / slot, target_root)
+                previous = transaction_root / slot / entry
+                destination = parent / f"hobbies.neko-kept-{token}"
 
             def matches_pending(path: Path) -> bool:
-                info = directory_info(path)
-                if not info.st_ino or (info.st_dev, info.st_ino) != expected:
+                info = _hobby_directory_info(path)
+                if not _same_hobby_directory(info, pending):
                     return False
                 # An interruption can land on either side of the rename.
                 # Undo only this move's temporary owner-write bit.
@@ -1434,19 +1494,18 @@ def _keep_hobby_copy(
                     os.chmod(path, mode)
                 return True
 
-            if not _path_is_absent(previous) and matches_pending(previous):
-                # The old name still holds our directory. Retry with a fresh
-                # destination at the normal retention point, not on startup.
-                checkpoint(retaining_hobby={})
-            elif matches_pending(destination):
-                confirm(destination)
-            else:
+            still_at_source = not _path_is_absent(previous) and matches_pending(previous)
+            if not still_at_source and not matches_pending(destination):
                 raise OSError("Cannot identify the retained work directory")
+            if still_at_source or slot == "withdraw":
+                checkpoint(retaining_hobby={})
+            else:
+                confirm(destination)
             return
 
         original = transaction_root / slot / entry
         _require_recovery_parents(entry, transaction_root / slot, target_root)
-        info = directory_info(original)
+        _require_recovery_directory(original)
         if slot == "stage" and payload.get("publishing_entry") != entry and not any(original.iterdir()):
             return
         ensure_entry_parents(target_root, entry)
@@ -1460,20 +1519,12 @@ def _keep_hobby_copy(
             destination = parent / f"hobbies.neko-kept-{token}"
             if not _path_is_absent(destination):
                 continue
-            receipt = {"token": token, "slot": slot, "dev": info.st_dev, "ino": info.st_ino}
-            if not info.st_mode & stat.S_IWUSR:
-                receipt["mode"] = stat.S_IMODE(info.st_mode)
-            checkpoint(retaining_hobby=receipt, **updates)
             try:
-                _move_entry_keeping_mode(original, destination, overwrite=False)
+                _move_hobby_directory(
+                    original, destination, checkpoint=checkpoint, slot=slot, token=token, **updates,
+                )
             except FileExistsError:
                 continue
-            # The no-replace rename returned in this process. Some volumes
-            # change directory numbers on rename. Only interrupted moves need
-            # a stable cross-start identity to establish what happened.
-            if not _path_is_absent(original):
-                raise OSError("Work directory still present after rename")
-            directory_info(destination)
             confirm(destination)
             return
         raise FileExistsError("No available work retention destination")
@@ -1546,11 +1597,12 @@ def _rollback_interrupted_publish(
                     "migration_publish_conflict",
                     f"迁移目标在回滚前又被改动，已保留目标、备份与事务目录: {entry_name}",
                 )
+            _move_hobby_directory(target_entry, trash_entry, checkpoint=checkpoint, slot="withdraw")
         else:
             # Earlier attempts may have left the same non-work copy here.
             _remove_existing_path(trash_entry)
-        # Same filesystem: the transaction lives inside the target root.
-        _move_entry_keeping_mode(target_entry, trash_entry)
+            _move_entry_keeping_mode(target_entry, trash_entry)
+
     restoring_entries = {
         str(entry) for entry in payload.get("restoring_entries") or []
     }
@@ -1613,12 +1665,7 @@ def _rollback_interrupted_publish(
             # directories. Do not accept a replacement at either old name.
             original = backup_entry if not _path_is_absent(backup_entry) else target_entry
             receipt = payload.get("restoring_hobby")
-            _require_recovery_directory(original)
-            info = original.lstat()
-            if not (
-                isinstance(receipt, dict) and info.st_ino
-                and (info.st_dev, info.st_ino) == (receipt.get("dev"), receipt.get("ino"))
-            ):
+            if not _same_hobby_directory(_hobby_directory_info(original), receipt):
                 raise StorageMigrationError(
                     "migration_publish_conflict",
                     f"无法确认恢复中的原目标目录，已保留事务，请人工核对: {entry_name}",
@@ -1701,9 +1748,7 @@ def _rollback_interrupted_publish(
                 restoring_entries.add(entry_name)
                 receipt = None
                 if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
-                    _require_recovery_directory(backup_entry)
-                    info = backup_entry.lstat()
-                    receipt = {"dev": info.st_dev, "ino": info.st_ino}
+                    receipt = _hobby_identity(_hobby_directory_info(backup_entry))
                 checkpoint(restoring_entries=sorted(restoring_entries), restoring_hobby=receipt)
             ensure_entry_parents(target_root, entry_name)
             if classify_entry_no_follow(backup_entry) == "file":
@@ -1717,6 +1762,8 @@ def _rollback_interrupted_publish(
                         "migration_publish_conflict",
                         f"迁移目标在回滚期间被重新创建，原目标仍在事务备份中，等待人工处理: {entry_name}",
                     ) from exc
+            elif entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+                _move_hobby_directory(backup_entry, target_entry, checkpoint=checkpoint, slot="restore")
             else:
                 _move_entry_keeping_mode(backup_entry, target_entry)
             _restore_original_mode(entry_name, target_entry)
