@@ -1,18 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 
-const projectRoot = path.resolve(__dirname, '..', '..');
-const dragPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
-const journeyPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
+const dragPath = 'idle-drag-and-subactions.js';
+const journeyPath = 'idle-journey-and-presentation.js';
 
-function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+function sourceBetween(partName, startMarker, endMarker) {
+  const source = readAvatarPartSource(partName);
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
-  assert.ok(start >= 0 && end > start, `${path.basename(filePath)} helper slice not found`);
+  assert.ok(start >= 0 && end > start, `${path.basename(partName)} helper slice not found`);
   return source.slice(start, end);
 }
 

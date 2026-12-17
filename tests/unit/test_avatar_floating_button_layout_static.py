@@ -54,7 +54,7 @@ def test_avatar_floating_button_rows_keep_fixed_height_when_aux_controls_toggle(
     wrapper_block = _source_slice_between(
         avatar_source,
         "const btnWrapper = document.createElement('div');",
-        "const stopWrapperEvent = (e) => { e.stopPropagation(); };",
+        "const stopWrapperEvent = (e?: any) => { e.stopPropagation(); };",
         "floating button wrapper styles",
     )
 
@@ -98,7 +98,7 @@ def test_avatar_floating_button_rows_keep_fixed_height_when_aux_controls_toggle(
     mute_button_block = _source_slice_between(
         avatar_source,
         "Object.assign(muteBtn.style, {",
-        "const stopMuteEvent = (e) => { e.stopPropagation(); };",
+        "const stopMuteEvent = (e?: any) => { e.stopPropagation(); };",
         "mic mute button styles",
     )
     assert "width: '22px'" in mute_button_block

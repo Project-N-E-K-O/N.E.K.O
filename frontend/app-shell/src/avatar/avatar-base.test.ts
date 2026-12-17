@@ -848,18 +848,52 @@ describe('cat-resource-registry & avatar-ui-buttons-base app-shell contracts (1B
     });
   });
 
-  it('neko-pet-shell.iife.js can activate base -> home-extras -> desktop-window seamlessly (1B-C4c readiness)', () => {
+  it('neko-pet-shell.iife.js activates exact index.html Slot 1 -> Slot 2 order idempotently with zero test-bridge leakage', () => {
     const env = createBaseSandbox();
     vm.runInContext(petBundleCode, env.context, { filename: 'neko-pet-shell.iife.js' });
     const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
 
-    expect(() => registry.initDomain('avatar-ui-buttons-base')).not.toThrow();
+    // Exact index.html order: cat-resource-registry -> home-extras -> base -> desktop-window
+    expect(() => registry.initDomain('cat-resource-registry')).not.toThrow();
     expect(() => registry.initDomain('avatar-ui-buttons-home-extras')).not.toThrow();
+    expect(() => registry.initDomain('avatar-ui-buttons-base')).not.toThrow();
     expect(() => registry.initDomain('avatar-ui-buttons-desktop-window')).not.toThrow();
 
     expect(registry.isDomainInitialized('cat-resource-registry')).toBe(true);
-    expect(registry.isDomainInitialized('avatar-ui-buttons-base')).toBe(true);
     expect(registry.isDomainInitialized('avatar-ui-buttons-home-extras')).toBe(true);
+    expect(registry.isDomainInitialized('avatar-ui-buttons-base')).toBe(true);
     expect(registry.isDomainInitialized('avatar-ui-buttons-desktop-window')).toBe(true);
+
+    // Production default: test bridge must NOT be attached and internal symbols must NOT leak.
+    expect(env.win.__NEKO_AVATAR_BASE_TEST_INTERNALS__).toBeUndefined();
+    expect(env.win._playNekoIdleCat1EatAction).toBeUndefined();
+    expect(env.win._registerNekoIdleCat1PlaygroundPhysicsBodies).toBeUndefined();
+    expect(env.win._nekoIdleCompactSurfaceDragging).toBeUndefined();
+  });
+
+  it('opt-in __NEKO_ENABLE_AVATAR_BASE_TEST_BRIDGE__ exposes live internals without polluting window', () => {
+    const env = createBaseSandbox();
+    env.win.__NEKO_ENABLE_AVATAR_BASE_TEST_BRIDGE__ = true;
+    vm.runInContext(baseBundleCode, env.context, { filename: 'neko-avatar-buttons-base.iife.js' });
+    const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    registry.initDomain('avatar-ui-buttons-base');
+
+    const bridge = env.win.__NEKO_AVATAR_BASE_TEST_INTERNALS__;
+    expect(bridge).toBeTruthy();
+    expect(typeof bridge._playNekoIdleCat1EatAction).toBe('function');
+    expect(typeof bridge._registerNekoIdleCat1PlaygroundPhysicsBodies).toBe('function');
+    expect(typeof bridge._NEKO_IDLE_CAT1_PLAY_ASSET_URL).toBe('string');
+    expect(bridge._NEKO_IDLE_CAT1_PLAY_ASSET_URL.length).toBeGreaterThan(0);
+
+    // Live getter/setter stays synchronized with avatarBaseState & public predicate.
+    expect(env.win._isNekoIdleCompactSurfaceDragging()).toBe(false);
+    bridge._nekoIdleCompactSurfaceDragging = true;
+    expect(bridge.avatarBaseState.compactSurfaceDragging).toBe(true);
+    expect(env.win._isNekoIdleCompactSurfaceDragging()).toBe(true);
+    bridge._nekoIdleCompactSurfaceDragging = false;
+    expect(env.win._isNekoIdleCompactSurfaceDragging()).toBe(false);
+
+    // Bridge itself does not auto-pollute bare globals on window.
+    expect(env.win._playNekoIdleCat1EatAction).toBeUndefined();
   });
 });

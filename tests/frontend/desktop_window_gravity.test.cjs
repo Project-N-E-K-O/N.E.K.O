@@ -5,8 +5,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
-const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
 const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+const {
+  readAvatarPartSource,
+  extractFunctionSource,
+  installLegacyStateAliases,
+} = require('./_avatar_base_vm_helper.cjs');
+const readPart = name => readAvatarPartSource(name, { repoRoot: root });
 
 class Classes {
   constructor() { this.values = new Set(); }
@@ -29,7 +34,7 @@ function style(values = {}) {
 }
 
 function installYarnActivation(r) {
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   Object.assign(r.context, {
     setTimeout: r.window.setTimeout, clearTimeout: r.window.clearTimeout,
     _forEachNekoIdleReturnButton: callback => callback(r.button),
@@ -47,9 +52,7 @@ function installYarnActivation(r) {
     '_removeNekoIdleCat1PlaygroundYarnBody',
     '_releaseNekoIdleCat1PlaygroundQuestionBlockPointerHold',
     '_handleNekoIdleCat1PlaygroundYarnActivationAck']) {
-    const start = source.indexOf(`function ${name}(`);
-    assert.notEqual(start, -1, name);
-    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+    vm.runInContext(extractFunctionSource(source, name), r.context);
   }
 }
 
@@ -123,10 +126,7 @@ for (const bodyId of ['yarn', 'desktop-yarn']) {
 test('a question block press holds pet input until the pointer is released', () => {
   const r = runtime();
   installYarnActivation(r);
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
-  const helper = '_releaseNekoIdleCat1PlaygroundQuestionBlockPointerHold';
-  const helperStart = source.indexOf(`function ${helper}(`);
-  vm.runInContext(source.slice(helperStart, source.indexOf('\n}', helperStart) + 2), r.context);
+  loadAvatarFunction(r, 'idle-playground.js', '_releaseNekoIdleCat1PlaygroundQuestionBlockPointerHold');
   const body = {
     id: 'question-block', x: 10, y: 20, dragging: false,
     element: { setPointerCapture() {}, releasePointerCapture() {} },
@@ -434,11 +434,12 @@ function runtime(options = {}) {
     _stepNekoIdleCat1PlaygroundCircularRollingPosition: () => false,
     _renderNekoIdleCat1PlaygroundCollisionDeformations: () => false,
   });
+  vm.runInContext(readPart('frontend/app-shell/src/avatar/floating-controls/state.ts'), context);
+  vm.runInContext("if (typeof avatarBaseState !== 'undefined') { this.avatarBaseState = avatarBaseState; }", context);
+  installLegacyStateAliases(context);
   // Use the real return guard: it also covers the drag click-suppression flag.
   // Stubbing it as a transition-only flag hides physics/drag handoff regressions.
-  const assetSource = fs.readFileSync(path.join(avatar, 'idle-assets-and-question.js'), 'utf8');
-  const pendingStart = assetSource.indexOf('function _isNekoIdleReturnPending(');
-  vm.runInContext(assetSource.slice(pendingStart, assetSource.indexOf('\n}', pendingStart) + 2), context);
+  loadAvatarFunction({ context }, 'idle-assets-and-question.js', '_isNekoIdleReturnPending');
   context._NEKO_IDLE_THOUGHT_BUBBLE_ACTIVE_CLASS = 'is-thought-bubble-active';
   for (const name of ['_isNekoIdleThoughtBubbleEventTarget', '_isNekoIdleThoughtBubbleEventHit']) {
     loadAvatarFunction({ context }, 'idle-assets-and-question.js', name);
@@ -455,11 +456,10 @@ function runtime(options = {}) {
     '_syncNekoIdleCat1PlaygroundSmallMove']) {
     loadAvatarFunction({ context }, 'idle-journey-and-presentation.js', name);
   }
-  const playgroundSource = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const playgroundSource = readPart('idle-playground.js');
   for (const name of ['_createNekoIdleDragSampleSession', '_recordNekoIdleDragSample', '_getNekoIdleDragReleaseVelocity',
     '_isNekoIdleReturnCatDragMovement', '_dispatchNekoIdleCat1PlaygroundCatDragFact']) {
-    const start = playgroundSource.indexOf(`function ${name}(`);
-    vm.runInContext(playgroundSource.slice(start, playgroundSource.indexOf('\n}', start) + 2), context);
+    vm.runInContext(extractFunctionSource(playgroundSource, name), context);
   }
   loadAvatarFunction({ context }, 'idle-journey-and-presentation.js', '_dispatchNekoIdleReturnBallManualMove');
   // Adapter tests supply a Playground driver. Gravity may wake this owner,
@@ -587,23 +587,23 @@ function attachPlaygroundBody(r, overrides = {}) {
 }
 
 function installCatGeometry(r) {
-  vm.runInContext(fs.readFileSync(path.join(avatar, 'cat-resource-registry.js'), 'utf8'), r.context);
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  vm.runInContext(readPart('cat-resource-registry.js'), r.context);
+  if (!r.window.NekoCatResourceRegistry && typeof r.context.createNekoCatResourceRegistry === 'function') {
+    r.window.NekoCatResourceRegistry = r.context.createNekoCatResourceRegistry(r.window);
+  }
+  const source = readPart('idle-playground.js');
   for (const name of ['_normalizeNekoIdleCat1PlaygroundInsetRatio',
     '_normalizeNekoIdleCat1PlaygroundVisibleInsetRatios', '_syncNekoIdleCat1PlaygroundCatVisibleInsets',
     '_getNekoIdleCat1PlaygroundBodyVisibleInsetsPx']) {
-    const start = source.indexOf(`function ${name}(`);
-    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+    vm.runInContext(extractFunctionSource(source, name), r.context);
   }
   r.container.querySelector = () => r.button;
   return r.window.NekoCatResourceRegistry;
 }
 
 function loadAvatarFunction(r, file, name) {
-  const source = fs.readFileSync(path.join(avatar, file), 'utf8');
-  const start = source.indexOf(`function ${name}(`);
-  assert.notEqual(start, -1, `${file}: ${name}`);
-  vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+  const source = readPart(file);
+  vm.runInContext(extractFunctionSource(source, name), r.context);
 }
 
 function installSharedCatPresentation(r, registry = installCatGeometry(r)) {
@@ -687,9 +687,10 @@ function installSharedCatPresentation(r, registry = installCatGeometry(r)) {
     '_syncNekoIdleCat1PlaygroundStationaryActions', '_syncNekoIdleCat1PlaygroundBasicPresentation']) {
     loadAvatarFunction(r, 'idle-actions-and-audio.js', name);
   }
-  const playgroundSource = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
-  const capabilityStart = playgroundSource.indexOf('const _NEKO_IDLE_CAT1_PLAYGROUND_CAPABILITIES =');
-  vm.runInContext(playgroundSource.slice(capabilityStart, playgroundSource.indexOf(';\n', capabilityStart) + 1), r.context);
+  const playgroundSource = readPart('idle-playground.js');
+  const capabilityMatch = playgroundSource.match(/const _NEKO_IDLE_CAT1_PLAYGROUND_CAPABILITIES\s*=\s*Object\.freeze\(\{[\s\S]*?\}\);/);
+  assert.ok(capabilityMatch, 'missing _NEKO_IDLE_CAT1_PLAYGROUND_CAPABILITIES');
+  vm.runInContext(capabilityMatch[0], r.context);
   for (const name of ['_isAnyNekoIdleCat1PlaygroundDropLifecycleActive', '_isAnyNekoIdleCat1PlaygroundDropActive',
     '_isNekoIdleCat1PlaygroundCatPresentationStable', '_isNekoIdleCat1PlaygroundCapabilityBlocked',
     '_isNekoIdleCat1PlaygroundEntryOrDropActive']) loadAvatarFunction(r, 'idle-playground.js', name);
@@ -1319,19 +1320,16 @@ test('a Web Playground landing applies idle art geometry before its final animat
       _NEKO_IDLE_CAT1_PLAYGROUND_DEFORMATION_OWNER: 'idle-cat1-playground',
     });
     installSharedCatPresentation(r, registry);
-    const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+    const source = readPart('idle-playground.js');
     for (const name of ['_updateNekoIdleCat1PlaygroundBodyBounds',
       '_setNekoIdleCat1PlaygroundBodyPosition', '_applyNekoIdleCat1PlaygroundBodyRotation',
       '_beginNekoIdleCat1PlaygroundCollisionDeformation',
       '_renderNekoIdleCat1PlaygroundBodyCollisionDeformation',
       '_renderNekoIdleCat1PlaygroundCollisionDeformations',
       '_stepNekoIdleCat1PlaygroundPhysics']) {
-      const start = source.indexOf(`function ${name}(`);
-      vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+      vm.runInContext(extractFunctionSource(source, name), r.context);
     }
-    const journey = fs.readFileSync(path.join(avatar, 'idle-journey-and-presentation.js'), 'utf8');
-    const positionStart = journey.indexOf('function _setNekoIdleCat1ContainerPosition(');
-    vm.runInContext(journey.slice(positionStart, journey.indexOf('\n}', positionStart) + 2), r.context);
+    loadAvatarFunction(r, 'idle-journey-and-presentation.js', '_setNekoIdleCat1ContainerPosition');
     r.advance(16);
     r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 1016);
     let sawLandingDeformation = false;
@@ -1762,7 +1760,10 @@ function installPlaygroundSetting(r) {
     setItem: (key, value) => storage.set(key, value),
   };
   r.context._forEachNekoIdleReturnButton = callback => callback(r.button);
-  vm.runInContext(fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8'), r.context);
+  vm.runInContext(readPart('idle-playground.js'), r.context);
+  if (typeof r.context.initIdlePlayground === 'function') {
+    r.context.initIdlePlayground();
+  }
   const startAfterYarnTargetReady = r.context._startNekoIdleCat1PlaygroundDropAfterYarnTargetReady;
   // Keep the real setting, visibility guard, entry event and entry handler.
   // The downstream lifecycle has separate physics tests.
@@ -2818,7 +2819,10 @@ function installDragProducer(r, model, { fromCreation = false } = {}) {
     runMigratedPartInContext('static/app/app-ui/return-window-drag.js', r.context, { repoRoot: root }).initReturnWindowDrag(rt);
     rt.ensureMultiWindowReturnBallDrag(r.container);
   } else {
-    vm.runInContext(fs.readFileSync(path.join(avatar, 'methods-return.js'), 'utf8'), r.context);
+    vm.runInContext(readPart('methods-return.js'), r.context);
+    if (typeof r.context.initMethodsReturn === 'function') {
+      r.context.initMethodsReturn();
+    }
     if (model === 'vrm') {
       r.context.AvatarButtonMixin.methods.returnButton(r.context.VRMManager.prototype, model, {});
       const source = fs.readFileSync(path.join(root, 'static/vrm/vrm-ui-buttons.js'), 'utf8');
@@ -2899,7 +2903,7 @@ function installPlaygroundPointerDrag(r) {
     _getNekoIdleCat1PlaygroundViewportLeftPx: () => 0,
     _getNekoIdleCat1PlaygroundViewportRightPx: () => r.window.innerWidth,
   });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   for (const name of ['_isNekoIdleCat1PlaygroundEntryPending', '_isNekoIdleCat1PlaygroundEntryOrDropActive',
     '_isNekoIdleCat1PlaygroundCapabilityBlocked', '_getNekoIdleCat1PlaygroundScreenPoint',
     '_recordNekoIdleCat1PlaygroundPointerSample', '_dispatchNekoIdleCat1PlaygroundDragState',
@@ -2911,9 +2915,7 @@ function installPlaygroundPointerDrag(r) {
     '_getNekoIdleCat1PlaygroundDragPushVelocity', '_getNekoIdleCat1PlaygroundDragResolveOptions',
     '_getNekoIdleCat1PlaygroundPointerEventTime',
     '_stepNekoIdleCat1PlaygroundPhysics', '_startNekoIdleCat1PlaygroundPhysics']) {
-    const start = source.indexOf(`function ${name}(`);
-    assert.notEqual(start, -1, name);
-    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+    vm.runInContext(extractFunctionSource(source, name), r.context);
   }
   let physicsSteps = 0;
   const stepPhysics = r.context._stepNekoIdleCat1PlaygroundPhysics;
@@ -2921,9 +2923,7 @@ function installPlaygroundPointerDrag(r) {
     physicsSteps++;
     return stepPhysics(...args);
   };
-  const journeySource = fs.readFileSync(path.join(avatar, 'idle-journey-and-presentation.js'), 'utf8');
-  const positionStart = journeySource.indexOf('function _setNekoIdleCat1ContainerPosition(');
-  vm.runInContext(journeySource.slice(positionStart, journeySource.indexOf('\n}', positionStart) + 2), r.context);
+  loadAvatarFunction(r, 'idle-journey-and-presentation.js', '_setNekoIdleCat1ContainerPosition');
   const pointer = (x, y) => ({ pointerId: 17, button: 0, buttons: 1,
     clientX: x, clientY: y, screenX: x + r.window.screenX, screenY: y + r.window.screenY,
     stopPropagation() {}, preventDefault() {} });
@@ -3324,11 +3324,9 @@ test('tier changes and playground entry preserve position, momentum and the shar
 
 test('stale movement plans cannot overwrite airborne momentum and work again after landing', () => {
   const r = runtime(); r.sample();
-  const source = fs.readFileSync(path.join(avatar, 'idle-journey-and-presentation.js'), 'utf8');
+  const source = readPart('idle-journey-and-presentation.js');
   for (const name of ['_setNekoIdleCat1ContainerPosition', '_easeNekoIdleCat1PairMove', '_applyNekoIdleCat1PairMovePlan']) {
-    const start = source.indexOf(`function ${name}(`);
-    const end = source.indexOf('\n}', start) + 2;
-    vm.runInContext(source.slice(start, end), r.context);
+    vm.runInContext(extractFunctionSource(source, name), r.context);
   }
   const plan = { container: r.container, catStartLeft: 300, catStartTop: 200, dx: 60, dy: -80 };
   for (let i = 1; i <= 30; i++) {
@@ -3364,13 +3362,12 @@ function installJourneyGravityBridge(r) {
   r.context.document.dispatchEvent = event => {
     for (const callback of documentListeners.get(event.type) || []) callback(event);
   };
-  const source = fs.readFileSync(path.join(avatar, 'idle-journey-and-presentation.js'), 'utf8');
+  const source = readPart('idle-journey-and-presentation.js');
   for (const name of ['_pauseNekoIdleCat1JourneyForGravity', '_ensureNekoIdleReturnPresentationBridge',
     '_stepNekoIdleCat1Walk', '_startNekoIdleCat1Walk', '_scheduleNekoIdleCat1WalkStart',
     '_prepareNekoIdleCat1PairMoveStart', '_canScheduleNekoIdleCat1PairMove',
     '_stepNekoIdleCat1PairMove', '_finishNekoIdleCat1PairMove', '_syncNekoIdleCat1Journey']) {
-    const start = source.indexOf(`function ${name}(`);
-    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+    vm.runInContext(extractFunctionSource(source, name), r.context);
   }
   r.journeyCancellations = []; r.journeySyncs = 0;
   r.context._cancelNekoIdleCat1Journey = (button, options) => {
@@ -3490,10 +3487,9 @@ test('a ceiling that passes a grounded desktop cat clears the stale landing', ()
     _getNekoIdleCat1PlaygroundViewportRightPx: () => r.window.innerWidth,
     _setNekoIdleCat1PlaygroundBodyPosition: () => {},
   });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   for (const name of ['_updateNekoIdleCat1PlaygroundBodyBounds', '_reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange']) {
-    const start = source.indexOf(`function ${name}(`);
-    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+    vm.runInContext(extractFunctionSource(source, name), r.context);
   }
   r.context._reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange(body);
   assert.equal(body.y, 120);
@@ -3531,11 +3527,10 @@ test('a desktop landing bounces, and a soft or reduced-motion landing settles', 
       _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC: 38,
       _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC: 3,
     });
-    const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+    const source = readPart('idle-playground.js');
     for (const name of ['_beginNekoIdleCat1PlaygroundCollisionDeformation',
       '_stepNekoIdleCat1PlaygroundPhysics', '_updateNekoIdleCat1PlaygroundBodyBounds']) {
-      const start = source.indexOf(`function ${name}(`);
-      vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+      vm.runInContext(extractFunctionSource(source, name), r.context);
     }
     r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 1016);
     return yarn;
@@ -3590,9 +3585,7 @@ test('only grounded yarn bodies use the stronger horizontal damping', () => {
     _NEKO_IDLE_CAT1_PLAYGROUND_FLOOR_REST_SPEED_PX_PER_SEC: 38,
     _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC: 3,
   });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
-  const start = source.indexOf('function _stepNekoIdleCat1PlaygroundPhysics(');
-  vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+  loadAvatarFunction(r, 'idle-playground.js', '_stepNekoIdleCat1PlaygroundPhysics');
 
   const state = r.button.__nekoIdleCat1PlaygroundDropState;
   let sampleAt = 1000;
@@ -3618,7 +3611,7 @@ test('only grounded yarn bodies use the stronger horizontal damping', () => {
 
 test('circular rolling follows horizontal distance without leaking into stepped-rest bodies', () => {
   const r = runtime({ web: true });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   const start = source.indexOf('function _getNekoIdleCat1PlaygroundCircularRollingBehavior(');
   const end = source.indexOf('function _getNekoIdleCat1PlaygroundSteppedRestBehavior(', start);
   assert.notEqual(start, -1);
@@ -3684,7 +3677,7 @@ test('yarn visible geometry drives floor contact and rolling without changing it
 
 test('Playground deformation profiles are opt-in, immutable, and rendered per body', () => {
   const r = runtime({ web: true });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   const normalizeStart = source.indexOf('function _normalizeNekoIdleCat1PlaygroundCollisionDeformationProfile(');
   const normalizeEnd = source.indexOf('function _createNekoIdleCat1PlaygroundPhysicsBody(', normalizeStart);
   vm.runInContext(source.slice(normalizeStart, normalizeEnd), r.context);
@@ -3734,7 +3727,7 @@ test('Playground deformation profiles are opt-in, immutable, and rendered per bo
 
 test('a body collision offers deformation to both bodies without an id gate', () => {
   const r = runtime({ web: true });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   const start = source.indexOf('function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(');
   const end = source.indexOf('function _resolveNekoIdleCat1PlaygroundBodyCollisions(', start);
   const impacts = [];
@@ -3768,7 +3761,7 @@ test('a body collision offers deformation to both bodies without an id gate', ()
 
 test('a sustained body contact reports one impact until the bodies separate', () => {
   const r = runtime({ web: true });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   const start = source.indexOf('function _resolveNekoIdleCat1PlaygroundBodyCollisionPair(');
   const end = source.indexOf('function _getNekoIdleCat1PlaygroundThrowAngularVelocity(', start);
   const impacts = [];
@@ -3806,7 +3799,7 @@ test('a sustained body contact reports one impact until the bodies separate', ()
 
 test('Playground yarn visual owns rotation and deformation while the positioning host stays inert', () => {
   const r = runtime({ web: true });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   const visualStart = source.indexOf('function _prepareNekoIdleCat1PlaygroundDomYarnVisual(');
   const visualEnd = source.indexOf('function _appendNekoIdleCat1PlaygroundRealImage(', visualStart);
   const attachStart = source.indexOf('function _attachNekoIdleCat1PlaygroundYarnBody(');
@@ -3922,11 +3915,10 @@ test('the production playground loop delegates the contained cat and still simul
     _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_DAMPING: 0.9,
     _NEKO_IDLE_CAT1_PLAYGROUND_GROUND_STOP_VELOCITY_PX_PER_SEC: 2,
   });
-  const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+  const source = readPart('idle-playground.js');
   for (const name of ['_beginNekoIdleCat1PlaygroundCollisionDeformation',
     '_stepNekoIdleCat1PlaygroundPhysics', '_updateNekoIdleCat1PlaygroundBodyBounds']) {
-    const start = source.indexOf(`function ${name}(`);
-    vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+    vm.runInContext(extractFunctionSource(source, name), r.context);
   }
   r.sample();
   r.context._stepNekoIdleCat1PlaygroundPhysics(r.button, 1016);
@@ -4065,10 +4057,9 @@ test('a lateral work-area clamp drops a cat that lost its window edge', () => {
       _getNekoIdleCat1PlaygroundViewportRightPx: () => r.window.innerWidth,
       _setNekoIdleCat1PlaygroundBodyPosition: () => {},
     });
-    const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+    const source = readPart('idle-playground.js');
     for (const name of ['_updateNekoIdleCat1PlaygroundBodyBounds', '_reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange']) {
-      const start = source.indexOf(`function ${name}(`);
-      vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+      vm.runInContext(extractFunctionSource(source, name), r.context);
     }
     r.context._reclampNekoIdleCat1PlaygroundBodyAfterBoundsChange(body);
     return body;
@@ -4093,10 +4084,9 @@ test('Playground closure lands at its work-area floor without a jump on handoff'
     r.context._getNekoIdleCat1PlaygroundViewportLeftPx = () => 0;
     r.context._getNekoIdleCat1PlaygroundViewportRightPx = () => r.window.innerWidth;
     r.context._getNekoIdleCat1PlaygroundBodyVisibleInsetsPx = () => ({ left: 0, right: 0, bottom: 0 });
-    const source = fs.readFileSync(path.join(avatar, 'idle-playground.js'), 'utf8');
+    const source = readPart('idle-playground.js');
     for (const name of ['_updateNekoIdleCat1PlaygroundBodyBounds', '_clampNekoIdleCat1PlaygroundBodyToBounds']) {
-      const start = source.indexOf(`function ${name}(`);
-      vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), r.context);
+      vm.runInContext(extractFunctionSource(source, name), r.context);
     }
     r.sample();
     r.rawSample(undefined, { status: 'unavailable', reason: 'no-window' });

@@ -1105,16 +1105,18 @@ def test_wide_pose_uses_the_wide_actor_box_state(report):
 
 
 def test_return_confirmation_precedes_local_cat_state_cleanup():
-    playground = PLAYGROUND_PATH.read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts
+
+    playground = read_path_or_parts(PLAYGROUND_PATH)
     playground_click = playground.split(
-        "function _handleNekoIdleCat1PlaygroundCatClick(button, event)", 1
+        "function _handleNekoIdleCat1PlaygroundCatClick(", 1
     )[1].split("function _startNekoIdleCat1PlaygroundDropAfterYarnTargetReady", 1)[0]
     assert playground_click.index("const commitReturn = () => {") < playground_click.index(
         "_stopNekoIdleCat1PlaygroundPhysics(button);"
     ) < playground_click.index("_guardNekoVisitCatReturn(commitReturn)")
 
-    methods = METHODS_RETURN_PATH.read_text(encoding="utf-8")
-    return_click = methods.split("returnBtn.addEventListener('click', (e) => {", 1)[1].split(
+    methods = read_path_or_parts(METHODS_RETURN_PATH)
+    return_click = methods.split("returnBtn.addEventListener('click', (e?: any) => {", 1)[1].split(
         "const thoughtBubble = document.createElement('span');", 1
     )[0]
     assert return_click.index("const commitReturn = () => {") < return_click.index(

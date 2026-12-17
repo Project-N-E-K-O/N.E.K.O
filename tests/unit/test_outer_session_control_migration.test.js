@@ -7,6 +7,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const { readAvatarPartSource } = require(path.join(REPO_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 const { createSessionControlStore, ACTIONS } = require(
     path.join(REPO_ROOT, 'static', 'app', 'session-control-store.js')
 );
@@ -31,6 +32,9 @@ const LEGACY_SIDEBAR_BUTTON_IDS = Object.freeze([
 ]);
 
 function readRepoFile(relPath) {
+    if (relPath.startsWith('static/avatar/avatar-ui-buttons/')) {
+        return readAvatarPartSource(path.basename(relPath), { repoRoot: REPO_ROOT });
+    }
     return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
 }
 
@@ -391,6 +395,9 @@ test('3. avatar-ui-buttons methods-state-and-cleanup syncs quick & mobile screen
         vm.runInContext(stateSource, ctx, {
             filename: 'static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js',
         });
+        if (typeof ctx.initMethodsStateAndCleanup === 'function') {
+            ctx.initMethodsStateAndCleanup();
+        }
 
         function Manager() {
             this._avatarPrefix = 'live2d';

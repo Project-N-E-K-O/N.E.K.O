@@ -10,11 +10,9 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
+const { readAvatarPartSource } = require(path.join(PROJECT_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 const COMMON_SOURCE = fs.readFileSync(path.join(PROJECT_ROOT, 'static/avatar/avatar-popup-common.js'), 'utf8');
-const BUTTONS_SOURCE = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/methods-buttons.js'),
-    'utf8'
-);
+const BUTTONS_SOURCE = readAvatarPartSource('methods-buttons.js', { repoRoot: PROJECT_ROOT });
 
 function loadPopupUi(elements = {}) {
     const window = { innerWidth: 1600, innerHeight: 900, addEventListener() {}, getComputedStyle: () => ({ transform: 'none' }) };
@@ -120,6 +118,9 @@ test('按钮配置：语音排第一，喵能力标成折叠但保留 id 和小�
         clearTimeout
     });
     vm.runInContext(BUTTONS_SOURCE, context, { filename: 'methods-buttons.js' });
+    if (typeof context.initMethodsButtons === 'function') {
+        context.initMethodsButtons();
+    }
     const proto = {};
     context.AvatarButtonMixin.methods.buttons(proto, 'live2d', {});
     const configs = proto.getDefaultButtonConfigs();

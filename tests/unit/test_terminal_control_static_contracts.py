@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _read(relative: str) -> str:
-    return (ROOT / relative).read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts
+
+    return read_path_or_parts(ROOT / relative)
 
 
 def _frontend_sources() -> dict[str, str]:

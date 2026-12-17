@@ -49,9 +49,6 @@ _TUTORIAL_RUNTIME_ASSET_PATHS = tuple(sorted(
     for pattern in ("**/*.js", "**/*.json")
     for path in (_PROJECT_ROOT / "static/tutorial").glob(pattern)
 ))
-_AVATAR_UI_BUTTON_ASSET_PATHS = tuple(sorted(
-    (_PROJECT_ROOT / "static/avatar/avatar-ui-buttons").glob("*.js")
-))
 _CHARACTER_CARD_MANAGER_JS_PATHS = tuple(sorted(
     (_PROJECT_ROOT / "static/js/character_card_manager").glob("*.js")
 ))
@@ -169,7 +166,6 @@ _YUI_GUIDE_ASSET_VERSION_PATHS = (
     _PROJECT_ROOT / "static/game/games/soccer/soccer-demo.js",
     *_PROJECT_ROOT.glob("static/app/app-react-chat-window/*.js"),
     _PROJECT_ROOT / "static/app/app-chat-export.js",
-    *_AVATAR_UI_BUTTON_ASSET_PATHS,
     _PROJECT_ROOT / "static/subtitle/subtitle.js",
     _PROJECT_ROOT / "static/assets/neko-idle/cat1-question-mark.png",
     _PROJECT_ROOT / "static/assets/neko-idle/cat_model_change.gif",
