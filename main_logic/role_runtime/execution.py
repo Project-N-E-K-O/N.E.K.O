@@ -19,7 +19,7 @@ _QUERY = Partition("task_query", priority=75, ttl=TASK_TOOL_TIMEOUT_SECONDS + 1,
 _MESSENGER = Partition("messenger", priority=40, ttl=35, max_bytes=8192)
 
 
-def _capture_current(host, current, *, allow_start=False):
+def _capture_current(host, current, *, allow_start=False, voice_tool=None):
     """Pin the role before a wait bubble or a partition can yield."""
     parent = host.root
     scope = SessionScope(host)
@@ -28,7 +28,7 @@ def _capture_current(host, current, *, allow_start=False):
     def live():
         return (
             host.root is parent
-            and scope.current(host, revision, generation, allow_start=allow_start)
+            and scope.current(host, revision, generation, allow_start=allow_start, voice_tool=voice_tool)
             and current()
         )
 
@@ -95,7 +95,9 @@ def capture_query(manager, session, call):
             and manager.tool_registry.get(call.name) is tool
         )
 
-    live = _capture_current(host, current)
+    capture = getattr(type(session), "capture_voice_tool", None)
+    voice_tool = capture(session, call) if callable(capture) else None
+    live = _capture_current(host, current, voice_tool=voice_tool)
 
     async def invoke():
         result = await _read_turn(

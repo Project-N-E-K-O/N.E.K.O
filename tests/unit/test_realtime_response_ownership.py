@@ -12,6 +12,54 @@ from main_logic.omni_realtime_client._response_arbiter import (
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["create", "duplicate", "item", "unrelated", "no_id", "generic"])
+async def test_only_confirmed_create_conflict_settles_the_competing_origin(case):
+    from tests.unit.test_realtime_tool_ownership import _QueueSocket
+
+    client = OmniRealtimeClient(
+        "wss://example.invalid/realtime", "test-key", model="gpt-realtime", api_type="gpt",
+    )
+    socket = client.ws = _QueueSocket()
+    client._on_connection_attached()
+    arbiter = client._response_arbiter
+
+    async def send(event):
+        if event["type"] != "response.create":
+            return
+        # The automatic reply and this in-flight write are both possible.
+        arbiter.notify_server_vad_response_pending(arm_timeout=False)
+        assert arbiter._unmatched_voice_origins == 2
+        error = {"code": "server_error" if case == "generic" else "response_already_active"}
+        if case != "no_id":
+            error["event_id"] = case if case in {"item", "unrelated"} else event["event_id"]
+        for _ in range(2 if case == "duplicate" else 1):
+            socket.feed({"type": "error", "error": error})
+        socket.feed({"type": "response.created", "response": {"id": "automatic"}})
+        socket.feed({"type": "response.done", "response": {"id": "automatic"}})
+        while not client._response_created_total or "automatic" in arbiter._server_response_ids:
+            await asyncio.sleep(0)
+
+    receive = asyncio.create_task(client.handle_messages())
+    try:
+        ticket = await arbiter.enqueue(
+            source="proactive", event_sender=send,
+            events_before_response=({"type": "conversation.item.create", "event_id": "item"},),
+        )
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(ticket.done, timeout=2)
+        confirmed = case in {"create", "duplicate"}
+        assert arbiter._unmatched_voice_origins == (0 if confirmed else 1)
+        arbiter.notify_server_vad_response_pending(arm_timeout=False)
+        next_reply = {"type": "response.created", "response": {"id": "next"}}
+        assert arbiter.identifies_voice_response(next_reply, server_vad=True) is confirmed
+    finally:
+        socket.finish()
+        await asyncio.wait_for(receive, timeout=2)
+        await arbiter.shutdown()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_idless_orphan_releases_at_its_own_stale_deadline():
     async def send(_event):
         return None
