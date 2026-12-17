@@ -16,7 +16,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from main_logic import desk_intent, hobby_preview
-from main_logic.hobby_ledger import CoverSample, HobbyLedger, LedgerBusy, Work, known_title, valid_preference
+from main_logic.hobby_ledger import (
+    WORK_SECONDS, CoverSample, HobbyLedger, LedgerBusy, VisitWithdrawn, Work, known_title, valid_preference,
+)
 
 from . import expression, install_work
 
@@ -26,6 +28,7 @@ _BUSY_RETRIES = (1.0, 4.0, 15.0)
 _BUSY_CARD = object()
 _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
 _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
+_READS = _SHOW | {"read", "hobby_book", "hobby_preferences"}
 
 
 class _WriteBusy(Exception):
@@ -111,6 +114,9 @@ class Studio:
         self._working = False
         self._visit = None
         self._since = self._deadline = None
+        # Draft ID, selection and expected seconds including already queued work.
+        # Keep this identity independent of whether we can display a snapshot.
+        self._target: tuple[str, int, float] | None = None
         self._pending = 0.0
         self._ledger = None
         self._outcome = "pending"
@@ -134,8 +140,6 @@ class Studio:
         return max(0, now - self._since)
 
     def pending_seconds(self) -> float:
-        if not self.writing and (self.work is None or self.work.complete):
-            return 0
         return self._pending + self._elapsed(self.desk.clock())
 
     def _submit(self, change: _Change):
@@ -170,9 +174,34 @@ class Studio:
 
     def _accrue(self, until: float):
         seconds = round(self._elapsed(until), 6)
-        if seconds > 0 and (self.writing or (self.work and not self.work.complete)):
-            self._submit(_Change("credit", self.today(), seconds, event_id=uuid4().hex))
         self._since = None
+        if seconds > 0 and self._target is not None:
+            draft, selection, previous = self._target
+            change = _Change("credit", self.today(), seconds, event_id=uuid4().hex, credit_for=self._target)
+            self._target = draft, selection, round(previous + seconds, 6)
+            self._submit(change)
+
+    def _stop_clock(self):
+        self._target = self._since = None
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _confirm_clock(self, change):
+        # Start at confirmation, even if displaying a card takes much longer.
+        if change is self._visit:
+            self._visit = None
+        if self.work is None or self.work.complete:
+            self._stop_clock()
+            return
+        key = self.work.id, self.work.selection
+        if self._target is None or self._target[:2] != key:
+            self._stop_clock()
+            self._target = (*key, self.work.seconds)
+        elif self.work.seconds > self._target[2]:
+            self._target = (*key, self.work.seconds)
+        if not any(item is not change and item.command in _CHOOSE for item in self._queue):
+            self._resume_clock()
 
     def transition(self, until: float, working: bool, deadline: float | None):
         if self._closed or not self.owner.current():
@@ -207,7 +236,7 @@ class Studio:
         # Mode alone is not a draft. A quick re-entry can continue an already
         # confirmed selection while its earlier credit is still in the queue.
         if (not self._working or self._closed or not self.owner.current()
-                or self.work is None or self.work.complete
+                or self._target is None or self._target[2] >= WORK_SECONDS
                 or (self._visit is not None and not self._pending)):
             return
         if self._since is None:
@@ -245,9 +274,7 @@ class Studio:
             return
         now = self.desk.clock()
         self._accrue(now)
-        if self._deadline is None or now < self._deadline:
-            self._since = now
-            self._arm()
+        self._resume_clock()
 
     def prepare(self, turn, *, local_card=False):
         if self._closed or not turn.current() or not turn.can_read_advice:
@@ -281,7 +308,8 @@ class Studio:
             return None
         if command in _CHOOSE:
             self._visit = None
-            self._checkpoint()
+            self._accrue(self.desk.clock())
+            self._stop_clock()
         self._recent = None
         session = getattr(self.owner.manager, "session", None) if command in _SHOW or scope else None
         self._submit(_Change(command, self.today(), turn=turn, sample=sample,
@@ -381,7 +409,7 @@ class Studio:
                 with _retryable_write():
                     advanced, _ = ledger.advance_interval(
                         work_id, selection=selection, previous_seconds=previous,
-                        seconds=min(change.seconds, 2700), credit_day=change.day, event_id=change.event_id,
+                        seconds=min(change.seconds, WORK_SECONDS), credit_day=change.day, event_id=change.event_id,
                     )
                 if advanced is None:
                     return None
@@ -426,7 +454,15 @@ class Studio:
         return [{"type": "text", "plain_text": True, "text": text}]
 
     async def _perform(self, change):
-        if not await install_work.selected("hobbies"):
+        enabled = await install_work.selected("hobbies")
+        local = change.command in _SHOW
+        if enabled is None and change.command in _READS:
+            # An unavailable read cannot change the user's creation setting.
+            self._clear("unavailable", keep_clock=True)
+            if local and not change.receipt.done():
+                change.receipt.set_result(_BUSY_CARD)
+            return
+        if not enabled:
             # The desk can stay in work mode while its studio is switched off.
             # Discard the open slice, never the progress already on disk.
             self._clear("off")
@@ -445,7 +481,6 @@ class Studio:
                 if change.card_current():
                     self._recent = facts
             return
-        local = change.command in _SHOW
         if local and not change.receipt.done():
             # The original is now a local job. Never also forward this request
             # to the primary conversation, even if no matching edition exists.
@@ -456,6 +491,7 @@ class Studio:
                 self._clear("unavailable")
             else:
                 self.work, self._skills, self._prefs, self.result, self._outcome, self._stage_changed = state
+                self._confirm_clock(change)
             if not local or self._closed or not change.card_current():
                 return
             if state is None and change.command != "show_book":
@@ -468,7 +504,7 @@ class Studio:
         except (OSError, sqlite3.Error, ValueError):
             if not local:
                 raise
-            self._clear("unavailable")
+            self._clear("unavailable", keep_clock=True)
             parts, sample = await asyncio.to_thread(self._unavailable, None), None
         if change.card_current():
             sent = await self.owner.manager.render_chat_blocks(
@@ -486,8 +522,9 @@ class Studio:
                 # Retain only a text-free anchor for the next input.
                 self._shown = replace(change.turn, text=""), sample
 
-    def _clear(self, status):
-        self._since = None
+    def _clear(self, status, *, keep_clock=False):
+        if not keep_clock:
+            self._stop_clock()
         self._outcome = status
         self.work = self.result = self._skills = self._prefs = self._shown = None
         self._ledger = self._recent = None
@@ -499,17 +536,9 @@ class Studio:
                 change.receipt.set_result(_BUSY_CARD if change.command in _SHOW else False)
         if not self._closed or self._queue[0].command != "credit":
             return
-        # An automatic visit resumes the unfinished draft. Carry only its
-        # bound time, never the visit itself or any uncommitted choice.
-        work_id, selection, previous = self._queue[0].credit_for
-        pending = []
-        for change in self._queue:
-            if change.command in _CHOOSE:
-                break
-            if change.command == "credit":
-                pending.append(replace(change, credit_for=(work_id, selection, previous)))
-                previous = round(previous + change.seconds, 6)
-        writer.handoff = tuple(pending)
+        # Every interval was already bound when it was earned. Never replay
+        # a visit, an uncommitted choice, or an old delivery callback.
+        writer.handoff = tuple(change for change in self._queue if change.command == "credit")
         self._queue.clear()
         self._pending = 0.0
 
@@ -524,19 +553,16 @@ class Studio:
                 writer.handoff = ()
             while self._queue:
                 change = self._queue[0]
-                if (change.command == "credit" and change.credit_for is None
-                        and self.work and not self.work.complete):
-                    work = self.work
-                    change = self._queue[0] = replace(change, credit_for=(work.id, work.selection, work.seconds))
                 try:
                     if change.receipt is None or not (change.receipt.done() or self._closed):
                         await self._perform(change)
                         refresh |= change.recent is None
+                except VisitWithdrawn:
+                    # A withdrawn visit does not invalidate earlier, confirmed work.
+                    pass
                 except _WriteBusy:
                     if change.command == "visit":
-                        # No confirmed draft yet. Restart the clock only after a
-                        # successful open, never credit the wait to a later choice.
-                        self._clear("pending")
+                        self._clear("pending", keep_clock=True)
                         if not self._can_open(change):
                             self._queue.popleft()
                             continue
@@ -544,9 +570,9 @@ class Studio:
                     self._retry_writer(attempt)
                     break
                 except (OSError, sqlite3.Error, ValueError):
-                    self._clear("unavailable")
+                    self._clear("unavailable", keep_clock=change.command in _READS)
                 except Exception:
-                    self._clear("unavailable")
+                    self._clear("unavailable", keep_clock=change.command in _READS)
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
                 if change is self._visit:
@@ -561,15 +587,6 @@ class Studio:
                 if not writer.handoff:
                     del _WRITERS[self.identity]
             self._worker = None
-        # A final credit and a new selection can be in the same queue. The
-        # final draft alone determines whether this desk still needs a timer.
-        if self.work is None or self.work.complete:
-            self._since = None
-            if self._timer is not None:
-                self._timer.cancel()
-                self._timer = None
-        else:
-            self._resume_clock()
         if refresh and self.work and self.work.goal and self.owner.current():
             install_work.observe_stage(self.owner, "specialist")
 

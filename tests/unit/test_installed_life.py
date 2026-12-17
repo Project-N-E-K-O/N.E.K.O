@@ -933,6 +933,114 @@ async def test_stalled_credit_stops_retrying_and_user_input_can_resume_it(desk, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("seconds", [2695, 2600])
+async def test_quick_reentry_never_credits_an_unconfirmed_second_draft(desk, monkeypatch, seconds):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    book = HobbyLedger(*studio.identity)
+    journal = book.visit(day[0], choice="journal")
+    cover = book.visit(day[0], choice="cover")
+    book.advance(cover.id, seconds=seconds, event_id="seed")
+    waiting, release = asyncio.Event(), asyncio.Event()
+    perform = studio._perform
+
+    async def delay_reentry(change):
+        if change.command == "visit":
+            waiting.set()
+            await release.wait()
+        await perform(change)
+
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        monkeypatch.setattr(studio, "_perform", delay_reentry)
+        now[0] = 10
+        _say(owner, "/neko leisure")
+        _say(owner, "/neko work")
+        await asyncio.wait_for(waiting.wait(), 2)
+        now[0] = 12
+        _say(owner, "/neko focus")
+        await studio.desk._pending
+        release.set()
+        await studio.settle()
+        assert studio.work.seconds == (0 if seconds == 2695 else 2612)
+        now[0] = 22
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert book.read(cover.id).seconds == (2700 if seconds == 2695 else 2622)
+        assert book.read(journal.id).seconds == (10 if seconds == 2695 else 0)
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch", [False, True])
+@pytest.mark.parametrize("source", ["snapshot", "settings"])
+async def test_read_failure_hides_the_view_but_preserves_same_draft_time(desk, monkeypatch, switch, source):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+
+    def unavailable(*args, **kwargs):
+        raise OSError("read unavailable")
+
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        first = studio.work
+        book = HobbyLedger(*studio.identity)
+        now[0] = 20
+        with monkeypatch.context() as failure:
+            if source == "settings":
+                failure.setattr(install_work, "selected", AsyncMock(return_value=None))
+            else:
+                failure.setattr(HobbyLedger, "snapshot", unavailable)
+            read = _say(owner, "/neko desk")
+            await studio.settle()
+            assert json.loads(read()) == {"studio": "unavailable"}
+        now[0] = 30
+        if switch:
+            book.visit(day[0], choice="cover" if first.kind == "journal" else "journal")
+        _say(owner, "/neko desk")
+        await studio.settle()
+        now[0] = 40
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert book.read().seconds == (10 if switch else 40)
+        assert book.read(first.id).seconds == (0 if switch else 40)
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_draft_keeps_time_while_card_is_in_flight(desk):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    waiting, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_send(*args, **kwargs):
+        waiting.set()
+        await release.wait()
+        return True
+
+    owner.manager.render_chat_blocks = delayed_send
+    try:
+        _say(owner, "/neko work")
+        runtime.interrupt(owner.manager)
+        assert await install_life.try_local_read(owner, "/neko show book")
+        await asyncio.wait_for(waiting.wait(), 2)
+        draft = studio.work
+        now[0] += 10
+        _say(owner, "/neko leisure")
+        release.set()
+        await studio.settle()
+        assert HobbyLedger(*studio.identity, create=False).read(draft.id).seconds == 10
+    finally:
+        release.set()
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 async def test_switch_on_last_credit_keeps_the_new_artwork_running(desk):
     open_role, _, now, _ = desk
     owner, life = open_role()
