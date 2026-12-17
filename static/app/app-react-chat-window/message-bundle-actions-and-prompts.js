@@ -3988,7 +3988,75 @@
         });
     }
 
+    function findLatestDialogueMessage(messages) {
+        var list = Array.isArray(messages) ? messages : [];
+        for (var i = list.length - 1; i >= 0; i -= 1) {
+            var m = list[i];
+            if (!m) continue;
+            if (isYuiGuideChatMessage(m)) continue;
+            if (m.role !== 'assistant' && m.role !== 'user') continue;
+            return m;
+        }
+        return null;
+    }
+
+    function isLiveAssistantTurnInProgress() {
+        var tl = I.state.turnLifecycle;
+        if (tl && typeof tl === 'object' && tl.acceptStreaming === true && tl.turnEnded !== true) {
+            return true;
+        }
+        var pipeline = window.AssistantTurnPipeline;
+        if (pipeline && typeof pipeline.getSnapshot === 'function') {
+            try {
+                var snap = pipeline.getSnapshot();
+                if (snap && snap.turnId && !snap.endSealed) {
+                    return true;
+                }
+            } catch (_) {}
+        }
+        var latestMsg = findLatestDialogueMessage(I.state.messages);
+        if (latestMsg && latestMsg.role === 'assistant' && latestMsg.status === 'streaming') {
+            return true;
+        }
+        return false;
+    }
+    I.isLiveAssistantTurnInProgress = isLiveAssistantTurnInProgress;
+
+    function isLiveAssistantTurnComplete() {
+        if (isLiveAssistantTurnInProgress()) return false;
+        var latestMsg = findLatestDialogueMessage(I.state.messages);
+        return Boolean(latestMsg && latestMsg.role === 'assistant');
+    }
+    I.isLiveAssistantTurnComplete = isLiveAssistantTurnComplete;
+
     I.captureSwitchSnapshot = function captureSwitchSnapshot() {
+        var pipelineForSnap = window.AssistantTurnPipeline;
+        var pipeSnapAtCapture = null;
+        if (pipelineForSnap && typeof pipelineForSnap.getSnapshot === 'function') {
+            try {
+                pipeSnapAtCapture = pipelineForSnap.getSnapshot();
+            } catch (_) {}
+        }
+        var pipelineTurnUnsealedAtCapture = Boolean(
+            pipeSnapAtCapture && pipeSnapAtCapture.turnId && !pipeSnapAtCapture.endSealed
+        );
+        var lifecycleTurnActiveAtCapture = Boolean(
+            I.state.turnLifecycle
+            && typeof I.state.turnLifecycle === 'object'
+            && I.state.turnLifecycle.acceptStreaming === true
+            && I.state.turnLifecycle.turnEnded !== true
+        );
+        var latestDialogueMsg = findLatestDialogueMessage(I.state.messages);
+        var latestAssistantStillStreaming = Boolean(
+            latestDialogueMsg
+            && latestDialogueMsg.role === 'assistant'
+            && latestDialogueMsg.status === 'streaming'
+        );
+        var hadIncompleteAssistantTurn = Boolean(
+            latestAssistantStillStreaming
+            || pipelineTurnUnsealedAtCapture
+            || lifecycleTurnActiveAtCapture
+        );
         return {
             messages: I.state.messages.map(I.cloneMessage),
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
@@ -4001,7 +4069,13 @@
             hadGalgameOptions: Array.isArray(I.state.galgameOptions) && I.state.galgameOptions.length > 0,
             hadAssistantTurnInMessages: I.state.messages.some(function (msg) {
                 return Boolean(msg && msg.role === 'assistant');
-            })
+            }),
+            hadCompletedAssistantTurnInMessages: Boolean(
+                latestDialogueMsg
+                && latestDialogueMsg.role === 'assistant'
+                && !hadIncompleteAssistantTurn
+            ),
+            hadIncompleteAssistantTurn: hadIncompleteAssistantTurn
         };
     }
 
@@ -4044,7 +4118,8 @@
         if (typeof I.setTurnLifecycle === 'function') {
             if (liveTurnLifecycle) {
                 I.setTurnLifecycle(liveTurnLifecycle);
-            } else if (postClearMessages.length === 0
+            } else if (opts.restoreTurnLifecycle !== false
+                    && postClearMessages.length === 0
                     && snapshot.turnLifecycle
                     && typeof snapshot.turnLifecycle === 'object') {
                 I.setTurnLifecycle(Object.assign({}, snapshot.turnLifecycle));
@@ -4079,11 +4154,15 @@
 
         // Failed character-switch rollback (issue #4958 #3): clearMessages() and
         // pipeline reset invalidated any in-flight or rendered GalGame options for
-        // the original conversation. When rolling back onto the original session
-        // without newer post-clear messages, reschedule a fresh options fetch so
-        // the panel does not stay permanently blank.
+        // the original conversation. When rolling back onto a completed assistant
+        // turn in the original session without newer post-clear messages, reschedule
+        // a fresh options fetch so the panel does not stay permanently blank. Never
+        // submit /api/galgame/options for an unsealed/streaming assistant bubble.
+        var restoredAssistantTurnComplete = snapshot.hadIncompleteAssistantTurn !== true
+            && isLiveAssistantTurnComplete();
         var shouldRescheduleGalgame = opts.rescheduleGalgame !== false
             && postClearMessages.length === 0
+            && restoredAssistantTurnComplete
             && !!I.state.galgameModeEnabled
             && !I.state.galgameOptionsLoading
             && (!Array.isArray(I.state.galgameOptions) || I.state.galgameOptions.length === 0)
@@ -4092,7 +4171,10 @@
                 snapshot.galgameOptionsLoading
                 || snapshot.hadGalgameOptions
                 || restoredHandoffId
-                || (opts.rescheduleGalgame === true && snapshot.hadAssistantTurnInMessages)
+                || (opts.rescheduleGalgame === true
+                    && (snapshot.hadCompletedAssistantTurnInMessages === true
+                        || (snapshot.hadCompletedAssistantTurnInMessages === undefined
+                            && snapshot.hadAssistantTurnInMessages)))
             );
         if (shouldRescheduleGalgame) {
             var overlay = I.getOverlay();
@@ -4112,6 +4194,7 @@
                                 && window.nekoTerminalControl.isReadonly()) {
                             return;
                         }
+                        if (!isLiveAssistantTurnComplete()) return;
                         var overlayNow = I.getOverlay();
                         if (!overlayNow || overlayNow.hidden) return;
                         if (typeof I.fetchPendingIcebreakerGalgameHandoffOrLatest === 'function') {

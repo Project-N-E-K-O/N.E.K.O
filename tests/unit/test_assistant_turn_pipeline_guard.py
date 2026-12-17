@@ -203,12 +203,19 @@ def _strip_js_comments_and_mask_literals(source: str) -> str:
                 i += 1
             continue
         if ch == "/" and nxt == "*":
+            out.append("  ")
             i += 2
             while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
                 if source[i] == "\n":
                     out.append("\n")
+                else:
+                    out.append(" ")
                 i += 1
-            i += 2
+            if i + 1 < n:
+                out.append("  ")
+                i += 2
+            else:
+                i = n
             continue
         if ch == "/" and _can_start_regex_literal(last_token):
             out.append(ch)
@@ -343,6 +350,32 @@ def _split_first_call_arg(args_body: str) -> str:
     return args_body.strip()
 
 
+_ARROW_TRAILING_CONTINUATION_RE = re.compile(
+    r"(?:"
+    r"(?<![+\-])(?:\+|-)"
+    r"|(?:&&|\|\||\?\?|=>|===|!==|==|!=|<=|>=|<<|>>|>>>|\*\*|[=?:,.&|^*\/%<>!~])"
+    r"|\b(?:typeof|void|delete|await|new|in|instanceof)"
+    r")$"
+)
+_ARROW_LEADING_CONTINUATION_RE = re.compile(
+    r"^(?:"
+    r"\?\.|\.|&&|\|\||\?\?|\?|:|===|!==|==|!=|<=|>=|<<|>>|>>>|\*\*|[*/%&|^<>]"
+    r"|(?:in|instanceof)\b"
+    r")"
+)
+
+
+def _is_arrow_newline_continuation(code: str, expr_start: int, nl_idx: int) -> bool:
+    """Return True when a top-level newline inside an expression-bodied arrow continues the expression."""
+    before = code[expr_start:nl_idx].rstrip()
+    if before and _ARROW_TRAILING_CONTINUATION_RE.search(before):
+        return True
+    after = code[nl_idx + 1 :].lstrip()
+    if after and _ARROW_LEADING_CONTINUATION_RE.match(after):
+        return True
+    return False
+
+
 def _extract_arrow_expr_end(code: str, expr_start: int) -> int:
     """Return end index of an expression-bodied arrow function."""
     idx = expr_start
@@ -370,8 +403,11 @@ def _extract_arrow_expr_end(code: str, expr_start: int) -> int:
             if bracket == 0:
                 break
             bracket -= 1
-        elif paren == 0 and brace == 0 and bracket == 0 and ch in (";", ",", "\n"):
-            break
+        elif paren == 0 and brace == 0 and bracket == 0:
+            if ch in (";", ","):
+                break
+            if ch == "\n" and not _is_arrow_newline_continuation(code, expr_start, idx):
+                break
         idx += 1
     return idx
 
@@ -462,6 +498,7 @@ def _resolve_callback_bodies(
             for body in matched:
                 stripped = body.strip()
                 if _BARE_IDENT_RE.match(stripped):
+                    resolved.append(stripped)
                     resolved.extend(
                         _resolve_callback_bodies(stripped, scope[0], scopes, bindings, visited)
                     )
@@ -495,8 +532,8 @@ def _find_forbidden_set_interval_polls(source: str) -> list[str]:
         args_body = code[start : max(start, end - 1)]
         lineno = code.count("\n", 0, call_pos) + 1
 
-        chunks_to_check = [args_body]
         first_arg = _split_first_call_arg(args_body)
+        chunks_to_check = [first_arg]
         callback_ident: str | None = None
         if _BARE_IDENT_RE.match(first_arg):
             callback_ident = first_arg
@@ -509,7 +546,7 @@ def _find_forbidden_set_interval_polls(source: str) -> list[str]:
 
         for target, target_re in _SET_INTERVAL_POLL_TARGET_RES:
             if any(target_re.search(chunk) for chunk in chunks_to_check):
-                via = f" via {callback_ident}" if callback_ident and not target_re.search(args_body) else ""
+                via = f" via {callback_ident}" if callback_ident and not target_re.search(first_arg) else ""
                 findings.append(f"line {lineno}: setInterval polls {target}{via}")
     return findings
 
@@ -610,6 +647,9 @@ def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_an
         "window._realisticGeminiQueue[queue.length - 1] += delta;",
         "window[`_realisticGeminiQueue`][0] = item;",
         "const s = `${window._realisticGeminiQueue = []}`;",
+        "delete window._realisticGeminiQueue;",
+        "delete/**/window._realisticGeminiQueue;",
+        "delete/* multiline\n*/window._realisticGeminiQueue;",
     )
     for sample in access_write_samples:
         clean = _strip_js_comments_and_mask_literals(sample)
@@ -667,6 +707,58 @@ def test_scanner_handles_optional_chaining_element_writes_comparisons_strings_an
     setInterval(aliased.bind(null), 200);
     """
     assert _find_forbidden_set_interval_polls(named_bound_alias), "must reject aliased/bound named callback"
+
+    # R4 CR: multiline arrow expression continuation must match single-line behavior
+    multiline_arrow_trailing_op = """
+    const pollTrailing = () => enabled &&
+        isAssistantTextResponseInFlight();
+    setInterval(pollTrailing, 200);
+    """
+    assert _find_forbidden_set_interval_polls(multiline_arrow_trailing_op), (
+        "must reject multiline arrow callback continuing after trailing logical operator"
+    )
+    multiline_arrow_leading_op = """
+    const pollLeading = () => enabled
+        && isAssistantTextResponseInFlight();
+    setInterval(pollLeading, 200);
+    """
+    assert _find_forbidden_set_interval_polls(multiline_arrow_leading_op), (
+        "must reject multiline arrow callback continuing with leading logical operator"
+    )
+    multiline_arrow_asi_boundary = """
+    const benignArrow = () => doNothing()
+    const after = isAssistantTextResponseInFlight();
+    setInterval(benignArrow, 200);
+    """
+    assert not _find_forbidden_set_interval_polls(multiline_arrow_asi_boundary), (
+        "must stop expression-bodied arrow at ASI newline before unrelated next statement"
+    )
+
+    # R4 CR: aliasing a forbidden function directly must preserve its target identifier name
+    direct_alias_with_def = """
+    function isAssistantTextResponseInFlight() { return busy; }
+    const pollDirect = isAssistantTextResponseInFlight;
+    setInterval(pollDirect, 200);
+    """
+    assert _find_forbidden_set_interval_polls(direct_alias_with_def), (
+        "must reject alias pointing directly to forbidden callback name even when body uses local flag"
+    )
+    direct_alias_without_def = """
+    const pollExt = isAssistantTextResponseInFlight;
+    setInterval(pollExt, 200);
+    """
+    assert _find_forbidden_set_interval_polls(direct_alias_without_def), (
+        "must reject alias pointing directly to external forbidden callback name"
+    )
+
+    # R4 CR: extra arguments passed to setInterval evaluate once at registration, not as a polled callback
+    extra_arg_once = """
+    function logValue(v) { console.log(v); }
+    setInterval(logValue, 200, isAssistantTextResponseInFlight());
+    """
+    assert not _find_forbidden_set_interval_polls(extra_arg_once), (
+        "must not false-positive on one-time registration args after setInterval callback"
+    )
 
     scoped_benign = """
     function otherScope() {

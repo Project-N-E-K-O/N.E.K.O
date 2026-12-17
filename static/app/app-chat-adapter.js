@@ -80,6 +80,7 @@
     var _activeTurnGameSessionId = '';
     var _activeOpenGameSessionId = '';
     var _closedGameSessionIds = Object.create(null);
+    var _revokedGameCaptionTurnIds = Object.create(null);
     var _gameCaptionRevocationEpoch = 0;
 
     function _arraysMatchSnapshotRefs(val, savedList) {
@@ -2926,8 +2927,9 @@
         var appState = window.appState;
         var capturedCaption = null;
         var captionGameSessionId = '';
+        var captionRevokedByGameClose = Boolean(currentTurnId && _revokedGameCaptionTurnIds[currentTurnId] === true);
         var host = getHost();
-        if (currentTurnId && host && typeof host.getCompactCaption === 'function') {
+        if (!captionRevokedByGameClose && currentTurnId && host && typeof host.getCompactCaption === 'function') {
             try {
                 var hostCap = _cloneCompactCaptionSlice(host.getCompactCaption());
                 if (hostCap && hostCap.turnId === currentTurnId) {
@@ -2942,7 +2944,8 @@
                 captionGameSessionId = String(host.getCompactCaptionGameSessionId() || '').trim();
             } catch (_) {}
         }
-        if (!capturedCaption
+        if (!captionRevokedByGameClose
+                && !capturedCaption
                 && currentTurnId
                 && _state.captionSegmentsTurnId === currentTurnId
                 && Array.isArray(_state.captionSegments)
@@ -2982,11 +2985,17 @@
             captionSegmentId: typeof _state.captionSegmentId === 'string' ? _state.captionSegmentId : '',
             captionGameSessionId: captionGameSessionId,
             captionGameRevocationEpoch: _gameCaptionRevocationEpoch,
+            captionRevokedByGameClose: captionRevokedByGameClose,
             compactCaption: capturedCaption
         };
     }
 
     function _isSnapshotCaptionRevokedByGameClose(snapshot) {
+        if (snapshot && snapshot.captionRevokedByGameClose === true) return true;
+        var snapshotTurnId = (snapshot && snapshot.turnId)
+            ? String(snapshot.turnId).trim()
+            : '';
+        if (snapshotTurnId && _revokedGameCaptionTurnIds[snapshotTurnId] === true) return true;
         var gameSessionId = (snapshot && snapshot.captionGameSessionId)
             ? String(snapshot.captionGameSessionId).trim()
             : '';
@@ -4351,6 +4360,15 @@
         var mirroredSessionId = (isGameMirror && mirror && mirror.session_id)
             ? String(mirror.session_id).trim()
             : '';
+        if (nextTurnId) {
+            delete _revokedGameCaptionTurnIds[nextTurnId];
+            var revokedTurnKeys = Object.keys(_revokedGameCaptionTurnIds);
+            if (revokedTurnKeys.length > 32) {
+                for (var rk = 0; rk < revokedTurnKeys.length - 16; rk += 1) {
+                    delete _revokedGameCaptionTurnIds[revokedTurnKeys[rk]];
+                }
+            }
+        }
         _activeTurnGameSessionTurnId = mirroredSessionId ? nextTurnId : '';
         _activeTurnGameSessionId = mirroredSessionId;
     });
@@ -4376,11 +4394,25 @@
                 _activeOpenGameSessionId = '';
             }
             if (_activeTurnGameSessionId === resolvedSessionId) {
+                if (_activeTurnGameSessionTurnId) {
+                    _revokedGameCaptionTurnIds[_activeTurnGameSessionTurnId] = true;
+                    if (_state.captionSegmentsTurnId === _activeTurnGameSessionTurnId) {
+                        _state.captionSegments = [];
+                        _state.captionSegmentsTurnId = '';
+                    }
+                }
                 _activeTurnGameSessionId = '';
                 _activeTurnGameSessionTurnId = '';
             }
         } else if (!sessionId && !gameType) {
             _gameCaptionRevocationEpoch += 1;
+            if (_activeTurnGameSessionTurnId) {
+                _revokedGameCaptionTurnIds[_activeTurnGameSessionTurnId] = true;
+                if (_state.captionSegmentsTurnId === _activeTurnGameSessionTurnId) {
+                    _state.captionSegments = [];
+                    _state.captionSegmentsTurnId = '';
+                }
+            }
         }
     });
     // init() 的 chat-avatar-preview-updated 事件可能在本脚本或 reactChatWindowHost 就绪前触发，

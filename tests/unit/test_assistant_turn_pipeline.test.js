@@ -2584,7 +2584,7 @@ test('CR Arch #1: switch rollback suppresses revoked minigame compact caption wh
 });
 
 test('adv-desktop P1 #1 & #2: early/post-clear rollback never clobbers newer turns or resurrects sealed/completed turn lifecycle', () => {
-    const earlyStartAnchor = '            const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;';
+    const earlyStartAnchor = '            const wsClosed = typeof WebSocket !== \'undefined\' ? WebSocket.CLOSED : 3;';
     const earlyEndAnchor = '            chatUiClearedForSwitch = false;';
     const earlyStart = APP_CHARACTER_SOURCE.indexOf(earlyStartAnchor);
     const earlyEnd = APP_CHARACTER_SOURCE.indexOf(earlyEndAnchor, earlyStart);
@@ -2685,4 +2685,280 @@ test('adv-desktop P1 #1 & #2: early/post-clear rollback never clobbers newer tur
     assert.equal(S.assistantTurnId, 'turn-2', 'restoreSwitchSnapshot must keep _state.turnId instead of conflicting snapshot.assistantTurnId');
     assert.equal(S.assistantTurnAwaitingBubble, false, 'must not copy mismatched turn awaitingBubble');
     assert.equal(S.assistantPendingTurnServerId, null, 'must not copy mismatched turn pending server ID');
+});
+
+test('R4 CR pc=4958882766 & Arch Finding: closed old WebSocket never restores active turn, unsealed turn never reschedules GalGame', () => {
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice restorePreviousChatUi from app-character.js');
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const S = h.window.appState;
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    function makeRunner(state) {
+        return vm.runInNewContext(
+            `(function () {
+                var switchHasCommitted = false;
+                var _switchOldSocket = state._switchOldSocket;
+                var chatUiClearedForSwitch = state.chatUiClearedForSwitch;
+                var previousDocumentTitle = 'Old Title';
+                var previousReactSwitchSnapshot = state.previousReactSwitchSnapshot;
+                var previousReactMessages = state.previousReactMessages;
+                var previousChatTurnState = state.previousChatTurnState;
+                var previousAssistantTurnLifecycle = state.previousAssistantTurnLifecycle;
+                ${restoreFnSlice}
+                return { run: restorePreviousChatUi };
+            })()`,
+            {
+                window: h.window,
+                document: { title: 'New Title' },
+                console: { warn() {} },
+                S,
+                WebSocket: WebSocketMock,
+                String,
+                Array,
+                Set,
+                state,
+            },
+        );
+    }
+
+    const oldLifecycle = {
+        assistantTurnId: 'turn-dead-ws',
+        assistantPendingTurnServerId: 'srv-dead-ws',
+        assistantTurnAwaitingBubble: true,
+        assistantTurnRequestId: 'req-dead-ws',
+    };
+
+    // 1) Early failure with S.socket === null and _switchOldSocket CLOSED/CLOSING must NOT restore active turn
+    for (const deadReadyState of [WebSocketMock.CLOSING, WebSocketMock.CLOSED]) {
+        S.socket = null;
+        S.assistantTurnId = null;
+        S.assistantPendingTurnServerId = null;
+        S.assistantTurnAwaitingBubble = false;
+        S.assistantTurnRequestId = null;
+        h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-dead-ws' });
+        makeRunner({
+            _switchOldSocket: { readyState: deadReadyState },
+            chatUiClearedForSwitch: false,
+            previousAssistantTurnLifecycle: oldLifecycle,
+            previousReactSwitchSnapshot: null,
+            previousReactMessages: null,
+            previousChatTurnState: null,
+        }).run();
+        assert.equal(S.assistantTurnId, null, `readyState=${deadReadyState} must not restore assistantTurnId`);
+        assert.equal(S.assistantTurnAwaitingBubble, false, `readyState=${deadReadyState} must not restore awaitingBubble`);
+    }
+
+    // 2) Post-clear failure with S.socket === null and _switchOldSocket CLOSED:
+    //    history messages restore, but restoreTurnLifecycle=false, rescheduleGalgame=false, pipeline NOT restored
+    let hostRestoreCalls = [];
+    let pipelineRestoreCalls = 0;
+    const origPipelineRestore = h.window.AssistantTurnPipeline.restoreSwitchSnapshot;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    h.window.AssistantTurnPipeline.restoreSwitchSnapshot = (snap) => {
+        pipelineRestoreCalls += 1;
+        return origPipelineRestore(snap);
+    };
+    h.window.reactChatWindowHost = {
+        restoreSwitchSnapshot(snap, opts) {
+            hostRestoreCalls.push({ snap, opts });
+        },
+    };
+    const fakeReactSnap = { messages: [{ id: 'm1', role: 'assistant', status: 'sent' }] };
+    S.socket = null;
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.CLOSED },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: oldLifecycle,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: 'turn-dead-ws', endSealed: false, assistantTurnId: 'turn-dead-ws' },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1, 'history messages must still restore when old socket closed');
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: false,
+    }, 'closed old socket must disable both GalGame reschedule and turnLifecycle restore');
+    assert.equal(pipelineRestoreCalls, 0, 'closed old socket must not restore active turn into pipeline');
+
+    // 3) Post-clear failure with S.socket === null and _switchOldSocket OPEN, UNSEALED turn:
+    //    restores active turn + turnLifecycle, but MUST NOT reschedule GalGame prematurely
+    hostRestoreCalls = [];
+    pipelineRestoreCalls = 0;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.OPEN },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: oldLifecycle,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: 'turn-live-unsealed', endSealed: false, assistantTurnId: 'turn-live-unsealed' },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: true,
+    }, 'unsealed active turn must restore turnLifecycle without triggering premature GalGame fetch');
+    assert.equal(pipelineRestoreCalls, 1, 'live open socket must restore active unsealed turn into pipeline');
+
+    // 3b) Awaiting-bubble turn (turnId null, assistantTurnAwaitingBubble true, endSealed false) also blocks GalGame
+    hostRestoreCalls = [];
+    pipelineRestoreCalls = 0;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.OPEN },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: oldLifecycle,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: null, endSealed: false, assistantTurnId: 'turn-awaiting', assistantTurnAwaitingBubble: true },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: true,
+    }, 'awaiting-bubble turn must restore turnLifecycle without triggering premature GalGame fetch');
+    assert.equal(pipelineRestoreCalls, 1);
+
+    // 4) Post-clear failure with S.socket === null and _switchOldSocket OPEN, SEALED turn:
+    //    restores turn + turnLifecycle AND allows GalGame reschedule
+    hostRestoreCalls = [];
+    pipelineRestoreCalls = 0;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.OPEN },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: null,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: 'turn-live-sealed', endSealed: true },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: true,
+        restoreTurnLifecycle: true,
+    }, 'sealed turn on open old socket must allow GalGame reschedule');
+    assert.equal(pipelineRestoreCalls, 1);
+});
+
+test('R4 CR pc=4958882774: closing minigame BEFORE character switch keeps its caption revoked across rollback without blocking ordinary or other game turns', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let hostCaption = null;
+    const hostCaptionWrites = [];
+    const replayEvents = [];
+
+    h.window.reactChatWindowHost = Object.assign({}, h.window.reactChatWindowHost || {}, {
+        getCompactCaption: () => hostCaption,
+        setCompactCaption: (cap) => {
+            hostCaption = cap;
+            hostCaptionWrites.push(cap);
+        },
+        getCompactCaptionGameSessionId: () => '',
+        isCompactCaptionGameSessionRevoked: () => false,
+    });
+    h.window.addEventListener('neko-compact-caption-update', (ev) => {
+        if (ev && ev.detail && ev.detail.__replay === true) {
+            replayEvents.push(ev.detail);
+        }
+    });
+
+    // 1) Game turn T1 emits caption -> populates both host and adapter local captionSegments
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: {
+            turnId: 'turn-preclose-game',
+            meta: { source: 'game_route', mirror: { session_id: 'sess-preclose' } },
+        },
+    });
+    pipeline.beginTurn({ turnId: 'turn-preclose-game' });
+    h.window.appendMessage('足球进啦！', 'gemini', true, {
+        turn_id: 'turn-preclose-game',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-preclose-game');
+
+    // 2) User closes the game BEFORE switching character (host clears caption, adapter records turn revocation)
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'closed', sessionId: 'sess-preclose', gameType: 'soccer' },
+    });
+
+    // 3) User switches character -> captureSwitchSnapshot -> clear -> rollback
+    const preclosedSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(preclosedSnap.captionRevokedByGameClose, true);
+    assert.equal(preclosedSnap.compactCaption, null);
+    pipeline.reset('character-switch');
+    // Even if the same game session re-opens before rollback without starting a new turn, T1 stays revoked
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'opened', sessionId: 'sess-preclose', gameType: 'soccer' },
+    });
+    assert.ok(hostCaptionWrites.every((w) => w === null), 'switch reset may only clear host caption with null');
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    assert.equal(pipeline.restoreSwitchSnapshot(preclosedSnap), true);
+    assert.equal(hostCaption, null, 'rollback must NOT write revoked pre-closed game caption back to host');
+    assert.equal(hostCaptionWrites.length, 0, 'rollback must NOT invoke host.setCompactCaption for revoked game turn');
+    assert.equal(replayEvents.length, 0, 'rollback must NOT dispatch replay events for revoked game turn');
+
+    // 4) Ordinary chat turn after closed game STILL restores cleanly
+    h.window.appState.assistantTurnId = 'turn-ordinary-after-close';
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: { turnId: 'turn-ordinary-after-close', meta: { source: 'chat' } },
+    });
+    pipeline.beginTurn({ turnId: 'turn-ordinary-after-close' });
+    h.window.appendMessage('普通聊天回复', 'gemini', true, {
+        turn_id: 'turn-ordinary-after-close',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const ordinarySnap = pipeline.captureSwitchSnapshot();
+    assert.equal(ordinarySnap.captionRevokedByGameClose, false);
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(ordinarySnap), true);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-ordinary-after-close', 'ordinary chat caption must still restore');
+    assert.equal(replayEvents.length, 1);
+
+    // 5) Another game session (sess-other) STILL restores cleanly
+    h.window.appState.assistantTurnId = 'turn-other-game';
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'opened', sessionId: 'sess-other', gameType: 'chess' },
+    });
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: {
+            turnId: 'turn-other-game',
+            meta: { source: 'game_route', mirror: { session_id: 'sess-other' } },
+        },
+    });
+    pipeline.beginTurn({ turnId: 'turn-other-game' });
+    h.window.appendMessage('轮到我走棋了', 'gemini', true, {
+        turn_id: 'turn-other-game',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const otherGameSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(otherGameSnap.captionRevokedByGameClose, false);
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(otherGameSnap), true);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-other-game', 'other open game caption must still restore');
+    assert.equal(replayEvents.length, 1);
 });

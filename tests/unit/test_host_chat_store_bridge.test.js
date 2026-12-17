@@ -2073,6 +2073,7 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
   assert.equal(syncedCaption.isEnded, false);
   h.host.clearMessages();
   assert.equal(store.getSnapshot().caption, null, 'clearMessages must reset store caption slice to null');
+  pipeline.reset('test-cleanup');
 
   // 3) #4958 #3: failed character-switch rollback reschedules interrupted GalGame options fetch
   let galgameRescheduleCalls = 0;
@@ -2287,6 +2288,7 @@ test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit t
 
   pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
   h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  pipeline.sealTurnEnd('turn-gal-ro-1');
   h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
   await flushMicrotasks();
   assert.equal(fetchUrls.length, 0, 'fetch should wait for queued bubbles first');
@@ -2306,6 +2308,7 @@ test('CR Arch #2: GalGame options fetch re-verifies terminal control at submit t
   h.host.clearMessages();
   pipeline.beginTurn({ turnId: 'turn-gal-ro-1' });
   h.window._realisticGeminiQueue.push({ text: '等待气泡刷出...', turnId: 'turn-gal-ro-1' });
+  pipeline.sealTurnEnd('turn-gal-ro-1');
   h.host.restoreSwitchSnapshot(snap, { rescheduleGalgame: true });
   await flushMicrotasks();
   pipeline.flushNow();
@@ -2411,4 +2414,96 @@ test('adv-desktop P2 #3 & replay bridge: switch rollback preserves store turnLif
   });
   assert.equal(h.I.state.compactCaption.isEnded, true);
   assert.equal(h.I.state.compactCaption.isTurnEnded, true);
+});
+
+test('R4 Arch Finding & pc=4958882766: host restoreSwitchSnapshot blocks GalGame reschedule on incomplete/streaming assistant turns and honors restoreTurnLifecycle:false', async () => {
+  const h = createHostHarness();
+  let refetchCalls = 0;
+  h.I.refetchGalgameOptionsAfterOpen = () => {
+    refetchCalls += 1;
+  };
+  h.overlayEl.hidden = false;
+  h.I.state.galgameModeEnabled = true;
+
+  // Case A: latest assistant bubble is still status='streaming' -> MUST NOT reschedule GalGame
+  h.host.appendMessage({
+    id: 'msg-streaming-1',
+    role: 'assistant',
+    turnId: 'turn-streaming-a',
+    blocks: [{ type: 'text', text: '半截回复…' }],
+    status: 'streaming',
+  });
+  const streamingSnap = h.host.captureSwitchSnapshot();
+  assert.equal(streamingSnap.hadIncompleteAssistantTurn, true);
+  assert.equal(streamingSnap.hadCompletedAssistantTurnInMessages, false);
+  h.host.clearMessages();
+  h.host.restoreSwitchSnapshot(streamingSnap, { rescheduleGalgame: true });
+  await flushMicrotasks();
+  assert.equal(h.host.getState().messages.length, 1, 'history bubble must still restore');
+  assert.equal(refetchCalls, 0, 'streaming assistant bubble must NOT trigger GalGame reschedule');
+
+  // Case B: bubble status='sent' but turnLifecycle still acceptStreaming=true, turnEnded=false -> MUST NOT reschedule
+  h.host.clearMessages();
+  h.host.appendMessage({
+    id: 'msg-mid-turn-1',
+    role: 'assistant',
+    turnId: 'turn-mid-b',
+    blocks: [{ type: 'text', text: '第一段' }],
+    status: 'sent',
+  });
+  h.host.setTurnLifecycle({ turnId: 'turn-mid-b', acceptStreaming: true, turnEnded: false });
+  const midTurnSnap = h.host.captureSwitchSnapshot();
+  assert.equal(midTurnSnap.hadIncompleteAssistantTurn, true);
+  h.host.clearMessages();
+  h.host.restoreSwitchSnapshot(midTurnSnap, { rescheduleGalgame: true });
+  await flushMicrotasks();
+  assert.equal(refetchCalls, 0, 'unended turnLifecycle must NOT trigger GalGame reschedule');
+
+  // Case B2: restoreTurnLifecycle:false restores messages without resurrecting snapshot.turnLifecycle
+  h.host.clearMessages();
+  assert.equal(h.I.state.turnLifecycle, null);
+  h.host.restoreSwitchSnapshot(midTurnSnap, { rescheduleGalgame: false, restoreTurnLifecycle: false });
+  assert.equal(h.host.getState().messages.length, 1, 'messages must still restore when restoreTurnLifecycle=false');
+  assert.equal(h.I.state.turnLifecycle, null, 'restoreTurnLifecycle=false must keep turnLifecycle null');
+
+  // Case C: pipeline getSnapshot() reports unsealed turn -> MUST NOT reschedule GalGame
+  h.host.clearMessages();
+  h.host.setTurnLifecycle(null);
+  h.host.appendMessage({
+    id: 'msg-unsealed-pipe-1',
+    role: 'assistant',
+    turnId: 'turn-unsealed-c',
+    blocks: [{ type: 'text', text: '未封口回复' }],
+    status: 'sent',
+  });
+  h.window.AssistantTurnPipeline = {
+    getSnapshot: () => ({ turnId: 'turn-unsealed-c', endSealed: false }),
+  };
+  const unsealedPipeSnap = h.host.captureSwitchSnapshot();
+  assert.equal(unsealedPipeSnap.hadIncompleteAssistantTurn, true);
+  h.host.clearMessages();
+  h.host.restoreSwitchSnapshot(unsealedPipeSnap, { rescheduleGalgame: true });
+  await flushMicrotasks();
+  assert.equal(refetchCalls, 0, 'unsealed AssistantTurnPipeline turn must NOT trigger GalGame reschedule');
+
+  // Case D: completed assistant turn (status='sent', turnEnded=true, endSealed=true) -> DOES reschedule GalGame
+  h.host.clearMessages();
+  h.host.appendMessage({
+    id: 'msg-done-1',
+    role: 'assistant',
+    turnId: 'turn-done-d',
+    blocks: [{ type: 'text', text: '完整回复！' }],
+    status: 'sent',
+  });
+  h.host.setTurnLifecycle({ turnId: 'turn-done-d', acceptStreaming: false, turnEnded: true });
+  h.window.AssistantTurnPipeline = {
+    getSnapshot: () => ({ turnId: 'turn-done-d', endSealed: true }),
+  };
+  const completedSnap = h.host.captureSwitchSnapshot();
+  assert.equal(completedSnap.hadIncompleteAssistantTurn, false);
+  assert.equal(completedSnap.hadCompletedAssistantTurnInMessages, true);
+  h.host.clearMessages();
+  h.host.restoreSwitchSnapshot(completedSnap, { rescheduleGalgame: true });
+  await flushMicrotasks();
+  assert.equal(refetchCalls, 1, 'completed assistant turn must reschedule GalGame cleanly');
 });

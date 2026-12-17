@@ -997,7 +997,15 @@
 
         const restorePreviousChatUi = () => {
             if (switchHasCommitted) return;
-            const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;
+            const wsClosed = typeof WebSocket !== 'undefined' ? WebSocket.CLOSED : 3;
+            const wsClosing = typeof WebSocket !== 'undefined' ? WebSocket.CLOSING : 2;
+            const oldSocketStillUsable = !!(
+                _switchOldSocket
+                && _switchOldSocket.readyState !== wsClosed
+                && _switchOldSocket.readyState !== wsClosing
+            );
+            const socketStillBelongsToOldSession = oldSocketStillUsable
+                && (!S.socket || S.socket === _switchOldSocket);
             if (!chatUiClearedForSwitch) {
                 // Early failure before chat UI clear: emitAssistantSpeechCancel already
                 // cleared S.assistantTurnId / pending server ID / awaiting flag at try entry.
@@ -1057,11 +1065,21 @@
                     && typeof pipeline.hasActiveTurnState === 'function'
                     && pipeline.hasActiveTurnState()
                 );
+                const canRestoreActiveTurn = socketStillBelongsToOldSession && !hasNewTurnState;
+                const previousTurnWasUnsealed = !!(
+                    previousChatTurnState
+                    && !previousChatTurnState.endSealed
+                    && (previousChatTurnState.turnId
+                        || previousChatTurnState.assistantTurnId
+                        || previousChatTurnState.assistantTurnAwaitingBubble)
+                );
+                const canRescheduleGalgame = canRestoreActiveTurn && !previousTurnWasUnsealed;
                 if (previousReactSwitchSnapshot
                         && window.reactChatWindowHost
                         && typeof window.reactChatWindowHost.restoreSwitchSnapshot === 'function') {
                     window.reactChatWindowHost.restoreSwitchSnapshot(previousReactSwitchSnapshot, {
-                        rescheduleGalgame: socketStillBelongsToOldSession && !hasNewTurnState,
+                        rescheduleGalgame: canRescheduleGalgame,
+                        restoreTurnLifecycle: canRestoreActiveTurn,
                     });
                 } else if (Array.isArray(previousReactMessages) && window.reactChatWindowHost) {
                     const currentReactState = (typeof window.reactChatWindowHost.getState === 'function')
@@ -1093,8 +1111,7 @@
                     }
                 }
                 if (previousChatTurnState
-                        && !hasNewTurnState
-                        && socketStillBelongsToOldSession
+                        && canRestoreActiveTurn
                         && pipeline
                         && typeof pipeline.restoreSwitchSnapshot === 'function') {
                     pipeline.restoreSwitchSnapshot(previousChatTurnState);

@@ -3149,6 +3149,7 @@
             }
             if (!I.state.galgameModeEnabled) return;
             if (I.state._galgameRequestSeq !== seqAtOpen) return;
+            if (typeof I.isLiveAssistantTurnInProgress === 'function' && I.isLiveAssistantTurnInProgress()) return;
             var overlayNow = I.getOverlay();
             if (!overlayNow || overlayNow.hidden) return;
             I.fetchPendingIcebreakerGalgameHandoffOrLatest();
