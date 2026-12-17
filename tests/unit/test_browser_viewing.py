@@ -139,6 +139,38 @@ async def test_selection_requires_a_single_live_invitation(desk, reason, monkeyp
     alice.manager._config_manager.aget_model_api_config.assert_not_awaited()
 
 
+@pytest.mark.parametrize("outcome", ["pending", "expired", "declined", "no_model", "send_timeout", "ready"])
+async def test_only_a_ready_extension_replaces_the_builtin_video(desk, outcome):
+    alice, _, host = desk
+    view = alice.component("viewing")
+    view.selected("movie")
+    view.record("movie", "play", 10, time.monotonic())
+    say(alice, "陪我看视频吧")
+    sock = Socket()
+    if outcome == "ready":
+        task = await sock.start(host)
+        sock.inbox.put_nowait({"kind": "revoke"})
+        await task
+    elif outcome != "pending":
+        if outcome == "expired":
+            view.invitation.expires = 0
+        if outcome == "no_model":
+            alice.manager._config_manager.aget_model_api_config.return_value = {}
+        if outcome == "send_timeout":
+            sock.send_json = AsyncMock(side_effect=TimeoutError)
+        sock.inbox.put_nowait({**_START, "analysis": outcome != "declined"})
+        await host.serve(sock)
+        assert sock.outbox.empty()
+
+    # A successful handoff also rejects late reports from the old video.
+    view.record("movie", "progress", 17, time.monotonic())
+    read = say(alice, "看到哪了？")
+    if outcome == "ready":
+        assert not read or "last_reported_video_position_s" not in (read() or "")
+    else:
+        assert read and json.loads(read())["character_activity"]["last_reported_video_position_s"] == 17
+
+
 def pair(sock):
     sock.frame(0, dict(key="one", start=0, end=0.1, text="谁说这回绝不加班？"), "resume")
     sock.frame(0.1, dict(key="two", start=0.1, end=0.25, text="结果又是凌晨两点。"))

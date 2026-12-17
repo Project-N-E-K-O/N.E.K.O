@@ -344,7 +344,10 @@ def _parse(response):
     raw = response.content
     if not isinstance(raw, str) or len(raw) > 2048:
         raise ValueError("invalid_caption_review")
-    return json.loads(raw, object_pairs_hook=_unique_fields)
+    # Accept one complete Markdown wrapper only. Still parse the entire
+    # enclosed payload, including the original duplicate-field checks.
+    fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", raw.strip(), re.I | re.S)
+    return json.loads(fence[1] if fence else raw, object_pairs_hook=_unique_fields)
 
 
 def _cited_row(caption: str, quote: str) -> str:

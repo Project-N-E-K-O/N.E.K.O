@@ -90,7 +90,11 @@ class Viewing:
 
     def _reset(self, identifier: str | None = None):
         self.stop_sharing()
+        self.clear_local_source()
         self._watch = identifier
+
+    def clear_local_source(self):
+        self._watch = None
         self._ended_at = self._replay_confirmed_at = self._position = self._shown = None
         self.media.clear()
 
@@ -180,7 +184,6 @@ class Viewing:
                 self.stop_sharing()
             if intent == "watch" and browser_extension():
                 self._invited_at = turn.revision
-                self._reset()
                 self.invitation = Invitation(self.owner)
         if self.browser is not None and len(text) <= 64 and _QUIP.fullmatch(text):
             return self.browser.follow_up(turn)

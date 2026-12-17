@@ -137,6 +137,9 @@ async def test_reject_unsupported_or_unsafe_reply_once(monkeypatch, fields):
 @pytest.mark.parametrize("raw", [
     "{}", "", "null", "[]", "prose:" + _RAW, _RAW + "{}", _RAW[:-1] + ', "setup":0}',
     '{"private_caption":"PRIVATE_TEXT",', [{"type": "tool_use"}],
+    "example: ```json\n" + _RAW + "\n```", "```json\n" + _RAW + "\n``` more",
+    "```json\n" + _RAW + "\n```\n```json\n{}\n```", "```json\n" + _RAW[:-1] + ', "setup":0}\n```',
+    "```json\n```json\n" + _RAW + "\n```\n```", "```json\n" + _RAW, "```yaml\n" + _RAW + "\n```",
 ])
 async def test_silence_or_non_single_json_does_not_trigger_retry_or_leak(monkeypatch, raw):
     factory, client = _stub(monkeypatch, raw)
@@ -226,7 +229,7 @@ async def test_old_caller_still_extracts_and_retries(monkeypatch):
 
 
 @pytest.mark.parametrize("anthropic", [False, True])
-@pytest.mark.parametrize("outcome", ["success", "error", "cancel", "revoked"])
+@pytest.mark.parametrize("outcome", ["success", "fenced", "error", "cancel", "revoked"])
 async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypatch, anthropic, outcome):
     seen, built = [], []
     cfg = (
@@ -240,11 +243,12 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
             raise asyncio.CancelledError
         if outcome == "error":
             raise RuntimeError("mock network failure")
+        raw = f"```json\n{_RAW}\n```" if outcome == "fenced" else _RAW
         if anthropic:
             return SimpleNamespace(
-                content=[SimpleNamespace(type="text", text=_RAW)], stop_reason="end_turn", usage=None,
+                content=[SimpleNamespace(type="text", text=raw)], stop_reason="end_turn", usage=None,
             )
-        choice = SimpleNamespace(message=SimpleNamespace(content=_RAW, tool_calls=None), finish_reason="stop")
+        choice = SimpleNamespace(message=SimpleNamespace(content=raw, tool_calls=None), finish_reason="stop")
         return SimpleNamespace(choices=[choice], usage=None)
 
     def build(**kwargs):
@@ -260,7 +264,7 @@ async def test_real_client_builds_one_text_only_request_and_releases_it(monkeypa
         with pytest.raises(asyncio.CancelledError):
             await call
     else:
-        assert await call == (_RESULT if outcome == "success" else None)
+        assert await call == (_RESULT if outcome in {"success", "fenced"} else None)
     (kwargs, client), = built
     assert kwargs["max_retries"] == 0
     assert kwargs["max_completion_tokens"] == 320

@@ -269,6 +269,10 @@ class Viewing:
             character=self.manager.lanlan_name, language=session_language(self.manager),
         )
         await self.send({"kind": "ready"})
+        if not self.current():
+            return
+        # Only a completed handoff may replace a playing built-in video.
+        self.view.clear_local_source()
         first = True
         while self.current():
             body = await _receive(self.socket, 15 if first else 25 if self.paused else 2)
