@@ -159,8 +159,8 @@ check_hobbies_id() {
     hobbies_id=$_current_id
 }
 
-# 即使正式目录已有新作品，原目标的作品仍可能在迁移事务中。只核对事务的
-# 固定备份位置，不遍历内容，也不把事务或手动另存的副本加入清单。
+# 正式目录就绪时，事务仍可能持有原目标、撤下或暂存的作品。只核对
+# 三个固定位置，不遍历内容，也不把事务或手动另存的副本加入清单。
 hobby_backup_clear() {
     _transactions=$state/.smtx
     [ ! -L "$_transactions" ] || return 1
@@ -168,13 +168,15 @@ hobby_backup_clear() {
     [ -d "$_transactions" ] && [ -r "$_transactions" ] && [ -x "$_transactions" ] || return 1
     for _tx in "$_transactions"/????????????; do
         case "${_tx##*/}" in *[!0123456789abcdef]*) continue ;; esac
-        for _parent in "$_tx" "$_tx/backup" "$_tx/backup/companion"; do
-            [ ! -L "$_parent" ] || return 1
-            [ -e "$_parent" ] || continue 2
-            [ -d "$_parent" ] && [ -x "$_parent" ] || return 1
+        for _area in "$_tx/backup" "$_tx/trash" "$_tx/stage"; do
+            for _parent in "$_tx" "$_area" "$_area/companion"; do
+                [ ! -L "$_parent" ] || return 1
+                [ -e "$_parent" ] || continue 2
+                [ -d "$_parent" ] && [ -x "$_parent" ] || return 1
+            done
+            _held=$_area/companion/hobbies
+            [ ! -L "$_held" ] && [ ! -e "$_held" ] || return 1
         done
-        _original=$_tx/backup/companion/hobbies
-        [ ! -L "$_original" ] && [ ! -e "$_original" ] || return 1
     done
     return 0
 }
@@ -187,7 +189,7 @@ backup_item_present() {
         return
     fi
     if ! hobby_backup_clear; then
-        echo "backup: 无法确认迁移事务中的 companion/hobbies 原件已归还，中止备份并保留旧归档。" >&2
+        echo "backup: 无法确认迁移事务中的 companion/hobbies 作品已处理完毕，中止备份并保留旧归档。" >&2
         echo "backup: 请先在原实例用 N.E.K.O. 完成恢复。若仍停备或状态不明，请保留事务目录并联系维护者核对，勿自行删除。" >&2
         exit 1
     fi

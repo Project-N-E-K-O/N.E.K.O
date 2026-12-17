@@ -228,12 +228,15 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
 
 
 @pytest.mark.parametrize(
-    "layout", [
-        "absent", "present", "removed", "replaced", "pending", "pending_empty",
-        "published", "published_empty", "late", "unrelated", "shell",
+    "layout,area",
+    [(layout, "backup") for layout in ("absent", "present", "removed", "replaced", "pending", "pending_empty")]
+    + [
+        (layout, area)
+        for area in ("backup", "trash", "stage")
+        for layout in ("published", "published_empty", "late", "unrelated", "shell")
     ],
 )
-def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
+def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout, area):
     """Run both inventories on private files. No Docker daemon is contacted."""
     shell = shutil.which("sh")
     if not shell or not shutil.which("stat") or subprocess.run(
@@ -268,19 +271,23 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
         os.utime(old, (1, 1))
         before = old.read_bytes()
 
-    backup = state / ".smtx" / "0123456789ab" / "backup" / "companion"
+    tx = state / ".smtx" / "0123456789ab"
+    held = tx / area / "companion"
     if pending:
-        backup.mkdir(parents=True)
-        work.parent.rename(backup / ("waiting" if layout == "late" else "hobbies"))
+        if area != "backup":
+            # The target is restored but another copy is waiting to be retained.
+            (tx / "backup" / "companion").mkdir(parents=True)
+        held.mkdir(parents=True)
+        work.parent.rename(held / ("waiting" if layout == "late" else "hobbies"))
         if published:
             work.parent.mkdir()
-            work.write_bytes(b"incoming work")
+            work.write_bytes(b"active work")
     elif layout == "shell":
-        # Only empty ancestors remain. Even an empty hobbies directory is an original.
-        backup.mkdir(parents=True)
+        # Only empty ancestors remain. Even an empty hobbies directory is still held.
+        held.mkdir(parents=True)
     elif layout == "unrelated":
-        (backup / "other").mkdir(parents=True)
-        (backup / "other" / "note.txt").write_bytes(b"other")
+        (held / "other").mkdir(parents=True)
+        (held / "other" / "note.txt").write_bytes(b"other")
 
     retained = state / "companion" / "hobbies.neko-kept-123456789abc" / "manual.txt"
     retained.parent.mkdir(parents=True)
@@ -290,7 +297,7 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     wrapper = """
         docker() {
             if [ "$LAYOUT" = late ]; then
-                held="$state/.smtx/0123456789ab/backup/companion"
+                held="$state/.smtx/0123456789ab/$AREA/companion"
                 mv "$held/waiting" "$held/hobbies" || return 1
             fi
             if [ "$LAYOUT" = removed ] || [ "$LAYOUT" = replaced ]; then
@@ -306,19 +313,19 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     """
     result = subprocess.run(
         [shell, "-c", wrapper, "./backup.sh", "--container", "sample", "--no-stop", "--keep", "1"],
-        cwd=tmp_path, env={**os.environ, "NEKO_BACKUP_LOCK_DIR": "./locks", "LAYOUT": layout},
+        cwd=tmp_path, env={**os.environ, "NEKO_BACKUP_LOCK_DIR": "./locks", "LAYOUT": layout, "AREA": area},
         capture_output=True, encoding="utf-8", timeout=30,
     )
     archives = list(out.glob("*.tar.gz"))
     assert retained.read_bytes() == b"save separately"
     if pending:
-        assert (backup / "hobbies").is_dir()
+        assert (held / "hobbies").is_dir()
         if published:
-            assert work.read_bytes() == b"incoming work"
+            assert work.read_bytes() == b"active work"
         else:
             assert not work.parent.exists()
         if not empty:
-            assert (backup / "hobbies" / work.name).read_bytes() == b"original work"
+            assert (held / "hobbies" / work.name).read_bytes() == b"original work"
         assert result.returncode != 0 and "companion/hobbies" in result.stderr
         assert "迁移事务" in result.stderr and "联系维护者" in result.stderr
         assert ("将打包:" in result.stdout) == (layout == "late")
