@@ -1118,7 +1118,7 @@ async def _run_game_chat(
             event_text = _rt.get_game_chat_event_user_prompt(_rt._entry_prompt_locale(entry)).format(event=event_payload)
             options, aim_current = {}, None
             if (not allow_postgame and game_type == "badminton" and isinstance(event, dict)
-                    and event.get("kind") == "long_aim"):
+                    and event.get("kind") in ("long_aim", "very_long_aim")):
                 from main_logic.role_runtime import settings
 
                 if settings.enabled():

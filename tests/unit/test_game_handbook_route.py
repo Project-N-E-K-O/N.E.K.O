@@ -128,7 +128,8 @@ async def test_typed_hint_preference_reaches_the_current_game(playing, chat):
 
 
 @pytest.mark.parametrize("command", [None, "这局别剧透", "这款游戏以后只陪我玩，不主动讲攻略"])
-async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, command, monkeypatch):
+@pytest.mark.parametrize("kind,elapsed", [("long_aim", 6.1), ("very_long_aim", 10.1), ("long_aim", 10.2)])
+async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, command, kind, elapsed, monkeypatch):
     from main_logic.role_runtime import game_hint
     from main_routers.game_router import runtime as games
     from utils import game_route_state
@@ -143,10 +144,13 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
     assert choice.disabled is False
     gr_patch_all(monkeypatch, "_refresh_game_session_instructions", AsyncMock())
 
-    async def respond(_text, turn_context):
-        assert "badminton.startTutorial.charge" in turn_context.request_ephemeral().content
+    async def respond(_text, turn_context=None):
+        if elapsed < 10:
+            assert "badminton.startTutorial.charge" in turn_context.request_ephemeral().content
+        else:
+            assert turn_context is None
         if command:
-            # The model already saw the tutorial when the typed opt-out arrived.
+            # The response is already in flight when the typed opt-out arrives.
             await send(command)
             pending = chat.component("games").choice.pending
             if pending is not None:
@@ -160,7 +164,7 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
                  reply_chunks=chunks, lanlan_prompt="", user_language="zh-CN",
                  last_activity=time.time(), lock=asyncio.Lock(), instructions="stub")
     monkeypatch.setitem(games._game_sessions, games._game_session_key(name, "badminton", "m1"), entry)
-    event = {"kind": "long_aim", "mode": "duel", "aim_duration": 6.1,
+    event = {"kind": kind, "mode": "duel", "aim_duration": elapsed,
              "currentState": {"game": "badminton", "mode": "duel"}}
     result = await _run_game_chat("badminton", "m1", event, lanlan_name=name, expected_route_state=state)
     assert not result.get("error"), result

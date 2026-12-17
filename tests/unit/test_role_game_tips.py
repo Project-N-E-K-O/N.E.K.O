@@ -68,9 +68,9 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         runtime.interrupt(manager)
         return await install_game.try_local_read(owner, text)
 
-    async def aim(duration=6.1):
+    async def aim(duration=6.1, kind="long_aim"):
         before = len(records)
-        event = {"kind": "long_aim", "mode": "duel", "aim_duration": duration,
+        event = {"kind": kind, "mode": "duel", "aim_duration": duration,
                  "currentState": {"game": "badminton", "mode": "duel"}}
         await games._run_game_chat("badminton", "m1", event, lanlan_name="A")
         assert len(records) == before + 1
@@ -97,6 +97,11 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         assert hidden.request_ephemeral() is None
         assert await command("恢复提示")
         assert '"hints":false' in (await aim()).request_ephemeral().content
+        # A delayed frame can emit very_long_aim first, then catch up on long_aim.
+        late = {kind: await aim(10.1, kind) for kind in ("very_long_aim", "long_aim")}
+        assert all(late.values()), late
+        for context in late.values():
+            assert game_fact(context)["game_reaction"]["hints"] is False
         assert "badminton.startTutorial.charge" in say("怎么挥拍？")()
         assert await command("这局别剧透")
         assert await command(_DEFAULT)
@@ -108,6 +113,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         state["_route_activation_id"] = "third"
         assert await aim(5.9) is None
         assert await aim(10.0) is None
+        assert await aim(10.1, "very_long_aim") is None
         allowed = await aim()
         page = game_fact(allowed)["gameTutorial"]
         assert "topic_only" in page and "text" not in page

@@ -140,8 +140,9 @@ async def aim_options(manager, state, event) -> tuple[dict, Callable[[], bool] |
     snapshot = event.get("currentState")
     elapsed = event.get("aim_duration")
     mode = state.get("mode")
-    if (state["game_type"] != "badminton" or event.get("kind") != "long_aim"
-            or type(elapsed) not in (int, float) or not 6 <= elapsed < 10
+    kind = event.get("kind")
+    if (state["game_type"] != "badminton" or kind not in ("long_aim", "very_long_aim")
+            or type(elapsed) not in (int, float) or not 6 <= elapsed < float("inf")
             or type(snapshot) is not dict or snapshot.get("game") != "badminton"
             or mode not in ("duel", "spectator") or event.get("mode") != mode or snapshot.get("mode") != mode):
         return {}, None
@@ -157,11 +158,24 @@ async def aim_options(manager, state, event) -> tuple[dict, Callable[[], bool] |
         return (owner.current() and _live(manager.lanlan_name) is state
                 and state.get("_route_activation_id") == activation and state.get("mode") == mode)
 
+    def current():
+        # A later hint command supersedes this reply even if the old setting is restored.
+        return same_match() and games.command == command
+
+    def hints_allowed():
+        return (games.paused != activation and choice is not None
+                and games.choice is choice and choice.disabled is False)
+
+    # A delayed frame can emit both events after ten seconds. Guard both
+    # responses, but only the first window can add a tutorial.
+    tutorial = kind == "long_aim" and elapsed < 10
+    if not tutorial and hints_allowed():
+        return {}, current
+
     def read():
         if not same_match():
             return None
-        if (games.paused == activation or choice is None or games.choice is not choice
-                or choice.disabled is not False):
+        if not tutorial or not hints_allowed():
             return '{"game_reaction":{"hints":false,"spoilers":false}}'
         return json.dumps({"gameTutorial": game_hint.charge_topic("badminton.startTutorial.charge")},
                           separators=(",", ":"))
@@ -170,9 +184,7 @@ async def aim_options(manager, state, event) -> tuple[dict, Callable[[], bool] |
 
     options = {"turn_context": TurnContext(advice_locale=getattr(manager, "user_language", None))}
     expression.attach(options, read)
-    # A later hint command supersedes this reply even if the player quickly
-    # restores the old setting. Unrelated chat does not change the command.
-    return options, lambda: same_match() and games.command == command
+    return options, current
 
 
 def install(owner) -> None:
