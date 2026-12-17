@@ -194,6 +194,75 @@ class _LoopStats:
     next_backoff_seconds: float | None = None
     cancelled: bool = False
 
+    def reset(self, *, running: bool = False) -> None:
+        """Reset all counters in place so active loops retain live telemetry."""
+        self.running = running
+        self.ticks_total = 0
+        self.ticks_succeeded = 0
+        self.ticks_failed = 0
+        self.consecutive_failures = 0
+        self.last_error_type = None
+        self.last_error_message = None
+        self.last_tick_started_at = None
+        self.last_tick_finished_at = None
+        self.last_delay_seconds = None
+        self.next_backoff_seconds = None
+        self.cancelled = False
+
+
+def _get_task_loop(task: Any) -> asyncio.AbstractEventLoop | None:
+    """Return the event loop owning ``task``, or ``None`` for non-Task stubs."""
+    getter = getattr(task, "get_loop", None)
+    if not callable(getter):
+        return None
+    try:
+        return getter()
+    except Exception:
+        return None
+
+
+def _is_task_loop_closed(task: Any) -> bool:
+    """Return True when ``task`` belongs to an already-closed event loop."""
+    loop = _get_task_loop(task)
+    if loop is None:
+        return False
+    try:
+        return bool(loop.is_closed())
+    except Exception:
+        return False
+
+
+def _is_task_live(task: Any) -> bool:
+    """Return True when ``task`` is non-None, not done, and on an open loop."""
+    if task is None:
+        return False
+    done_fn = getattr(task, "done", None)
+    if callable(done_fn) and done_fn():
+        return False
+    return not _is_task_loop_closed(task)
+
+
+def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | None = None) -> bool:
+    """Cancel ``task`` without raising on closed or foreign event loops."""
+    if not _is_task_live(task):
+        return False
+    cancel_fn = getattr(task, "cancel", None)
+    if not callable(cancel_fn):
+        return False
+    task_loop = _get_task_loop(task)
+    if task_loop is not None and current_loop is not None and task_loop is not current_loop:
+        if task_loop.is_closed():
+            return False
+        try:
+            task_loop.call_soon_threadsafe(cancel_fn)
+            return True
+        except RuntimeError:
+            return False
+    try:
+        return bool(cancel_fn())
+    except RuntimeError:
+        return False
+
 
 @dataclass(frozen=True)
 class LoopSnapshot:
@@ -228,6 +297,26 @@ class BackgroundLoopScheduler:
         self._specs: dict[str, PollingLoopSpec] = {}
         self._stats: dict[str, _LoopStats] = {}
         self._tasks: dict[str, asyncio.Task[Any]] = {}
+        self._slot_generations: dict[str, int] = {}
+
+    def _next_slot_generation(self, name: str) -> int:
+        gen = self._slot_generations.get(name, 0) + 1
+        self._slot_generations[name] = gen
+        return gen
+
+    def _prune_stale_task(self, name: str) -> asyncio.Task[Any] | None:
+        """Return the live task for ``name``, pruning done or closed-loop zombies."""
+        task = self._tasks.get(name)
+        if task is None:
+            return None
+        if _is_task_live(task):
+            return task
+        if self._tasks.get(name) is task:
+            self._tasks.pop(name, None)
+            stats = self._stats.get(name)
+            if stats is not None:
+                stats.running = False
+        return None
 
     def register(
         self,
@@ -261,17 +350,17 @@ class BackgroundLoopScheduler:
         return tuple(self._specs.keys())
 
     def is_running(self, name: str) -> bool:
-        """Return True when ``name`` has a tracked non-done task."""
-        task = self._tasks.get(name)
-        return task is not None and not task.done()
+        """Return True when ``name`` has a tracked live task on an open loop."""
+        return self._prune_stale_task(name) is not None
 
     def active_tasks(self) -> dict[str, asyncio.Task[Any]]:
-        """Return a snapshot mapping of loop names to currently active tasks."""
-        return {
-            name: task
-            for name, task in self._tasks.items()
-            if not task.done()
-        }
+        """Return a snapshot mapping of loop names to currently active live tasks."""
+        result: dict[str, asyncio.Task[Any]] = {}
+        for name in list(self._tasks.keys()):
+            task = self._prune_stale_task(name)
+            if task is not None:
+                result[name] = task
+        return result
 
     def get_stats(self, name: str) -> LoopSnapshot | None:
         """Return an immutable ``LoopSnapshot`` for ``name``, or ``None``."""
@@ -307,14 +396,12 @@ class BackgroundLoopScheduler:
         return result
 
     def reset_stats(self, name: str | None = None) -> None:
-        """Reset observability counters for one loop or all loops."""
+        """Reset observability counters in place for one loop or all loops."""
         targets = (name,) if name is not None else tuple(self._stats.keys())
         for target in targets:
-            if target in self._stats:
-                self._stats[target] = _LoopStats(
-                    name=target,
-                    running=self.is_running(target),
-                )
+            stats = self._stats.get(target)
+            if stats is not None:
+                stats.reset(running=self.is_running(target))
 
     def track_task(
         self,
@@ -333,28 +420,34 @@ class BackgroundLoopScheduler:
             getattr(task, "add_done_callback", None)
         ):
             return task
-        if task.done():
+        if not _is_task_live(task):
             stats.running = False
-            if callable(getattr(task, "cancelled", None)) and task.cancelled():
+            if task.done() and callable(getattr(task, "cancelled", None)) and task.cancelled():
                 stats.cancelled = True
             return task
 
-        previous = self._tasks.get(name)
-        if previous is not None and previous is not task and not previous.done():
-            previous.cancel()
+        previous = self._prune_stale_task(name)
+        if previous is not None and previous is not task:
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            _cancel_task_safely(previous, running_loop)
 
         self._tasks[name] = task
+        self._next_slot_generation(name)
         stats.running = True
         stats.cancelled = False
 
         def _on_done(done_task: asyncio.Task[Any]) -> None:
-            if self._tasks.get(name) is done_task:
+            was_current = self._tasks.get(name) is done_task
+            if was_current:
                 self._tasks.pop(name, None)
-            current_stats = self._stats.get(name)
-            if current_stats is not None and self._tasks.get(name) is None:
-                current_stats.running = False
-                if done_task.cancelled():
-                    current_stats.cancelled = True
+                current_stats = self._stats.get(name)
+                if current_stats is not None:
+                    current_stats.running = False
+                    if done_task.cancelled():
+                        current_stats.cancelled = True
             if not done_task.cancelled():
                 try:
                     exc = done_task.exception()
@@ -379,8 +472,8 @@ class BackgroundLoopScheduler:
     ) -> asyncio.Task[Any] | None:
         """Idempotently start a registered loop and retain a strong reference."""
         spec = self._require_spec(name)
-        existing = self._tasks.get(name)
-        if existing is not None and not existing.done():
+        existing = self._prune_stale_task(name)
+        if existing is not None:
             return existing
         if spec.enabled is not None and not spec.enabled():
             if spec.on_disabled is not None:
@@ -424,16 +517,30 @@ class BackgroundLoopScheduler:
         """Cancel and await one managed loop task within ``timeout`` seconds."""
         if timeout is not None:
             timeout = _validate_non_negative_number(timeout, "timeout")
-        task = self._tasks.get(name)
-        if task is None or task.done():
-            if self._tasks.get(name) is task:
-                self._tasks.pop(name, None)
+        task = self._prune_stale_task(name)
+        if task is None:
             stats = self._stats.get(name)
             if stats is not None:
                 stats.running = False
             return False
 
-        task.cancel()
+        running_loop = asyncio.get_running_loop()
+        task_loop = _get_task_loop(task)
+        if task_loop is not None and task_loop is not running_loop:
+            logger.warning(
+                "[LoopScheduler] loop %r belongs to a different event loop; sending cross-loop cancel without waiting",
+                name,
+            )
+            _cancel_task_safely(task, running_loop)
+            if self._tasks.get(name) is task:
+                self._tasks.pop(name, None)
+                stats = self._stats.get(name)
+                if stats is not None:
+                    stats.running = False
+                    stats.cancelled = True
+            return True
+
+        _cancel_task_safely(task, running_loop)
         try:
             if timeout is None:
                 await asyncio.wait((task,))
@@ -451,13 +558,14 @@ class BackgroundLoopScheduler:
             if task.done():
                 if not task.cancelled():
                     task.exception()
-                if self._tasks.get(name) is task:
+                was_current = self._tasks.get(name) is task
+                if was_current:
                     self._tasks.pop(name, None)
-                stats = self._stats.get(name)
-                if stats is not None:
-                    stats.running = False
-                    if task.cancelled():
-                        stats.cancelled = True
+                    stats = self._stats.get(name)
+                    if stats is not None:
+                        stats.running = False
+                        if task.cancelled():
+                            stats.cancelled = True
         return True
 
     async def stop_all(
@@ -474,21 +582,37 @@ class BackgroundLoopScheduler:
         """
         if timeout is not None:
             timeout = _validate_non_negative_number(timeout, "timeout")
-        active_items = [
-            (name, task)
-            for name, task in list(self._tasks.items())
-            if not task.done()
-        ]
-        if not active_items:
-            for name, task in list(self._tasks.items()):
-                if task.done():
+        running_loop = asyncio.get_running_loop()
+        local_items: list[tuple[str, asyncio.Task[Any]]] = []
+        foreign_count = 0
+        for name in list(self._tasks.keys()):
+            task = self._prune_stale_task(name)
+            if task is None:
+                continue
+            task_loop = _get_task_loop(task)
+            if task_loop is not None and task_loop is not running_loop:
+                logger.warning(
+                    "[LoopScheduler] loop %r belongs to a different event loop; sending cross-loop cancel without waiting",
+                    name,
+                )
+                _cancel_task_safely(task, running_loop)
+                if self._tasks.get(name) is task:
                     self._tasks.pop(name, None)
-            return 0
+                    stats = self._stats.get(name)
+                    if stats is not None:
+                        stats.running = False
+                        stats.cancelled = True
+                foreign_count += 1
+                continue
+            local_items.append((name, task))
 
-        for _, task in active_items:
-            task.cancel()
+        if not local_items:
+            return foreign_count
 
-        tasks = [task for _, task in active_items]
+        for _, task in local_items:
+            _cancel_task_safely(task, running_loop)
+
+        tasks = [task for _, task in local_items]
         try:
             if timeout is None:
                 await asyncio.wait(tasks)
@@ -496,25 +620,26 @@ class BackgroundLoopScheduler:
                 async with asyncio.timeout(timeout):
                     await asyncio.wait(tasks)
         except TimeoutError:
-            still_running = [name for name, task in active_items if not task.done()]
+            still_running = [name for name, task in local_items if not task.done()]
             logger.warning(
                 "[LoopScheduler] timed out after %.2fs stopping loops: %s",
                 timeout,
                 ", ".join(still_running),
             )
         finally:
-            for name, task in active_items:
+            for name, task in local_items:
                 if task.done():
                     if not task.cancelled():
                         task.exception()
-                    if self._tasks.get(name) is task:
+                    was_current = self._tasks.get(name) is task
+                    if was_current:
                         self._tasks.pop(name, None)
-                    stats = self._stats.get(name)
-                    if stats is not None:
-                        stats.running = False
-                        if task.cancelled():
-                            stats.cancelled = True
-        return len(active_items)
+                        stats = self._stats.get(name)
+                        if stats is not None:
+                            stats.running = False
+                            if task.cancelled():
+                                stats.cancelled = True
+        return len(local_items) + foreign_count
 
     async def run_tick(
         self,
@@ -575,6 +700,10 @@ class BackgroundLoopScheduler:
         stats.running = True
         stats.cancelled = False
         current_task = asyncio.current_task()
+        if current_task is not None and self._tasks.get(spec.name) is current_task:
+            run_generation = self._slot_generations.get(spec.name, 0)
+        else:
+            run_generation = self._next_slot_generation(spec.name)
         try:
             if not spec.sleep_first and effective_initial_delay is not None:
                 delay_val = _resolve_delay(effective_initial_delay, "initial_delay")
@@ -620,12 +749,16 @@ class BackgroundLoopScheduler:
                     await sleep_callable(next_delay)
         except asyncio.CancelledError:
             tracked = self._tasks.get(spec.name)
-            if tracked is None or tracked is current_task or tracked.done():
+            if self._slot_generations.get(spec.name) == run_generation and (
+                tracked is None or tracked is current_task
+            ):
                 stats.cancelled = True
             raise
         finally:
             tracked = self._tasks.get(spec.name)
-            if tracked is None or tracked is current_task or tracked.done():
+            if self._slot_generations.get(spec.name) == run_generation and (
+                tracked is None or tracked is current_task
+            ):
                 stats.running = False
 
     def _require_spec(self, name: str) -> PollingLoopSpec:

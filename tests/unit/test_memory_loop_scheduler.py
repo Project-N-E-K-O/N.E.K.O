@@ -737,3 +737,154 @@ async def test_runtime_shutdown_event_handler_cancels_scheduler_loops_and_resets
     assert runtime._memory_background_tasks_started is False
     # Token save and long_term_sync close still happen before scheduler stop_all.
     assert call_order[:3] == ["submit_save", "close_long_term_sync", "stop_all"]
+
+
+def test_cross_event_loop_zombie_tasks_pruned_without_crashing_stop_all_or_start_loop():
+    """Tasks left behind on a closed event loop must never crash stop_all or block start_loop."""
+    scheduler = BackgroundLoopScheduler()
+    ticks_on_loop2 = 0
+
+    async def _tick() -> None:
+        nonlocal ticks_on_loop2
+        ticks_on_loop2 += 1
+
+    scheduler.register(
+        PollingLoopSpec(name="cross_loop_slot", tick=_tick, interval=30.0)
+    )
+
+    loop1 = asyncio.new_event_loop()
+    try:
+        stale_task = loop1.create_task(asyncio.sleep(60.0))
+        scheduler.track_task("cross_loop_slot", stale_task)
+        assert not stale_task.done()
+    finally:
+        loop1.close()
+
+    assert stale_task.get_loop().is_closed()
+
+    async def _verify_on_loop2() -> None:
+        assert scheduler.is_running("cross_loop_slot") is False
+        assert scheduler.active_tasks() == {}
+        assert await scheduler.stop_all(timeout=0.5) == 0
+        new_task = scheduler.start_loop("cross_loop_slot")
+        assert new_task is not None
+        assert new_task is not stale_task
+        assert not new_task.get_loop().is_closed()
+        await asyncio.sleep(0.02)
+        assert ticks_on_loop2 >= 1
+        assert await scheduler.stop_all(timeout=1.0) == 1
+
+    asyncio.run(_verify_on_loop2())
+
+
+@pytest.mark.asyncio
+async def test_reset_stats_in_place_keeps_running_loop_telemetry_attached():
+    """reset_stats() must mutate _LoopStats in place so active loops keep reporting ticks."""
+    scheduler = BackgroundLoopScheduler()
+    tick_gate = asyncio.Event()
+    tick_count = 0
+
+    async def _tick() -> None:
+        nonlocal tick_count
+        tick_count += 1
+        if tick_count == 1:
+            tick_gate.set()
+
+    async def _fast_sleep(_delay: float) -> None:
+        await asyncio.sleep(0.005)
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="live_metrics",
+            tick=_tick,
+            interval=1.0,
+            sleep_fn=_fast_sleep,
+        )
+    )
+    task = scheduler.start_loop("live_metrics")
+    assert task is not None
+    await asyncio.wait_for(tick_gate.wait(), timeout=2.0)
+    before = scheduler.get_stats("live_metrics")
+    assert before is not None and before.ticks_total >= 1
+
+    scheduler.reset_stats("live_metrics")
+    await asyncio.sleep(0.04)
+    after = scheduler.get_stats("live_metrics")
+    await scheduler.stop_loop("live_metrics", timeout=1.0)
+
+    assert after is not None
+    assert after.running is True
+    assert after.ticks_total >= 1
+    assert after.ticks_succeeded >= 1
+
+
+@pytest.mark.asyncio
+async def test_evicted_task_cleanup_does_not_clobber_replacement_stats():
+    """An evicted old task finishing after its clean replacement must not flip cancelled=True."""
+    scheduler = BackgroundLoopScheduler()
+    old_release = asyncio.Event()
+    old_started = asyncio.Event()
+
+    async def _slow_cancel_old() -> None:
+        old_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await old_release.wait()
+            raise
+
+    async def _clean_replacement() -> None:
+        await asyncio.sleep(0.005)
+
+    old_task = asyncio.create_task(_slow_cancel_old())
+    scheduler.track_task("slot_replace", old_task)
+    await old_started.wait()
+
+    new_task = asyncio.create_task(_clean_replacement())
+    scheduler.track_task("slot_replace", new_task)
+    await new_task
+
+    mid_snap = scheduler.get_stats("slot_replace")
+    assert mid_snap is not None
+    assert mid_snap.running is False
+    assert mid_snap.cancelled is False
+
+    old_release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await old_task
+    await asyncio.sleep(0)
+
+    final_snap = scheduler.get_stats("slot_replace")
+    assert final_snap is not None
+    assert final_snap.running is False
+    assert final_snap.cancelled is False
+
+
+def test_nekobox_sim_loop_attributes_memory_server_loops_through_scheduler():
+    """SimEventLoop must attribute wakes to _periodic_*_loop rather than loop_scheduler/_sleep."""
+    from pathlib import Path
+    from app.memory_server import evidence_loops, refine_loops
+    from tests.nekobox.clock.sim_clock import SimClock
+    from tests.nekobox.clock.sim_loop import SimEventLoop
+
+    repo_root = str(Path(__file__).resolve().parents[2])
+    sim_loop = SimEventLoop(SimClock(), repo_root=repo_root)
+    try:
+        async def _probe() -> list[str]:
+            t1 = asyncio.create_task(evidence_loops._periodic_idle_maintenance_loop())
+            t2 = asyncio.create_task(refine_loops._periodic_persona_refine_loop())
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            origins = [row["origin"] for row in sim_loop.nb_pending_timers()]
+            t1.cancel()
+            t2.cancel()
+            await asyncio.gather(t1, t2, return_exceptions=True)
+            return origins
+
+        origins = sim_loop.run_until_complete(_probe())
+    finally:
+        sim_loop.close()
+
+    assert any(o.endswith("evidence_loops.py:_periodic_idle_maintenance_loop") for o in origins), origins
+    assert any(o.endswith("refine_loops.py:_periodic_persona_refine_loop") for o in origins), origins
+    assert not any("loop_scheduler.py" in o or o.endswith(":_sleep") for o in origins), origins
