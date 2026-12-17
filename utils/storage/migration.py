@@ -2417,9 +2417,11 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
     return False
 
 
-def _has_recovery_only_content(root: Path) -> bool:
+def _has_recovery_only_content(root: Path, *, managed: Collection[str] | None = None) -> bool:
+    if managed is None:
+        managed = MIGRATED_RUNTIME_ENTRY_NAMES
     for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
-        if _is_migrated_runtime_entry(name):
+        if name in managed:
             continue
         if _has_linked_parent(root, name) or (
             _entry_exists(root / name) and root_has_migrated_entry_content(root, (name,))
@@ -3872,12 +3874,40 @@ def run_pending_storage_migration(
             and selection_source in {"legacy", POLICY_SELECTION_SOURCE_RECOVERED}
         )
 
-        def _require_target_confirmation() -> None:
-            # A v1 partial copy can account for ordinary target data only.
-            # Works can arrive during staging and require explicit confirmation.
-            if not payload.get("confirmed_existing_target_content") and (
+        # Only a writer reusing a legacy root may adopt its existing work.
+        # A v1 partial copy never included work. Keep the original directory
+        # identity and metadata so later arrivals cannot inherit this choice.
+        confirmed = bool(payload.get("confirmed_existing_target_content"))
+        original_work = {}
+        if use_existing_target or confirmed:
+            for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+                path = target_root / name
+                if (
+                    _is_migrated_runtime_entry(name)
+                    and not _has_linked_parent(target_root, name)
+                    and classify_entry_no_follow(path) == "dir"
+                ):
+                    original_work[name] = (_hobby_identity(path.lstat()), _metadata_fingerprint(path))
+
+        def _require_target_confirmation(verified: Collection[str] = ()) -> None:
+            # Only entries verified against this transaction's publication
+            # fingerprints can supersede the original target.
+            for name, (identity, fingerprint) in original_work.items():
+                if name in verified:
+                    continue
+                path = target_root / name
+                if (
+                    _has_linked_parent(target_root, name)
+                    or not _same_hobby_directory(_hobby_directory_info(path), identity)
+                    or _metadata_fingerprint(path) != fingerprint
+                ):
+                    raise StorageMigrationError(
+                        "target_changed_during_migration",
+                        f"沿用的目标条目在迁移期间被改动，已停止迁移: {name}",
+                    )
+            if not confirmed and (
                 (target_has_reusable_content and not use_existing_target and not resuming_v1_copy)
-                or _has_recovery_only_content(target_root)
+                or _has_recovery_only_content(target_root, managed=(*original_work, *verified))
             ):
                 raise StorageMigrationError(
                     "target_confirmation_required",
@@ -4298,7 +4328,7 @@ def run_pending_storage_migration(
             # The caller rolls back any entries already published.
             if _has_recovery_only_content(source_root):
                 raise StorageMigrationError(*work_upgrade_required)
-            _require_target_confirmation()
+            _require_target_confirmation(published_fingerprints)
 
         _require_sources_unchanged()
 
