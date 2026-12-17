@@ -35,6 +35,23 @@ function loadStorageLocation(locale) {
 }
 
 for (const locale of ['en', 'es', 'ja', 'ko', 'pt', 'ru', 'zh-CN', 'zh-TW']) {
+  test(`${locale}: a mismatched work staging copy identifies the transaction for review`, () => {
+    const { model, messages } = loadStorageLocation(locale);
+    const migration = {
+      status: 'rollback_required',
+      error_code: 'migration_hobby_stage_review',
+      transaction_root: 'E:/new/N.E.K.O/.smtx/0123456789ab',
+    };
+    const notice = messages.storage.progressHobbyStageReview;
+    assert.ok(notice && notice !== messages.storage.progressFailed);
+    const progress = model({ lifecycle_state: 'maintenance', migration });
+    assert.strictEqual(progress.hasError, true);
+    assert.strictEqual(progress.label, notice + ' ' + migration.transaction_root);
+    assert.strictEqual(model({ migration: { ...migration, status: 'failed' } }).label, messages.storage.progressFailed);
+    assert.strictEqual(model({ migration: { ...migration, error_code: 'migration_rollback_required' } }).label,
+      messages.storage.progressFailed);
+  });
+
   test(`${locale}: the upgrade notice applies only after the migration has stopped safely`, () => {
     const { model, messages } = loadStorageLocation(locale);
     const migration = { status: 'failed', error_code: 'migration_requires_newer_version' };

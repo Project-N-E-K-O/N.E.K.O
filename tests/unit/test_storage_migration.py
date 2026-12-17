@@ -5314,7 +5314,9 @@ def test_unrecorded_hobby_stage_survives_only_when_its_contents_are_uncertain(
     transaction = Path(migration.migration_transaction_root(checkpoint))
     result = run_pending_storage_migration(manager)
     if interrupted == "partial":
-        assert result["error_code"] == "migration_rollback_required"
+        assert result["error_code"] == "migration_hobby_stage_review"
+        assert result["payload"]["status"] == "rollback_required"
+        assert not migration.can_accept_paused_migration_target(result["payload"])
         assert (transaction / "stage" / name / original.name).read_bytes() == b"part"
     else:
         assert result["error_code"] == "migration_requires_newer_version"

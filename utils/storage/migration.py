@@ -1411,7 +1411,7 @@ def _rollback_interrupted_publish(
         ):
             raise StorageMigrationError(
                 "migration_rollback_required",
-                f"无法确认原始副本，已保留迁移事务。恢复原件后重试，若暂存不完整请人工核对: {entry_name}",
+                f"无法确认原始副本，已保留迁移事务，恢复原件后重试: {entry_name}",
             )
 
     def _move_into_trash(entry_name: str, target_entry: Path) -> None:
@@ -1648,7 +1648,7 @@ def _rollback_publish_or_require_recovery(
             mark_restoring=mark_restoring,
         )
     except StorageMigrationError as exc:
-        if exc.error_code in {"migration_rollback_required", "migration_publish_conflict"}:
+        if exc.error_code in {"migration_rollback_required", "migration_publish_conflict", "migration_hobby_stage_review"}:
             raise
         raise StorageMigrationError(
             "migration_rollback_required",
@@ -1780,8 +1780,9 @@ def _source_matches_checkpoint(
     if not isinstance(expected, dict):
         staged = payload.get("staged_source_manifests")
         expected = staged.get(name) if isinstance(staged, dict) else None
+    lacks_manifest = not isinstance(expected, dict)
     try:
-        if not isinstance(expected, dict):
+        if lacks_manifest:
             if not require_manifest:
                 return True  # Preserve the legacy existence-only preflight.
             if unrecorded_stage is None:
@@ -1793,9 +1794,17 @@ def _source_matches_checkpoint(
                 return False
             if not expected["file_count"]:
                 return True
-        return _snapshot_path(entry) == expected
+        actual = _snapshot_path(entry)
     except (StorageMigrationError, OSError):
         return False
+    if lacks_manifest and actual["kind"] == "dir" and actual != expected:
+        # Only two readable, differing copies require this specific notice.
+        # The original and transaction both stay in place for manual review.
+        raise StorageMigrationError(
+            "migration_hobby_stage_review",
+            "暂存的作品与原件不一致，已保留原件和迁移事务，请人工核对后再继续。",
+        )
+    return actual == expected
 
 
 def _transaction_entries_diverged_from_source(
@@ -3265,6 +3274,7 @@ def run_pending_storage_migration(
             "migration_rollback_required": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             "migration_source_missing": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             "migration_stage_unreadable": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
+            "migration_hobby_stage_review": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             "migration_publish_conflict": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             # Keep COMMITTING so the next start decides again from the policy.
             "migration_commit_ambiguous": STORAGE_MIGRATION_STATUS_COMMITTING,
@@ -4301,13 +4311,19 @@ def run_pending_storage_migration(
             selection_source=selection_source,
         )
     except StorageMigrationError as exc:
-        if exc.error_code not in {"migration_rollback_required", "migration_source_missing", "migration_stage_unreadable"}:
+        if exc.error_code not in {
+            "migration_rollback_required",
+            "migration_source_missing",
+            "migration_stage_unreadable",
+            "migration_hobby_stage_review",
+        }:
             _cleanup_unpublished_transaction()
         if exc.error_code in {
             "migration_rollback_required",
             "migration_commit_ambiguous",
             "migration_source_missing",
             "migration_stage_unreadable",
+            "migration_hobby_stage_review",
             "migration_publish_conflict",
         }:
             return _finish_retryable(exc.error_code, exc.message)

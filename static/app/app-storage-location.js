@@ -1177,6 +1177,9 @@
                     var migrationPayload = statusPayload && statusPayload.migration;
                     if (needsMigrationUpgrade(statusPayload)) {
                         label = migrationUpgradeMessage();
+                    } else if (migrationStage === 'rollback_required' && migrationErrorCode === 'migration_hobby_stage_review') {
+                        label = translate('storage.progressHobbyStageReview', '暂存的作品与原件不一致，迁移已暂停。请保留原件和下方事务目录，联系支持人员核对后再继续。')
+                            + ' ' + maintenanceTransactionPath(migrationPayload);
                     } else if (migrationPayload && migrationPayload.error_code === 'migration_source_missing') {
                         // Nothing is rolled back until the source is back; tell
                         // the user which directory that is instead of "waiting".
