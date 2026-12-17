@@ -2452,12 +2452,17 @@ class UniversalTutorialManager {
                 const reloadResult = await window.handleModelReload(lanlanName, reloadOptions);
                 if (reloadResult === false) {
                     if (useTemporaryConfig) {
-                        throw new Error('tutorial_temporary_model_reload_not_applied');
+                        const supersededErr = new Error('tutorial_temporary_model_reload_superseded');
+                        supersededErr.code = 'tutorial_reload_superseded';
+                        throw supersededErr;
                     }
                     return false;
                 }
             } catch (error) {
                 if (!useTemporaryConfig) {
+                    throw error;
+                }
+                if (error && error.code === 'tutorial_reload_superseded') {
                     throw error;
                 }
                 console.warn('[Tutorial] 临时模型热切换失败，改用直接 Live2D 加载:', error);

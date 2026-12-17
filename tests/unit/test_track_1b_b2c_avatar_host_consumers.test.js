@@ -3160,4 +3160,38 @@ test('14. R8 regressions: ownership token isolation, PNGTuber lighting/bool retu
             wsVm.cleanup();
         }
     }
+
+    // (6) Greptile P1 (pc=4966829617): canceled/superseded temporary tutorial handleModelReload returning false
+    //     must NOT fall back to loadTemporaryTutorialLive2dModel and must reject with tutorial_reload_superseded.
+    {
+        let directFallbackCalls = 0;
+        let viewportPlacementCalls = 0;
+        const tutSrc = fs.readFileSync(
+            path.join(REPO_ROOT, 'static/tutorial/core/universal-manager.js'),
+            'utf8'
+        );
+        const startIdx = tutSrc.indexOf('async reloadTutorialModel(');
+        const endIdx = tutSrc.indexOf('setTutorialLive2dPreparing(', startIdx);
+        assert.ok(startIdx > 0 && endIdx > startIdx, 'reloadTutorialModel method must exist');
+        const methodSnippet = tutSrc.slice(startIdx, endIdx);
+        const winStub = {
+            handleModelReload: async () => false,
+            console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+        };
+        const holder = vm.runInNewContext(
+            `({ ${methodSnippet} })`,
+            { window: winStub, console: winStub.console, Error, Promise }
+        );
+        holder.waitForLive2dModelLoadIdleOrThrow = async () => true;
+        holder.buildTutorialTemporaryModelConfig = (p) => ({ model_type: 'live2d', model_path: p?.live2d || 'yui' });
+        holder.loadTemporaryTutorialLive2dModel = async () => { directFallbackCalls += 1; };
+        holder.applyTutorialLive2dViewportPlacement = async () => { viewportPlacementCalls += 1; };
+
+        await assert.rejects(
+            () => holder.reloadTutorialModel('Neko', { live2d: 'yui-lolita' }, { temporary: true }),
+            (err) => err && err.code === 'tutorial_reload_superseded'
+        );
+        assert.equal(directFallbackCalls, 0, 'superseded temporary tutorial reload must NOT trigger direct Live2D fallback');
+        assert.equal(viewportPlacementCalls, 0, 'superseded temporary tutorial reload must NOT apply tutorial viewport placement');
+    }
 });
