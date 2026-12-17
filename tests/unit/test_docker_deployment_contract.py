@@ -228,7 +228,10 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
 
 
 @pytest.mark.parametrize(
-    "layout", ["absent", "present", "removed", "replaced", "pending", "pending_empty", "unrelated", "shell"],
+    "layout", [
+        "absent", "present", "removed", "replaced", "pending", "pending_empty",
+        "published", "published_empty", "late", "unrelated", "shell",
+    ],
 )
 def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     """Run both inventories on private files. No Docker daemon is contacted."""
@@ -251,10 +254,12 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     out = tmp_path / "backups"
     out.mkdir()
     work = state / "companion" / "hobbies" / "drawing.txt"
-    pending = layout in ("pending", "pending_empty")
+    published = layout in ("published", "published_empty", "late")
+    pending = published or layout in ("pending", "pending_empty")
+    empty = layout in ("pending_empty", "published_empty")
     if layout not in ("absent", "unrelated", "shell"):
         work.parent.mkdir(parents=True)
-        if layout != "pending_empty":
+        if not empty:
             work.write_bytes(b"original work")
     if layout in ("removed", "replaced") or pending:
         old = out / "neko-backup-sample-20200101T000000Z-1.tar.gz"
@@ -266,11 +271,12 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     backup = state / ".smtx" / "0123456789ab" / "backup" / "companion"
     if pending:
         backup.mkdir(parents=True)
-        work.parent.rename(backup / "hobbies")
-    elif layout == "present":
-        # Leftover cleanup does not supersede an existing official directory.
-        (backup / "hobbies").mkdir(parents=True)
+        work.parent.rename(backup / ("waiting" if layout == "late" else "hobbies"))
+        if published:
+            work.parent.mkdir()
+            work.write_bytes(b"incoming work")
     elif layout == "shell":
+        # Only empty ancestors remain. Even an empty hobbies directory is an original.
         backup.mkdir(parents=True)
     elif layout == "unrelated":
         (backup / "other").mkdir(parents=True)
@@ -283,6 +289,10 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     # The script calls inspect between inventories even with --no-stop.
     wrapper = """
         docker() {
+            if [ "$LAYOUT" = late ]; then
+                held="$state/.smtx/0123456789ab/backup/companion"
+                mv "$held/waiting" "$held/hobbies" || return 1
+            fi
             if [ "$LAYOUT" = removed ] || [ "$LAYOUT" = replaced ]; then
                 mv "$state/companion/hobbies" "$state/companion/parked" || return 1
             fi
@@ -302,11 +312,16 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout):
     archives = list(out.glob("*.tar.gz"))
     assert retained.read_bytes() == b"save separately"
     if pending:
-        assert (backup / "hobbies").is_dir() and not work.parent.exists()
-        if layout == "pending":
+        assert (backup / "hobbies").is_dir()
+        if published:
+            assert work.read_bytes() == b"incoming work"
+        else:
+            assert not work.parent.exists()
+        if not empty:
             assert (backup / "hobbies" / work.name).read_bytes() == b"original work"
         assert result.returncode != 0 and "companion/hobbies" in result.stderr
-        assert "迁移事务" in result.stderr
+        assert "迁移事务" in result.stderr and "联系维护者" in result.stderr
+        assert ("将打包:" in result.stdout) == (layout == "late")
         assert archives == [old] and old.read_bytes() == before
         return
     assert "companion/hobbies.neko-kept-*" in result.stdout
