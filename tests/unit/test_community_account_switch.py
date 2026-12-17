@@ -1176,7 +1176,13 @@ def test_rejected_session_cleanup_keeps_an_unwritten_conflict(oauth_app, monkeyp
 
     assert O._clear_rejected_oauth_snapshot({"access_token": "account-b-access"})
 
-    assert not social.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social["session_invalidated"] is True
+    assert cleared_social["token"] == ""
+    assert cleared_social["access_token"] == ""
+    assert cleared_social["refresh_token"] == ""
+    assert cleared_social["local_user_id"] == ""
+    assert C._desktop_session_snapshot() is None
     tombstone = json.loads(auth.read_text(encoding="utf-8"))
     assert "access_token" not in tombstone
     assert tombstone[C.DEVICE_HOLD_PENDING] is True
@@ -1186,7 +1192,14 @@ def test_rejected_session_cleanup_writes_the_conflict_when_it_can(oauth_app):  #
     _client, auth, social, _pending = oauth_app
     _save_login(auth, social, CONFLICT)
     assert O._clear_rejected_oauth_snapshot({"access_token": "account-b-access"})
-    assert not auth.exists() and not social.exists()
+    assert not auth.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social["session_invalidated"] is True
+    assert cleared_social["token"] == ""
+    assert cleared_social["access_token"] == ""
+    assert cleared_social["refresh_token"] == ""
+    assert cleared_social["local_user_id"] == ""
+    assert C._desktop_session_snapshot() is None
     assert hold.device_held(auth.parent, None)
 
 
@@ -1208,7 +1221,12 @@ def test_rejected_social_session_cleanup_preserves_the_mirror_and_device_hold(oa
 
     hold._set_unrecorded_hold(False)
     assert O._clear_rejected_oauth_snapshot(rejected)
-    assert not social.exists()
+    cleared_social = json.loads(social.read_text(encoding="utf-8"))
+    assert cleared_social["session_invalidated"] is True
+    assert cleared_social["token"] == ""
+    assert cleared_social["access_token"] == ""
+    assert cleared_social["refresh_token"] == ""
+    assert cleared_social["local_user_id"] == ""
     assert json.loads(auth.read_text(encoding="utf-8")) == mirror
     hold._set_unrecorded_hold(False)
     assert hold.device_held(auth.parent, OWNER_A)
