@@ -168,7 +168,10 @@ def test_backup_inventory_covers_every_persistent_storage_root():
 
 
 @pytest.mark.parametrize(
-    "layout", ["present", "absent", "parent_file", "leaf_file", "parent_link", "leaf_link"]
+    "layout", [
+        "present", "absent", "parent_file", "leaf_file", "parent_link", "leaf_link",
+        "linked_state_absent", "linked_state_present",
+    ],
 )
 def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
     """Dry-run a private copy so neither Docker nor an operator's home is touched."""
@@ -180,13 +183,20 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
 
     script = shutil.copy(ROOT / "docker" / "backup.sh", tmp_path)
     state = tmp_path / "neko-home" / ".local" / "share" / "N.E.K.O"
+    if layout.startswith("linked_state_"):
+        state.parent.mkdir(parents=True)
+        (tmp_path / "neko-home" / "data").mkdir()
+        try:
+            state.symlink_to(Path("..") / ".." / "data", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("requires directory links")
     (state / "config").mkdir(parents=True)
     parent = state / "companion"
     hobbies = parent / "hobbies"
-    if layout == "present":
+    if layout in ("present", "linked_state_present"):
         hobbies.mkdir(parents=True)
         (hobbies / "drawing.txt").write_text("test", encoding="utf-8")
-    elif layout != "absent":
+    elif layout not in ("absent", "linked_state_absent"):
         entry = parent if layout.startswith("parent") else hobbies
         entry.parent.mkdir(exist_ok=True)
         if layout.endswith("file"):
@@ -203,9 +213,10 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
     result = subprocess.run(
         [shell, script, "--dry-run"], cwd=tmp_path, capture_output=True, encoding="utf-8"
     )
-    if layout in ("present", "absent"):
+    if layout in ("present", "absent", "linked_state_absent"):
         assert result.returncode == 0, result.stderr
         inventory = next(line for line in result.stdout.splitlines() if "将打包:" in line)
+        assert "config" in inventory.split()
         assert ("companion/hobbies" in inventory.split()) == (layout == "present")
     else:
         assert result.returncode != 0

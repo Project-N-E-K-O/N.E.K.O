@@ -155,12 +155,24 @@ backup_item_present() {
         return
     fi
     _dir=$home_dir
+    _linked_state=0
     for _part in .local share N.E.K.O companion hobbies; do
         _dir=$_dir/$_part
         if [ ! -L "$_dir" ] && [ ! -e "$_dir" ]; then
             return 1
         fi
-        if [ -L "$_dir" ] || [ ! -d "$_dir" ] || [ ! -x "$_dir" ]; then
+        # 旧安装的共享数据路径可能经过链接。只允许继续确认作品缺失，
+        # 不沿用这种路径打包作品，也不放宽 companion 自身的目录要求。
+        case "$_part" in
+            .local|share|N.E.K.O)
+                if [ -L "$_dir" ] && [ -d "$_dir" ] && [ -x "$_dir" ]; then
+                    _linked_state=1
+                    continue
+                fi
+                ;;
+        esac
+        if [ -L "$_dir" ] || [ ! -d "$_dir" ] || [ ! -x "$_dir" ] ||
+            { [ "$_part" = hobbies ] && [ "$_linked_state" = 1 ]; }; then
             echo "backup: 无法确认 companion/hobbies 是本实例的普通目录，中止备份" >&2
             exit 1
         fi
