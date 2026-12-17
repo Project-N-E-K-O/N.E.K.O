@@ -908,6 +908,71 @@ def test_unavailable_retained_hobby_notice_does_not_block_original_root(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("arrival", ["none", "after-restart"])
+def test_empty_preview_stays_bound_when_no_confirmation_dialog_was_needed(hobby_launch_roots, arrival):
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _original
+
+    manager, source, target = hobby_launch_roots
+    selection = {"selected_root": str(target), "selection_source": "legacy"}
+    with _build_client(manager, request_app_shutdown=lambda: None) as api:
+        preview = api.post("/api/storage/location/select", json=selection).json()
+        assert not preview["requires_existing_target_confirmation"]
+        selection["target_work_revision"] = preview["target_work_revision"]
+        assert selection["target_work_revision"]
+        assert api.post("/api/storage/location/restart", json=selection).status_code == 200
+
+    if arrival == "after-restart":
+        c = _original(target, "C")
+    result = run_pending_storage_migration(manager)
+    if arrival == "none":
+        assert result["completed"]
+    else:
+        assert result["error_code"] == "target_confirmation_required"
+        assert (target / _BOOK).read_bytes() == c
+        assert Path(load_storage_policy(manager)["selected_root"]) == source
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("entry", ["preflight", "select"])
+@pytest.mark.parametrize("change", ["same", "edited", "appeared", "missing-revision"])
+def test_restart_uses_the_displayed_target_work(hobby_launch_roots, entry, change):
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _edit_journal, _original
+
+    manager, source, target = hobby_launch_roots
+    a = _original(source, "A")
+    (target / "config").mkdir(parents=True)
+    (target / "config/characters.json").write_bytes(b'{"current":"B"}')
+    if change != "appeared":
+        expected = _original(target, "B")
+
+    selection = {"selected_root": str(target), "selection_source": "custom"}
+    stops = []
+    with _build_client(manager, request_app_shutdown=lambda: stops.append(True)) as api:
+        root = "/api/storage/location/"
+        preview = api.post(root + entry, json=selection).json()
+        assert preview["requires_existing_target_confirmation"]
+        if change == "appeared":
+            expected = _original(target, "C")
+        elif change == "edited":
+            expected = _edit_journal(target / _BOOK)
+        confirmed = {**selection, "confirm_existing_target_content": True}
+        if change != "missing-revision":
+            confirmed["target_work_revision"] = preview.get("target_work_revision", "")
+        response = api.post(root + "restart", json=confirmed)
+        if change != "same":
+            assert response.status_code == 409 and response.json()["error_code"] == "target_confirmation_required"
+            assert not stops and not load_storage_migration(manager)
+            assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == expected
+            # A fresh preview and an explicit new choice can go ahead.
+            refreshed = api.post(root + "preflight", json=selection).json()
+            confirmed["target_work_revision"] = refreshed["target_work_revision"]
+            response = api.post(root + "restart", json=confirmed)
+        assert response.status_code == 200 and stops == [True]
+    assert run_pending_storage_migration(manager)["completed"]
+    assert (source / _BOOK).read_bytes() == a and (target / _BOOK).read_bytes() == a
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("selection", ["legacy", "recovered"])
 @pytest.mark.parametrize("has_config", [False, True], ids=["empty-config", "user-config"])
 @pytest.mark.parametrize("writer", [False, True], ids=["reader", "writer"])
@@ -940,7 +1005,10 @@ def test_recovery_launcher_distinguishes_hobby_confirmation_from_config_reuse(
         assert api.post("/api/storage/location/select", json=request).json()["result"] == "restart_required"
         refused = api.post("/api/storage/location/restart", json=request)
         assert refused.status_code == 409 and refused.json()["error_code"] == "target_confirmation_required"
-        confirmed = {**request, "confirm_existing_target_content": True}
+        confirmed = {
+            **request, "confirm_existing_target_content": True,
+            "target_work_revision": preview["target_work_revision"],
+        }
         started = api.post("/api/storage/location/restart", json=confirmed)
         assert started.json()["result"] == "restart_initiated"
 

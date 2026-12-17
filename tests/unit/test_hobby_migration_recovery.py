@@ -999,3 +999,30 @@ def test_unpublished_work_survives_source_loss_until_recovery(tmp_path, monkeypa
     moved.rename(source / _BOOK)
     assert migration.run_pending_storage_migration(manager)["completed"]
     assert (source / _BOOK).read_bytes() == (target / _BOOK).read_bytes() == a
+
+
+@pytest.mark.unit
+def test_confirmed_absence_is_not_permission_to_replace_a_later_work(tmp_path, monkeypatch):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    save_storage_policy(manager, selected_root=source, selection_source="current")
+    a = _original(source, "journal A")
+    (target / "config").mkdir(parents=True)
+    (target / "config/characters.json").write_bytes(b'{"current":"B"}')
+    _schedule(manager, source, target)
+    ready = migration._require_stopped_model_workshops
+    arrived = []
+
+    def sync_after_first_check(*args, **kwargs):
+        ready(*args, **kwargs)
+        if not arrived:
+            arrived.append(_original(target, "independent C"))
+
+    monkeypatch.setattr(migration, "_require_stopped_model_workshops", sync_after_first_check)
+    result = migration.run_pending_storage_migration(manager)
+    assert arrived and (target / _BOOK).read_bytes() == arrived[0]
+    assert (source / _BOOK).read_bytes() == a
+    assert result["error_code"] == "target_confirmation_required"
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+    assert not migration.run_pending_storage_migration(manager)["attempted"]

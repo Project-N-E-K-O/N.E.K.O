@@ -451,8 +451,11 @@ def test_recheck_target_work_before_switch(tmp_path, monkeypatch, arrival, confi
     result = run_pending_storage_migration(manager)
     assert (source / config).read_bytes() == current
     assert book.read_bytes() == b"arrived"
-    assert Path(load_storage_policy(manager)["selected_root"]) == (target if confirmed else source)
-    if confirmed:
+    # A writer can replace work, so confirmation of an empty workbench
+    # cannot cover an independent arrival. The reader never publishes work.
+    accepted = confirmed and not writer
+    assert Path(load_storage_policy(manager)["selected_root"]) == (target if accepted else source)
+    if accepted:
         assert result["completed"] and (target / config).read_bytes() == current
     else:
         assert result["error_code"] == "target_confirmation_required"

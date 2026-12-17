@@ -2824,10 +2824,14 @@ def _require_paired_model_workshop_entries(source: Path, target: Path, from_sour
         raise StorageMigrationError("model_workshop_root_conflict", "model_workshop_root_conflict")
 
 
-def _target_work_receipts(root: Path) -> dict[str, dict[str, Any]]:
+def _target_work_receipts(
+    root: Path, *, published: Collection[str] = (),
+) -> dict[str, dict[str, Any]]:
     """Bind target approval to the observed directory and its contents."""
     receipts = {}
     for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+        if name in published:
+            continue
         path = root / name
         if not _is_migrated_runtime_entry(name) or _has_linked_parent(root, name) or _path_is_absent(path):
             continue
@@ -2840,6 +2844,14 @@ def _target_work_receipts(root: Path) -> dict[str, dict[str, Any]]:
     return receipts
 
 
+def target_work_revision(root: Path, *, receipts: dict | None = None) -> str:
+    """Opaque preview revision for this destination, including an empty work inventory."""
+    if receipts is None:
+        receipts = _target_work_receipts(root)
+    preview = [os.path.normcase(str(normalize_runtime_root(root))), receipts]
+    return hashlib.sha256(json.dumps(preview, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def create_pending_storage_migration(
     config_manager,
     *,
@@ -2849,6 +2861,7 @@ def create_pending_storage_migration(
     anchor_root: Path | str | None = None,
     backup_root: Path | str | None = None,
     confirmed_existing_target_content: bool = False,
+    expected_work_revision: str | None = None,
 ) -> dict[str, Any]:
     from utils.root_state_lock import root_state_transaction
 
@@ -2857,7 +2870,6 @@ def create_pending_storage_migration(
     # separate higher-layer responsibility, never a service import from utils.
     with root_state_transaction():
         _require_stopped_model_workshops(Path(source_root), Path(target_root))
-        _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
         payload = build_pending_storage_migration_payload(
             source_root=source_root,
             target_root=target_root,
@@ -2865,8 +2877,21 @@ def create_pending_storage_migration(
             backup_root=backup_root,
             confirmed_existing_target_content=confirmed_existing_target_content,
         )
-        if confirmed_existing_target_content:
-            payload["confirmed_target_work"] = _target_work_receipts(Path(payload["target_root"]))
+        if confirmed_existing_target_content or expected_work_revision is not None:
+            destination = Path(payload["target_root"])
+            receipts = _target_work_receipts(destination)
+            # Direct callers capture consent here. A UI supplies the exact
+            # revision it displayed. Older clients can still use empty targets.
+            if expected_work_revision is not None and (
+                expected_work_revision or root_has_migrated_entry_content(destination, receipts)
+            ) and expected_work_revision != target_work_revision(destination, receipts=receipts):
+                raise StorageMigrationError(
+                    "target_confirmation_required", "目标作品已变更，请刷新页面并重新选择目录后确认。",
+                )
+            # No confirmation dialog is needed for an empty preview, but that
+            # absence must still hold when a legacy target is selected later.
+            payload["confirmed_target_work"] = receipts
+        _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
         return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
 
 
@@ -3941,34 +3966,31 @@ def run_pending_storage_migration(
         # A v1 partial copy never included work. Keep the original directory
         # identity and metadata so later arrivals cannot inherit this choice.
         confirmed = bool(payload.get("confirmed_existing_target_content"))
-        if confirmed:
+        if confirmed or "confirmed_target_work" in payload:
             # Older checkpoints may carry a broad confirmation but no work
             # receipt. They cannot authorize replacing an unseen work.
             original_work = payload.get("confirmed_target_work", {})
-            if not isinstance(original_work, dict) or original_work != _target_work_receipts(target_root):
+            if not isinstance(original_work, dict):
                 raise StorageMigrationError("target_confirmation_required", "目标作品目录已变更，请重新确认。")
         else:
             original_work = _target_work_receipts(target_root) if use_existing_target else {}
 
-        def _require_target_confirmation(verified: Collection[str] = ()) -> None:
-            # Only entries verified against this transaction's publication
-            # fingerprints can supersede the original target.
-            for name, receipt in original_work.items():
-                if name in verified:
-                    continue
-                path = target_root / name
-                if (
-                    _has_linked_parent(target_root, name)
-                    or not _same_hobby_directory(_hobby_directory_info(path), receipt["identity"])
-                    or _target_entry_proof(path) != receipt["proof"]
-                ):
-                    raise StorageMigrationError(
-                        "target_changed_during_migration",
-                        f"沿用的目标条目在迁移期间被改动，已停止迁移: {name}",
-                    )
+        def _require_target_confirmation(verified: Collection[str] | None = None) -> None:
+            # Compare the whole remaining inventory, including absence. Only
+            # publications already verified by this transaction can be omitted.
+            published = verified or ()
+            expected = {key: value for key, value in original_work.items() if key not in published}
+            current = _target_work_receipts(target_root, published=published)
+            if current != expected:
+                code = (
+                    "target_confirmation_required"
+                    if verified is None or current.keys() - expected.keys()
+                    else "target_changed_during_migration"
+                )
+                raise StorageMigrationError(code, "目标作品目录已变更，请重新确认。")
             if not confirmed and (
                 (target_has_reusable_content and not use_existing_target and not resuming_v1_copy)
-                or _has_recovery_only_content(target_root, managed=(*original_work, *verified))
+                or _has_recovery_only_content(target_root, managed=(*original_work, *published))
             ):
                 raise StorageMigrationError(
                     "target_confirmation_required",
