@@ -921,6 +921,15 @@ class TopicHookPool:
         current_material: dict[str, Any],
         lang: str,
     ) -> bool:
+        # Called both before opening the delivery gate and after preparing
+        # material. Only a temporary loss of the manager should be retried.
+        state = self._research.report_state(name, current_material.get("_research_role_id"))
+        if state in ("disabled", "replaced"):
+            await self._skip_material_batch(name, current_material)
+            return False
+        if state == "unavailable":
+            self._reschedule_trigger_retry(name, current_material, lang)
+            return False
         if self._daily_quota_reached(name):
             logger.debug("[%s] topic material trigger waiting: daily quota reached", name)
             self._reschedule_trigger_retry(name, current_material, lang)
@@ -939,6 +948,16 @@ class TopicHookPool:
             )
             return False
         return True
+
+    async def _retry_undelivered(self, name: str, material: dict[str, Any], lang: str) -> None:
+        # A role switch or opt-out can happen while waiting for the delivery receipt.
+        batch = self._materials.get(name)
+        if not batch or batch[0] is not material or material.get("status") != "pending":
+            return
+        if self._research.report_state(name, material.get("_research_role_id")) in ("disabled", "replaced"):
+            await self._skip_material_batch(name, material)
+            return
+        self._reschedule_trigger_retry(name, material, lang)
 
     async def _run_trigger_when_available(
         self,
@@ -984,13 +1003,6 @@ class TopicHookPool:
                 self._reschedule_trigger_retry(name, current_material, lang)
                 return
             report_owner = current_material.get("_research_role_id")
-            report_state = self._research.report_state(name, report_owner)
-            if report_state == "unavailable":
-                self._reschedule_trigger_retry(name, current_material, lang)
-                return
-            if report_state == "replaced":
-                await self._skip_material_batch(name, current_material)
-                return
             delivery_material = deepcopy(current_material)
             if delivery_material.pop("_research_role_id", None) is not None:
                 delivery_material["_research_summary"] = delivery_material["material_hint"]["summary"]
@@ -1005,11 +1017,7 @@ class TopicHookPool:
             )
             if not triggered:
                 logger.info("[%s] topic material trigger skipped by delivery bridge", name)
-                self._reschedule_trigger_retry(
-                    name,
-                    current_material,
-                    lang,
-                )
+                await self._retry_undelivered(name, current_material, lang)
                 return
             current_material["status"] = "used"
             current_material["used_at"] = time.time()
@@ -1028,11 +1036,7 @@ class TopicHookPool:
         except Exception as exc:
             logger.warning("[%s] topic material trigger failed: %s", name, exc)
             if current_material is not None:
-                self._reschedule_trigger_retry(
-                    name,
-                    current_material,
-                    lang,
-                )
+                await self._retry_undelivered(name, current_material, lang)
         finally:
             if current_material is not None and self._triggering.get(name) is current_material:
                 self._triggering.pop(name, None)

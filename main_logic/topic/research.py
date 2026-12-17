@@ -33,7 +33,10 @@ class ResearchBinding:
 
 
 ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout", "busy"]
-Resolver = Callable[[str], ResearchBinding | None]
+# None means the manager may still be reloading. An explicit opt-out is
+# terminal for this batch, even though the role can return later.
+Resolution = ResearchBinding | Literal["disabled"] | None
+Resolver = Callable[[str], Resolution]
 _resolve: Resolver | None = None
 
 
@@ -84,7 +87,7 @@ class TopicResearch:
         if self._store is not None:
             await asyncio.to_thread(self._clear, name)
 
-    def _binding(self, name: str) -> ResearchBinding | None:
+    def _binding(self, name: str) -> Resolution:
         resolve = self._resolve or _resolve
         if resolve is None:
             return None
@@ -94,11 +97,13 @@ class TopicResearch:
             _LOG.debug("Local topic research unavailable (%s)", type(exc).__name__)
             return None
 
-    def report_state(self, name: str, role_id: str | None) -> Literal["ready", "unavailable", "replaced"]:
+    def report_state(self, name: str, role_id: str | None) -> Literal["ready", "unavailable", "replaced", "disabled"]:
         """Only a live binding can establish that a different role took over."""
         if role_id is None:  # Ordinary topics have no research binding.
             return "ready"
         binding = self._binding(name)
+        if binding == "disabled":
+            return "disabled"
         if binding is None or not binding.owner.current():
             return "unavailable"
         return "ready" if binding.owner.kernel.role_id == role_id else "replaced"
@@ -109,7 +114,7 @@ class TopicResearch:
     def fallback_slot(self, name: str):
         """A released model turn cannot lend its slot to the single-query fallback."""
         binding = self._binding(name)
-        if binding is None or not binding.owner.current():
+        if not isinstance(binding, ResearchBinding) or not binding.owner.current():
             return nullcontext(False)
         return resources.inference_budget.attempt(binding.owner.kernel.role_id, "research")
 
@@ -120,7 +125,7 @@ class TopicResearch:
     ) -> ResearchStatus | None:
         """Bind a prepared report to its role until delivery is confirmed."""
         binding = self._binding(name)
-        if binding is None:
+        if not isinstance(binding, ResearchBinding):
             return None
         if binding.execute is None and self._store is None:
             return "missing_executor"

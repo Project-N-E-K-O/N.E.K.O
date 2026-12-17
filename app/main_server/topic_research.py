@@ -48,7 +48,7 @@ def _can_research(manager) -> bool:
 def register_topic_research(get_manager) -> None:
     def resolve(name):
         if not _enabled():
-            return None
+            return "disabled"
         manager = get_manager(name)
         if manager is None or manager.lanlan_name != name:
             return None
@@ -62,7 +62,7 @@ def register_topic_research(get_manager) -> None:
         if not hasattr(manager, "agent_flags"):
             return ResearchBinding(owner)
         if not _can_research(manager):
-            return None
+            return "disabled"
 
         def available():
             return _enabled() and _can_research(manager) and get_manager(name) is manager

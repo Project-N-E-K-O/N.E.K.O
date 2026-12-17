@@ -96,12 +96,14 @@ async def test_real_model_adapter_receives_only_read_tools_and_observed_citation
     host.enrich.assert_not_awaited()
 
 
-@pytest.mark.parametrize("case", ["empty", "not_found", "timeout", "unread", "unknown"])
-async def test_web_source_must_be_read_before_it_can_support_a_report(transport, case):
+@pytest.mark.parametrize("case", ["empty", "not_found", "timeout", "unread", "unknown", "omitted"])
+async def test_web_source_must_be_read_before_it_can_support_a_report(transport, case, monkeypatch):
     host = transport
     _search_and_read(host.llm)
     if case == "empty":
         host.read.return_value.content = ""
+    if case == "omitted":
+        monkeypatch.setattr("bs4.BeautifulSoup", Mock(side_effect=RecursionError()))
     if case == "not_found":
         host.read.return_value.status = 404
     if case == "timeout":
@@ -262,3 +264,68 @@ async def test_single_query_only_holds_the_shared_slot_while_deriving(transport)
     host.enrich.side_effect = enrich
     assert await host.pool._deepen_material("A", _candidate(), "en") == "fallback"
     assert active == [1, 0]
+
+
+@pytest.mark.parametrize("switch", ["agent_enabled", "user_plugin_enabled", "NEKO_RESEARCH"])
+@pytest.mark.parametrize("gate_open", [True, False])
+async def test_disabling_research_drains_prepared_batch_even_if_delivery_closed(
+    transport, monkeypatch, switch, gate_open,
+):
+    host = transport
+    pool = host.pool
+    _search_and_read(host.llm)
+    host.llm.add(say('{"summary": "Piano.", "source_ids": ["1"]}'), finish())
+    old = dict(_candidate(), hook_id="winter", status="pending")
+    pool._materials["A"] = [old, dict(old, hook_id="tracks")]
+    assert await pool._deepen_material("A", old, "en") == "researched"
+
+    if switch == "NEKO_RESEARCH":
+        monkeypatch.delenv(switch)
+    else:
+        host.manager.agent_flags[switch] = False
+    trigger = AsyncMock()
+    retry = Mock()
+    monkeypatch.setattr(pool, "_topic_trigger", trigger)
+    monkeypatch.setattr(pool, "_delivery_available_now", lambda name: gate_open)
+    monkeypatch.setattr(pool, "_reschedule_trigger_retry", retry)
+    assert not pool.get_ready_materials("A")
+    await pool._run_trigger_when_available("A", old, "en")
+    assert old["status"] == "skipped" and not pool._materials["A"]
+    assert not pool._used_topics["A"]
+    trigger.assert_not_awaited()
+    retry.assert_not_called()
+    host.derive.assert_not_awaited()
+    host.enrich.assert_not_awaited()
+    assert await pool._deepen_material("A", _candidate(), "en") is None
+    host.derive.assert_awaited_once()
+    host.enrich.assert_awaited_once()
+
+
+@pytest.mark.parametrize("failure", ["refused", "error"])
+async def test_closed_while_waiting_for_delivery_never_requeues_a_prepared_report(
+    transport, monkeypatch, failure,
+):
+    host = transport
+    pool = host.pool
+    _search_and_read(host.llm)
+    host.llm.add(say('{"summary": "Piano.", "source_ids": ["1"]}'), finish())
+    candidate = dict(_candidate(), hook_id="winter", status="pending")
+    pool._materials["A"] = [candidate]
+
+    async def trigger(**kwargs):
+        can_release = kwargs["material"]["_topic_release_available"]
+        assert can_release()
+        host.manager.agent_flags["agent_enabled"] = False
+        assert not can_release()
+        if failure == "error":
+            raise RuntimeError("delivery unavailable")
+        return False
+
+    retry = Mock()
+    monkeypatch.setattr(pool, "_topic_trigger", trigger)
+    monkeypatch.setattr(pool, "_delivery_available_now", lambda *args, **kwargs: True)
+    monkeypatch.setattr(pool, "_reschedule_trigger_retry", retry)
+    await pool._run_trigger_when_available("A", candidate, "en")
+    assert candidate["status"] == "skipped"
+    assert not pool._materials["A"] and not pool._used_topics["A"]
+    retry.assert_not_called()

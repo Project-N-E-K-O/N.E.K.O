@@ -100,7 +100,8 @@ async def run_topic_agent(brief, session, *, search, on_turn):
                 if not session.active() or not 200 <= page.status < 300:
                     return ""
                 if page.kind == "html":
-                    return await asyncio.to_thread(web.html_to_markdown, page.content)
+                    text = await asyncio.to_thread(web.html_to_markdown, page.content)
+                    return "" if text == web.WEB_FETCH_HTML_OMITTED else text
                 return page.content
         except Exception:
             # A source error is not a document. Do not feed exception text to a model.
