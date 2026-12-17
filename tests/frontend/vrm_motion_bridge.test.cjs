@@ -294,6 +294,20 @@ assert.equal(latest('neko-assistant-emotion-ready').detail.emotion, 'happy');
 emit('neko-assistant-speech-cancel', { turnId: 'turn-3', source: 'user_activity' });
 assert.equal(latest('neko-assistant-speech-cancel').detail.source, 'user_activity');
 
+// Rollback caption replays (__replay: true) must NOT re-trigger parenthesized stage motions
+const textUpdatesBeforeReplay = localMessages.filter(function (m) { return m.eventName === 'neko-assistant-text-update'; }).length;
+emit('neko-compact-caption-update', { turnId: 'turn-replay', segmentId: 'seg-1', text: '（挥手）你好', __replay: true });
+assert.equal(
+    localMessages.filter(function (m) { return m.eventName === 'neko-assistant-text-update'; }).length,
+    textUpdatesBeforeReplay
+);
+emit('neko-compact-caption-update', { turnId: 'turn-live', segmentId: 'seg-2', text: '（挥手）你好' });
+assert.equal(
+    localMessages.filter(function (m) { return m.eventName === 'neko-assistant-text-update'; }).length,
+    textUpdatesBeforeReplay + 1
+);
+assert.equal(latest('neko-assistant-text-update').detail.text, '（挥手）');
+
 assert.equal(localMessages.length, broadcastMessages.length);
 assert.equal(broadcastMessages.every(function (message) {
     return message.action === 'motion_lifecycle';

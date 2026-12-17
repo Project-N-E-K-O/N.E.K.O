@@ -796,7 +796,13 @@
             var overlay = I.getOverlay();
             if (!overlay || overlay.hidden) return;
             var seqAtSchedule = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(4000).then(function () {
+            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult) {
+                if (drainResult && drainResult.cancelled === true) {
+                    if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
+                        I.handleCancelledGalgameBubbleWait(seqAtSchedule);
+                    }
+                    return;
+                }
                 if (!I.state.galgameModeEnabled) return;
                 if (I.state._galgameRequestSeq !== seqAtSchedule) return;
                 var overlayNow = I.getOverlay();
@@ -819,8 +825,162 @@
             return metaEvent.source === 'new_user_icebreaker';
         }
 
+        // Bridge non-adapter compact caption events (e.g. icebreaker / cross-window relay)
+        // and turn lifecycle events into the host ChatStore caption slice (#4918 B5).
+        window.addEventListener('neko-compact-caption-update', function (event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            if (!detail || detail.__syncedToStore === true) return;
+            var turnId = detail.turnId ? String(detail.turnId) : '';
+            var text = typeof detail.text === 'string' ? detail.text : '';
+            var rawSegmentId = detail.segmentId !== undefined ? detail.segmentId : detail.segmentIndex;
+            var segmentId = rawSegmentId !== undefined && rawSegmentId !== null && rawSegmentId !== ''
+                ? String(rawSegmentId)
+                : null;
+            if (!turnId || !text) return;
+            if (typeof I.setCompactCaption === 'function') {
+                var isReplay = detail.__replay === true;
+                I.setCompactCaption({
+                    turnId: turnId,
+                    segmentId: segmentId,
+                    text: text,
+                    isEnded: isReplay ? detail.isEnded === true : false,
+                    isTurnEnded: isReplay ? detail.isTurnEnded === true : false
+                });
+            }
+        });
+
+        window.addEventListener('neko-assistant-turn-start', function (event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var nextTurnId = detail && detail.turnId ? String(detail.turnId) : '';
+            var meta = detail && detail.meta && typeof detail.meta === 'object' ? detail.meta : null;
+            var mirror = meta && meta.mirror && typeof meta.mirror === 'object' ? meta.mirror : null;
+            var gameRoute = meta && meta.game_route && typeof meta.game_route === 'object' ? meta.game_route : null;
+            var metaSource = meta && meta.source ? String(meta.source).trim() : '';
+            var isGameMirror = metaSource === 'game_route'
+                || metaSource === 'game_llm'
+                || metaSource === 'game-llm-result'
+                || Boolean(gameRoute && gameRoute.session_id);
+            var rawMirroredSessionId = (mirror && mirror.session_id)
+                || (gameRoute && gameRoute.session_id)
+                || '';
+            var mirroredSessionId = (isGameMirror && rawMirroredSessionId)
+                ? String(rawMirroredSessionId).trim()
+                : '';
+            if (mirroredSessionId
+                    && I.state._closedCompactGameSessionIds
+                    && I.state._closedCompactGameSessionIds[mirroredSessionId] === true) {
+                return;
+            }
+            I.state._compactCaptionGameSessionId = mirroredSessionId;
+            if (I.state.compactCaption && (!nextTurnId || I.state.compactCaption.turnId !== nextTurnId)) {
+                if (typeof I.setCompactCaption === 'function') {
+                    I.setCompactCaption(null);
+                }
+            }
+            if (typeof I.setTurnLifecycle === 'function') {
+                I.setTurnLifecycle({
+                    turnId: nextTurnId || ('assistant-gap-' + Date.now()),
+                    acceptStreaming: true,
+                    turnEnded: false
+                });
+            }
+        });
+
+        window.addEventListener('neko-game-window-state-change', function (event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var sessionId = detail && detail.sessionId ? String(detail.sessionId).trim() : '';
+            var gameType = detail && detail.gameType ? String(detail.gameType).trim() : '';
+            if (!I.state._closedCompactGameSessionIds || typeof I.state._closedCompactGameSessionIds !== 'object') {
+                I.state._closedCompactGameSessionIds = Object.create(null);
+            }
+            if (detail && detail.action === 'opened') {
+                if (sessionId && gameType) {
+                    I.state._activeCompactGameSessionId = sessionId;
+                    delete I.state._closedCompactGameSessionIds[sessionId];
+                }
+                return;
+            }
+            if (!detail || detail.action !== 'closed') {
+                return;
+            }
+            var trackedSessionId = I.state._compactCaptionGameSessionId
+                || I.state._activeCompactGameSessionId
+                || '';
+            var resolvedSessionId = (sessionId && gameType)
+                ? sessionId
+                : (!sessionId && !gameType ? trackedSessionId : '');
+            if (!resolvedSessionId) return;
+            I.state._closedCompactGameSessionIds[resolvedSessionId] = true;
+            if (I.state._activeCompactGameSessionId === resolvedSessionId) {
+                I.state._activeCompactGameSessionId = '';
+            }
+            if (I.state._compactCaptionGameSessionId !== resolvedSessionId) return;
+            I.state._compactCaptionGameSessionId = '';
+            if (typeof I.setCompactCaption === 'function') {
+                I.setCompactCaption(null);
+            }
+            if (typeof I.setTurnLifecycle === 'function') {
+                I.setTurnLifecycle({
+                    turnId: 'game-closed:' + resolvedSessionId,
+                    acceptStreaming: false,
+                    turnEnded: true,
+                    gameClosed: true
+                });
+            }
+        });
+
+        function markHostCompactCaptionEnded(event, isTurnEnd) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var endedTurnId = detail && detail.turnId ? String(detail.turnId) : '';
+            if (endedTurnId
+                    && I.state.compactCaption
+                    && I.state.compactCaption.turnId === endedTurnId
+                    && (!I.state.compactCaption.isEnded || (isTurnEnd && !I.state.compactCaption.isTurnEnded))
+                    && typeof I.setCompactCaption === 'function') {
+                I.setCompactCaption(Object.assign({}, I.state.compactCaption, {
+                    isEnded: true,
+                    isTurnEnded: Boolean(I.state.compactCaption.isTurnEnded || isTurnEnd)
+                }));
+            }
+            if (typeof I.setTurnLifecycle === 'function') {
+                I.setTurnLifecycle({
+                    turnId: endedTurnId || ('assistant-gap-ended-' + Date.now()),
+                    acceptStreaming: false,
+                    turnEnded: Boolean(isTurnEnd)
+                });
+            }
+        }
+        window.addEventListener('neko-assistant-turn-ending', function (event) {
+            markHostCompactCaptionEnded(event, false);
+        });
+        function clearActiveTurnLifecycleOnCancel(event) {
+            var tl = I.state.turnLifecycle;
+            if (!tl || typeof tl !== 'object') return;
+            if (tl.acceptStreaming !== true || tl.turnEnded === true) return;
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var cancelledTurnId = detail && detail.turnId ? String(detail.turnId).trim() : '';
+            var activeTurnId = tl.turnId ? String(tl.turnId).trim() : '';
+            if (cancelledTurnId && activeTurnId && activeTurnId !== cancelledTurnId) {
+                return;
+            }
+            if (typeof I.setTurnLifecycle === 'function') {
+                I.setTurnLifecycle(null);
+            }
+        }
+        window.addEventListener('neko:assistant-response-cancelled', clearActiveTurnLifecycleOnCancel);
+        window.addEventListener('neko:websocket-disconnected', clearActiveTurnLifecycleOnCancel);
+        window.addEventListener('neko:session-ended-by-server', clearActiveTurnLifecycleOnCancel);
+        window.addEventListener('neko-assistant-speech-cancel', function (event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var source = detail && detail.source ? String(detail.source).trim() : '';
+            if (source === 'user_activity' || source === 'user_activity_delayed') {
+                clearActiveTurnLifecycleOnCancel(event);
+            }
+        });
+
         // Refresh option list whenever an ordinary assistant turn finishes streaming.
         window.addEventListener('neko-assistant-turn-end', function (event) {
+            markHostCompactCaptionEnded(event, true);
             if (isNewUserIcebreakerTurnEndEvent(event)) return;
             if (!I.state.galgameModeEnabled) return;
             // Read-only terminal: the options request is an LLM call for the controller only.
@@ -844,7 +1004,13 @@
             // on. If that happens during the wait window, we drop this fetch
             // so a stale turn-end can't render A/B/C into the new context.
             var seqAtSchedule = I.state._galgameRequestSeq;
-            I.waitForAssistantBubblesFlushed(4000).then(function () {
+            I.waitForAssistantBubblesFlushed(4000).then(function (drainResult) {
+                if (drainResult && drainResult.cancelled === true) {
+                    if (typeof I.handleCancelledGalgameBubbleWait === 'function') {
+                        I.handleCancelledGalgameBubbleWait(seqAtSchedule);
+                    }
+                    return;
+                }
                 if (!I.state.galgameModeEnabled) return;
                 if (I.state._galgameRequestSeq !== seqAtSchedule) return;
                 // The overlay may have been closed during the 4s wait — re-check
@@ -1368,6 +1534,15 @@
         setChatSurfaceMode: I.setChatSurfaceMode,
         cycleChatSurfaceMode: I.cycleChatSurfaceMode,
         setCompactChatState: I.setCompactChatState,
+        setCompactCaption: I.setCompactCaption,
+        getCompactCaption: I.getCompactCaption,
+        getCompactCaptionGameSessionId: function () {
+            return String((I.state && I.state._compactCaptionGameSessionId) || '');
+        },
+        isCompactCaptionGameSessionRevoked: function (sessionId) {
+            var normalized = sessionId ? String(sessionId).trim() : '';
+            return Boolean(normalized && I.state && I.state._closedCompactGameSessionIds && I.state._closedCompactGameSessionIds[normalized]);
+        },
         setGoodbyeComposerHidden: I.setGoodbyeComposerHidden,
         syncGoodbyeComposerHidden: I.syncGoodbyeComposerHidden,
         setGalgameModeEnabled: function (enabled, options) {

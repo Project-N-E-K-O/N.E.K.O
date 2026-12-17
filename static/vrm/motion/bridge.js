@@ -138,6 +138,7 @@
     }
 
     function relayClosedStage(event) {
+        if (event && event.detail && event.detail.__replay === true) return;
         const hasEventText = !!(event && event.detail && typeof event.detail.text === 'string');
         const text = hasEventText ? event.detail.text
             : (typeof window._geminiTurnFullText === 'string' ? window._geminiTurnFullText : '');

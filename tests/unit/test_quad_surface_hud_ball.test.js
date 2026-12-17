@@ -1339,7 +1339,116 @@ test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routi
     assert.match(WS_SOURCE, /tts_cutover:\s*response\.tts_cutover/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(notifMsg\)/);
     assert.match(WS_SOURCE, /window\.maybeShowContentFilterModal\(response\.error_message\)/);
-    assert.equal((WS_SOURCE.match(/window\._geminiTurnSpokenSplit = false;/g) || []).length >= 2, true);
+    assert.equal(WS_SOURCE.includes('window._geminiTurnSpokenSplit = false;'), false);
+});
+
+test('CR #12: app-websocket.js connectWebSocket clears spokenText and spokenSplit via AssistantTurnPipeline.clearSpokenState()', () => {
+    const startIdx = WS_SOURCE.indexOf('    function connectWebSocket() {');
+    const endIdx = WS_SOURCE.indexOf('        // ---- onopen ----', startIdx);
+    assert.ok(startIdx > 0 && endIdx > startIdx, 'connectWebSocket setup slice found');
+    const connectSlice = WS_SOURCE.slice(startIdx, endIdx) + '\n    }';
+
+    const textUtilsSource = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8');
+    const adapterSource = fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8');
+
+    const createdSockets = [];
+    class FakeWebSocket {
+        constructor(url) {
+            this.url = url;
+            this.readyState = FakeWebSocket.CONNECTING;
+            createdSockets.push(this);
+        }
+    }
+    FakeWebSocket.CONNECTING = 0;
+    FakeWebSocket.OPEN = 1;
+
+    const S = {
+        autoReconnectTimeoutId: null,
+        socket: null,
+        _conversationLanguageHydration: null,
+        _modelReady: true,
+        mergeMessagesEnabled: false,
+    };
+    const win = {
+        location: { protocol: 'http:', host: '127.0.0.1:48911', pathname: '/' },
+        appState: S,
+        t: (k) => k,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true; },
+        updateSubtitleStreamingText() {},
+        markSubtitleStructured() {},
+        beginSubtitleTurn() {},
+        reactChatWindowHost: {
+            getState: () => ({ messages: [] }),
+            appendMessage: (m) => m,
+            updateMessage: () => null,
+            removeMessage: () => {},
+            setViewProps: () => {},
+            openWindow: () => {},
+        },
+    };
+    win.window = win;
+
+    const ctx = vm.createContext({
+        window: win,
+        document: {
+            readyState: 'complete',
+            body: { classList: { add() {} } },
+            getElementById: () => null,
+            addEventListener() {},
+        },
+        localStorage: { getItem: () => null },
+        CustomEvent: FakeCustomEvent,
+        Event: class Event { constructor(type) { this.type = type; } },
+        WebSocket: FakeWebSocket,
+        S,
+        console: { log() {}, warn() {}, error() {} },
+        Date,
+        setTimeout: () => 1,
+        clearTimeout() {},
+        encodeURIComponent,
+        getWebSocketLanlanName: () => 'Neko',
+        hydrateConversationLanguage: () => Promise.resolve(),
+        attachStartSessionHandshake: () => {},
+        _lanlanNameWaitAttempts: 0,
+        _lanlanNameWaitLastLogAt: 0,
+        _musicCommandStopGeneration: 0,
+    });
+    vm.runInContext(textUtilsSource, ctx, { filename: 'app-chat-text-utils.js' });
+    vm.runInContext(adapterSource, ctx, { filename: 'app-chat-adapter.js' });
+
+    const connectWebSocket = vm.runInContext(
+        `(function () { ${connectSlice}\n return connectWebSocket; })()`,
+        ctx,
+    );
+
+    const pipeline = win.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-ws-reconnect' });
+    win.appendMessage('断线前的口播摘要。', 'gemini', true, {
+        turn_id: 'turn-ws-reconnect',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.equal(pipeline.getSnapshot().spokenText, '断线前的口播摘要。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+
+    // 1) Idempotent early-return when already OPEN on same URL must NOT clear active spoken state
+    S.socket = {
+        readyState: FakeWebSocket.OPEN,
+        url: 'ws://127.0.0.1:48911/ws/Neko?caps=task_outcome,spoken_delta',
+    };
+    connectWebSocket();
+    assert.equal(createdSockets.length, 0);
+    assert.equal(pipeline.getSnapshot().spokenText, '断线前的口播摘要。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+
+    // 2) Opening a new WebSocket connection invokes AssistantTurnPipeline.clearSpokenState()
+    S.socket = null;
+    connectWebSocket();
+    assert.equal(createdSockets.length, 1);
+    assert.equal(pipeline.getSnapshot().spokenText, '', 'new WebSocket connection must clear spokenText via pipeline');
+    assert.equal(pipeline.getSnapshot().spokenSplit, false, 'new WebSocket connection must clear spokenSplit via pipeline');
 });
 
 test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for emotion', async () => {
@@ -1352,6 +1461,12 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const emotions = [];
     const musicCalls = [];
     const structuredFinalizes = [];
+    const pipelineState = {
+        fullText: '',
+        spokenText: '',
+        spokenSplit: false,
+        isStructured: false,
+    };
     const win = {
         location: { hostname: '127.0.0.1' },
         t: (k) => k,
@@ -1360,10 +1475,10 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
         analyzeEmotion: async (text) => { emotions.push(text); return null; },
         translateAndShowSubtitle: async (text) => { subtitles.push(text); },
         finalizeSubtitleAsStructured: () => { structuredFinalizes.push(true); },
-        _geminiTurnFullText: '',
-        _geminiTurnSpokenText: '',
-        _geminiTurnSpokenSplit: false,
-        _turnIsStructured: false,
+        AssistantTurnPipeline: {
+            getSnapshot: () => ({ ...pipelineState }),
+            getActiveBubble: () => null,
+        },
     };
     const S = { messageReactionTarget: null };
     const timers = [];
@@ -1379,8 +1494,8 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const finalizeAssistantTurn = vm.runInContext(`(function(){ ${fnSource}\n return finalizeAssistantTurn; })()`, ctx);
 
     // Case A: spoken-split turn -> subtitle gets short spoken summary, music/emotion still get full UI text
-    win._geminiTurnFullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
-    win._geminiTurnSpokenSplit = true;
+    pipelineState.fullText = '完整长汇报内容非常详细[play_music:bgm]还有代码与表格。';
+    pipelineState.spokenSplit = true;
     win.getGeminiTurnSpokenText = () => '汇报写好了，重点已经发给你啦。';
     finalizeAssistantTurn('turn-1');
     for (const fn of timers.splice(0)) await fn();
@@ -1392,21 +1507,34 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
 
     // Case B: spoken-split turn with empty spoken buffer -> skip translateAndShowSubtitle (do not clobber with fullText)
     subtitles.length = 0;
-    win._geminiTurnFullText = '纯界面超长内容，完全没有口播摘要。';
-    win._geminiTurnSpokenSplit = true;
+    pipelineState.fullText = '纯界面超长内容，完全没有口播摘要。';
+    pipelineState.spokenSplit = true;
     win.getGeminiTurnSpokenText = () => '';
-    win._geminiTurnSpokenText = '';
+    pipelineState.spokenText = '';
     finalizeAssistantTurn('turn-2');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, []);
 
     // Case C: normal non-split turn -> subtitle receives fullText as before
     delete win.getGeminiTurnSpokenText;
-    win._geminiTurnFullText = '普通回复内容。';
-    win._geminiTurnSpokenSplit = false;
+    pipelineState.fullText = '普通回复内容。';
+    pipelineState.spokenSplit = false;
     finalizeAssistantTurn('turn-3');
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, ['普通回复内容。']);
+
+    // Case D (Nitpick #1): spoken-split turn without getGeminiTurnSpokenText falls back to pipeline snapshot.spokenText
+    timers.length = 0;
+    subtitles.length = 0;
+    emotions.length = 0;
+    pipelineState.fullText = '正文[play_music:bgm]完整内容';
+    pipelineState.spokenSplit = true;
+    pipelineState.spokenText = '快照里的口播摘要。';
+    finalizeAssistantTurn('turn-4');
+    for (const fn of timers.splice(0)) await fn();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(subtitles, ['快照里的口播摘要。']);
+    assert.deepEqual(emotions, ['正文完整内容']);
 });
 
 test('app-websocket.js mergeActiveTasksSnapshot keeps 25s lingering and sticky terminal tasks across agent_status_update snapshots', () => {

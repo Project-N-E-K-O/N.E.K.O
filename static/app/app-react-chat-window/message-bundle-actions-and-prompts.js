@@ -850,6 +850,12 @@
                 recordComposerScalars(nextSyncState, switchedComposer);
             }
             store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+            if (I.state.compactCaption && typeof store.setCaption === 'function') {
+                store.setCaption(I.state.compactCaption);
+            }
+            if (I.state.turnLifecycle && typeof store.setTurnLifecycle === 'function') {
+                store.setTurnLifecycle(I.state.turnLifecycle);
+            }
             nextSyncState.hadCatMessages = hasCatMessages;
             nextSyncState.lastHostMessagesRef = hostMessages;
             nextSyncState.messagesDirty = false;
@@ -885,6 +891,199 @@
         return true;
     }
 
+    function normalizeHostCompactCaptionText(text) {
+        return String(text || '')
+            .replace(/\[play_music:[^\]]*(\]|$)/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function accumulateHostCompactCaption(current, incoming) {
+        if (!incoming || typeof incoming !== 'object') return null;
+        var turnId = incoming.turnId ? String(incoming.turnId) : '';
+        if (!turnId) return null;
+        var explicitSegmentId = incoming.segmentId ? String(incoming.segmentId) : '';
+        var isEnded = incoming.isEnded === true;
+
+        if (Array.isArray(incoming.segments) && incoming.segments.length > 0) {
+            var clonedSegments = [];
+            for (var i = 0; i < incoming.segments.length; i += 1) {
+                var seg = incoming.segments[i];
+                if (!seg || typeof seg !== 'object') continue;
+                var segText = normalizeHostCompactCaptionText(seg.text);
+                if (!segText) continue;
+                var segId = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
+                clonedSegments.push({ segmentId: segId, text: segText });
+            }
+            if (clonedSegments.length === 0) return null;
+            var joined = normalizeHostCompactCaptionText(clonedSegments.map(function (s) { return s.text; }).join(' '));
+            if (!joined) return null;
+            var tailSeg = clonedSegments[clonedSegments.length - 1];
+            return {
+                turnId: turnId,
+                segmentId: explicitSegmentId || tailSeg.segmentId,
+                lastSegmentText: incoming.lastSegmentText ? normalizeHostCompactCaptionText(incoming.lastSegmentText) : tailSeg.text,
+                segments: clonedSegments,
+                text: joined,
+                isEnded: isEnded,
+                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || (current && current.turnId === turnId && current.isTurnEnded)) : false
+            };
+        }
+
+        if (incoming.settlementOnly === true) {
+            if (!current || current.turnId !== turnId) {
+                return current || null;
+            }
+            var settledSegments = (Array.isArray(current.segments) && current.segments.length > 0)
+                ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+                : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
+            return {
+                turnId: turnId,
+                segmentId: current.segmentId || settledSegments[settledSegments.length - 1].segmentId,
+                lastSegmentText: current.lastSegmentText || settledSegments[settledSegments.length - 1].text,
+                segments: settledSegments,
+                text: current.text,
+                isEnded: isEnded,
+                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
+            };
+        }
+
+        var text = normalizeHostCompactCaptionText(incoming.text);
+        if (!text) return null;
+
+        if (!current || current.turnId !== turnId) {
+            var initialSegmentId = explicitSegmentId || 'legacy-segment-0';
+            return {
+                turnId: turnId,
+                segmentId: initialSegmentId,
+                lastSegmentText: text,
+                segments: [{ segmentId: initialSegmentId, text: text }],
+                text: text,
+                isEnded: isEnded,
+                isTurnEnded: isEnded && incoming.isTurnEnded === true
+            };
+        }
+
+        var currentSegments = (Array.isArray(current.segments) && current.segments.length > 0)
+            ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+            : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
+
+        var prevSegText = current.lastSegmentText || '';
+        var resolvedSegId = explicitSegmentId || (
+            !prevSegText
+            || text === prevSegText
+            || text.indexOf(prevSegText) === 0
+            || prevSegText.indexOf(text) === 0
+                ? (current.segmentId || 'legacy-segment-0')
+                : ('legacy-segment-' + currentSegments.length)
+        );
+        var existingIdx = -1;
+        for (var j = 0; j < currentSegments.length; j += 1) {
+            if (currentSegments[j].segmentId === resolvedSegId) {
+                existingIdx = j;
+                break;
+            }
+        }
+        if (existingIdx >= 0) {
+            currentSegments[existingIdx] = { segmentId: resolvedSegId, text: text };
+        } else {
+            currentSegments.push({ segmentId: resolvedSegId, text: text });
+        }
+        return {
+            turnId: turnId,
+            segmentId: resolvedSegId,
+            lastSegmentText: text,
+            segments: currentSegments,
+            text: normalizeHostCompactCaptionText(currentSegments.map(function (s) { return s.text; }).join(' ')),
+            isEnded: isEnded,
+            isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
+        };
+    }
+
+    I.setCompactCaption = function setCompactCaption(caption) {
+        var incoming = null;
+        if (caption && typeof caption === 'object') {
+            var turnId = caption.turnId ? String(caption.turnId) : null;
+            var text = typeof caption.text === 'string' ? caption.text : '';
+            var hasSegments = Array.isArray(caption.segments) && caption.segments.length > 0;
+            var settlementOnly = caption.settlementOnly === true;
+            if (turnId && (text || hasSegments || settlementOnly)) {
+                incoming = {
+                    turnId: turnId,
+                    segmentId: caption.segmentId ? String(caption.segmentId) : null,
+                    text: text,
+                    isEnded: caption.isEnded === true,
+                    isTurnEnded: caption.isTurnEnded === true
+                };
+                if (settlementOnly) {
+                    incoming.settlementOnly = true;
+                }
+                if (hasSegments) {
+                    incoming.segments = caption.segments.map(function (seg) {
+                        return { segmentId: String(seg.segmentId || ''), text: String(seg.text || '') };
+                    });
+                }
+                if (typeof caption.lastSegmentText === 'string' && caption.lastSegmentText) {
+                    incoming.lastSegmentText = caption.lastSegmentText;
+                }
+            }
+        }
+        var accumulated = accumulateHostCompactCaption(I.state.compactCaption, incoming);
+        if (I.chatStore && typeof I.chatStore.setCaption === 'function') {
+            I.chatStore.setCaption(incoming);
+            if (typeof I.chatStore.getSnapshot === 'function') {
+                var storeSnap = I.chatStore.getSnapshot();
+                if (storeSnap && Object.prototype.hasOwnProperty.call(storeSnap, 'caption')) {
+                    if (storeSnap.caption === null) {
+                        I.state.compactCaption = null;
+                        return null;
+                    }
+                    if (Array.isArray(storeSnap.caption.segments) && storeSnap.caption.segments.length > 0) {
+                        I.state.compactCaption = accumulateHostCompactCaption(null, storeSnap.caption);
+                        return I.state.compactCaption;
+                    }
+                }
+            }
+        }
+        I.state.compactCaption = accumulated;
+        return I.state.compactCaption;
+    };
+
+    I.getCompactCaption = function getCompactCaption() {
+        var current = null;
+        if (I.chatStore && typeof I.chatStore.getSnapshot === 'function') {
+            var snap = I.chatStore.getSnapshot();
+            if (snap && Object.prototype.hasOwnProperty.call(snap, 'caption')) {
+                current = snap.caption || null;
+                return current ? accumulateHostCompactCaption(null, current) : null;
+            }
+        }
+        current = I.state && I.state.compactCaption ? I.state.compactCaption : null;
+        return current ? accumulateHostCompactCaption(null, current) : null;
+    };
+
+    I.setTurnLifecycle = function setTurnLifecycle(lifecycle) {
+        var next = null;
+        if (lifecycle && typeof lifecycle === 'object') {
+            var turnId = lifecycle.turnId ? String(lifecycle.turnId).trim() : '';
+            if (turnId) {
+                next = {
+                    turnId: turnId,
+                    acceptStreaming: lifecycle.acceptStreaming === true,
+                    turnEnded: lifecycle.turnEnded === true
+                };
+                if (lifecycle.gameClosed === true) {
+                    next.gameClosed = true;
+                }
+            }
+        }
+        I.state.turnLifecycle = next;
+        if (I.chatStore && typeof I.chatStore.setTurnLifecycle === 'function') {
+            I.chatStore.setTurnLifecycle(next);
+        }
+        return next;
+    };
+
     I.mountWindow = function mountWindow(renderHint) {
         var root = I.getRoot();
         if (!root) {
@@ -901,6 +1100,11 @@
 
         var mount = api && (api.mount || api.mountChatWindow);
         if (typeof mount !== 'function') {
+            // Architectural invariant (issue #4958 #4): when a store-only replacement API
+            // (no legacy mount() fallback) fails inside mountWithStore() over an already-mounted
+            // root, I.mounted intentionally stays `true` on the same root because the existing
+            // React tree remains live and continues receiving updates through the preserved
+            // I.chatStore. Only a genuine root swap tears down the old store and clears I.mounted.
             if (I.chatStore) {
                 if (I.chatStoreRoot !== root) {
                     teardownOwnedChatStore(true);
@@ -1915,39 +2119,41 @@
         clearTimeout(id);
     }
 
+    I.handleCancelledGalgameBubbleWait = function handleCancelledGalgameBubbleWait(seqAtSchedule) {
+        if (typeof seqAtSchedule !== 'number'
+                || !I.state
+                || I.state._galgameRequestSeq !== seqAtSchedule
+                || typeof I.invalidatePendingGalgameRequest !== 'function') {
+            return false;
+        }
+        if (I.invalidatePendingGalgameRequest() && typeof I.renderWindow === 'function') {
+            try {
+                I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            } catch (error) {
+                console.warn('[ReactChatWindow] renderWindow failed during cancelled galgame wait:', error);
+            }
+        }
+        return true;
+    };
+
     I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs, turnId) {
-        // Prefer AssistantTurnPipeline.whenDrained() (promise/event-driven, zero polling).
-        // When AssistantTurnPipeline is absent (e.g. standalone slice tests), fall back
-        // safely without 100ms setInterval polling.
+        // Pure wait utility backed by AssistantTurnPipeline.whenDrained() (zero polling).
+        // Cancels the underlying waiter immediately on timeout so _drainWaiters never leaks;
+        // business callers explicitly consume `{ drained, cancelled }` rather than relying
+        // on implicit GalGame side effects here.
         var waitMs = (typeof maxWaitMs === 'number' && Number.isFinite(maxWaitMs))
             ? Math.max(0, maxWaitMs)
             : 4000;
-        var waitGalgameSeq = (I.state && typeof I.state._galgameRequestSeq === 'number')
-            ? I.state._galgameRequestSeq
-            : null;
         var pipeline = window.AssistantTurnPipeline;
 
-        function handleCancelledWait() {
-            if (waitGalgameSeq !== null
-                    && I.state
-                    && I.state._galgameRequestSeq === waitGalgameSeq
-                    && typeof I.invalidatePendingGalgameRequest === 'function') {
-                if (I.invalidatePendingGalgameRequest() && typeof I.renderWindow === 'function') {
-                    try {
-                        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
-                    } catch (error) {
-                        console.warn('[ReactChatWindow] renderWindow failed during cancelled wait:', error);
-                    }
-                }
-            }
-        }
-
         if (pipeline && typeof pipeline.whenDrained === 'function') {
+            var abortController = typeof AbortController === 'function' ? new AbortController() : null;
+            var drainOptions = abortController ? { signal: abortController.signal } : undefined;
             var drainPromise = null;
             try {
                 drainPromise = arguments.length >= 2
-                    ? pipeline.whenDrained(turnId)
-                    : pipeline.whenDrained();
+                    ? (drainOptions ? pipeline.whenDrained(turnId, drainOptions) : pipeline.whenDrained(turnId))
+                    : (drainOptions ? pipeline.whenDrained(undefined, drainOptions) : pipeline.whenDrained());
             } catch (_) {
                 drainPromise = null;
             }
@@ -1956,19 +2162,24 @@
                     var settled = false;
                     var timeoutId = null;
 
-                    function finish(result) {
+                    function cancelUnderlyingWaiter() {
+                        if (abortController) {
+                            try { abortController.abort(); } catch (_) {}
+                        }
+                        if (typeof drainPromise.cancel === 'function') {
+                            try { drainPromise.cancel(); } catch (_) {}
+                        }
+                    }
+
+                    function finish(result, shouldCancelWaiter) {
                         if (settled) return;
                         settled = true;
                         if (timeoutId !== null) {
                             clearHostTimeout(timeoutId);
                             timeoutId = null;
                         }
-                        if (result && result.cancelled === true) {
-                            try {
-                                handleCancelledWait();
-                            } catch (error) {
-                                console.warn('[ReactChatWindow] handleCancelledWait failed:', error);
-                            }
+                        if (shouldCancelWaiter) {
+                            cancelUnderlyingWaiter();
                         }
                         resolve(result);
                     }
@@ -1976,7 +2187,7 @@
                     if (waitMs > 0) {
                         timeoutId = scheduleHostTimeout(function () {
                             timeoutId = null;
-                            finish({ drained: false, cancelled: false, timedOut: true });
+                            finish({ drained: false, cancelled: false, timedOut: true }, true);
                         }, waitMs);
                     }
 
@@ -1985,14 +2196,14 @@
                         var drained = status && typeof status.drained === 'boolean'
                             ? status.drained
                             : !cancelled;
-                        finish({ drained: drained, cancelled: cancelled });
+                        finish({ drained: drained, cancelled: cancelled }, false);
                     }, function () {
-                        finish({ drained: false, cancelled: true });
+                        finish({ drained: false, cancelled: true }, false);
                     });
 
                     if (waitMs === 0) {
                         Promise.resolve().then(function () {
-                            finish({ drained: false, cancelled: false, timedOut: true });
+                            finish({ drained: false, cancelled: false, timedOut: true }, true);
                         });
                     }
                 });
@@ -2148,6 +2359,12 @@
         var requestOptions = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
         if (isGalgameModeTemporarilyDisabled()) return;
         if (!I.state.galgameModeEnabled) return;
+        // Re-verify terminal control at submit time: a terminal that lost control
+        // while waiting for bubbles to flush must not submit /api/galgame/options.
+        if (window.nekoTerminalControl && typeof window.nekoTerminalControl.isReadonly === 'function'
+                && window.nekoTerminalControl.isReadonly()) {
+            return;
+        }
         // 小剧场演绎期间选项槽由剧场推荐输入占用；普通聊天的 A/B/C 既不显示也不应再花一次 summary 模型调用。
         if (isTheaterPresentationActive(I.state.viewProps)) return;
         // icebreaker 脚本选项激活期间不抢选项槽——含揭示延迟内 prompt 已就位、按钮尚未
@@ -3064,15 +3281,31 @@
             I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
         }
         var galgameChanged = !!I.invalidatePendingGalgameRequest();
+        var streamingTurnIds = historyRestore ? I.state.messages.filter(function (message) {
+            return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
+        }).map(function (message) { return message.turnId; }) : undefined;
+        if (I.state.compactCaption) {
+            var keepCompactCaption = !!(
+                historyRestore
+                && I.state.messages.length > 0
+                && !I.state.compactCaption.isEnded
+                && streamingTurnIds
+                && streamingTurnIds.indexOf(I.state.compactCaption.turnId) >= 0
+            );
+            if (!keepCompactCaption) {
+                I.setCompactCaption(null);
+            }
+        }
+        if (I.state.messages.length === 0 && typeof I.setTurnLifecycle === 'function') {
+            I.setTurnLifecycle(null);
+        }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', {
             detail: {
                 conversationReset: I.state.messages.length === 0,
                 keepClearedScreen: keepClearedScreen === true,
                 historyRestore: historyRestore,
                 restoredReplyKeys: restoredReplyKeys,
-                streamingTurnIds: historyRestore ? I.state.messages.filter(function (message) {
-                    return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
-                }).map(function (message) { return message.turnId; }) : undefined
+                streamingTurnIds: streamingTurnIds
             }
         }));
         I.renderWindow({ type: 'replaceMessages', patchExtensions: galgameChanged });
@@ -3108,7 +3341,10 @@
             return resetAt > 0 && message.createdAt <= resetAt;
         }
         var currentBubbles = new Map();
-        (window.currentTurnGeminiBubbles || []).forEach(function (bubble) {
+        var trackedBubbles = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getTurnBubbles === 'function')
+            ? window.AssistantTurnPipeline.getTurnBubbles()
+            : (window.currentTurnGeminiBubbles || []);
+        trackedBubbles.forEach(function (bubble) {
             var id = bubble?.dataset?.reactChatMessageId;
             if (id) currentBubbles.set(id, bubble);
         });
@@ -3610,7 +3846,9 @@
                 matchCount += 1;
             }
         }
-        var bubble = window.currentGeminiMessage;
+        var bubble = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getActiveBubble === 'function')
+            ? window.AssistantTurnPipeline.getActiveBubble()
+            : window.currentGeminiMessage;
         if (patch?.status === 'streaming' && Array.isArray(patch.blocks)
                 && bubble?.dataset?.reactChatMessageId === targetId && bubble.restoredHistoryBlocks) {
             // Text-only stream chunks leave attachments intact. An explicit block array replaces them.
@@ -3717,6 +3955,10 @@
     I.clearMessages = function clearMessages() {
         cancelMessageReactions();
         I.state.messages = [];
+        I.setCompactCaption(null);
+        if (typeof I.setTurnLifecycle === 'function') {
+            I.setTurnLifecycle(null);
+        }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-cleared'));
         I.state.pendingIcebreakerGalgameHandoffMessageId = '';
         I._sortKeySeq = 0;
@@ -3746,17 +3988,104 @@
         });
     }
 
+    function findLatestDialogueMessage(messages) {
+        var list = Array.isArray(messages) ? messages : [];
+        for (var i = list.length - 1; i >= 0; i -= 1) {
+            var m = list[i];
+            if (!m) continue;
+            if (isYuiGuideChatMessage(m)) continue;
+            if (m.role !== 'assistant' && m.role !== 'user') continue;
+            return m;
+        }
+        return null;
+    }
+
+    function isLiveAssistantTurnInProgress() {
+        var tl = I.state.turnLifecycle;
+        if (tl && typeof tl === 'object' && tl.acceptStreaming === true && tl.turnEnded !== true) {
+            return true;
+        }
+        var pipeline = window.AssistantTurnPipeline;
+        if (pipeline && typeof pipeline.getSnapshot === 'function') {
+            try {
+                var snap = pipeline.getSnapshot();
+                if (snap && snap.turnId && !snap.endSealed) {
+                    return true;
+                }
+            } catch (_) {}
+        }
+        var latestMsg = findLatestDialogueMessage(I.state.messages);
+        if (latestMsg && latestMsg.role === 'assistant' && latestMsg.status === 'streaming') {
+            return true;
+        }
+        return false;
+    }
+    I.isLiveAssistantTurnInProgress = isLiveAssistantTurnInProgress;
+
+    function isLiveAssistantTurnComplete() {
+        if (isLiveAssistantTurnInProgress()) return false;
+        var latestMsg = findLatestDialogueMessage(I.state.messages);
+        return Boolean(latestMsg && latestMsg.role === 'assistant');
+    }
+    I.isLiveAssistantTurnComplete = isLiveAssistantTurnComplete;
+
     I.captureSwitchSnapshot = function captureSwitchSnapshot() {
+        var pipelineForSnap = window.AssistantTurnPipeline;
+        var pipeSnapAtCapture = null;
+        if (pipelineForSnap && typeof pipelineForSnap.getSnapshot === 'function') {
+            try {
+                pipeSnapAtCapture = pipelineForSnap.getSnapshot();
+            } catch (_) {}
+        }
+        var pipelineTurnUnsealedAtCapture = Boolean(
+            pipeSnapAtCapture && pipeSnapAtCapture.turnId && !pipeSnapAtCapture.endSealed
+        );
+        var lifecycleTurnActiveAtCapture = Boolean(
+            I.state.turnLifecycle
+            && typeof I.state.turnLifecycle === 'object'
+            && I.state.turnLifecycle.acceptStreaming === true
+            && I.state.turnLifecycle.turnEnded !== true
+        );
+        var latestDialogueMsg = findLatestDialogueMessage(I.state.messages);
+        var latestAssistantStillStreaming = Boolean(
+            latestDialogueMsg
+            && latestDialogueMsg.role === 'assistant'
+            && latestDialogueMsg.status === 'streaming'
+        );
+        var hadIncompleteAssistantTurn = Boolean(
+            latestAssistantStillStreaming
+            || pipelineTurnUnsealedAtCapture
+            || lifecycleTurnActiveAtCapture
+        );
         return {
             messages: I.state.messages.map(I.cloneMessage),
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
             launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
-            pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || '')
+            pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || ''),
+            turnLifecycle: (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
+                ? Object.assign({}, I.state.turnLifecycle)
+                : null,
+            galgameOptionsLoading: !!I.state.galgameOptionsLoading,
+            hadGalgameOptions: Array.isArray(I.state.galgameOptions) && I.state.galgameOptions.length > 0,
+            hadAssistantTurnInMessages: I.state.messages.some(function (msg) {
+                return Boolean(msg && msg.role === 'assistant');
+            }),
+            hadCompletedAssistantTurnInMessages: Boolean(
+                latestDialogueMsg
+                && latestDialogueMsg.role === 'assistant'
+                && !hadIncompleteAssistantTurn
+            ),
+            hadIncompleteAssistantTurn: hadIncompleteAssistantTurn
         };
     }
 
-    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot) {
+    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot, options) {
         if (!snapshot || typeof snapshot !== 'object') return;
+        var opts = options && typeof options === 'object' ? options : {};
+        var liveTurnLifecycle = (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
+            ? Object.assign({}, I.state.turnLifecycle)
+            : null;
+        var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
         var snapshotMessages = Array.isArray(snapshot.messages)
             ? snapshot.messages.map(I.cloneMessage).filter(Boolean)
             : [];
@@ -3774,7 +4103,6 @@
             }
         });
         var nextPostClearSortKey = maxSnapshotSortKey + 1;
-        var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
         var postClearMessages = [];
         liveMessages.forEach(function (msg) {
             if (!msg) return;
@@ -3786,7 +4114,34 @@
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
+        var hasLivePostClearMessages = postClearMessages.some(function (msg) {
+            return Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'));
+        });
+        var settleStreamingSnapshotMessages = opts.restoreTurnLifecycle === false
+            || Boolean(liveTurnLifecycle)
+            || hasLivePostClearMessages;
+        if (settleStreamingSnapshotMessages) {
+            // When the active turn pipeline is not being restored (e.g. old WS closed
+            // or dropped a terminal turn_end while retired, or a newer turn took over),
+            // settle orphaned snapshot streaming bubbles to 'sent' so live-turn guards
+            // and Markdown rendering never stay stuck in streaming state.
+            snapshotMessages.forEach(function (msg) {
+                if (msg && msg.role === 'assistant' && msg.status === 'streaming') {
+                    msg.status = 'sent';
+                }
+            });
+        }
         I.setMessages(snapshotMessages.concat(postClearMessages));
+        if (typeof I.setTurnLifecycle === 'function') {
+            if (liveTurnLifecycle) {
+                I.setTurnLifecycle(liveTurnLifecycle);
+            } else if (opts.restoreTurnLifecycle !== false
+                    && !hasLivePostClearMessages
+                    && snapshot.turnLifecycle
+                    && typeof snapshot.turnLifecycle === 'object') {
+                I.setTurnLifecycle(Object.assign({}, snapshot.turnLifecycle));
+            }
+        }
 
         if (!I.state.choicePrompt && snapshot.choicePrompt) {
             I.state.choicePrompt = cloneChoicePrompt(snapshot.choicePrompt);
@@ -3813,6 +4168,59 @@
         }
 
         I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+
+        // Failed character-switch rollback (issue #4958 #3): clearMessages() and
+        // pipeline reset invalidated any in-flight or rendered GalGame options for
+        // the original conversation. When rolling back onto a completed assistant
+        // turn in the original session without newer post-clear messages, reschedule
+        // a fresh options fetch so the panel does not stay permanently blank. Never
+        // submit /api/galgame/options for an unsealed/streaming assistant bubble.
+        var restoredAssistantTurnComplete = snapshot.hadIncompleteAssistantTurn !== true
+            && isLiveAssistantTurnComplete();
+        var shouldRescheduleGalgame = opts.rescheduleGalgame !== false
+            && postClearMessages.length === 0
+            && restoredAssistantTurnComplete
+            && !!I.state.galgameModeEnabled
+            && !I.state.galgameOptionsLoading
+            && (!Array.isArray(I.state.galgameOptions) || I.state.galgameOptions.length === 0)
+            && !(window.nekoTerminalControl && window.nekoTerminalControl.isReadonly())
+            && Boolean(
+                snapshot.galgameOptionsLoading
+                || snapshot.hadGalgameOptions
+                || restoredHandoffId
+                || (opts.rescheduleGalgame === true
+                    && (snapshot.hadCompletedAssistantTurnInMessages === true
+                        || (snapshot.hadCompletedAssistantTurnInMessages === undefined
+                            && snapshot.hadAssistantTurnInMessages)))
+            );
+        if (shouldRescheduleGalgame) {
+            var overlay = I.getOverlay();
+            if (overlay && !overlay.hidden) {
+                if (typeof I.refetchGalgameOptionsAfterOpen === 'function') {
+                    I.refetchGalgameOptionsAfterOpen();
+                } else {
+                    var seqAtRollback = I.state._galgameRequestSeq;
+                    I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+                        if (drainResult && drainResult.cancelled === true) {
+                            I.handleCancelledGalgameBubbleWait(seqAtRollback);
+                            return;
+                        }
+                        if (!I.state.galgameModeEnabled) return;
+                        if (I.state._galgameRequestSeq !== seqAtRollback) return;
+                        if (window.nekoTerminalControl && typeof window.nekoTerminalControl.isReadonly === 'function'
+                                && window.nekoTerminalControl.isReadonly()) {
+                            return;
+                        }
+                        if (!isLiveAssistantTurnComplete()) return;
+                        var overlayNow = I.getOverlay();
+                        if (!overlayNow || overlayNow.hidden) return;
+                        if (typeof I.fetchPendingIcebreakerGalgameHandoffOrLatest === 'function') {
+                            I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+                        }
+                    });
+                }
+            }
+        }
     }
 
     I.getStateSnapshot = function getStateSnapshot() {

@@ -7,13 +7,19 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const APP_CHAT_PATH = path.join(ROOT, 'static', 'app', 'app-chat.js');
+const APP_MUSIC_DISPATCH_PATH = path.join(ROOT, 'static', 'app', 'app-music-dispatch.js');
+const APP_BUTTONS_PATH = path.join(ROOT, 'static', 'app', 'app-buttons.js');
+const APP_CHARACTER_PATH = path.join(ROOT, 'static', 'app', 'app-character.js');
+const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
 const REACT_HOST_GEOMETRY_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'geometry-and-messages.js');
 const REACT_HOST_ACTIONS_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'message-bundle-actions-and-prompts.js');
 
-const APP_CHAT_SOURCE = fs.readFileSync(APP_CHAT_PATH, 'utf8');
+const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
+const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
+const APP_CHARACTER_SOURCE = fs.readFileSync(APP_CHARACTER_PATH, 'utf8');
+const APP_WEBSOCKET_SOURCE = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
 const REACT_HOST_GEOMETRY_SOURCE = fs.readFileSync(REACT_HOST_GEOMETRY_PATH, 'utf8');
@@ -166,7 +172,7 @@ function createPipelineHarness(options = {}) {
         vm.runInContext(TEXT_UTILS_SOURCE, context, { filename: 'app-chat-text-utils.js' });
     }
     if (options.loadAppChat !== false) {
-        vm.runInContext(APP_CHAT_SOURCE, context, { filename: 'app-chat.js' });
+        vm.runInContext(APP_MUSIC_DISPATCH_SOURCE, context, { filename: 'app-music-dispatch.js' });
     }
     if (options.loadAdapter !== false) {
         vm.runInContext(ADAPTER_SOURCE, context, { filename: 'app-chat-adapter.js' });
@@ -542,7 +548,7 @@ test('whenDrained resolves on normal drain, flushNow, and cancels on external ve
     assert.equal(mismatchResult.cancelled, true);
 });
 
-test('standalone eval of app-chat.js without app-chat-adapter.js preserves all 18 live symbols and safely degrades', async () => {
+test('split app-music-dispatch.js and app-chat-adapter.js preserve all live symbols and standalone music dispatch', async () => {
     const fetchedUrls = [];
     const unlocked = [];
     const playedTracks = [];
@@ -570,26 +576,10 @@ test('standalone eval of app-chat.js without app-chat-adapter.js preserves all 1
     });
 
     assert.equal(h.window.AssistantTurnPipeline, undefined);
-    assert.equal(typeof h.window.getCurrentTimeString, 'function');
-    assert.match(h.window.getCurrentTimeString(), /^\d{2}:\d{2}:\d{2}$/);
     assert.equal(h.window._musicSearchEpoch, 0);
+    assert.ok(h.window.appMusicDispatch);
 
-    // ensureUserDisplayName keeps /api/characters?language=zh-CN contract
-    const name = await h.window.appChat.ensureUserDisplayName();
-    assert.equal(name, '星辉');
-    assert.deepEqual(fetchedUrls, ['/api/characters?language=zh-CN']);
-
-    // Achievement tracking works standalone
-    assert.equal(h.window.appChat.isFirstUserInput(), true);
-    assert.equal(h.window.appChat.isFirstAIResponse(), true);
-    h.window.appChat.markFirstUserInput();
-    assert.equal(h.window.appChat.isFirstUserInput(), false);
-    h.window.appChat.markAssistantVisibleResponse();
-    await h.flushMicrotasks();
-    assert.equal(h.window.appChat.isFirstAIResponse(), false);
-    assert.deepEqual(unlocked, ['ACH_FIRST_DIALOGUE']);
-
-    // Music dispatch works standalone (both immediate path and queued cancellation)
+    // Music dispatch works standalone without adapter (both immediate path and queued cancellation)
     const musicRes = await h.window.dispatchMusicPlayDetailed({ url: 'https://example.com/a.mp3', name: 'A' });
     assert.equal(musicRes.ok, true);
     assert.equal(playedTracks.length, 1);
@@ -605,26 +595,32 @@ test('standalone eval of app-chat.js without app-chat-adapter.js preserves all 1
     assert.equal(cancelledMusic.reason, 'superseded');
     h.window.sendMusicMessage = savedSend;
 
-    // Delegated chat methods degrade safely without throwing when adapter is absent
-    const earlyAppendRef = h.window.appChat.appendMessage;
-    const earlyCreateRef = h.window.appChat.createGeminiBubble;
-    const earlyQueueRef = h.window.appChat.processRealisticQueue;
-    const earlyUserRef = h.window.appChat.appendReactUserMessage;
-    const earlyStatusRef = h.window.appChat.setReactMessageStatus;
-
-    assert.equal(earlyAppendRef('hello without adapter', 'gemini', true), false);
-    assert.equal(earlyCreateRef('bubble without adapter'), null);
-    assert.equal(await earlyQueueRef(), undefined);
-    assert.equal(earlyUserRef({ text: 'hi' }), null);
-    assert.equal(earlyStatusRef({ dataset: { reactChatMessageId: 'x' } }, 'assistant', 'sent'), undefined);
-
-    // Late-binding: loading app-chat-adapter.js later activates even previously captured references
+    // Loading app-chat-adapter.js merges remaining live appChat symbols without overwriting music exports
     h.window.mergeMessagesEnabled = true;
     h.loadAdapter();
     assert.ok(h.window.AssistantTurnPipeline);
-    assert.equal(earlyAppendRef('hello after late adapter load', 'gemini', true), true);
+    assert.equal(typeof h.window.getCurrentTimeString, 'function');
+    assert.match(h.window.getCurrentTimeString(), /^\d{2}:\d{2}:\d{2}$/);
+    assert.equal(typeof h.window.appChat.dispatchMusicPlay, 'function');
+
+    // ensureUserDisplayName keeps /api/characters?language=zh-CN contract
+    const name = await h.window.appChat.ensureUserDisplayName();
+    assert.equal(name, '星辉');
+    assert.deepEqual(fetchedUrls, ['/api/characters?language=zh-CN']);
+
+    // Achievement tracking works after adapter merge
+    assert.equal(h.window.appChat.isFirstUserInput(), true);
+    assert.equal(h.window.appChat.isFirstAIResponse(), true);
+    h.window.appChat.markFirstUserInput();
+    assert.equal(h.window.appChat.isFirstUserInput(), false);
+    h.window.appChat.markAssistantVisibleResponse();
+    await h.flushMicrotasks();
+    assert.equal(h.window.appChat.isFirstAIResponse(), false);
+    assert.deepEqual(unlocked, ['ACH_FIRST_DIALOGUE']);
+
+    assert.equal(h.window.appChat.appendMessage('hello after adapter load', 'gemini', true), true);
     assert.equal(h.messages.length, 1);
-    assert.equal(h.messages[0].blocks[0].text, 'hello after late adapter load');
+    assert.equal(h.messages[0].blocks[0].text, 'hello after adapter load');
 });
 
 test('avatar update events are registered once (no duplicate listeners from app-chat.js) and direct/yui-guide calls never fabricate turnId', () => {
@@ -1661,4 +1657,2320 @@ test('sealTurnEnd patches pending-host message when mounted host.updateMessage r
     const untouched = h2.messages.find((m) => m.turnId === 'turn-undefined-mock');
     assert.ok(untouched);
     assert.equal(untouched.status, 'streaming', 'strict === null guard must leave pending queue untouched for undefined-returning mocks');
+});
+
+test('#4958 #1: whenDrained supports AbortSignal and cancel() handle without leaking waiters or abort listeners', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    function createTrackedAbortController() {
+        const ac = new AbortController();
+        let activeAbortListeners = 0;
+        const signal = {
+            get aborted() {
+                return ac.signal.aborted;
+            },
+            addEventListener(type, fn, opts) {
+                if (type === 'abort') activeAbortListeners += 1;
+                return ac.signal.addEventListener(type, fn, opts);
+            },
+            removeEventListener(type, fn, opts) {
+                if (type === 'abort') activeAbortListeners = Math.max(0, activeAbortListeners - 1);
+                return ac.signal.removeEventListener(type, fn, opts);
+            },
+        };
+        return {
+            abort: () => ac.abort(),
+            signal,
+            getActiveAbortListeners: () => activeAbortListeners,
+        };
+    }
+
+    pipeline.beginTurn({ turnId: 'turn-abort-test' });
+    h.window._realisticGeminiQueue.push({ text: 'Still queued.', turnId: 'turn-abort-test' });
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+
+    // 1) AbortSignal immediately removes waiter and abort listener, resolving cancelled
+    const ac1 = createTrackedAbortController();
+    const p1 = pipeline.whenDrained('turn-abort-test', { signal: ac1.signal });
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    assert.equal(ac1.getActiveAbortListeners(), 1);
+    ac1.abort();
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0, 'abort must unregister waiter synchronously');
+    assert.equal(ac1.getActiveAbortListeners(), 0, 'abort must remove abort listener');
+    assert.deepEqual({ ...(await p1) }, { drained: false, cancelled: true });
+
+    // 2) Pre-aborted AbortSignal never registers a waiter or abort listener
+    const preAborted = createTrackedAbortController();
+    preAborted.abort();
+    const pPre = pipeline.whenDrained('turn-abort-test', { signal: preAborted.signal });
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+    assert.equal(preAborted.getActiveAbortListeners(), 0);
+    assert.deepEqual({ ...(await pPre) }, { drained: false, cancelled: true });
+
+    // 3) Explicit promise.cancel() immediately removes waiter AND detaches abort listener
+    const ac2 = createTrackedAbortController();
+    const p2 = pipeline.whenDrained('turn-abort-test', { signal: ac2.signal });
+    assert.equal(typeof p2.cancel, 'function');
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    assert.equal(ac2.getActiveAbortListeners(), 1);
+    assert.equal(p2.cancel(), true);
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0, 'cancel() must unregister waiter synchronously');
+    assert.equal(ac2.getActiveAbortListeners(), 0, 'cancel() must detach AbortSignal listener');
+    assert.equal(p2.cancel(), false, 'second cancel() must be a no-op');
+    assert.deepEqual({ ...(await p2) }, { drained: false, cancelled: true });
+
+    // 4) Non-cancelled waiter drains normally AND detaches abort listener on settlement
+    const ac3 = createTrackedAbortController();
+    const p3 = pipeline.whenDrained('turn-abort-test', { signal: ac3.signal });
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    assert.equal(ac3.getActiveAbortListeners(), 1);
+    pipeline.flushNow();
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+    assert.equal(ac3.getActiveAbortListeners(), 0, 'normal drain must detach AbortSignal listener');
+    assert.deepEqual({ ...(await p3) }, { drained: true, cancelled: false });
+});
+
+test('#4958 #3 (incl. #4917 B3): switch rollback restores pure-spoken turnId, spokenText, and compact caption', () => {
+    const syncedCaptions = [];
+    const h = createPipelineHarness({ mergeMessages: false });
+    h.host.setCompactCaption = (caption) => {
+        syncedCaptions.push(caption);
+    };
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // Pure-spoken structured summary (ui_enabled=false, tts_enabled=true) with zero visible chat bubbles
+    pipeline.beginTurn({ turnId: 'turn-pure-spoken-4917' });
+    h.window.appendMessage('这是纯口播总结段。', 'gemini', true, {
+        ui_enabled: false,
+        tts_enabled: true,
+        turn_id: 'turn-pure-spoken-4917',
+    });
+    assert.equal(h.messages.length, 0, 'pure-spoken chunk must not create chat bubble');
+    assert.equal(pipeline.getSnapshot().turnId, 'turn-pure-spoken-4917');
+    assert.equal(pipeline.getSnapshot().spokenText, '这是纯口播总结段。');
+    assert.equal(pipeline.hasActiveTurnState(), true);
+
+    const snapshot = pipeline.captureSwitchSnapshot();
+    assert.equal(snapshot.turnId, 'turn-pure-spoken-4917');
+    assert.equal(snapshot.spokenText, '这是纯口播总结段。');
+    assert.equal(snapshot.spokenSplit, true);
+    const originalSegmentId = snapshot.captionSegmentId;
+    assert.ok(originalSegmentId, 'snapshot must preserve compact caption segmentId');
+
+    // Simulate switch clearing chat state (before rollback)
+    const captionsBeforeClear = h.captionEvents.length;
+    h.window._resetReactChatSwitchState();
+    assert.equal(pipeline.getSnapshot().turnId, null);
+    assert.equal(pipeline.getSnapshot().spokenText, '');
+    assert.equal(pipeline.hasActiveTurnState(), false);
+    assert.equal(syncedCaptions[syncedCaptions.length - 1], null, 'switch reset must clear host store caption');
+
+    // Rollback restores turnId, spokenText, spokenSplit, and re-emits compact caption to both store & event
+    const restored = pipeline.restoreSwitchSnapshot(snapshot);
+    assert.equal(restored, true);
+    assert.equal(pipeline.getSnapshot().turnId, 'turn-pure-spoken-4917');
+    assert.equal(pipeline.getSnapshot().spokenText, '这是纯口播总结段。');
+    assert.equal(pipeline.getSnapshot().spokenSplit, true);
+    assert.equal(pipeline.hasActiveTurnState(), true);
+    assert.ok(h.captionEvents.length > captionsBeforeClear, 'rollback must re-emit compact caption event');
+    const lastCaptionEvent = h.captionEvents[h.captionEvents.length - 1];
+    assert.equal(lastCaptionEvent.turnId, 'turn-pure-spoken-4917');
+    assert.equal(lastCaptionEvent.segmentId, originalSegmentId);
+    assert.equal(lastCaptionEvent.text, '这是纯口播总结段。');
+    const restoredHostCaption = syncedCaptions[syncedCaptions.length - 1];
+    assert.equal(restoredHostCaption.turnId, 'turn-pure-spoken-4917');
+    assert.equal(restoredHostCaption.segmentId, originalSegmentId);
+    assert.equal(restoredHostCaption.text, '这是纯口播总结段。');
+    assert.equal(restoredHostCaption.isEnded, false);
+    assert.equal(restoredHostCaption.isTurnEnded, false);
+    assert.deepEqual(
+        Array.from(restoredHostCaption.segments, (s) => ({ segmentId: s.segmentId, text: s.text })),
+        [{ segmentId: originalSegmentId, text: '这是纯口播总结段。' }],
+    );
+});
+
+test('Greptile P2 #1: switch rollback restores multi-segment captions (A + B) and host end flags', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let hostCaption = null;
+    h.host.setCompactCaption = (cap) => {
+        if (!cap) {
+            hostCaption = null;
+            return null;
+        }
+        if (Array.isArray(cap.segments) && cap.segments.length > 0) {
+            hostCaption = {
+                turnId: cap.turnId,
+                segmentId: cap.segmentId,
+                text: cap.text,
+                lastSegmentText: cap.lastSegmentText,
+                isEnded: cap.isEnded === true,
+                isTurnEnded: cap.isTurnEnded === true,
+                segments: Array.from(cap.segments, (s) => ({ segmentId: s.segmentId, text: s.text })),
+            };
+            return hostCaption;
+        }
+        const prevSegs = (hostCaption && hostCaption.turnId === cap.turnId && Array.isArray(hostCaption.segments))
+            ? hostCaption.segments.slice()
+            : [];
+        const segId = cap.segmentId || `seg-${prevSegs.length}`;
+        const idx = prevSegs.findIndex((s) => s.segmentId === segId);
+        if (idx >= 0) prevSegs[idx] = { segmentId: segId, text: cap.text };
+        else prevSegs.push({ segmentId: segId, text: cap.text });
+        hostCaption = {
+            turnId: cap.turnId,
+            segmentId: segId,
+            text: prevSegs.map((s) => s.text).join(' '),
+            lastSegmentText: cap.text,
+            isEnded: cap.isEnded === true,
+            isTurnEnded: cap.isTurnEnded === true,
+            segments: prevSegs,
+        };
+        return hostCaption;
+    };
+    h.host.getCompactCaption = () => (
+        hostCaption
+            ? {
+                ...hostCaption,
+                segments: hostCaption.segments.map((s) => ({ segmentId: s.segmentId, text: s.text })),
+            }
+            : null
+    );
+
+    // Segment A (pure-spoken summary) followed by Segment B (new spoken segment on same turnId)
+    pipeline.beginTurn({ turnId: 'turn-multi-seg-rollback' });
+    h.window.appendMessage('第一段纯口播。', 'gemini', true, {
+        turn_id: 'turn-multi-seg-rollback',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const segAId = h.window._nekoCompactCaptionSegmentId;
+    h.window.appendMessage('第二段接着说。', 'gemini', true, {
+        turn_id: 'turn-multi-seg-rollback',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const segBId = h.window._nekoCompactCaptionSegmentId;
+    assert.notEqual(segAId, segBId);
+    // Simulate host having recorded turn-ending (isEnded=true, isTurnEnded=false) before switch starts
+    hostCaption.isEnded = true;
+    hostCaption.isTurnEnded = false;
+
+    const snapshot = pipeline.captureSwitchSnapshot();
+    const eventsBeforeSwitch = h.captionEvents.length;
+
+    // Switch starts -> clears pipeline + host caption
+    pipeline.reset('character-switch');
+    assert.equal(hostCaption, null);
+
+    // Switch fails -> rollback must restore BOTH segments A & B plus exact isEnded/isTurnEnded flags
+    const restored = pipeline.restoreSwitchSnapshot(snapshot);
+    assert.equal(restored, true);
+    assert.ok(hostCaption, 'host caption must be restored');
+    assert.equal(hostCaption.turnId, 'turn-multi-seg-rollback');
+    assert.equal(hostCaption.text, '第一段纯口播。 第二段接着说。');
+    assert.equal(hostCaption.isEnded, true);
+    assert.equal(hostCaption.isTurnEnded, false);
+    assert.deepEqual(hostCaption.segments, [
+        { segmentId: segAId, text: '第一段纯口播。' },
+        { segmentId: segBId, text: '第二段接着说。' },
+    ]);
+
+    // Legacy window fallback also receives both segments in order (marked as __replay),
+    // with exact isEnded / isTurnEnded flags attached on the final replayed segment.
+    const replayedEvents = h.captionEvents.slice(eventsBeforeSwitch);
+    assert.equal(replayedEvents.length, 2);
+    assert.equal(replayedEvents[0].segmentId, segAId);
+    assert.equal(replayedEvents[0].text, '第一段纯口播。');
+    assert.equal(replayedEvents[0].__replay, true);
+    assert.equal(replayedEvents[0].isEnded, undefined);
+    assert.equal(replayedEvents[0].isTurnEnded, undefined);
+    assert.equal(replayedEvents[1].segmentId, segBId);
+    assert.equal(replayedEvents[1].text, '第二段接着说。');
+    assert.equal(replayedEvents[1].__replay, true);
+    assert.equal(replayedEvents[1].isEnded, true);
+    assert.equal(replayedEvents[1].isTurnEnded, false);
+});
+
+test('cloud-pr-review: flushAndSealTurnEnd and stopOutputOnSessionEnd stay resilient when host.updateMessage throws', async () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    pipeline.beginTurn({ turnId: 'turn-throw-seal' });
+    h.window.appendMessage('气泡一', 'gemini', true, { turn_id: 'turn-throw-seal' });
+    h.host.updateMessage = () => {
+        throw new Error('simulated host failure');
+    };
+    assert.doesNotThrow(() => pipeline.flushAndSealTurnEnd('turn-throw-seal'));
+    assert.equal(pipeline.getSnapshot().endSealed, true);
+
+    pipeline.beginTurn({ turnId: 'turn-throw-end' });
+    h.host.updateMessage = () => {};
+    h.window.appendMessage('气泡二', 'gemini', true, { turn_id: 'turn-throw-end' });
+    h.window._realisticGeminiQueue.push({ text: '仍在队列中。', turnId: 'turn-throw-end' });
+    const drainPromise = pipeline.whenDrained('turn-throw-end');
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 1);
+    h.host.updateMessage = () => {
+        throw new Error('simulated host failure on session end');
+    };
+    assert.doesNotThrow(() => pipeline.stopOutputOnSessionEnd('test'));
+    assert.equal(pipeline.getActiveBubble(), null);
+    assert.equal(pipeline.getTurnBubbles().length, 0);
+    assert.equal(pipeline.getPendingDrainWaiterCount(), 0);
+    const drainRes = await drainPromise;
+    assert.equal(drainRes.cancelled, true);
+});
+
+test('cloud-pr-review: fallback caption segment recording updates in-place when segmentId is empty', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    // Remove host.getCompactCaption so captureSwitchSnapshot uses internal _state.captionSegments fallback
+    delete h.host.getCompactCaption;
+    pipeline.beginTurn({ turnId: 'turn-empty-seg' });
+    h.window._nekoCompactCaptionSegmentId = '';
+    h.window.appendMessage('你好', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    h.window.appendMessage('呀', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    h.window.appendMessage('，今天', 'gemini', false, { turn_id: 'turn-empty-seg', ui_enabled: false, tts_enabled: true });
+    const snap = pipeline.captureSwitchSnapshot();
+    assert.ok(snap.compactCaption, 'fallback compactCaption should be captured');
+    assert.equal(snap.compactCaption.segments.length, 1);
+    assert.equal(snap.compactCaption.text, '你好呀，今天');
+});
+
+test('app-buttons waitForAssistantTurnEnd uses AssistantTurnPipeline without setInterval and honors real response_discarded branch', async () => {
+    const fnStart = APP_BUTTONS_SOURCE.indexOf('    function isAssistantTextResponseInFlight(');
+    const fnEnd = APP_BUTTONS_SOURCE.indexOf('    // ======================== init', fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice app-buttons inflight/wait helpers');
+    const buttonsCoreSlice = APP_BUTTONS_SOURCE.slice(fnStart, fnEnd);
+
+    const clearPendingStart = APP_WEBSOCKET_SOURCE.indexOf('    function clearPendingAssistantTurnStart() {');
+    const clearPendingEnd = APP_WEBSOCKET_SOURCE.indexOf('    function clearPendingRollbackForRequest(', clearPendingStart);
+    assert.ok(clearPendingStart >= 0 && clearPendingEnd > clearPendingStart, 'failed to slice clearPendingAssistantTurnStart');
+    const clearPendingSlice = APP_WEBSOCKET_SOURCE.slice(clearPendingStart, clearPendingEnd);
+
+    const discardAnchor = "} else if (response.type === 'response_discarded') {";
+    const discardStart = APP_WEBSOCKET_SOURCE.indexOf(discardAnchor);
+    const discardBodyStart = discardStart + discardAnchor.length;
+    const discardEnd = APP_WEBSOCKET_SOURCE.indexOf('var _isResponseTooLong = false;', discardBodyStart);
+    assert.ok(discardStart >= 0 && discardEnd > discardBodyStart, 'failed to slice real response_discarded branch');
+    const responseDiscardedBody = APP_WEBSOCKET_SOURCE.slice(discardBodyStart, discardEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false, startNow: 200000 });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let setIntervalCalls = 0;
+    const S = {
+        assistantTurnId: 'turn-btn-1',
+        assistantTurnCompletedId: null,
+        assistantTurnSettledId: null,
+        assistantPendingTurnServerId: 'srv-1',
+        assistantTurnAwaitingBubble: true,
+        assistantTurnRequestId: 'req-retry-1',
+        pendingTextTurnSubmitAt: 195000,
+        suppressAssistantStreamUntilNextSession: false,
+        incomingAudioEpoch: 0,
+        incomingAudioBlobQueue: [],
+        pendingAudioChunkMetaQueue: [],
+    };
+    h.window.invalidatePendingMusicSearch = () => {};
+    h.window.clearAudioQueue = async () => {};
+
+    const runner = vm.runInNewContext(
+        `(function() {
+            var mod = {};
+            function notifyStickerTurnState() {
+                window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+            }
+            function emitAssistantSpeechCancel(reason) {
+                window.dispatchEvent(new CustomEvent('neko-assistant-speech-cancel', { detail: { reason: reason } }));
+            }
+            function clearPendingUserActivityCancel() {}
+            function logAssistantLifecycle() {}
+            function resolveAssistantRequestId(reqId) { return reqId || ''; }
+            function clearPendingPartialPolicyStatus() {}
+            ${buttonsCoreSlice}
+            ${clearPendingSlice}
+            function handleResponseDiscarded(response) {
+                var _thisSocket = S.socket || null;
+                ${responseDiscardedBody}
+            }
+            return {
+                waitForAssistantTurnEnd: waitForAssistantTurnEnd,
+                isAssistantTextResponseInFlight: isAssistantTextResponseInFlight,
+                handleResponseDiscarded: handleResponseDiscarded,
+                clearPendingAssistantTurnStart: clearPendingAssistantTurnStart,
+            };
+        })()`,
+        {
+            window: h.window,
+            S,
+            CustomEvent: h.context.CustomEvent,
+            Date: h.context.Date,
+            console: h.context.console,
+            setTimeout: h.context.setTimeout,
+            clearTimeout: h.context.clearTimeout,
+            setInterval: () => { setIntervalCalls += 1; return 1; },
+            clearInterval() {},
+        },
+    );
+
+    // 1) Real response_discarded(will_retry=true) refreshes pendingTextTurnSubmitAt and keeps wait pending
+    pipeline.beginTurn({ turnId: 'turn-btn-1' });
+    let resolved1 = false;
+    const p1 = runner.waitForAssistantTurnEnd(10000).then((r) => { resolved1 = r; });
+    await h.flushMicrotasks();
+    assert.equal(resolved1, false);
+    assert.equal(setIntervalCalls, 0);
+
+    await h.advanceTime(4000);
+    const nowAtRetry = h.context.Date.now();
+    assert.equal(nowAtRetry, 204000);
+    runner.handleResponseDiscarded({
+        type: 'response_discarded',
+        reason: 'retry_after_filter',
+        will_retry: true,
+        request_id: 'req-retry-1',
+        attempt: 1,
+        max_attempts: 2,
+    });
+    await h.flushMicrotasks();
+    assert.equal(S.assistantTurnId, null, 'response_discarded must clear current assistantTurnId');
+    assert.equal(
+        S.pendingTextTurnSubmitAt,
+        nowAtRetry,
+        'real response_discarded(will_retry=true) must refresh pendingTextTurnSubmitAt to current clock',
+    );
+    assert.equal(runner.isAssistantTextResponseInFlight(), true);
+    assert.equal(resolved1, false, 'wait must stay pending while will_retry keeps pendingTextTurnSubmitAt fresh');
+
+    // Retried turn finishes cleanly -> resolves without polling
+    runner.clearPendingAssistantTurnStart();
+    await h.flushMicrotasks();
+    await p1;
+    assert.equal(resolved1, 'not_in_flight_event');
+    assert.equal(setIntervalCalls, 0, 'waitForAssistantTurnEnd must never invoke setInterval');
+
+    // 2) Real response_discarded(will_retry=false) clears pendingTextTurnSubmitAt and settles via status event
+    S.assistantTurnId = 'turn-btn-2';
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnAwaitingBubble = true;
+    S.pendingTextTurnSubmitAt = h.context.Date.now();
+    pipeline.beginTurn({ turnId: 'turn-btn-2' });
+    let resolved2 = false;
+    const p2 = runner.waitForAssistantTurnEnd(10000).then((r) => { resolved2 = r; });
+    await h.flushMicrotasks();
+    assert.equal(resolved2, false);
+
+    runner.handleResponseDiscarded({
+        type: 'response_discarded',
+        reason: 'cancelled_no_retry',
+        will_retry: false,
+        request_id: 'req-no-retry-2',
+    });
+    await h.flushMicrotasks();
+    await p2;
+    assert.equal(S.pendingTextTurnSubmitAt, 0, 'non-retry response_discarded must clear pendingTextTurnSubmitAt');
+    assert.equal(resolved2, 'not_in_flight_event', 'non-retry response_discarded must resolve wait via status notification');
+    assert.equal(setIntervalCalls, 0, 'waitForAssistantTurnEnd must never invoke setInterval');
+});
+
+test('zero-polling waitForAssistantTurnEnd resolves immediately on all 4 in-flight clearing paths (never hangs 15s)', async () => {
+    // Load real app-buttons.js and app-websocket.js helpers into a deterministic fake-clock VM
+    let nowMs = 100000;
+    let nextTimerId = 1;
+    const timers = new Map();
+    const listeners = new Map();
+    const dispatchedEvents = [];
+
+    function fakeSetTimeout(fn, delay) {
+        const id = nextTimerId++;
+        timers.set(id, { id, fn, dueAt: nowMs + Math.max(0, Number(delay) || 0) });
+        return id;
+    }
+    function fakeClearTimeout(id) {
+        timers.delete(id);
+    }
+    function advanceTime(ms) {
+        const target = nowMs + ms;
+        while (true) {
+            let earliest = null;
+            for (const entry of timers.values()) {
+                if (entry.dueAt <= target && (!earliest || entry.dueAt < earliest.dueAt)) {
+                    earliest = entry;
+                }
+            }
+            if (!earliest) break;
+            timers.delete(earliest.id);
+            nowMs = earliest.dueAt;
+            earliest.fn();
+        }
+        nowMs = target;
+    }
+    class FakeCustomEvent {
+        constructor(type, init = {}) {
+            this.type = type;
+            this.detail = init.detail;
+        }
+    }
+    class FakeDate extends Date {
+        constructor(...args) { super(...(args.length ? args : [nowMs])); }
+        static now() { return nowMs; }
+    }
+
+    const S = {
+        assistantTurnId: null,
+        assistantTurnCompletedId: null,
+        assistantPendingTurnServerId: null,
+        assistantTurnAwaitingBubble: false,
+        pendingTextTurnSubmitAt: 0,
+        isTextSessionActive: false,
+        isRecording: false,
+        socket: null,
+        suppressAssistantStreamUntilNextSession: false,
+        incomingAudioEpoch: 0,
+        incomingAudioBlobQueue: [],
+        pendingAudioChunkMetaQueue: [],
+    };
+    const windowObj = {
+        appState: S,
+        lanlan_config: { lanlan_name: 'Neko' },
+        _lastSubmittedText: '',
+        _lastSubmittedRequestId: '',
+        CustomEvent: FakeCustomEvent,
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+            const set = listeners.get(type);
+            if (set) set.delete(fn);
+        },
+        dispatchEvent(evt) {
+            dispatchedEvents.push(evt.type);
+            const set = listeners.get(evt.type);
+            if (set) {
+                for (const fn of Array.from(set)) fn(evt);
+            }
+            return true;
+        },
+        reactChatWindowHost: {
+            clearPendingRollbackDraft() {},
+            updateMessage() {},
+            removeMessage() {},
+            appendMessage() { return 'msg-status-1'; },
+            getState() { return { messages: [] }; },
+        },
+        showStatusToast() {},
+        translateStatusMessage(msg) { return msg; },
+        hasAnyChatModeEnabled() { return false; },
+    };
+    windowObj.window = windowObj;
+    const documentObj = {
+        getElementById() { return null; },
+        addEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+    };
+
+    // Slice isAssistantTextResponseInFlight + snapshotInFlightFlags + waitForAssistantTurnEnd from real app-buttons.js
+    const inflightStart = APP_BUTTONS_SOURCE.indexOf('    function isAssistantTextResponseInFlight(');
+    const waitEnd = APP_BUTTONS_SOURCE.indexOf('    // ======================== init', inflightStart);
+    assert.ok(inflightStart >= 0 && waitEnd > inflightStart);
+    const buttonsCoreSlice = APP_BUTTONS_SOURCE.slice(inflightStart, waitEnd);
+
+    // Slice markTextSubmissionRefused + forgetRefusedSubmission + rerouteToVisit lines from real app-buttons.js
+    const refusedStart = APP_BUTTONS_SOURCE.indexOf('            function forgetRefusedSubmission()');
+    const refusedEnd = APP_BUTTONS_SOURCE.indexOf('            if (isStickerPayload && isRealtimeVoiceBusy())', refusedStart);
+    assert.ok(refusedStart >= 0 && refusedEnd > refusedStart);
+    const refusedSlice = APP_BUTTONS_SOURCE.slice(refusedStart, refusedEnd);
+
+    const markRefusedStart = APP_BUTTONS_SOURCE.indexOf('        mod.markTextSubmissionRefused = function markTextSubmissionRefused(');
+    const markRefusedEnd = APP_BUTTONS_SOURCE.indexOf('        mod.sendAvatarDropPayload =', markRefusedStart);
+    assert.ok(markRefusedStart >= 0 && markRefusedEnd > markRefusedStart);
+    const markRefusedSlice = APP_BUTTONS_SOURCE.slice(markRefusedStart, markRefusedEnd);
+
+    // Slice clearPendingRollbackForRequest & API_POLICY_VIOLATION from real app-websocket.js
+    const wsRollbackStart = APP_WEBSOCKET_SOURCE.indexOf('    function clearPendingRollbackForRequest(');
+    const wsRollbackEnd = APP_WEBSOCKET_SOURCE.indexOf('    function isNewUserIcebreakerMirrorTurnEnd(', wsRollbackStart);
+    assert.ok(wsRollbackStart >= 0 && wsRollbackEnd > wsRollbackStart);
+    const wsRollbackSlice = APP_WEBSOCKET_SOURCE.slice(wsRollbackStart, wsRollbackEnd);
+
+    const policyStart = APP_WEBSOCKET_SOURCE.indexOf("if (statusCode === 'API_POLICY_VIOLATION') {");
+    const policyEnd = APP_WEBSOCKET_SOURCE.indexOf('} else {', policyStart);
+    assert.ok(policyStart >= 0 && policyEnd > policyStart);
+    const policyBranchSlice = APP_WEBSOCKET_SOURCE.slice(policyStart, policyEnd) + '}';
+
+    let setIntervalCalls = 0;
+    const ctx = vm.createContext({
+        window: windowObj,
+        document: documentObj,
+        S,
+        CustomEvent: FakeCustomEvent,
+        Date: FakeDate,
+        console: { log() {}, warn() {}, error() {} },
+        setTimeout: fakeSetTimeout,
+        clearTimeout: fakeClearTimeout,
+        setInterval: () => { setIntervalCalls += 1; return 1; },
+        clearInterval() {},
+    });
+
+    const harness = vm.runInContext(
+        `(function () {
+            var mod = {};
+            var sentTextSubmissions = [];
+            var lastTurnRequestId = '';
+            var lastSessionStartRequestId = '';
+            ${buttonsCoreSlice}
+            ${markRefusedSlice}
+            function notifyStickerTurnState() {
+                window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+            }
+            ${wsRollbackSlice}
+            function triggerSendGuards(requestId, options, visitOwns, theaterOwns) {
+                var reactOptimisticMessageId = 'opt-1';
+                var startedTextSessionHere = true;
+                var AUDIO_MESSAGE_VISIT_REROUTE = 'visit_reroute';
+                function updateReactOptimisticMessageStatus() {}
+                function visitOwnsComposerForAudioMessage() { return !!visitOwns; }
+                function isTheaterOwningChat() { return !!theaterOwns; }
+                ${refusedSlice}
+                return true;
+            }
+            function triggerApiPolicyViolation(requestId) {
+                var statusCode = 'API_POLICY_VIOLATION';
+                var response = { request_id: requestId };
+                var translatedMessage = 'blocked';
+                function clearPendingPartialPolicyStatus() {}
+                function appendAssistantStatusMessage() {}
+                ${policyBranchSlice}
+            }
+            return {
+                waitForAssistantTurnEnd: waitForAssistantTurnEnd,
+                isAssistantTextResponseInFlight: isAssistantTextResponseInFlight,
+                markTextSubmissionRefused: mod.markTextSubmissionRefused,
+                seedSentSubmission: function (reqId, opensTurn) {
+                    sentTextSubmissions.push({ requestId: reqId, messageId: 'm-' + reqId, startedSession: false });
+                    if (opensTurn) lastTurnRequestId = reqId;
+                },
+                triggerSendGuards: triggerSendGuards,
+                clearPendingRollbackForRequest: clearPendingRollbackForRequest,
+                triggerApiPolicyViolation: triggerApiPolicyViolation,
+            };
+        })()`,
+        ctx,
+    );
+
+    const flush = async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    // Case 1: markTextSubmissionRefused (visit mode refuses ordinary text; also tests avatar-drop pure pendingTextTurnSubmitAt)
+    S.pendingTextTurnSubmitAt = nowMs;
+    windowObj._lastSubmittedRequestId = 'req-visit-refused';
+    harness.seedSentSubmission('req-visit-refused', true);
+    let res1 = null;
+    const p1 = harness.waitForAssistantTurnEnd(15000).then((r) => { res1 = r; });
+    harness.markTextSubmissionRefused('req-visit-refused');
+    await flush();
+    assert.equal(harness.isAssistantTextResponseInFlight(), false);
+    assert.equal(res1, 'not_in_flight_event', 'markTextSubmissionRefused must resolve immediately without 15s timeout');
+    await p1;
+
+    // Case 2a: forgetRefusedSubmission on character switch before WS send
+    windowObj._lastSubmittedRequestId = 'req-char-switch';
+    let res2a = null;
+    const p2a = harness.waitForAssistantTurnEnd(15000).then((r) => { res2a = r; });
+    harness.triggerSendGuards('req-char-switch', { expectedLanlanName: 'OtherCatgirl' }, false, false);
+    await flush();
+    assert.equal(res2a, 'not_in_flight_event', 'forgetRefusedSubmission must resolve immediately');
+    await p2a;
+
+    // Case 2b: rerouteToVisit before WS send
+    windowObj._lastSubmittedRequestId = 'req-visit-reroute';
+    let res2b = null;
+    const p2b = harness.waitForAssistantTurnEnd(15000).then((r) => { res2b = r; });
+    harness.triggerSendGuards('req-visit-reroute', { rerouteToVisit: true }, true, false);
+    await flush();
+    assert.equal(res2b, 'not_in_flight_event', 'rerouteToVisit must resolve immediately');
+    await p2b;
+
+    // Case 3a: API_POLICY_VIOLATION (text submission with requestId + pendingTextTurnSubmitAt)
+    S.pendingTextTurnSubmitAt = nowMs;
+    windowObj._lastSubmittedRequestId = 'req-policy-text';
+    let res3a = null;
+    const p3a = harness.waitForAssistantTurnEnd(15000).then((r) => { res3a = r; });
+    harness.triggerApiPolicyViolation('req-policy-text');
+    await flush();
+    assert.equal(res3a, 'not_in_flight_event', 'API_POLICY_VIOLATION (text) must resolve immediately');
+    await p3a;
+
+    // Case 3b: API_POLICY_VIOLATION (screenshot-only with empty _lastSubmittedRequestId and pendingTextTurnSubmitAt > 0)
+    S.pendingTextTurnSubmitAt = nowMs;
+    windowObj._lastSubmittedRequestId = '';
+    let res3b = null;
+    const p3b = harness.waitForAssistantTurnEnd(15000).then((r) => { res3b = r; });
+    harness.triggerApiPolicyViolation('');
+    await flush();
+    assert.equal(res3b, 'not_in_flight_event', 'API_POLICY_VIOLATION (screenshot-only) must resolve immediately');
+    await p3b;
+
+    // Case 4a: system 'turn abandoned' on a realistic text submission (both _lastSubmittedRequestId
+    // and fresh pendingTextTurnSubmitAt initialized independently): clearPendingRollbackForRequest
+    // clears only the request ID, so wait stays pending while pendingTextTurnSubmitAt is fresh and
+    // resolves cleanly once the 15s submit freshness window expires (zero polling).
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnAwaitingBubble = false;
+    S.pendingTextTurnSubmitAt = nowMs;
+    windowObj._lastSubmittedRequestId = 'req-abandoned-with-ts';
+    let res4a = null;
+    const p4a = harness.waitForAssistantTurnEnd(20000).then((r) => { res4a = r; });
+    harness.clearPendingRollbackForRequest('req-abandoned-with-ts');
+    await flush();
+    assert.equal(windowObj._lastSubmittedRequestId, '', 'turn abandoned must clear matching request ID');
+    assert.equal(harness.isAssistantTextResponseInFlight(), true, 'fresh pendingTextTurnSubmitAt keeps wait active');
+    assert.equal(res4a, null, 'must remain pending until pendingTextTurnSubmitAt freshness window expires');
+    advanceTime(15001);
+    await flush();
+    assert.equal(harness.isAssistantTextResponseInFlight(), false);
+    assert.equal(res4a, 'submit_window_expired', 'wait must resolve cleanly when submit freshness window expires');
+    await p4a;
+
+    // Case 4b: system 'turn abandoned' after first-chunk already cleared pendingTextTurnSubmitAt
+    S.pendingTextTurnSubmitAt = 0;
+    windowObj._lastSubmittedRequestId = 'req-abandoned-id-only';
+    let res4b = null;
+    const p4b = harness.waitForAssistantTurnEnd(15000).then((r) => { res4b = r; });
+    harness.clearPendingRollbackForRequest('req-abandoned-id-only');
+    await flush();
+    assert.equal(res4b, 'not_in_flight_event', 'when submit timestamp is already cleared, turn abandoned resolves immediately');
+    await p4b;
+
+    assert.equal(setIntervalCalls, 0);
+});
+
+test('CR #3: sealTurnEnd, flushAndSealTurnEnd, and stopOutputOnSessionEnd preserve failed bubble status', () => {
+    const h = createPipelineHarness({ mergeMessages: true });
+    const pipeline = h.window.AssistantTurnPipeline;
+
+    // 1) Dataset-tagged failed status bubble (matches app-websocket appendAssistantStatusMessage)
+    pipeline.beginTurn({ turnId: 'turn-failed-preserve-1' });
+    h.window.appendMessage('正常气泡内容', 'gemini', true, { turn_id: 'turn-failed-preserve-1' });
+    const normalBubble = pipeline.getTurnBubbles()[0];
+    const failedMsgId = 'msg-policy-failed-1';
+    h.host.appendMessage({
+        id: failedMsgId,
+        role: 'assistant',
+        turnId: 'turn-failed-preserve-1',
+        blocks: [{ type: 'text', text: '内容策略拦截提示' }],
+        status: 'failed',
+    });
+    const failedBubbleWithDataset = {
+        dataset: { reactChatMessageId: failedMsgId, reactChatMessageStatus: 'failed' },
+        textContent: '内容策略拦截提示',
+    };
+    pipeline.setTurnBubbles([normalBubble, failedBubbleWithDataset]);
+    pipeline.flushAndSealTurnEnd('turn-failed-preserve-1');
+    assert.equal(
+        h.messages.find((m) => m.id === normalBubble.dataset.reactChatMessageId).status,
+        'sent',
+        'streaming bubble must transition to sent on flushAndSealTurnEnd',
+    );
+    assert.equal(
+        h.messages.find((m) => m.id === failedMsgId).status,
+        'failed',
+        'failed bubble tagged via dataset must NOT be overwritten to sent',
+    );
+
+    // 2) Failed bubble without dataset.reactChatMessageStatus (resolved via host.getState().messages)
+    pipeline.beginTurn({ turnId: 'turn-failed-preserve-2' });
+    h.window.appendMessage('第二轮正常流式', 'gemini', true, { turn_id: 'turn-failed-preserve-2' });
+    const normalBubble2 = pipeline.getTurnBubbles()[0];
+    const failedMsgId2 = 'msg-policy-failed-2';
+    h.host.appendMessage({
+        id: failedMsgId2,
+        role: 'assistant',
+        turnId: 'turn-failed-preserve-2',
+        blocks: [{ type: 'text', text: '仅在 host 状态中标记失败' }],
+        status: 'failed',
+    });
+    const failedBubbleHostOnly = {
+        dataset: { reactChatMessageId: failedMsgId2 },
+        textContent: '仅在 host 状态中标记失败',
+    };
+    pipeline.setTurnBubbles([normalBubble2, failedBubbleHostOnly]);
+    pipeline.sealTurnEnd('turn-failed-preserve-2');
+    assert.equal(h.messages.find((m) => m.id === normalBubble2.dataset.reactChatMessageId).status, 'sent');
+    assert.equal(
+        h.messages.find((m) => m.id === failedMsgId2).status,
+        'failed',
+        'failed bubble resolved from host state must stay failed on sealTurnEnd',
+    );
+
+    // 3) stopOutputOnSessionEnd also preserves failed status while finalizing streaming bubbles
+    pipeline.beginTurn({ turnId: 'turn-failed-preserve-3' });
+    h.window.appendMessage('会话结束前流式', 'gemini', true, { turn_id: 'turn-failed-preserve-3' });
+    const normalBubble3 = pipeline.getTurnBubbles()[0];
+    const failedMsgId3 = 'msg-policy-failed-3';
+    h.host.appendMessage({
+        id: failedMsgId3,
+        role: 'assistant',
+        turnId: 'turn-failed-preserve-3',
+        blocks: [{ type: 'text', text: '会话结束前已失败' }],
+        status: 'failed',
+    });
+    pipeline.setTurnBubbles([
+        normalBubble3,
+        { dataset: { reactChatMessageId: failedMsgId3, reactChatMessageStatus: 'failed' } },
+    ]);
+    pipeline.stopOutputOnSessionEnd('session_end_test');
+    assert.equal(h.messages.find((m) => m.id === normalBubble3.dataset.reactChatMessageId).status, 'sent');
+    assert.equal(
+        h.messages.find((m) => m.id === failedMsgId3).status,
+        'failed',
+        'stopOutputOnSessionEnd must preserve failed status',
+    );
+});
+
+test('CR #5: switch rollback restores appState assistantTurn lifecycle for unsealed turns without fabricating sealed turn IDs', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    const S = h.window.appState;
+
+    // 1) Unsealed in-flight turn: capture -> emitAssistantSpeechCancel clears S -> reset -> rollback restores S
+    S.assistantTurnId = 'turn-unsealed-cr5';
+    S.assistantPendingTurnServerId = 'srv-cr5';
+    S.assistantTurnAwaitingBubble = true;
+    S.assistantTurnRequestId = 'req-cr5';
+    pipeline.beginTurn({ turnId: 'turn-unsealed-cr5' });
+    h.window.appendMessage('正在流式回复中', 'gemini', true, { turn_id: 'turn-unsealed-cr5' });
+
+    const snap = pipeline.captureSwitchSnapshot();
+    assert.equal(snap.assistantTurnId, 'turn-unsealed-cr5');
+    assert.equal(snap.assistantPendingTurnServerId, 'srv-cr5');
+    assert.equal(snap.assistantTurnAwaitingBubble, true);
+    assert.equal(snap.assistantTurnRequestId, 'req-cr5');
+
+    // Simulate switch start clearing appState lifecycle + pipeline
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+    S.assistantTurnRequestId = null;
+    pipeline.reset('character-switch');
+
+    assert.equal(pipeline.restoreSwitchSnapshot(snap), true);
+    assert.equal(S.assistantTurnId, 'turn-unsealed-cr5', 'unsealed turn rollback must restore S.assistantTurnId');
+    assert.equal(S.assistantPendingTurnServerId, 'srv-cr5');
+    assert.equal(S.assistantTurnAwaitingBubble, true);
+    assert.equal(S.assistantTurnRequestId, 'req-cr5');
+
+    // 2) If a newer turn already started before rollback, restoreSwitchSnapshot must refuse and NOT clobber it
+    S.assistantTurnId = 'turn-newer-owner';
+    S.assistantPendingTurnServerId = 'srv-newer';
+    S.assistantTurnAwaitingBubble = false;
+    S.assistantTurnRequestId = 'req-newer';
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(snap), false, 'rollback must abort when a newer turn owns appState');
+    assert.equal(S.assistantTurnId, 'turn-newer-owner', 'must not overwrite newer active turn');
+    assert.equal(S.assistantPendingTurnServerId, 'srv-newer');
+    assert.equal(S.assistantTurnRequestId, 'req-newer');
+
+    // 3) Sealed turn with cleared S.assistantTurnId must NOT fabricate an active S.assistantTurnId on rollback
+    pipeline.beginTurn({ turnId: 'turn-sealed-cr5' });
+    h.window.appendMessage('已封口文本', 'gemini', true, { turn_id: 'turn-sealed-cr5' });
+    pipeline.sealTurnEnd('turn-sealed-cr5');
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+    S.assistantTurnRequestId = null;
+    const sealedSnap = pipeline.captureSwitchSnapshot();
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(sealedSnap), true);
+    assert.equal(S.assistantTurnId, null, 'sealed turn rollback must not fabricate S.assistantTurnId');
+});
+
+test('CR Arch #1: switch rollback suppresses revoked minigame compact caption while still restoring ordinary turns', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let hostCaption = null;
+    h.host.setCompactCaption = (cap) => {
+        hostCaption = cap ? { ...cap } : null;
+        return hostCaption;
+    };
+    h.host.getCompactCaption = () => (hostCaption ? { ...hostCaption } : null);
+
+    // 1) Mirrored minigame turn starts -> caption emitted -> switch starts -> game window closes -> switch rolls back
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-assistant-turn-start', {
+        detail: {
+            turnId: 'turn-game-mirror-1',
+            meta: { source: 'game_llm', mirror: { session_id: 'gomoku-sess-42' } },
+        },
+    }));
+    pipeline.beginTurn({ turnId: 'turn-game-mirror-1' });
+    h.window.appendMessage('这一步我下在天元！', 'gemini', true, {
+        turn_id: 'turn-game-mirror-1',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.ok(hostCaption && hostCaption.text === '这一步我下在天元！');
+
+    const gameSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(gameSnap.captionGameSessionId, 'gomoku-sess-42');
+
+    pipeline.reset('character-switch');
+    assert.equal(hostCaption, null);
+
+    // Minigame window closes during failed switch attempt
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-game-window-state-change', {
+        detail: { action: 'closed', sessionId: 'gomoku-sess-42', gameType: 'gomoku' },
+    }));
+
+    const eventsBeforeRollback = h.captionEvents.length;
+    assert.equal(pipeline.restoreSwitchSnapshot(gameSnap), true);
+    assert.equal(hostCaption, null, 'revoked minigame caption must NOT be re-published to store on rollback');
+    assert.equal(
+        h.captionEvents.length,
+        eventsBeforeRollback,
+        'revoked minigame caption must NOT emit replay events on rollback',
+    );
+
+    // 2) Ordinary non-game turn caption MUST still restore even if an unrelated game window closed
+    h.window.appState.assistantTurnId = 'turn-ordinary-after-game';
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-assistant-turn-start', {
+        detail: { turnId: 'turn-ordinary-after-game' },
+    }));
+    pipeline.beginTurn({ turnId: 'turn-ordinary-after-game' });
+    h.window.appendMessage('普通聊天的口播字幕。', 'gemini', true, {
+        turn_id: 'turn-ordinary-after-game',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const ordinarySnap = pipeline.captureSwitchSnapshot();
+    assert.equal(ordinarySnap.captionGameSessionId, '');
+    h.window.appState.assistantTurnId = null;
+    pipeline.reset('character-switch');
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-game-window-state-change', {
+        detail: { action: 'closed', sessionId: 'unrelated-game-99', gameType: 'gomoku' },
+    }));
+
+    const eventsBeforeOrdinaryRollback = h.captionEvents.length;
+    assert.equal(pipeline.restoreSwitchSnapshot(ordinarySnap), true);
+    assert.ok(hostCaption && hostCaption.text === '普通聊天的口播字幕。', 'ordinary turn caption must still restore');
+    assert.ok(h.captionEvents.length > eventsBeforeOrdinaryRollback);
+
+    // 3) Per-session game close isolation: a late close for game session B must NOT revoke active game session A
+    h.window.appState.assistantTurnId = 'turn-game-A';
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-assistant-turn-start', {
+        detail: {
+            turnId: 'turn-game-A',
+            meta: { source: 'game_llm', mirror: { session_id: 'game-sess-A' } },
+        },
+    }));
+    pipeline.beginTurn({ turnId: 'turn-game-A' });
+    h.window.appendMessage('A 局还没关，字幕应该保住！', 'gemini', true, {
+        turn_id: 'turn-game-A',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const snapA = pipeline.captureSwitchSnapshot();
+    h.window.appState.assistantTurnId = null;
+    pipeline.reset('character-switch');
+    h.window.dispatchEvent(new h.context.CustomEvent('neko-game-window-state-change', {
+        detail: { action: 'closed', sessionId: 'game-sess-B-late', gameType: 'gomoku' },
+    }));
+    assert.equal(pipeline.restoreSwitchSnapshot(snapA), true);
+    assert.ok(
+        hostCaption && hostCaption.text === 'A 局还没关，字幕应该保住！',
+        'closing an unrelated named game session B must not revoke game session A caption',
+    );
+});
+
+test('adv-desktop P1 #1 & #2: early/post-clear rollback never clobbers newer turns or resurrects sealed/completed turn lifecycle', () => {
+    const earlyStartAnchor = '            const wsClosed = typeof WebSocket !== \'undefined\' ? WebSocket.CLOSED : 3;';
+    const earlyEndAnchor = '            chatUiClearedForSwitch = false;';
+    const earlyStart = APP_CHARACTER_SOURCE.indexOf(earlyStartAnchor);
+    const earlyEnd = APP_CHARACTER_SOURCE.indexOf(earlyEndAnchor, earlyStart);
+    assert.ok(earlyStart >= 0 && earlyEnd > earlyStart, 'failed to slice app-character early rollback block');
+    const earlyRollbackSlice = APP_CHARACTER_SOURCE.slice(earlyStart, earlyEnd);
+
+    const mergeStartAnchor = '            if (previousChatTurnState && typeof previousChatTurnState === \'object\' && previousAssistantTurnLifecycle) {';
+    const mergeEndAnchor = '            chatUiClearedForSwitch = true;';
+    const mergeStart = APP_CHARACTER_SOURCE.indexOf(mergeStartAnchor);
+    const mergeEnd = APP_CHARACTER_SOURCE.indexOf(mergeEndAnchor, mergeStart);
+    assert.ok(mergeStart >= 0 && mergeEnd > mergeStart, 'failed to slice app-character lifecycle merge block');
+    const mergeSlice = APP_CHARACTER_SOURCE.slice(mergeStart, mergeEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    const S = h.window.appState;
+    const oldSocket = { id: 'old-sock' };
+
+    const runner = vm.runInNewContext(
+        `(function () {
+            function runEarlyRollback(previousAssistantTurnLifecycle) {
+                var chatUiClearedForSwitch = false;
+                var _switchOldSocket = oldSocket;
+                ${earlyRollbackSlice}
+            }
+            function runLifecycleMerge(previousChatTurnState, previousAssistantTurnLifecycle) {
+                var _switchOldSocket = oldSocket;
+                ${mergeSlice}
+                return previousChatTurnState;
+            }
+            return { runEarlyRollback: runEarlyRollback, runLifecycleMerge: runLifecycleMerge };
+        })()`,
+        { window: h.window, S, oldSocket, String },
+    );
+
+    const oldLifecycle = {
+        assistantTurnId: 'turn-old',
+        assistantPendingTurnServerId: 'srv-old',
+        assistantTurnAwaitingBubble: true,
+        assistantTurnRequestId: 'req-old',
+    };
+
+    // PROBE 1A: Early rollback when pipeline already switched to 'turn-new' must NOT clobber S back to 'turn-old'
+    S.socket = oldSocket;
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+    S.assistantTurnRequestId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnSettledId = null;
+    pipeline.beginTurn({ turnId: 'turn-new' });
+    runner.runEarlyRollback(oldLifecycle);
+    assert.equal(S.assistantTurnId, null, 'early rollback must read pipeline.getSnapshot().turnId and skip mismatched turn');
+    assert.equal(S.assistantTurnAwaitingBubble, false, 'must not resurrect awaitingBubble for superseded turn');
+
+    // PROBE 1B: Early rollback when turn-old was already sealed/completed must NOT resurrect awaitingBubble
+    pipeline.beginTurn({ turnId: 'turn-old' });
+    pipeline.sealTurnEnd('turn-old');
+    S.assistantTurnCompletedId = 'turn-old';
+    runner.runEarlyRollback(oldLifecycle);
+    assert.equal(S.assistantTurnId, null, 'early rollback must not resurrect sealed turnId');
+    assert.equal(S.assistantTurnAwaitingBubble, false, 'early rollback must not resurrect awaitingBubble on sealed turn');
+
+    // Positive early rollback: unsealed matching turn-old restores all 4 fields cleanly
+    S.assistantTurnCompletedId = null;
+    pipeline.beginTurn({ turnId: 'turn-old' });
+    runner.runEarlyRollback(oldLifecycle);
+    assert.equal(S.assistantTurnId, 'turn-old');
+    assert.equal(S.assistantPendingTurnServerId, 'srv-old');
+    assert.equal(S.assistantTurnAwaitingBubble, true);
+    assert.equal(S.assistantTurnRequestId, 'req-old');
+
+    // PROBE 2A: Post-clear merge AND restoreSwitchSnapshot must NEVER resurrect lifecycle on endSealed snapshot
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+    S.assistantTurnRequestId = null;
+    pipeline.beginTurn({ turnId: 'turn-old' });
+    pipeline.sealTurnEnd('turn-old');
+    const sealedSnap = runner.runLifecycleMerge(pipeline.captureSwitchSnapshot(), oldLifecycle);
+    assert.equal(sealedSnap.endSealed, true);
+    assert.equal(sealedSnap.assistantTurnId, null, 'app-character merge must skip endSealed snapshots');
+    assert.equal(sealedSnap.assistantTurnAwaitingBubble, false);
+    // Even if a caller manually passes a polluted endSealed snapshot directly to restoreSwitchSnapshot:
+    const pollutedSealedSnap = Object.assign({}, sealedSnap, oldLifecycle);
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(pollutedSealedSnap), true);
+    assert.equal(S.assistantTurnId, null, 'restoreSwitchSnapshot must block lifecycle resurrection when endSealed');
+    assert.equal(S.assistantTurnAwaitingBubble, false);
+
+    // PROBE 2B: Post-clear merge AND restoreSwitchSnapshot must NEVER mix turn-old lifecycle into turn-2 snapshot
+    pipeline.beginTurn({ turnId: 'turn-2' });
+    const turn2Snap = runner.runLifecycleMerge(pipeline.captureSwitchSnapshot(), oldLifecycle);
+    assert.equal(turn2Snap.turnId, 'turn-2');
+    assert.equal(turn2Snap.assistantTurnId, null, 'app-character merge must skip mismatched turn-old lifecycle');
+    const pollutedCrossTurnSnap = Object.assign({}, turn2Snap, oldLifecycle);
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(pollutedCrossTurnSnap), true);
+    assert.equal(S.assistantTurnId, 'turn-2', 'restoreSwitchSnapshot must keep _state.turnId instead of conflicting snapshot.assistantTurnId');
+    assert.equal(S.assistantTurnAwaitingBubble, false, 'must not copy mismatched turn awaitingBubble');
+    assert.equal(S.assistantPendingTurnServerId, null, 'must not copy mismatched turn pending server ID');
+});
+
+test('R4 CR pc=4958882766 & Arch Finding: closed old WebSocket never restores active turn, unsealed turn never reschedules GalGame', () => {
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice restorePreviousChatUi from app-character.js');
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const S = h.window.appState;
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    function makeRunner(state) {
+        return vm.runInNewContext(
+            `(function () {
+                var switchHasCommitted = false;
+                var _switchOldSocket = state._switchOldSocket;
+                var chatUiClearedForSwitch = state.chatUiClearedForSwitch;
+                var previousDocumentTitle = 'Old Title';
+                var previousReactSwitchSnapshot = state.previousReactSwitchSnapshot;
+                var previousReactMessages = state.previousReactMessages;
+                var previousChatTurnState = state.previousChatTurnState;
+                var previousAssistantTurnLifecycle = state.previousAssistantTurnLifecycle;
+                ${restoreFnSlice}
+                return { run: restorePreviousChatUi };
+            })()`,
+            {
+                window: h.window,
+                document: { title: 'New Title' },
+                console: { warn() {} },
+                S,
+                WebSocket: WebSocketMock,
+                String,
+                Array,
+                Set,
+                state,
+            },
+        );
+    }
+
+    const oldLifecycle = {
+        assistantTurnId: 'turn-dead-ws',
+        assistantPendingTurnServerId: 'srv-dead-ws',
+        assistantTurnAwaitingBubble: true,
+        assistantTurnRequestId: 'req-dead-ws',
+    };
+
+    // 1) Early failure with S.socket === null and _switchOldSocket CLOSED/CLOSING must NOT restore active turn
+    for (const deadReadyState of [WebSocketMock.CLOSING, WebSocketMock.CLOSED]) {
+        S.socket = null;
+        S.assistantTurnId = null;
+        S.assistantPendingTurnServerId = null;
+        S.assistantTurnAwaitingBubble = false;
+        S.assistantTurnRequestId = null;
+        h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-dead-ws' });
+        makeRunner({
+            _switchOldSocket: { readyState: deadReadyState },
+            chatUiClearedForSwitch: false,
+            previousAssistantTurnLifecycle: oldLifecycle,
+            previousReactSwitchSnapshot: null,
+            previousReactMessages: null,
+            previousChatTurnState: null,
+        }).run();
+        assert.equal(S.assistantTurnId, null, `readyState=${deadReadyState} must not restore assistantTurnId`);
+        assert.equal(S.assistantTurnAwaitingBubble, false, `readyState=${deadReadyState} must not restore awaitingBubble`);
+    }
+
+    // 2) Post-clear failure with S.socket === null and _switchOldSocket CLOSED:
+    //    history messages restore, but restoreTurnLifecycle=false, rescheduleGalgame=false, pipeline NOT restored
+    let hostRestoreCalls = [];
+    let pipelineRestoreCalls = 0;
+    const origPipelineRestore = h.window.AssistantTurnPipeline.restoreSwitchSnapshot;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    h.window.AssistantTurnPipeline.restoreSwitchSnapshot = (snap) => {
+        pipelineRestoreCalls += 1;
+        return origPipelineRestore(snap);
+    };
+    h.window.reactChatWindowHost = {
+        restoreSwitchSnapshot(snap, opts) {
+            hostRestoreCalls.push({ snap, opts });
+        },
+    };
+    const fakeReactSnap = { messages: [{ id: 'm1', role: 'assistant', status: 'sent' }] };
+    S.socket = null;
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.CLOSED },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: oldLifecycle,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: 'turn-dead-ws', endSealed: false, assistantTurnId: 'turn-dead-ws' },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1, 'history messages must still restore when old socket closed');
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: false,
+    }, 'closed old socket must disable both GalGame reschedule and turnLifecycle restore');
+    assert.equal(pipelineRestoreCalls, 0, 'closed old socket must not restore active turn into pipeline');
+
+    // 3) Post-clear failure with S.socket === null and _switchOldSocket OPEN, UNSEALED turn:
+    //    restores active turn + turnLifecycle, but MUST NOT reschedule GalGame prematurely
+    hostRestoreCalls = [];
+    pipelineRestoreCalls = 0;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.OPEN },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: oldLifecycle,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: 'turn-live-unsealed', endSealed: false, assistantTurnId: 'turn-live-unsealed' },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: true,
+    }, 'unsealed active turn must restore turnLifecycle without triggering premature GalGame fetch');
+    assert.equal(pipelineRestoreCalls, 1, 'live open socket must restore active unsealed turn into pipeline');
+
+    // 3b) Awaiting-bubble turn (turnId null, assistantTurnAwaitingBubble true, endSealed false) also blocks GalGame
+    hostRestoreCalls = [];
+    pipelineRestoreCalls = 0;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.OPEN },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: oldLifecycle,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: null, endSealed: false, assistantTurnId: 'turn-awaiting', assistantTurnAwaitingBubble: true },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: true,
+    }, 'awaiting-bubble turn must restore turnLifecycle without triggering premature GalGame fetch');
+    assert.equal(pipelineRestoreCalls, 1);
+
+    // 4) Post-clear failure with S.socket === null and _switchOldSocket OPEN, SEALED turn:
+    //    restores turn + turnLifecycle AND allows GalGame reschedule
+    hostRestoreCalls = [];
+    pipelineRestoreCalls = 0;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    makeRunner({
+        _switchOldSocket: { readyState: WebSocketMock.OPEN },
+        chatUiClearedForSwitch: true,
+        previousAssistantTurnLifecycle: null,
+        previousReactSwitchSnapshot: fakeReactSnap,
+        previousReactMessages: null,
+        previousChatTurnState: { turnId: 'turn-live-sealed', endSealed: true },
+    }).run();
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: true,
+        restoreTurnLifecycle: true,
+    }, 'sealed turn on open old socket must allow GalGame reschedule');
+    assert.equal(pipelineRestoreCalls, 1);
+});
+
+test('R4 CR pc=4958882774: closing minigame BEFORE character switch keeps its caption revoked across rollback without blocking ordinary or other game turns', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let hostCaption = null;
+    const hostCaptionWrites = [];
+    const replayEvents = [];
+
+    h.window.reactChatWindowHost = Object.assign({}, h.window.reactChatWindowHost || {}, {
+        getCompactCaption: () => hostCaption,
+        setCompactCaption: (cap) => {
+            hostCaption = cap;
+            hostCaptionWrites.push(cap);
+        },
+        getCompactCaptionGameSessionId: () => '',
+        isCompactCaptionGameSessionRevoked: () => false,
+    });
+    h.window.addEventListener('neko-compact-caption-update', (ev) => {
+        if (ev && ev.detail && ev.detail.__replay === true) {
+            replayEvents.push(ev.detail);
+        }
+    });
+
+    // 1) Game turn T1 emits caption -> populates both host and adapter local captionSegments
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: {
+            turnId: 'turn-preclose-game',
+            meta: { source: 'game_route', mirror: { session_id: 'sess-preclose' } },
+        },
+    });
+    pipeline.beginTurn({ turnId: 'turn-preclose-game' });
+    h.window.appendMessage('足球进啦！', 'gemini', true, {
+        turn_id: 'turn-preclose-game',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-preclose-game');
+
+    // 2) User closes the game BEFORE switching character (host clears caption, adapter records turn revocation)
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'closed', sessionId: 'sess-preclose', gameType: 'soccer' },
+    });
+
+    // 3) User switches character -> captureSwitchSnapshot -> clear -> rollback
+    const preclosedSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(preclosedSnap.captionRevokedByGameClose, true);
+    assert.equal(preclosedSnap.compactCaption, null);
+    pipeline.reset('character-switch');
+    // Even if the same game session re-opens before rollback without starting a new turn, T1 stays revoked
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'opened', sessionId: 'sess-preclose', gameType: 'soccer' },
+    });
+    assert.ok(hostCaptionWrites.every((w) => w === null), 'switch reset may only clear host caption with null');
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    assert.equal(pipeline.restoreSwitchSnapshot(preclosedSnap), true);
+    assert.equal(hostCaption, null, 'rollback must NOT write revoked pre-closed game caption back to host');
+    assert.equal(hostCaptionWrites.length, 0, 'rollback must NOT invoke host.setCompactCaption for revoked game turn');
+    assert.equal(replayEvents.length, 0, 'rollback must NOT dispatch replay events for revoked game turn');
+
+    // 4) Ordinary chat turn after closed game STILL restores cleanly
+    h.window.appState.assistantTurnId = 'turn-ordinary-after-close';
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: { turnId: 'turn-ordinary-after-close', meta: { source: 'chat' } },
+    });
+    pipeline.beginTurn({ turnId: 'turn-ordinary-after-close' });
+    h.window.appendMessage('普通聊天回复', 'gemini', true, {
+        turn_id: 'turn-ordinary-after-close',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const ordinarySnap = pipeline.captureSwitchSnapshot();
+    assert.equal(ordinarySnap.captionRevokedByGameClose, false);
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(ordinarySnap), true);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-ordinary-after-close', 'ordinary chat caption must still restore');
+    assert.equal(replayEvents.length, 1);
+
+    // 5) Another game session (sess-other) STILL restores cleanly
+    h.window.appState.assistantTurnId = 'turn-other-game';
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'opened', sessionId: 'sess-other', gameType: 'chess' },
+    });
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: {
+            turnId: 'turn-other-game',
+            meta: { source: 'game_route', mirror: { session_id: 'sess-other' } },
+        },
+    });
+    pipeline.beginTurn({ turnId: 'turn-other-game' });
+    h.window.appendMessage('轮到我走棋了', 'gemini', true, {
+        turn_id: 'turn-other-game',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    const otherGameSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(otherGameSnap.captionRevokedByGameClose, false);
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    pipeline.reset('character-switch');
+    assert.equal(pipeline.restoreSwitchSnapshot(otherGameSnap), true);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-other-game', 'other open game caption must still restore');
+    assert.equal(replayEvents.length, 1);
+});
+
+test('Greptile P2 pc=4959369315: closed old WS still restores completed spoken-only compact caption without resurrecting active turn', () => {
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice restorePreviousChatUi from app-character.js');
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    const S = h.window.appState;
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    let hostCaption = null;
+    const hostCaptionWrites = [];
+    const replayEvents = [];
+    const hostRestoreCalls = [];
+
+    h.window.reactChatWindowHost = Object.assign({}, h.window.reactChatWindowHost || {}, {
+        getCompactCaption: () => hostCaption,
+        setCompactCaption: (cap) => {
+            hostCaption = cap;
+            hostCaptionWrites.push(cap);
+        },
+        restoreSwitchSnapshot: (snap, opts) => {
+            hostRestoreCalls.push({ snap, opts });
+        },
+    });
+    h.window.addEventListener('neko-compact-caption-update', (ev) => {
+        if (ev && ev.detail && ev.detail.__replay === true) {
+            replayEvents.push(ev.detail);
+        }
+    });
+
+    function runRestore(state) {
+        return vm.runInNewContext(
+            `(function () {
+                var switchHasCommitted = false;
+                var _switchOldSocket = state._switchOldSocket;
+                var chatUiClearedForSwitch = true;
+                var previousDocumentTitle = 'Old Title';
+                var previousReactSwitchSnapshot = state.previousReactSwitchSnapshot;
+                var previousReactMessages = null;
+                var previousChatTurnState = state.previousChatTurnState;
+                var previousAssistantTurnLifecycle = state.previousAssistantTurnLifecycle || null;
+                ${restoreFnSlice}
+                restorePreviousChatUi();
+            })()`,
+            {
+                window: h.window,
+                document: { title: 'New Title' },
+                console: { warn() {} },
+                S,
+                WebSocket: WebSocketMock,
+                String,
+                Array,
+                Set,
+                state,
+            },
+        );
+    }
+
+    // 1) Completed spoken-only turn (no message rows, endSealed=true), old WS CLOSED during failed switch
+    pipeline.beginTurn({ turnId: 'turn-spoken-done' });
+    h.window.appendMessage('这是一段纯口播的完整回复。', 'gemini', true, {
+        turn_id: 'turn-spoken-done',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    pipeline.sealTurnEnd('turn-spoken-done');
+    const completedSpokenSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(completedSpokenSnap.endSealed, true);
+    assert.ok(completedSpokenSnap.compactCaption && completedSpokenSnap.compactCaption.turnId === 'turn-spoken-done');
+
+    // Switch clears state and retires socket; old WS closes before rollback
+    pipeline.reset('character-switch');
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    hostRestoreCalls.length = 0;
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantPendingTurnServerId = null;
+    S.assistantTurnAwaitingBubble = false;
+
+    runRestore({
+        _switchOldSocket: { readyState: WebSocketMock.CLOSED },
+        previousReactSwitchSnapshot: { messages: [] },
+        previousChatTurnState: completedSpokenSnap,
+    });
+
+    assert.equal(hostRestoreCalls.length, 1);
+    assert.deepEqual({ ...hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: false,
+    });
+    assert.equal(pipeline.hasActiveTurnState(), false, 'captionOnly restore must NOT resurrect pipeline active turn state');
+    assert.equal(S.assistantTurnId, null, 'captionOnly restore must NOT resurrect S.assistantTurnId');
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-spoken-done', 'completed spoken-only caption must be restored');
+    assert.equal(hostCaption.text, '这是一段纯口播的完整回复。');
+    assert.equal(hostCaption.isEnded, true);
+    assert.equal(hostCaption.isTurnEnded, true);
+    assert.equal(replayEvents.length, 1);
+    assert.equal(replayEvents[0].isEnded, true);
+    assert.equal(replayEvents[0].isTurnEnded, true);
+
+    // 1b) Consecutive second failed switch after captionOnly restore STILL captures & restores the detached completed caption
+    const secondSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(secondSnap.turnId, null, 'pipeline remains idle after captionOnly restore');
+    assert.ok(
+        secondSnap.compactCaption
+        && secondSnap.compactCaption.turnId === 'turn-spoken-done'
+        && secondSnap.compactCaption.isTurnEnded === true,
+        'captureSwitchSnapshot must preserve detached completed host caption across consecutive failed switches',
+    );
+    pipeline.reset('character-switch');
+    hostCaption = null;
+    replayEvents.length = 0;
+    runRestore({
+        _switchOldSocket: { readyState: WebSocketMock.CLOSED },
+        previousReactSwitchSnapshot: { messages: [] },
+        previousChatTurnState: secondSnap,
+    });
+    assert.equal(pipeline.hasActiveTurnState(), false);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-spoken-done' && hostCaption.isTurnEnded === true);
+    assert.equal(replayEvents.length, 1);
+
+    // 2) Minimal completed snapshot without compactCaption falls back to spokenText without mutating pipeline state
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    replayEvents.length = 0;
+    const minimalSnap = {
+        turnId: 'turn-spoken-minimal',
+        endSealed: true,
+        spokenText: '兜底口播完成句。',
+        spokenSplit: true,
+        fullText: '',
+        compactCaption: null,
+    };
+    assert.equal(pipeline.restoreSwitchSnapshot(minimalSnap, { captionOnly: true }), true);
+    assert.equal(pipeline.hasActiveTurnState(), false);
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-spoken-minimal' && hostCaption.text === '兜底口播完成句。');
+    assert.equal(hostCaption.isEnded, true);
+    assert.equal(hostCaption.isTurnEnded, true);
+
+    // 3) Unsealed turn refuses captionOnly restore even if called directly
+    hostCaption = null;
+    replayEvents.length = 0;
+    assert.equal(
+        pipeline.restoreSwitchSnapshot(
+            Object.assign({}, completedSpokenSnap, { endSealed: false }),
+            { captionOnly: true },
+        ),
+        false,
+        'captionOnly must refuse unsealed turns',
+    );
+    assert.equal(hostCaption, null);
+
+    // 4) Revoked game caption stays suppressed under captionOnly
+    assert.equal(
+        pipeline.restoreSwitchSnapshot(
+            Object.assign({}, completedSpokenSnap, { captionRevokedByGameClose: true }),
+            { captionOnly: true },
+        ),
+        false,
+        'captionOnly must respect game-close caption revocation',
+    );
+    assert.equal(hostCaption, null);
+
+    // 5) When a new WebSocket has already taken over S.socket, old completed caption must NOT be written back
+    hostCaption = null;
+    replayEvents.length = 0;
+    const oldSock = { readyState: WebSocketMock.CLOSED };
+    const newSock = { readyState: WebSocketMock.OPEN };
+    S.socket = newSock;
+    runRestore({
+        _switchOldSocket: oldSock,
+        previousReactSwitchSnapshot: { messages: [] },
+        previousChatTurnState: completedSpokenSnap,
+    });
+    assert.equal(hostCaption, null, 'must NOT restore old completed caption after a new socket has taken over');
+    assert.equal(replayEvents.length, 0);
+
+    // 6) Fallback text strips [play_music:...] directives under captionOnly
+    hostCaption = null;
+    replayEvents.length = 0;
+    assert.equal(
+        pipeline.restoreSwitchSnapshot(
+            {
+                turnId: 'turn-spoken-music-tag',
+                endSealed: true,
+                spokenText: '来听歌吧[play_music:night-song] ',
+                spokenSplit: true,
+                fullText: '',
+                compactCaption: null,
+            },
+            { captionOnly: true },
+        ),
+        true,
+    );
+    assert.ok(hostCaption && hostCaption.text === '来听歌吧' && hostCaption.lastSegmentText === '来听歌吧');
+});
+
+test('CodeRabbit R4 pc=4959435565: late continuation frames after game close are blocked by _revokedGameCaptionTurnIds while new turns recover', () => {
+    const h = createPipelineHarness({ mergeMessages: false });
+    const pipeline = h.window.AssistantTurnPipeline;
+    let hostCaption = null;
+    const hostCaptionWrites = [];
+    const captionEvents = [];
+
+    h.window.reactChatWindowHost = Object.assign({}, h.window.reactChatWindowHost || {}, {
+        getCompactCaption: () => hostCaption,
+        setCompactCaption: (cap) => {
+            hostCaption = cap;
+            hostCaptionWrites.push(cap);
+        },
+    });
+    h.window.addEventListener('neko-compact-caption-update', (ev) => {
+        if (ev && ev.detail) captionEvents.push(ev.detail);
+    });
+
+    // 1) Game mirror turn starts and publishes live compact caption
+    h.window.appState.assistantTurnId = 'turn-game-late-frame';
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'opened', sessionId: 'sess-late-frame', gameType: 'soccer' },
+    });
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: {
+            turnId: 'turn-game-late-frame',
+            meta: { source: 'game_route', mirror: { session_id: 'sess-late-frame' } },
+        },
+    });
+    pipeline.beginTurn({ turnId: 'turn-game-late-frame' });
+    h.window.appendMessage('开局第一句。', 'gemini', true, {
+        turn_id: 'turn-game-late-frame',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-game-late-frame');
+    assert.equal(captionEvents.length, 1);
+
+    // 2) User closes the game window (host clears caption, adapter records turn in _revokedGameCaptionTurnIds)
+    h.window.dispatchEvent({
+        type: 'neko-game-window-state-change',
+        detail: { action: 'closed', sessionId: 'sess-late-frame', gameType: 'soccer' },
+    });
+    hostCaption = null;
+    hostCaptionWrites.length = 0;
+    captionEvents.length = 0;
+
+    // 3) Late isNewMessage=false continuation frames (spoken-only and visible-text) MUST NOT write back to host
+    h.window.appendMessage('迟到的口播续帧。', 'gemini', false, {
+        turn_id: 'turn-game-late-frame',
+        ui_enabled: false,
+        tts_enabled: true,
+    });
+    h.window.appendMessage('迟到的正文续帧。', 'gemini', false, {
+        turn_id: 'turn-game-late-frame',
+        ui_enabled: true,
+        tts_enabled: true,
+    });
+    assert.equal(hostCaption, null, 'late continuation frame after game close must NOT repopulate host caption');
+    assert.equal(hostCaptionWrites.length, 0, 'late continuation frame must NOT call host.setCompactCaption');
+    assert.equal(captionEvents.length, 0, 'late continuation frame must NOT dispatch neko-compact-caption-update');
+    const postCloseSnap = pipeline.captureSwitchSnapshot();
+    assert.equal(postCloseSnap.captionRevokedByGameClose, true);
+    assert.equal(postCloseSnap.compactCaption, null);
+
+    // 3b) Real WebSocket gemini_response entry path (CodeRabbit rev=6388212735 Nitpick):
+    //     closing game A and then feeding renderable frames with game A mirror metadata
+    //     through the real app-websocket.js gemini_response handler (which triggers
+    //     ensureAssistantTurnStarted -> neko-assistant-turn-start) MUST NOT clear
+    //     _revokedGameCaptionTurnIds or write back host caption.
+    const wsStartFnAnchor = '    function ensureAssistantTurnStarted(source, serverTurnId, responseMeta, requestId) {';
+    const wsStartFnEndAnchor = '    function emitAssistantSpeechCancel(source) {';
+    const wsStartFnStart = APP_WEBSOCKET_SOURCE.indexOf(wsStartFnAnchor);
+    const wsStartFnEnd = APP_WEBSOCKET_SOURCE.indexOf(wsStartFnEndAnchor, wsStartFnStart);
+    assert.ok(wsStartFnStart >= 0 && wsStartFnEnd > wsStartFnStart, 'failed to slice ensureAssistantTurnStarted');
+    const wsStartFnSlice = APP_WEBSOCKET_SOURCE.slice(wsStartFnStart, wsStartFnEnd);
+
+    const wsGeminiStartAnchor = "                if (response.type === 'gemini_response') {";
+    const wsGeminiEndAnchor = '                // -------- response_discarded --------';
+    const wsGeminiStart = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiStartAnchor);
+    const wsGeminiEnd = APP_WEBSOCKET_SOURCE.indexOf(wsGeminiEndAnchor, wsGeminiStart);
+    assert.ok(wsGeminiStart >= 0 && wsGeminiEnd > wsGeminiStart, 'failed to slice gemini_response handler');
+    const wsGeminiSlice = APP_WEBSOCKET_SOURCE.slice(wsGeminiStart, wsGeminiEnd);
+
+    const turnStartEvents = [];
+    h.window.addEventListener('neko-assistant-turn-start', (ev) => {
+        if (ev && ev.detail) turnStartEvents.push(ev.detail);
+    });
+    let localTurnSeq = 0;
+    const wsRunner = vm.runInNewContext(
+        `(function () {
+            function normalizeAssistantTurnId(id) {
+                return id ? String(id).trim() : null;
+            }
+            function allocateAssistantTurnId(id) {
+                return normalizeAssistantTurnId(id) || ('turn-local-' + (++localTurnSeq));
+            }
+            function resolveAssistantRequestId(reqId, meta) {
+                return reqId || (meta && meta.request_id) || null;
+            }
+            function getRenderableAssistantChunkText(text) {
+                return typeof text === 'string' ? text.trim() : '';
+            }
+            function isVisitAssistantMirrorResponse() { return false; }
+            function clearPendingAssistantTurnStart() {
+                S.assistantPendingTurnServerId = null;
+                S.assistantTurnAwaitingBubble = false;
+            }
+            function logAssistantLifecycle() {}
+            function emitAssistantLifecycleEvent(name, detail) {
+                window.dispatchEvent({ type: name, detail: detail });
+            }
+            ${wsStartFnSlice}
+            function handleGeminiFrame(response) {
+                ${wsGeminiSlice}
+                }
+            }
+            return { handleGeminiFrame: handleGeminiFrame };
+        })()`,
+        {
+            window: h.window,
+            S: h.window.appState,
+            console: { log() {}, warn() {} },
+            Date,
+            Array,
+            String,
+            localTurnSeq,
+        },
+    );
+
+    // Same revoked turn_id via real WS handler (isNewMessage=true -> fires neko-assistant-turn-start)
+    // Uses actual badminton mirror source 'game-llm-result' + mirror.session_id (without game_route)
+    wsRunner.handleGeminiFrame({
+        type: 'gemini_response',
+        isNewMessage: true,
+        turn_id: 'turn-game-late-frame',
+        text: '关闭后通过真实 WS 入口到达的同轮游戏帧。',
+        metadata: { source: 'game-llm-result', mirror: { session_id: 'sess-late-frame' } },
+    });
+    // Brand-new turn_id for the same closed game A via game_route.session_id shape
+    wsRunner.handleGeminiFrame({
+        type: 'gemini_response',
+        isNewMessage: true,
+        turn_id: 'turn-game-late-frame-2',
+        text: '关闭后通过真实 WS 入口到达的另一轮已关游戏帧。',
+        metadata: { source: 'game_route', game_route: { session_id: 'sess-late-frame', game_type: 'soccer' } },
+    });
+    assert.equal(turnStartEvents.length, 2, 'real WS entry must dispatch neko-assistant-turn-start for both frames');
+    assert.equal(hostCaption, null, 'late closed-game frame via real WS entry must NOT write back host caption');
+    assert.equal(hostCaptionWrites.length, 0, 'late closed-game frame via real WS entry must NOT call host.setCompactCaption');
+    assert.equal(captionEvents.length, 0, 'late closed-game frame via real WS entry must NOT emit compact caption event');
+
+    // 4) Subsequent normal new turn via the SAME real WS entry clears revocation and writes host caption normally
+    wsRunner.handleGeminiFrame({
+        type: 'gemini_response',
+        isNewMessage: true,
+        turn_id: 'turn-normal-after-late-frame',
+        text: '正常新轮次字幕。',
+        meta: { source: 'chat' },
+    });
+    assert.ok(hostCaption && hostCaption.turnId === 'turn-normal-after-late-frame');
+    assert.equal(hostCaption.text, '正常新轮次字幕。');
+    assert.equal(captionEvents.length, 1);
+});
+
+test('CodeRabbit rev=6388212735 Arch Finding: retired old WS dropping turn_end prevents rollback from resurrecting unsealed active turn', () => {
+    const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
+    const onMsgEndAnchor = '            // Binary audio data';
+    const onMsgStart = APP_WEBSOCKET_SOURCE.indexOf(onMsgStartAnchor);
+    const onMsgEnd = APP_WEBSOCKET_SOURCE.indexOf(onMsgEndAnchor, onMsgStart);
+    assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart, 'failed to slice retired-socket guard from app-websocket.js');
+    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart, onMsgEnd);
+
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart, 'failed to slice restorePreviousChatUi from app-character.js');
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const S = h.window.appState;
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    function attachRealRetiredGuard(socket) {
+        S.socket = socket;
+        vm.runInNewContext(
+            `(function () {
+                var _thisSocket = S.socket;
+                ${onMsgGuardSlice}
+                };
+            })()`,
+            {
+                window: h.window,
+                S,
+                Blob: class FakeBlob {},
+                JSON,
+                Number,
+                console: { log() {}, warn() {} },
+            },
+        );
+    }
+
+    function runPostClearRollback(oldSocket, previousChatTurnState) {
+        const hostRestoreCalls = [];
+        let pipelineRestoreCalls = 0;
+        const origRestore = h.window.AssistantTurnPipeline.restoreSwitchSnapshot;
+        h.window.AssistantTurnPipeline.restoreSwitchSnapshot = (snap, opts) => {
+            pipelineRestoreCalls += 1;
+            return origRestore(snap, opts);
+        };
+        h.window.reactChatWindowHost = {
+            restoreSwitchSnapshot(snap, opts) {
+                hostRestoreCalls.push({ snap, opts });
+            },
+        };
+        try {
+            vm.runInNewContext(
+                `(function () {
+                    var switchHasCommitted = false;
+                    var _switchOldSocket = oldSocket;
+                    var chatUiClearedForSwitch = true;
+                    var previousDocumentTitle = 'Old Title';
+                    var previousReactSwitchSnapshot = { messages: [{ id: 'm1', role: 'assistant', status: 'sent' }] };
+                    var previousReactMessages = null;
+                    var previousChatTurnState = snap;
+                    var previousAssistantTurnLifecycle = null;
+                    ${restoreFnSlice}
+                    restorePreviousChatUi();
+                })()`,
+                {
+                    window: h.window,
+                    document: { title: 'New Title' },
+                    console: { warn() {} },
+                    S,
+                    WebSocket: WebSocketMock,
+                    String,
+                    Array,
+                    Set,
+                    oldSocket,
+                    snap: previousChatTurnState,
+                },
+            );
+        } finally {
+            h.window.AssistantTurnPipeline.restoreSwitchSnapshot = origRestore;
+        }
+        return { hostRestoreCalls, pipelineRestoreCalls };
+    }
+
+    // 1) All server turn-termination frames dropped while old WS is retired (S.socket === null)
+    //    must prevent rollback from resurrecting unsealed active turn IDs or unended lifecycle.
+    const terminalPayloads = [
+        { type: 'system', data: 'turn end' },
+        { type: 'system', data: 'turn end agent_callback' },
+        { type: 'response_discarded', will_retry: false, reason: 'safety' },
+        { type: 'session_ended_by_server', input_mode: 'text' },
+        { type: 'user_activity', interrupted_speech_id: 'sp-1' },
+    ];
+    for (const payload of terminalPayloads) {
+        const oldSock = { readyState: WebSocketMock.OPEN };
+        attachRealRetiredGuard(oldSock);
+        // Simulate switch retiring old socket (app-character.js L1606)
+        oldSock._nekoDroppedTurnTerminal = false;
+        S.socket = null;
+        S.assistantTurnId = null;
+        S.assistantPendingTurnServerId = null;
+        S.assistantTurnAwaitingBubble = false;
+        S.assistantTurnCompletedId = null;
+        S.assistantTurnSettledId = null;
+        h.window.AssistantTurnPipeline.reset('character-switch');
+
+        // Server delivers terminal frame while S.socket === null
+        oldSock.onmessage({ data: JSON.stringify(payload) });
+        assert.equal(
+            oldSock._nekoDroppedTurnTerminal,
+            true,
+            `retired socket must record dropped terminal frame: ${JSON.stringify(payload)}`,
+        );
+
+        const res = runPostClearRollback(oldSock, {
+            turnId: 'turn-retired-unsealed',
+            endSealed: false,
+            assistantTurnId: 'turn-retired-unsealed',
+            assistantPendingTurnServerId: 'srv-retired',
+            assistantTurnAwaitingBubble: true,
+        });
+        assert.equal(res.hostRestoreCalls.length, 1, 'chat history messages must still restore');
+        assert.deepEqual(
+            { ...res.hostRestoreCalls[0].opts },
+            { rescheduleGalgame: false, restoreTurnLifecycle: false },
+            `dropped ${payload.type} must block unended turnLifecycle restore & GalGame reschedule`,
+        );
+        assert.equal(res.pipelineRestoreCalls, 0, `dropped ${payload.type} must not resurrect unsealed pipeline state`);
+        assert.equal(S.assistantTurnId, null, 'S.assistantTurnId must stay null after dropped terminal frame');
+        assert.equal(S.assistantTurnAwaitingBubble, false, 'S.assistantTurnAwaitingBubble must stay false');
+        assert.equal(h.window.AssistantTurnPipeline.isInFlight(), false, 'pipeline must stay idle');
+    }
+
+    // 2) Control: non-terminal frames (response_discarded with will_retry=true, pong) while retired
+    //    keep _nekoDroppedTurnTerminal=false so genuinely in-flight unsealed turns still restore.
+    const controlSock = { readyState: WebSocketMock.OPEN };
+    attachRealRetiredGuard(controlSock);
+    controlSock._nekoDroppedTurnTerminal = false;
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnSettledId = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    controlSock.onmessage({ data: JSON.stringify({ type: 'pong' }) });
+    controlSock.onmessage({ data: JSON.stringify({ type: 'response_discarded', will_retry: true }) });
+    assert.equal(controlSock._nekoDroppedTurnTerminal, false);
+    const controlRes = runPostClearRollback(controlSock, {
+        turnId: 'turn-still-live',
+        endSealed: false,
+        assistantTurnId: 'turn-still-live',
+    });
+    assert.deepEqual({ ...controlRes.hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: true,
+    });
+    assert.equal(controlRes.pipelineRestoreCalls, 1);
+    assert.equal(S.assistantTurnId, 'turn-still-live');
+
+    // 3) Post-clear rollback of an unsealed snapshot whose turn is already marked completed/settled
+    //    in appState must also refuse to resurrect active turn state.
+    const completedSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: false };
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = 'turn-already-done';
+    S.assistantTurnSettledId = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    const completedRes = runPostClearRollback(completedSock, {
+        turnId: 'turn-already-done',
+        endSealed: false,
+        assistantTurnId: 'turn-already-done',
+    });
+    assert.deepEqual({ ...completedRes.hostRestoreCalls[0].opts }, {
+        rescheduleGalgame: false,
+        restoreTurnLifecycle: false,
+    });
+    assert.equal(completedRes.pipelineRestoreCalls, 0);
+    assert.equal(S.assistantTurnId, null);
+
+    // 4) Fallback previousReactMessages branch in app-character.js (when host lacks restoreSwitchSnapshot)
+    //    must also settle orphaned streaming assistant bubbles to 'sent' when !canRestoreActiveTurn.
+    const fallbackMsgs = [];
+    h.window.reactChatWindowHost = {
+        getState: () => ({ messages: [] }),
+        setMessages: (msgs) => { fallbackMsgs.push(...msgs); },
+    };
+    const fallbackSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: true };
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnSettledId = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    vm.runInNewContext(
+        `(function () {
+            var switchHasCommitted = false;
+            var _switchOldSocket = fallbackSock;
+            var chatUiClearedForSwitch = true;
+            var previousDocumentTitle = 'Old Title';
+            var previousReactSwitchSnapshot = null;
+            var previousReactMessages = [
+                { id: 'm-fb-1', role: 'assistant', status: 'streaming', blocks: [{ type: 'text', text: '半截回复' }] },
+                { id: 'm-fb-2', role: 'user', status: 'sent', blocks: [{ type: 'text', text: '你好' }] }
+            ];
+            var previousChatTurnState = { turnId: 'turn-fb', endSealed: false, assistantTurnId: 'turn-fb' };
+            var previousAssistantTurnLifecycle = null;
+            ${restoreFnSlice}
+            restorePreviousChatUi();
+        })()`,
+        {
+            window: h.window,
+            document: { title: 'New Title' },
+            console: { warn() {} },
+            S,
+            WebSocket: WebSocketMock,
+            Object,
+            String,
+            Array,
+            Set,
+            fallbackSock,
+        },
+    );
+    assert.equal(fallbackMsgs.length, 2);
+    assert.equal(fallbackMsgs[0].status, 'sent', 'fallback rollback without active turn must settle streaming assistant bubble');
+    assert.equal(fallbackMsgs[1].status, 'sent');
+
+    // 5) Fallback previousReactMessages branch with ONLY a failed local user bubble when canRestoreActiveTurn=true
+    //    must preserve both the failed user bubble and the still-streaming assistant bubble.
+    const fallbackLiveMsgs = [];
+    h.window.reactChatWindowHost = {
+        getState: () => ({
+            messages: [
+                { id: 'm-fb-failed-user', role: 'user', status: 'failed', blocks: [{ type: 'text', text: '发送失败' }] },
+            ],
+        }),
+        setMessages: (msgs) => { fallbackLiveMsgs.push(...msgs); },
+    };
+    const fallbackLiveSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: false };
+    S.socket = null;
+    S.assistantTurnId = null;
+    S.assistantTurnCompletedId = null;
+    S.assistantTurnSettledId = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    vm.runInNewContext(
+        `(function () {
+            var switchHasCommitted = false;
+            var _switchOldSocket = fallbackLiveSock;
+            var chatUiClearedForSwitch = true;
+            var previousDocumentTitle = 'Old Title';
+            var previousReactSwitchSnapshot = null;
+            var previousReactMessages = [
+                { id: 'm-fb-stream', role: 'assistant', status: 'streaming', blocks: [{ type: 'text', text: '继续流式输出' }] }
+            ];
+            var previousChatTurnState = { turnId: 'turn-fb-live', endSealed: false, assistantTurnId: 'turn-fb-live' };
+            var previousAssistantTurnLifecycle = null;
+            ${restoreFnSlice}
+            restorePreviousChatUi();
+        })()`,
+        {
+            window: h.window,
+            document: { title: 'New Title' },
+            console: { warn() {} },
+            S,
+            WebSocket: WebSocketMock,
+            Object,
+            String,
+            Array,
+            Set,
+            fallbackLiveSock,
+        },
+    );
+    assert.equal(fallbackLiveMsgs.length, 2);
+    assert.equal(fallbackLiveMsgs[0].status, 'streaming', 'failed local user bubble must not settle restorable streaming bubble in fallback branch');
+    assert.equal(fallbackLiveMsgs[1].status, 'failed');
+});
+
+test('CodeRabbit Minor pc=4960427571: pre-retirement response_discarded(!will_retry) during config await blocks rollback resurrection in both early and post-clear paths', () => {
+    const discardAnchor = '                    if (!response.will_retry) {';
+    const discardEndAnchor = '                    window.realisticGeminiCurrentTurnId = null;';
+    const discardStart = APP_WEBSOCKET_SOURCE.indexOf(discardAnchor);
+    const discardEnd = APP_WEBSOCKET_SOURCE.indexOf(discardEndAnchor, discardStart);
+    assert.ok(discardStart >= 0 && discardEnd > discardStart, 'failed to slice live response_discarded handler');
+    const discardSlice = APP_WEBSOCKET_SOURCE.slice(discardStart, discardEnd + discardEndAnchor.length);
+
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart);
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const backfillAnchor = '            if (previousChatTurnState && typeof previousChatTurnState === \'object\' && previousAssistantTurnLifecycle) {';
+    const backfillEndAnchor = '            chatUiClearedForSwitch = true;';
+    const backfillStart = APP_CHARACTER_SOURCE.indexOf(backfillAnchor);
+    const backfillEnd = APP_CHARACTER_SOURCE.indexOf(backfillEndAnchor, backfillStart);
+    assert.ok(backfillStart >= 0 && backfillEnd > backfillStart, 'failed to slice snapshot backfill block');
+    const backfillSlice = APP_CHARACTER_SOURCE.slice(backfillStart, backfillEnd);
+
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    function runLiveResponseDiscarded(h, S, sock, response) {
+        vm.runInNewContext(
+            `(function () {
+                var _thisSocket = sock;
+                function resolveAssistantRequestId(reqId) { return reqId || ''; }
+                function emitAssistantSpeechCancel() { S.assistantSpeechActiveTurnId = null; }
+                function clearPendingAssistantTurnStart() {
+                    S.assistantPendingTurnServerId = null;
+                    S.assistantTurnAwaitingBubble = false;
+                    S.pendingTextTurnSubmitAt = 0;
+                }
+                function clearPendingPartialPolicyStatus() {}
+                ${discardSlice}
+            })()`,
+            {
+                S,
+                sock,
+                response,
+                window: h.window,
+                console: { log() {}, warn() {} },
+                Date,
+                String,
+                CustomEvent: function CustomEvent(type, init) {
+                    return { type, detail: init ? init.detail : null };
+                },
+            },
+        );
+    }
+
+    function runRollbackScenario({ cleared, failOnPreRetireDiscard, willRetry, awaitingOnly }) {
+        const h = createPipelineHarness({ mergeMessages: false });
+        const S = h.window.appState;
+        const oldSock = { readyState: WebSocketMock.OPEN, _nekoDroppedTurnTerminal: false };
+        S.socket = oldSock;
+        S.isSwitchingCatgirl = true;
+        S.assistantTurnCompletedId = null;
+        S.assistantTurnSettledId = null;
+
+        const turnId = awaitingOnly ? null : 'turn-pre-retire-T';
+        if (turnId) {
+            h.window.AssistantTurnPipeline.beginTurn({ turnId });
+            S.assistantTurnId = turnId;
+        } else {
+            S.assistantTurnId = null;
+        }
+        S.assistantPendingTurnServerId = 'srv-pre-retire-T';
+        S.assistantTurnAwaitingBubble = Boolean(awaitingOnly);
+        S.assistantTurnRequestId = 'req-pre-retire-T';
+
+        // Step 1: switchCatgirl try entry captures lifecycle & runs emitAssistantSpeechCancel('character_switch')
+        const previousAssistantTurnLifecycle = {
+            assistantTurnId: S.assistantTurnId || null,
+            assistantPendingTurnServerId: S.assistantPendingTurnServerId || null,
+            assistantTurnAwaitingBubble: Boolean(S.assistantTurnAwaitingBubble),
+            assistantTurnRequestId: S.assistantTurnRequestId || null,
+        };
+        S.assistantTurnId = null;
+        S.assistantPendingTurnServerId = null;
+        S.assistantTurnAwaitingBubble = false;
+        S.assistantSpeechActiveTurnId = null;
+
+        // Step 2: during await fetch('/api/characters'), old socket is still live (S.socket === oldSock)
+        if (failOnPreRetireDiscard) {
+            runLiveResponseDiscarded(h, S, oldSock, {
+                type: 'response_discarded',
+                reason: 'safety_reject',
+                will_retry: Boolean(willRetry),
+                request_id: 'req-pre-retire-T',
+            });
+        }
+
+        let previousChatTurnState = null;
+        if (cleared) {
+            // Step 3: config succeeded -> retire socket (keeping _nekoDroppedTurnTerminal), capture & backfill, then clear
+            S.socket = null;
+            previousChatTurnState = h.window.AssistantTurnPipeline.captureSwitchSnapshot();
+            vm.runInNewContext(
+                `(function () {
+                    var _switchOldSocket = oldSock;
+                    ${backfillSlice}
+                })()`,
+                {
+                    S,
+                    oldSock,
+                    previousChatTurnState,
+                    previousAssistantTurnLifecycle,
+                    String,
+                    Boolean,
+                },
+            );
+            h.window.AssistantTurnPipeline.reset('character-switch');
+        }
+
+        // Step 4: rollback runs (early if !cleared, post-clear if cleared)
+        const hostRestoreCalls = [];
+        h.window.reactChatWindowHost = {
+            restoreSwitchSnapshot(snap, opts) {
+                hostRestoreCalls.push({ snap, opts });
+            },
+        };
+        vm.runInNewContext(
+            `(function () {
+                var switchHasCommitted = false;
+                var _switchOldSocket = oldSock;
+                var chatUiClearedForSwitch = isCleared;
+                var previousDocumentTitle = 'Old Title';
+                var previousReactSwitchSnapshot = { messages: [] };
+                var previousReactMessages = null;
+                ${restoreFnSlice}
+                restorePreviousChatUi();
+            })()`,
+            {
+                window: h.window,
+                document: { title: 'New Title' },
+                console: { warn() {} },
+                S,
+                WebSocket: WebSocketMock,
+                String,
+                Boolean,
+                Array,
+                Set,
+                Object,
+                oldSock,
+                isCleared: cleared,
+                previousChatTurnState,
+                previousAssistantTurnLifecycle,
+            },
+        );
+        return { S, oldSock, pipeline: h.window.AssistantTurnPipeline, previousChatTurnState, hostRestoreCalls };
+    }
+
+    // Case 1: Early failure (config fetch fails) after pre-retirement terminal response_discarded -> must NOT restore turn T
+    const earlyDiscarded = runRollbackScenario({ cleared: false, failOnPreRetireDiscard: true, willRetry: false, awaitingOnly: false });
+    assert.equal(earlyDiscarded.S.assistantTurnSettledId, 'turn-pre-retire-T');
+    assert.equal(earlyDiscarded.oldSock._nekoDroppedTurnTerminal, true);
+    assert.equal(earlyDiscarded.S.assistantTurnId, null, 'early rollback must NOT resurrect discarded turnId');
+    assert.equal(earlyDiscarded.S.assistantPendingTurnServerId, null);
+    assert.equal(earlyDiscarded.S.assistantTurnAwaitingBubble, false);
+
+    // Case 2: Post-clear failure (clearAudioQueue fails) after pre-retirement terminal response_discarded -> backfill & rollback must NOT resurrect T
+    const postClearDiscarded = runRollbackScenario({ cleared: true, failOnPreRetireDiscard: true, willRetry: false, awaitingOnly: false });
+    assert.equal(postClearDiscarded.previousChatTurnState.assistantTurnId, null, 'backfill must NOT write back discarded turnId');
+    assert.equal(postClearDiscarded.S.assistantTurnId, null, 'post-clear rollback must NOT resurrect discarded turnId');
+    assert.equal(postClearDiscarded.pipeline.getSnapshot().turnId, null);
+    assert.equal(postClearDiscarded.pipeline.isInFlight(), false);
+
+    // Case 3: Awaiting-bubble-only turn (no turnId yet) cancelled by pre-retirement response_discarded -> early & post-clear must NOT restore awaiting flag
+    const earlyAwaiting = runRollbackScenario({ cleared: false, failOnPreRetireDiscard: true, willRetry: false, awaitingOnly: true });
+    assert.equal(earlyAwaiting.S.assistantTurnAwaitingBubble, false, 'early rollback must NOT restore cancelled awaitingBubble');
+    assert.equal(earlyAwaiting.S.assistantPendingTurnServerId, null);
+    const postClearAwaiting = runRollbackScenario({ cleared: true, failOnPreRetireDiscard: true, willRetry: false, awaitingOnly: true });
+    assert.equal(postClearAwaiting.previousChatTurnState.assistantTurnAwaitingBubble, false, 'backfill must NOT write back cancelled awaitingBubble');
+    assert.equal(postClearAwaiting.previousChatTurnState.assistantPendingTurnServerId, null, 'backfill must NOT write back cancelled pending server ID');
+    assert.equal(postClearAwaiting.S.assistantTurnAwaitingBubble, false, 'post-clear rollback must NOT restore cancelled awaitingBubble');
+    assert.equal(postClearAwaiting.S.assistantPendingTurnServerId, null);
+
+    // Case 4 (Control): NO terminal frame during config await -> early & post-clear rollback STILL restore turn T!
+    const earlyControl = runRollbackScenario({ cleared: false, failOnPreRetireDiscard: false, willRetry: false, awaitingOnly: false });
+    assert.equal(earlyControl.S.assistantTurnId, 'turn-pre-retire-T', 'early rollback without terminal event must still restore active turn');
+    assert.equal(earlyControl.S.assistantPendingTurnServerId, 'srv-pre-retire-T');
+    const postClearControl = runRollbackScenario({ cleared: true, failOnPreRetireDiscard: false, willRetry: false, awaitingOnly: false });
+    assert.equal(postClearControl.S.assistantTurnId, 'turn-pre-retire-T', 'post-clear rollback without terminal event must still restore active turn');
+    assert.equal(postClearControl.pipeline.getSnapshot().turnId, 'turn-pre-retire-T');
+
+    // Case 5 (Control): Retryable response_discarded (will_retry=true) must NOT set settled/terminal flags
+    const retryControl = runRollbackScenario({ cleared: false, failOnPreRetireDiscard: true, willRetry: true, awaitingOnly: false });
+    assert.equal(retryControl.oldSock._nekoDroppedTurnTerminal, false);
+    assert.equal(retryControl.S.assistantTurnSettledId, null);
+    assert.equal(retryControl.S.assistantTurnId, 'turn-pre-retire-T');
+});
+
+test('CodeRabbit Minor pc=4960427600: retired WS game_window_state_change closed revokes closed game caption on rollback without leaking to new session', () => {
+    const onMsgStartAnchor = '        S.socket.onmessage = function (event) {';
+    const onMsgEndAnchor = '            // Binary audio data';
+    const onMsgStart = APP_WEBSOCKET_SOURCE.indexOf(onMsgStartAnchor);
+    const onMsgEnd = APP_WEBSOCKET_SOURCE.indexOf(onMsgEndAnchor, onMsgStart);
+    assert.ok(onMsgStart >= 0 && onMsgEnd > onMsgStart);
+    const onMsgGuardSlice = APP_WEBSOCKET_SOURCE.slice(onMsgStart, onMsgEnd);
+
+    const fnStartAnchor = '        const restorePreviousChatUi = () => {';
+    const fnEndAnchor = '        // try 体里 line 486';
+    const fnStart = APP_CHARACTER_SOURCE.indexOf(fnStartAnchor);
+    const fnEnd = APP_CHARACTER_SOURCE.indexOf(fnEndAnchor, fnStart);
+    assert.ok(fnStart >= 0 && fnEnd > fnStart);
+    const restoreFnSlice = APP_CHARACTER_SOURCE.slice(fnStart, fnEnd);
+
+    const WebSocketMock = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
+
+    const h = createPipelineHarness({ mergeMessages: false });
+    const S = h.window.appState;
+    const hostCaptionWrites = [];
+    const gameWindowDispatches = [];
+    h.window.addEventListener('neko-game-window-state-change', (ev) => {
+        gameWindowDispatches.push(ev.detail);
+    });
+    h.window.reactChatWindowHost = {
+        getCompactCaption: () => ({
+            turnId: 'turn-game-A',
+            segmentId: 'turn-game-A:s1',
+            text: '游戏 A 的赛后字幕。',
+            lastSegmentText: '游戏 A 的赛后字幕。',
+            segments: [{ segmentId: 'turn-game-A:s1', text: '游戏 A 的赛后字幕。' }],
+            isEnded: true,
+            isTurnEnded: true,
+        }),
+        getCompactCaptionGameSessionId: () => 'sess-game-A',
+        setCompactCaption(cap) {
+            hostCaptionWrites.push(cap);
+        },
+        restoreSwitchSnapshot() {},
+    };
+
+    const oldSock = { readyState: WebSocketMock.OPEN };
+    S.socket = oldSock;
+    vm.runInNewContext(
+        `(function () {
+            var _thisSocket = S.socket;
+            ${onMsgGuardSlice}
+            };
+        })()`,
+        {
+            window: h.window,
+            S,
+            Blob: class FakeBlob {},
+            JSON,
+            Number,
+            Object,
+            String,
+            console: { log() {}, warn() {} },
+        },
+    );
+
+    // Capture completed game-A caption snapshot, then retire oldSock & clear pipeline
+    h.window.dispatchEvent({
+        type: 'neko-assistant-turn-start',
+        detail: { turnId: 'turn-game-A', meta: { source: 'game_route', game_route: { session_id: 'sess-game-A', game_type: 'soccer' } } },
+    });
+    h.window.AssistantTurnPipeline.beginTurn({ turnId: 'turn-game-A' });
+    h.window.AssistantTurnPipeline.sealTurnEnd('turn-game-A');
+    const gameSnap = h.window.AssistantTurnPipeline.captureSwitchSnapshot();
+    assert.equal(gameSnap.captionGameSessionId, 'sess-game-A');
+    S.socket = null;
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    hostCaptionWrites.length = 0;
+
+    // While oldSock is retired, backend pushes game_window_state_change: closed for game A
+    oldSock.onmessage({
+        data: JSON.stringify({
+            type: 'game_window_state_change',
+            action: 'closed',
+            session_id: 'sess-game-A',
+            game_type: 'soccer',
+        }),
+    });
+    assert.equal(gameWindowDispatches.length, 0, 'retired old WS must NEVER dispatch game_window_state_change to window');
+    assert.equal(oldSock._nekoDroppedClosedGameSessionIds['sess-game-A'], true);
+
+    // Control 1: If a NEW socket already took over (S.socket === newSock), rollback helper must NOT leak old socket's closed-game record
+    const newSock = { readyState: WebSocketMock.OPEN };
+    S.socket = newSock;
+    vm.runInNewContext(
+        `(function () {
+            var switchHasCommitted = false;
+            var _switchOldSocket = oldSock;
+            var chatUiClearedForSwitch = true;
+            var previousDocumentTitle = 'Old Title';
+            var previousReactSwitchSnapshot = { messages: [] };
+            var previousReactMessages = null;
+            var previousChatTurnState = gameSnap;
+            var previousAssistantTurnLifecycle = null;
+            ${restoreFnSlice}
+            restorePreviousChatUi();
+        })()`,
+        {
+            window: h.window,
+            document: { title: 'New Title' },
+            console: { warn() {} },
+            S,
+            WebSocket: WebSocketMock,
+            Object,
+            String,
+            Array,
+            Set,
+            oldSock,
+            gameSnap,
+        },
+    );
+    // Verify new session was NOT poisoned by oldSock's closed-game record: a turn for sess-game-A on new session is still unrevoked
+    const checkBeforeOwnRollback = h.window.AssistantTurnPipeline.restoreSwitchSnapshot(gameSnap, { captionOnly: true });
+    assert.equal(checkBeforeOwnRollback, true, 'when a new socket took over, old socket closed-game record must NOT be applied');
+    assert.equal(hostCaptionWrites.length, 1);
+
+    // Now test the actual rollback path (S.socket === null -> noNewSocketTookOver === true)
+    h.window.AssistantTurnPipeline.reset('character-switch');
+    hostCaptionWrites.length = 0;
+    const restoredHistoryCalls = [];
+    h.window.reactChatWindowHost.restoreSwitchSnapshot = (snap, opts) => {
+        restoredHistoryCalls.push({ snap, opts });
+    };
+    S.socket = null;
+    vm.runInNewContext(
+        `(function () {
+            var switchHasCommitted = false;
+            var _switchOldSocket = oldSock;
+            var chatUiClearedForSwitch = true;
+            var previousDocumentTitle = 'Old Title';
+            var previousReactSwitchSnapshot = { messages: [{ id: 'm1', role: 'assistant', status: 'sent' }] };
+            var previousReactMessages = null;
+            var previousChatTurnState = gameSnap;
+            var previousAssistantTurnLifecycle = null;
+            ${restoreFnSlice}
+            restorePreviousChatUi();
+        })()`,
+        {
+            window: h.window,
+            document: { title: 'New Title' },
+            console: { warn() {} },
+            S,
+            WebSocket: WebSocketMock,
+            Object,
+            String,
+            Array,
+            Set,
+            oldSock,
+            gameSnap,
+        },
+    );
+    assert.equal(restoredHistoryCalls.length, 1, 'chat history must still restore on rollback');
+    assert.equal(hostCaptionWrites.length, 0, 'closed game caption must NOT be written back to host after retired WS dropped closed frame');
+
+    // Control 2: If retired socket subsequently sees 'opened' for the same sessionId, it clears the dropped-closed entry
+    oldSock.onmessage({
+        data: JSON.stringify({
+            type: 'game_window_state_change',
+            action: 'opened',
+            session_id: 'sess-game-A',
+            game_type: 'soccer',
+        }),
+    });
+    assert.equal(oldSock._nekoDroppedClosedGameSessionIds['sess-game-A'], undefined);
 });

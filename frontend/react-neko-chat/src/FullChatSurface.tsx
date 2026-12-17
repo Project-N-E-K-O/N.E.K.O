@@ -46,13 +46,29 @@ import {
   type ComposerAttachment,
   type AvatarInteractionPayload,
   type AvatarToolStatePayload,
-  type CompactChatState,
   type GalgameOption,
   type ChoiceOption,
   type ChoicePromptSource,
 } from './message-schema';
 
-type ChatWindowProps = ChatWindowSchemaProps & {
+type FullChatSurfaceOmittedSchemaKeys =
+  | 'chatSurfaceMode'
+  | 'compactChatState'
+  | 'compactMinimizeCancelSeq'
+  | 'compactUnfoldFrom'
+  | 'compactInputLocked'
+  | 'goodbyeComposerHidden'
+  | 'compactToolFanOpenRequest'
+  | 'compactToolWheelRotateRequest'
+  | 'compactToolWheelIndexRequest'
+  | 'compactHistoryOpenRequest'
+  | 'onCompactChatStateChange'
+  | 'onCompactMinimizeRequest'
+  | 'onCompactUnfoldPainted'
+  | 'onExportConversationClick';
+
+export type FullChatSurfaceProps = Omit<ChatWindowSchemaProps, FullChatSurfaceOmittedSchemaKeys> & {
+  chatSurfaceMode?: 'full';
   audioMessageControl?: import('react').ReactNode;
   audioMessageActive?: boolean;
   onMessageAction?: (message: ChatMessage, action: MessageAction) => void;
@@ -63,7 +79,6 @@ type ChatWindowProps = ChatWindowSchemaProps & {
   onAvatarInteraction?: (payload: AvatarInteractionPayload) => void;
   onAvatarToolStateChange?: (payload: AvatarToolStatePayload) => void;
   onJukeboxClick?: () => void;
-  onExportConversationClick?: () => void;
   onTranslateToggle?: () => void;
   onGalgameModeToggle?: () => void;
   onGalgameOptionSelect?: (option: GalgameOption) => void;
@@ -71,7 +86,6 @@ type ChatWindowProps = ChatWindowSchemaProps & {
   // callback path until the host fully migrates to the shared choice slot.
   onChoiceSelect?: (option: ChoiceOption, source: ChoicePromptSource) => void;
   onVisitBarAction?: (actionId: string) => void;
-  onCompactChatStateChange?: (state: CompactChatState) => void;
 };
 
 const defaultMessages: ChatMessage[] = [];
@@ -137,7 +151,7 @@ export default function FullChatSurface({
   rollbackDraft,
   _rollbackKey,
   _avatarToolDeactivationKey,
-}: ChatWindowProps) {
+}: FullChatSurfaceProps) {
   const localAvatarToolCatalog = useLocalAvatarToolCatalog();
   const toolIconItems = localAvatarToolCatalog.registry.items;
 
