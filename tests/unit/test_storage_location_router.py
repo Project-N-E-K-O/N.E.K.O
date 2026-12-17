@@ -814,6 +814,50 @@ def test_hobby_rollback_launcher_reports_preserved_work_before_reselect(
 
 
 @pytest.mark.unit
+def test_recovery_launcher_requires_choice_if_original_moves_after_retention(
+    tmp_path, monkeypatch, hobby_launch_roots,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _interrupt_publish, _original
+    from utils import storage_migration as migration
+
+    manager, source, target = hobby_launch_roots
+    original = _original(source, "journal")
+    previous = _original(target, "cover")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    transaction = Path(migration.migration_transaction_root(load_storage_migration(manager)))
+    archived = tmp_path / "archived"
+    remove = migration._remove_transaction
+
+    def archive_before_cleanup(path):
+        if path == transaction and not archived.exists():
+            # The source was still present when the rollback saved its copy.
+            (kept,) = (target / "companion").glob("hobbies.neko-kept-*")
+            assert (kept / _BOOK.name).read_bytes() == original
+            (source / _BOOK.parent).rename(archived)
+        return remove(path)
+
+    monkeypatch.setattr(migration, "_remove_transaction", archive_before_cleanup)
+    first = launcher._resolve_storage_layout_for_launch()
+    assert (archived / _BOOK.name).read_bytes() == original
+    assert first["layout"]["selected_root"] == str(source)
+    assert first["migration_result"]["error_code"] == "migration_requires_newer_version"
+    restarted = launcher._resolve_storage_layout_for_launch()
+    assert not restarted["migration_result"]["attempted"]
+    assert restarted["layout"]["selected_root"] == str(source)
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as api:
+        status = api.get("/api/storage/location/status").json()
+        assert not status["ready"] and status["blocking_reason"] == "recovery_required"
+        (location,) = status["migration"]["retained_hobby_paths"]
+        selection = {"selected_root": str(source), "selection_source": "recovered"}
+        assert api.post("/api/storage/location/select", json=selection).status_code == 200
+        assert api.get("/api/storage/location/status").json()["ready"]
+    assert (Path(location) / _BOOK.name).read_bytes() == original
+    assert (target / _BOOK).read_bytes() == previous
+    assert (archived / _BOOK.name).read_bytes() == original
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("other_visible", [False, True])
 def test_unavailable_retained_hobby_notice_does_not_block_original_root(
     monkeypatch, hobby_launch_roots, other_visible,
