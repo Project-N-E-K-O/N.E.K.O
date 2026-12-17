@@ -12,7 +12,8 @@ Internal lifecycle stages are split across focused submodules
 ``RealtimeResponseArbiter``. Extracted mixins resolve patchable module
 symbols lazily via function-local
 ``from . import _response_arbiter as _arbiter_facade`` imports (including
-``asyncio``, ``logger``, ``uuid``, ``_STUCK_RELEASE_NOTIFY_TIMEOUT``,
+``asyncio``, ``logger``, ``uuid``, ``ARBITER_TRACE_PREFIX``, ``trace_json``,
+``trace_now``, ``_STUCK_RELEASE_NOTIFY_TIMEOUT``,
 ``_ITEM_DELETE_CONFIRM_TIMEOUT``, ``_SERVER_VAD_RESPONSE_STARTED_TIMEOUT``,
 ``_SERVER_RESPONSE_ID_LIMIT``, ``_SEEN_RESPONSE_ID_LIMIT``,
 ``_ACKNOWLEDGED_ITEM_ID_LIMIT``, ``_TRACE_CONTENT_KEY_LIMIT``,
@@ -52,6 +53,11 @@ from ._arbiter_types import (  # noqa: F401 - facade re-exports
 from ._protocol_capabilities import (
     RealtimeProtocolCapabilities,
     STRICT_REALTIME_PROTOCOL_CAPABILITIES,
+)
+from ._wire_trace import (
+    ARBITER_TRACE_PREFIX as ARBITER_TRACE_PREFIX,
+    trace_json as trace_json,
+    trace_now as trace_now,
 )
 
 

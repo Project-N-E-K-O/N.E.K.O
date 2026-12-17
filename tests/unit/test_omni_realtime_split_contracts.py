@@ -314,6 +314,36 @@ async def test_arbiter_late_binding_item_delete_confirm_timeout(monkeypatch):
 
 
 @pytest.mark.unit
+def test_arbiter_late_binding_trace_facade_bindings(monkeypatch):
+    import json
+
+    recorded: list[tuple[str, str, str]] = []
+    fake_logger = SimpleNamespace(
+        info=lambda fmt, prefix, payload: recorded.append((fmt, prefix, payload))
+    )
+    monkeypatch.setattr(_response_arbiter, "logger", fake_logger)
+    monkeypatch.setattr(_response_arbiter, "trace_now", lambda: 123.456)
+    monkeypatch.setattr(_response_arbiter, "ARBITER_TRACE_PREFIX", "[custom-trace] ")
+    monkeypatch.setattr(
+        _response_arbiter,
+        "trace_json",
+        lambda rec: json.dumps(rec, sort_keys=True),
+    )
+
+    arbiter = _response_arbiter.RealtimeResponseArbiter(AsyncMock(), trace=True)
+    arbiter._trace_decision("probe", {"k": "v"})
+
+    assert len(recorded) == 1
+    fmt, prefix, payload = recorded[0]
+    assert fmt == "%s%s"
+    assert prefix == "[custom-trace] "
+    parsed = json.loads(payload)
+    assert parsed["t"] == 123.456
+    assert parsed["decision"] == "probe"
+    assert parsed["k"] == "v"
+
+
+@pytest.mark.unit
 def test_dual_transport_adapters_satisfy_protocol_and_dynamic_capabilities():
     assert isinstance(WEBSOCKET_TRANSPORT_ADAPTER, RealtimeTransportAdapter)
     assert isinstance(GEMINI_LIVE_TRANSPORT_ADAPTER, RealtimeTransportAdapter)

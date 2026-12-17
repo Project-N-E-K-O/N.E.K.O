@@ -4587,8 +4587,36 @@ def test_every_bounded_wait_is_measured_or_says_why_not():
     # absence for whatever was missed, which reads exactly like "nothing came
     # close" — the failure mode that made a torn-down connection render as
     # "worst 1.5% OK".
-    import re
+    import ast
     from pathlib import Path
+
+    def _is_wait_call(node: ast.AST) -> bool:
+        if not isinstance(node, ast.Call):
+            return False
+        func = node.func
+        if not isinstance(func, ast.Attribute):
+            return False
+        if func.attr not in ("wait_for", "wait"):
+            return False
+        target = func.value
+        if isinstance(target, ast.Name) and target.id == "asyncio":
+            return True
+        if isinstance(target, ast.Attribute) and target.attr == "asyncio":
+            return True
+        return False
+
+    def _with_enters_report_wait_margin(node: ast.AST) -> bool:
+        if not isinstance(node, (ast.With, ast.AsyncWith)):
+            return False
+        for item in node.items:
+            ctx = item.context_expr
+            if isinstance(ctx, ast.Call):
+                fn = ctx.func
+                if isinstance(fn, ast.Attribute) and fn.attr == "_report_wait_margin":
+                    return True
+                if isinstance(fn, ast.Name) and fn.id == "_report_wait_margin":
+                    return True
+        return False
 
     # Explicit UTF-8: Windows CI defaults to cp1252, so Chinese comments in repository source
     # would break this guard with UnicodeDecodeError (local GBK-capable defaults hide it).
@@ -4602,17 +4630,29 @@ def test_every_bounded_wait_is_measured_or_says_why_not():
     for path in arbiter_files:
         source = path.read_text(encoding="utf-8")
         lines = source.splitlines()
-        for index, line in enumerate(lines, 1):
-            if "def " in line:
-                continue
-            if "asyncio.wait_for(" not in line and not re.search(r"asyncio\.wait\(", line):
+        tree = ast.parse(source, filename=str(path))
+        parents: dict[ast.AST, ast.AST] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
+
+        for node in ast.walk(tree):
+            if not _is_wait_call(node):
                 continue
             scanned_waits += 1
-            window = "\n".join(lines[max(0, index - 9) : index])
-            measured = "_report_wait_margin" in window
+            measured = False
+            cur: ast.AST | None = node
+            while cur is not None:
+                if _with_enters_report_wait_margin(cur):
+                    measured = True
+                    break
+                cur = parents.get(cur)
+            lineno = getattr(node, "lineno", 1)
+            window = "\n".join(lines[max(0, lineno - 9) : lineno])
             excused = "Deliberately NOT wrapped" in window or "Unbounded on purpose" in window
             if not measured and not excused:
-                unmeasured.append(f"{path.name}:{index}: {line.strip()[:60]}")
+                line = lines[lineno - 1] if 0 < lineno <= len(lines) else ""
+                unmeasured.append(f"{path.name}:{lineno}: {line.strip()[:60]}")
 
     assert scanned_waits > 0, "expected bounded waits across response arbiter modules"
     assert unmeasured == [], (

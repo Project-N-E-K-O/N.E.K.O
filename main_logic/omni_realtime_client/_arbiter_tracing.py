@@ -25,7 +25,6 @@ from __future__ import annotations
 from typing import Any
 
 from ._arbiter_types import _QueuedResponse
-from ._wire_trace import ARBITER_TRACE_PREFIX, trace_json, trace_now
 
 
 class _ArbiterTracingMixin:
@@ -38,7 +37,7 @@ class _ArbiterTracingMixin:
         from . import _response_arbiter as _arbiter_facade
 
         try:
-            record: dict[str, Any] = {"t": trace_now(), "decision": decision}
+            record: dict[str, Any] = {"t": _arbiter_facade.trace_now(), "decision": decision}
             if self._trace_tag is not None:
                 record["cid"] = self._trace_tag
             generation_of = self._trace_generation
@@ -50,7 +49,11 @@ class _ArbiterTracingMixin:
                     # report it must not cost the rest of the record.
                     pass
             record.update(fields)
-            _arbiter_facade.logger.info("%s%s", ARBITER_TRACE_PREFIX, trace_json(record))
+            _arbiter_facade.logger.info(
+                "%s%s",
+                _arbiter_facade.ARBITER_TRACE_PREFIX,
+                _arbiter_facade.trace_json(record),
+            )
         except Exception:
             return
 
