@@ -21,8 +21,13 @@ from . import expression, install_work
 
 _log = logging.getLogger(__name__)
 _HEARTBEAT = 90.0
+_BUSY_CARD = object()
 _CHOOSE = {"choose_cover": "cover", "choose_journal": "journal"}
 _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_WORK}
+
+
+class _CreditBusy(Exception):
+    """SQLite rolled back an interval. Nothing later may pass that interval."""
 
 
 @dataclass(slots=True)
@@ -49,6 +54,8 @@ class _Change:
     command: str
     day: date
     seconds: float = 0
+    event_id: str | None = None
+    credit_for: tuple[str, int, float] | None = None
     turn: expression.Turn | None = None
     sample: CoverSample | None = None
     recent: tuple[str, str] | None = None
@@ -63,6 +70,19 @@ class _Change:
                 and getattr(self.turn.owner.manager, "session", None) is self.session)
 
 
+@dataclass(slots=True)
+class _Writer:
+    """Only the local file work waits across a same-role handoff."""
+
+    tail: asyncio.Task | None = None
+    # If the lock outlasts retirement, keep only uncommitted credit events.
+    # Never hold the previous studio, manager, chat, or choice of a new draft.
+    handoff: tuple[_Change, ...] = ()
+
+
+_WRITERS: dict[tuple[Path, str], _Writer] = {}
+
+
 class Studio:
     """Capture time on the owner loop. Serialize local work and file reads off it."""
 
@@ -70,6 +90,7 @@ class Studio:
         self.owner = owner
         self.desk = desk
         self.identity = root, owner.kernel.role_id
+        self._config_manager = getattr(owner.manager, "_config_manager", None)
         self.today = today
         self._queue = deque()
         self._worker = self._timer = None
@@ -88,7 +109,7 @@ class Studio:
 
     @property
     def writing(self) -> bool:
-        return self._worker is not None
+        return self._worker is not None or bool(self._queue)
 
     def _elapsed(self, now: float) -> float:
         if self._since is None:
@@ -105,18 +126,23 @@ class Studio:
     def _submit(self, change: _Change):
         self._queue.append(change)
         self._pending += change.seconds
-        if self._worker is None:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                # An owner can be retired synchronously before aclose drains it.
-                return
-            self._worker = loop.create_task(self._run(), name="role-artwork")
+        self._start_writer()
+
+    def _start_writer(self):
+        if self._worker is not None or not self._queue:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # An owner can be retired synchronously before aclose drains it.
+            return
+        writer = _WRITERS.setdefault(self.identity, _Writer())
+        self._worker = writer.tail = loop.create_task(self._run(writer, writer.tail), name="role-artwork")
 
     def _accrue(self, until: float):
         seconds = round(self._elapsed(until), 6)
         if seconds > 0 and (self.writing or (self.work and not self.work.complete)):
-            self._submit(_Change("credit", self.today(), seconds))
+            self._submit(_Change("credit", self.today(), seconds, event_id=uuid4().hex))
         self._since = None
 
     def transition(self, until: float, working: bool, deadline: float | None):
@@ -247,7 +273,7 @@ class Studio:
         command = change.command
         # A failed credit clears the published work. Do not open an older
         # ledger snapshot and apply an edit over that missing settlement.
-        if command in ("credit", "stage") and self.work is None:
+        if command in ("credit", "stage") and self.work is None and change.credit_for is None:
             return None
         # Classify the write once. A next-cover colour is a preference, not
         # a request to open a draft. Queries and clears need no new ledger.
@@ -261,7 +287,7 @@ class Studio:
             creating = command in _CHOOSE or command == "visit" or (
                 preference is not None and preference[1] is not None
             )
-            ledger = HobbyLedger(*self.identity, create=creating)
+            ledger = HobbyLedger(*self.identity, create=creating, config_manager=self._config_manager)
             if not creating and not ledger.path.exists():
                 if command == "hobby_preferences" or preference is not None or feedback:
                     return None, None, {}, None, "not_applied" if feedback else "ready", None
@@ -275,12 +301,18 @@ class Studio:
         elif command in _CHOOSE or command == "visit":
             ledger.visit(change.day, choice=_CHOOSE.get(command), disposition=change.disposition)
         elif command == "credit":
-            prior = self.work
-            if prior and not prior.complete:
-                advanced, _ = ledger.advance_interval(
-                    prior.id, selection=prior.selection, previous_seconds=prior.seconds,
-                    seconds=min(change.seconds, 2700), credit_day=change.day, event_id=uuid4().hex,
-                )
+            if change.credit_for is not None:
+                work_id, selection, previous = change.credit_for
+                try:
+                    advanced, _ = ledger.advance_interval(
+                        work_id, selection=selection, previous_seconds=previous,
+                        seconds=min(change.seconds, 2700), credit_day=change.day, event_id=change.event_id,
+                    )
+                except sqlite3.OperationalError as exc:
+                    code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+                    if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise _CreditBusy from exc
+                    raise
                 if advanced is None:
                     return None
         elif preference is not None:
@@ -378,8 +410,8 @@ class Studio:
                     await self.owner.manager.send_status(notice["text"])
                 return
             if sent and sample is not None and change.turn is not None and change.card_current():
-                # Keep only the successfully displayed cover and a text-free
-                # anchor for the next input in this conversation.
+                # The server sent this cover. The client does not acknowledge rendering.
+                # Retain only a text-free anchor for the next input.
                 self._shown = replace(change.turn, text=""), sample
 
     def _clear(self, status):
@@ -387,26 +419,65 @@ class Studio:
         self.work = self.result = self._skills = self._prefs = self._shown = None
         self._ledger = self._recent = None
 
-    async def _run(self):
+    def _defer_credit(self, writer):
+        # A busy writer must not keep a card or a stage confirmation waiting.
+        for change in self._queue:
+            if change.receipt is not None and not change.receipt.done():
+                change.receipt.set_result(_BUSY_CARD if change.command in _SHOW else False)
+        if not self._closed:
+            return
+        # Transfer only elapsed time that belongs to the same selection. A later
+        # uncommitted switch cannot tell us which draft subsequent time belongs to.
+        work_id, selection, previous = self._queue[0].credit_for
+        pending = []
+        for change in self._queue:
+            if change.command in _CHOOSE or change.command == "visit":
+                break
+            if change.command == "credit":
+                pending.append(replace(change, credit_for=(work_id, selection, previous)))
+                previous = round(previous + change.seconds, 6)
+        writer.handoff = tuple(pending)
+        self._queue.clear()
+        self._pending = 0.0
+
+    async def _run(self, writer, prior):
         refresh = False
         try:
+            if prior is not None:
+                await asyncio.shield(prior)
+            if writer.handoff:
+                self._queue.extendleft(reversed(writer.handoff))
+                self._pending += sum(change.seconds for change in writer.handoff)
+                writer.handoff = ()
             while self._queue:
-                change = self._queue.popleft()
+                change = self._queue[0]
+                if (change.command == "credit" and change.credit_for is None
+                        and self.work and not self.work.complete):
+                    work = self.work
+                    change = self._queue[0] = replace(change, credit_for=(work.id, work.selection, work.seconds))
                 try:
-                    if change.receipt is not None and (change.receipt.cancelled() or self._closed):
-                        continue
-                    await self._perform(change)
-                    refresh |= change.recent is None
+                    if change.receipt is None or not (change.receipt.done() or self._closed):
+                        await self._perform(change)
+                        refresh |= change.recent is None
+                except _CreditBusy:
+                    # Keep the original snapshot, receipt ID and pending seconds
+                    # together at the head until the next command or heartbeat.
+                    self._defer_credit(writer)
+                    break
                 except (OSError, sqlite3.Error, ValueError):
                     self._clear("unavailable")
                 except Exception:
                     self._clear("unavailable")
                     _log.warning("Local artwork unavailable")
-                finally:
-                    self._pending = max(0, self._pending - change.seconds)
-                    if change.receipt is not None and not change.receipt.done():
-                        change.receipt.set_result(change.edit is not None and change.edit.committed)
+                self._queue.popleft()
+                self._pending = max(0, self._pending - change.seconds)
+                if change.receipt is not None and not change.receipt.done():
+                    change.receipt.set_result(change.edit is not None and change.edit.committed)
         finally:
+            if writer.tail is self._worker:
+                writer.tail = None
+                if not writer.handoff:
+                    del _WRITERS[self.identity]
             self._worker = None
         # A final credit and a new selection can be in the same queue. The
         # final draft alone determines whether this desk still needs a timer.
@@ -423,10 +494,9 @@ class Studio:
             install_work.observe_stage(self.owner, "specialist")
 
     async def settle(self):
+        self._start_writer()
         while self._worker is not None:
             await asyncio.shield(self._worker)
-        if self._queue:
-            await self._run()
 
     def revoke(self):
         if self._closed:
@@ -437,6 +507,7 @@ class Studio:
             self._timer.cancel()
             self._timer = None
         self._accrue(self.desk.clock())
+        self._start_writer()
 
     async def aclose(self):
         await self.settle()
@@ -453,7 +524,16 @@ async def try_local_read(owner, text: str) -> bool:
     # Retried dispatches for this input observe one job and one acceptance.
     studio.prepare(turn, local_card=True)
     receipt = studio._read_receipt
-    return receipt is not None and await asyncio.shield(receipt)
+    if receipt is None:
+        return False
+    session = getattr(owner.manager, "session", None)
+    accepted = await asyncio.shield(receipt)
+    if accepted is _BUSY_CARD:
+        notice, = await asyncio.to_thread(studio._unavailable, None)
+        if turn.current() and getattr(owner.manager, "session", None) is session:
+            await owner.manager.send_status(notice["text"])
+        return True
+    return accepted
 
 
 def profile(owner) -> tuple[Path, str] | None:

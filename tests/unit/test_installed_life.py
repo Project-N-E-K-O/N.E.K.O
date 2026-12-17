@@ -3,6 +3,8 @@
 import asyncio
 import base64
 import json
+import sqlite3
+from contextlib import closing
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -29,9 +31,9 @@ def desk(tmp_path, monkeypatch):
     original = install_work.WorkDesk
     monkeypatch.setattr(install_work, "WorkDesk", lambda owner: original(owner, clock=lambda: now[0]))
 
-    def open_role(key="a"):
+    def open_role(key="a", *, root=tmp_path):
         owner = _role(key)
-        owner.manager._config_manager = SimpleNamespace(app_docs_dir=tmp_path)
+        owner.manager._config_manager = SimpleNamespace(app_docs_dir=root)
         owner.manager.render_chat_blocks = AsyncMock(return_value=True)
         install_life.install(owner)
         life = owner.component("life")
@@ -432,6 +434,118 @@ async def test_stale_save_never_rearms_a_detached_studio(desk, boundary):
         assert life._timer is None
     finally:
         await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_successor_waits_for_retiring_credit_before_changing_the_draft(desk, monkeypatch):
+    open_role, _, now, _ = desk
+    old, retiring = open_role()
+    new, successor = open_role()
+    other, independent = open_role("b")
+    blocked, release = asyncio.Event(), asyncio.Event()
+    perform = retiring._perform
+
+    async def slow_close(change):
+        if change.command == "credit":
+            blocked.set()
+            await release.wait()
+        await perform(change)
+
+    try:
+        _say(old, "/neko work")
+        _say(old, "/neko cover")
+        await retiring.settle()
+        original = retiring.work
+        monkeypatch.setattr(retiring, "_perform", slow_close)
+        now[0] += 90
+        runtime.retire(old.manager)
+        await asyncio.wait_for(blocked.wait(), 2)
+        _say(new, "/neko journal")
+        _say(other, "/neko cover")
+        await asyncio.wait_for(independent.settle(), 2)
+        assert independent.work.kind == "cover"
+        # A replacement can take input while only its artwork queue waits.
+        assert successor.writing
+        release.set()
+        await asyncio.gather(old.aclose(), successor.settle())
+        assert successor.work.kind == "journal" and successor.work.seconds == 0
+        assert HobbyLedger(*successor.identity, create=False).read(original.id).seconds == 90
+    finally:
+        release.set()
+        await asyncio.gather(old.aclose(), new.aclose(), other.aclose())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("next_step", ["read", "choose", "handoff", "closed", "reselected", "card"])
+async def test_credit_survives_a_busy_ledger_once_on_the_original_draft(desk, monkeypatch, next_step):
+    open_role, _, now, _ = desk
+    owner, life = open_role()
+    replacement = None
+    try:
+        _say(owner, "/neko work")
+        _say(owner, "/neko cover")
+        await life.settle()
+        ledger = HobbyLedger(*life.identity, create=False)
+        original = life.work
+        connect, advance = sqlite3.connect, HobbyLedger.advance_interval
+        attempts = []
+
+        def impatient(*args, **kwargs):
+            return connect(*args, **{**kwargs, "timeout": 0.01})
+
+        def record(self, work_id, **kwargs):
+            attempts.append((work_id, kwargs["event_id"]))
+            return advance(self, work_id, **kwargs)
+
+        monkeypatch.setattr(sqlite3, "connect", impatient)
+        monkeypatch.setattr(HobbyLedger, "advance_interval", record)
+        with closing(connect(ledger.path)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            now[0] += 90
+            life._timer._run()
+            await asyncio.wait_for(life.settle(), 2)
+            assert attempts and ledger.read(original.id).seconds == 0
+            assert life.pending_seconds() == 90
+            if next_step in ("closed", "reselected"):
+                await asyncio.wait_for(owner.aclose(), 2)
+            if next_step == "card":
+                await asyncio.wait_for(_show(owner, "/neko show"), 2)
+                owner.manager.send_status.assert_awaited_once()
+        if next_step == "closed":
+            # An identical UID in a different data root cannot consume the handoff.
+            other, independent = open_role(root=life.identity[0].parent / "other")
+            try:
+                _say(other, "/neko cover")
+                await independent.settle()
+                assert independent.work.seconds == 0
+            finally:
+                await other.aclose()
+            assert ledger.read(original.id).seconds == 0
+        if next_step == "reselected":
+            ledger.visit(life.today(), choice="journal")
+            current = ledger.visit(life.today(), choice="cover")
+            assert current.id == original.id and current.selection != original.selection
+        if next_step in ("handoff", "closed", "reselected"):
+            runtime.retire(owner.manager)
+            replacement, life = open_role()
+            _say(replacement, "/neko journal")
+            await owner.aclose()
+        else:
+            _say(owner, "/neko desk" if next_step in ("read", "card") else "/neko journal")
+        await life.settle()
+        await life.settle()
+        assert len(attempts) >= 2 and len(set(attempts)) == 1
+        assert ledger.read(original.id).seconds == (0 if next_step == "reselected" else 90)
+        assert life.identity not in install_life._WRITERS
+        if next_step in ("read", "card"):
+            assert life.work.seconds == 90 and life._timer is not None
+        else:
+            assert life.work.kind == "journal" and life.work.seconds == 0
+    finally:
+        if replacement is not None:
+            await replacement.aclose()
+        await owner.aclose()
+
 
 
 @pytest.mark.asyncio
