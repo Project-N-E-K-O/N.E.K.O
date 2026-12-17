@@ -492,7 +492,7 @@ async def test_proactive_mixin_facade_compat_bare_new_and_legacy_properties(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """LLMSessionManager.__new__ and ProactiveMixin subclasses transparently share coordinator state."""
-    from main_logic.core import proactive as proactive_mod
+    import main_logic.core.proactive as proactive_mod
     from tests.fake_clock import patch_module_asyncio
 
     # 1. Signature preservation required by app/main_server/character_runtime.py.
