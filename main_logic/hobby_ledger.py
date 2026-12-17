@@ -10,7 +10,7 @@ import hashlib
 import math
 import sqlite3
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import astuple, dataclass, field, replace
 from datetime import date
 from html import escape
@@ -678,7 +678,8 @@ _stage_lock = Lock()
 class HobbyLedger:
     """One SQLite file per role, with transactional drafts and portable originals."""
 
-    def __init__(self, root: Path, role: str, *, create: bool = True):
+    def __init__(self, root: Path, role: str, *, create: bool = True, config_manager=None):
+        self._config_manager = config_manager
         self._owner = _digest(role)
         # A fresh, unadorned draft has one opportunity at first colouring.
         # A resumed file cannot reconstruct this writer-local permission.
@@ -688,7 +689,6 @@ class HobbyLedger:
         self.palette_echo: PaletteEcho | None = None
         self.path = Path(root) / "hobbies" / (self._owner + ".sqlite3")
         if create:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
             with self._db(write=True, create=True):
                 pass
 
@@ -698,7 +698,19 @@ class HobbyLedger:
         # preference must never recreate a book removed by its owner.
         mode = "ro" if read_only else ("rwc" if create else "rw")
         uri = self.path.absolute().as_uri() + "?mode=" + mode
-        with closing(sqlite3.connect(uri, uri=True, timeout=0.25 if read_only else 5)) as db, db:
+        with ExitStack() as stack:
+            # Bind the original root, but read its mode for each write. Keep the
+            # storage transaction through SQLite commit, including retirement.
+            if write and callable(getattr(self._config_manager, "load_root_state", None)):
+                from utils.cloudsave_runtime import cloudsave_writable_transaction
+
+                stack.enter_context(cloudsave_writable_transaction(
+                    self._config_manager, operation="save", target="companion/hobbies",
+                ))
+            if create:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            db = stack.enter_context(closing(sqlite3.connect(uri, uri=True, timeout=0.25 if read_only else 5)))
+            stack.enter_context(db)
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA secure_delete=ON")
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")

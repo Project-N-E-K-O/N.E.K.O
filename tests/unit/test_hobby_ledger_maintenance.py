@@ -1,0 +1,71 @@
+"""An installed studio observes the same writable root as the storage router."""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from main_logic.hobby_ledger import HobbyLedger
+from main_logic.role_runtime import install_life, install_work
+from tests.unit.test_installed_work import _role, _say
+from utils.cloudsave_runtime import (
+    ROOT_MODE_MAINTENANCE_READONLY,
+    ROOT_MODE_NORMAL,
+    MaintenanceModeError,
+    set_root_mode,
+)
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
+    monkeypatch.delenv("NEKO_CLOUDSAVE_DISABLED", raising=False)
+    monkeypatch.setattr(install_work, "selected", AsyncMock(return_value=True))
+    state = {}
+    return SimpleNamespace(
+        app_docs_dir=tmp_path, local_state_dir=tmp_path,
+        ensure_local_state_directory=tmp_path.is_dir,
+        load_root_state=state.copy, save_root_state=state.update,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [False, True])
+async def test_maintenance_stops_studio_creation_and_retirement_credit(storage, existing):
+    owner = _role()
+    owner.manager._config_manager = storage
+    owner.component("work").clock = lambda: 100.0
+    install_life.install(owner)
+    studio = owner.component("life")
+    book = HobbyLedger(*studio.identity, create=False)
+    if existing:
+        _say(owner, "/neko work")
+        await studio.settle()
+        assert studio.work is not None
+        before = book.path.read_bytes()
+        owner.component("work").clock = lambda: 220.0
+
+    # Only the storage mode changes. Retirement follows the shutdown request.
+    set_root_mode(storage, ROOT_MODE_MAINTENANCE_READONLY)
+    if not existing:
+        _say(owner, "/neko work")
+        await studio.settle()
+    await owner.aclose()
+
+    if existing:
+        assert book.path.read_bytes() == before
+        assert book.read().seconds == 0
+    else:
+        assert not book.path.parent.exists()
+
+
+def test_open_ledger_rechecks_root_state_for_writes_but_keeps_reads(storage):
+    book = HobbyLedger(storage.app_docs_dir / "companion", "A", config_manager=storage)
+    assert book.prefer("palette", "blue")
+    set_root_mode(storage, ROOT_MODE_MAINTENANCE_READONLY)
+    with pytest.raises(MaintenanceModeError):
+        book.prefer("palette", "mint")
+    assert book.preferences() == {"palette": "blue"}
+    set_root_mode(storage, ROOT_MODE_NORMAL)
+    assert book.prefer("palette", "mint")
+    assert book.preferences() == {"palette": "mint"}
