@@ -1400,8 +1400,12 @@ test('Goodbye return completion releases vrm-canvas and live2d-canvas goodbye bl
     I.settleReturnedModelBounds = async () => {};
 
     const start = surfaceSource.indexOf('function restoreReturnBallAfterBlockedModelViewport(event)');
-    const end = surfaceSource.indexOf('window.addEventListener("live2d-return-click", handleReturnClick);', start);
-    assert.ok(start >= 0 && end > start, 'canonical return handler slice found');
+    assert.ok(start >= 0, 'canonical return handler start found');
+    const endMatch = /window\.addEventListener\(\s*['"]live2d-return-click['"]\s*,\s*handleReturnClick\s*\);/.exec(
+        surfaceSource.slice(start),
+    );
+    assert.ok(endMatch, 'canonical return handler slice found');
+    const end = start + endMatch.index;
     vm.runInContext(
         `${surfaceSource.slice(start, end)}\nwindow.handleReturnClick = handleReturnClick;`,
         Object.assign(ctx, { rt })

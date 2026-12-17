@@ -14,9 +14,17 @@ const surfaceSource = readMigratedPartSource('static/app/app-ui/surface-floating
 const threePromise = import('data:text/javascript;base64,'
     + Buffer.from(read('static/libs/three.core.js')).toString('base64'));
 
+function findBoundary(source, marker, fromIndex = 0) {
+    if (marker instanceof RegExp) {
+        const match = marker.exec(source.slice(fromIndex));
+        return match ? fromIndex + match.index : -1;
+    }
+    return source.indexOf(marker, fromIndex);
+}
+
 function between(source, start, end) {
-    const from = source.indexOf(start);
-    const to = source.indexOf(end, from);
+    const from = findBoundary(source, start, 0);
+    const to = from >= 0 ? findBoundary(source, end, from) : -1;
     assert.ok(from >= 0 && to > from, `missing source boundary: ${start}`);
     return source.slice(from, to);
 }
@@ -118,7 +126,7 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
     assert.ok(savedRect.top + savedRect.height / 2 > 720, 'model center is outside the viewport');
     window._savedGoodbyeRect = savedRect;
     const goodbyePlacement = between(surfaceSource,
-        'const live2dReturnButtonContainer = document.getElementById("live2d-return-button-container");',
+        /const live2dReturnButtonContainer = document\.getElementById\(\s*['"]live2d-return-button-container['"]\s*\);/,
         'rt.ensureMultiWindowReturnBallDrag(activeReturnButtonContainer);');
     const place = () => vm.runInContext(`{
         const isMmdActive = ${type === 'mmd'};
@@ -129,9 +137,11 @@ async function harness(type, { cropX = 0, cropY = 0, settleBounds = false } = {}
         ${goodbyePlacement}
     }`, context);
     const returnMovement = between(surfaceSource,
-        'rt.ensureMultiWindowReturnBallDrag(null);\n        const returnRect = event && event.detail && event.detail.returnButtonRect;',
-        'const vrmCanvas = document.getElementById("vrm-canvas");');
-    const returnMovementBody = returnMovement.slice(returnMovement.indexOf('const returnRect ='));
+        'rt.ensureMultiWindowReturnBallDrag(null);',
+        /const vrmCanvas = document\.getElementById\(\s*['"]vrm-canvas['"]\s*\);/);
+    const returnRectIdx = returnMovement.indexOf('const returnRect =');
+    assert.ok(returnRectIdx >= 0, 'missing returnRect declaration in return handler');
+    const returnMovementBody = returnMovement.slice(returnRectIdx);
     let moved;
     I.clearGoodbyePointerBlocks = () => {};
     I.showCurrentModel = async () => true;

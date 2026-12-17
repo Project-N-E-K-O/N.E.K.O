@@ -849,8 +849,10 @@ test('surface-floating-controls live2d-mic-toggle does not stall 5s or dirty sta
         transpile: true,
     });
     const startIdx = src.indexOf('let catReturnInProgress = false;');
-    const endIdx = src.indexOf('window.addEventListener("live2d-screen-toggle",', startIdx);
-    assert.ok(startIdx !== -1 && endIdx > startIdx, 'live2d-mic-toggle slice found');
+    assert.ok(startIdx !== -1, 'live2d-mic-toggle start found');
+    const endMatch = /window\.addEventListener\(\s*['"]live2d-screen-toggle['"]\s*,/.exec(src.slice(startIdx));
+    assert.ok(endMatch, 'live2d-mic-toggle slice found');
+    const endIdx = startIdx + endMatch.index;
     const slice = src.slice(startIdx, endIdx);
 
     const listeners = new Map();

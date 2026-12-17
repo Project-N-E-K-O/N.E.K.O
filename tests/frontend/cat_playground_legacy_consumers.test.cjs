@@ -12,8 +12,27 @@ function sourceBetween(file, start, end) {
   const source = file.startsWith('static/app/app-ui/')
     ? readMigratedPartSource(file, { repoRoot: root, transpile: true })
     : fs.readFileSync(path.join(root, file), 'utf8');
-  const first = source.indexOf(start);
-  const last = source.indexOf(end, first + start.length);
+  let first = -1;
+  let searchFrom = 0;
+  if (start instanceof RegExp) {
+    const startMatch = start.exec(source);
+    if (startMatch) {
+      first = startMatch.index;
+      searchFrom = first + startMatch[0].length;
+    }
+  } else {
+    first = source.indexOf(start);
+    searchFrom = first + start.length;
+  }
+  let last = -1;
+  if (first >= 0) {
+    if (end instanceof RegExp) {
+      const endMatch = end.exec(source.slice(searchFrom));
+      if (endMatch) last = searchFrom + endMatch.index;
+    } else {
+      last = source.indexOf(end, searchFrom);
+    }
+  }
   assert.ok(first >= 0 && last > first, `missing consumer boundary: ${file}`);
   return source.slice(first, last);
 }
@@ -126,7 +145,7 @@ function createDesktopBridgeConsumer() {
   vm.runInContext(sourceBetween(
     'static/app/app-ui/return-transitions.js',
     'function syncIdleReturnBallDesktopStateFromManualMove(detail) {',
-    'window.addEventListener("neko:auto-goodbye:state-change",',
+    /window\.addEventListener\(\s*['"]neko:auto-goodbye:state-change['"]\s*,/,
   ), context);
   return {
     calls,

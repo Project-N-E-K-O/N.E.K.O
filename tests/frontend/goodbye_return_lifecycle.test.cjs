@@ -127,18 +127,25 @@ function harness(type = 'live2d') {
     I.isNekoModelCatTransitionActive = () => false;
     // Exercise the production handler, including its finally and terminal events.
     const start = surfaceSource.indexOf('function restoreReturnBallAfterBlockedModelViewport(event)');
-    const end = surfaceSource.indexOf('window.addEventListener("live2d-return-click", handleReturnClick);', start);
-    assert.ok(start >= 0 && end > start, 'canonical return handler slice found');
+    assert.ok(start >= 0, 'canonical return handler start found');
+    const endMatch = /window\.addEventListener\(\s*['"]live2d-return-click['"]\s*,\s*handleReturnClick\s*\);/.exec(
+        surfaceSource.slice(start),
+    );
+    assert.ok(endMatch, 'canonical return handler end found');
+    const end = start + endMatch.index;
     vm.runInContext(`${surfaceSource.slice(start, end)}\nwindow.handleReturnClick = handleReturnClick;`,
         Object.assign(context, { rt }));
     const dispatchReturn = () => window.handleReturnClick(new CustomEvent(`${type}-return-click`));
     // Use the real departure entry through cancellation; the remaining departure
     // UI is irrelevant to the stale-return race under test.
-    const goodbyeStart = surfaceSource.indexOf('window.addEventListener("live2d-goodbye-click", (event) => {');
+    const goodbyeHeaderRe = /window\.addEventListener\(\s*['"]live2d-goodbye-click['"]\s*,\s*\(event\)\s*=>\s*\{/;
+    const goodbyeMatch = goodbyeHeaderRe.exec(surfaceSource);
+    assert.ok(goodbyeMatch, 'goodbye entry start found');
+    const goodbyeStart = goodbyeMatch.index;
     const goodbyeEnd = surfaceSource.indexOf('const requestedRestoreRect =', goodbyeStart);
-    assert.ok(goodbyeStart >= 0 && goodbyeEnd > goodbyeStart, 'goodbye entry slice found');
+    assert.ok(goodbyeEnd > goodbyeStart, 'goodbye entry slice found');
     const goodbyeBody = surfaceSource.slice(goodbyeStart, goodbyeEnd)
-        .replace('window.addEventListener("live2d-goodbye-click", (event) => {', 'window.beginGoodbye = (event = {}) => {');
+        .replace(goodbyeHeaderRe, 'window.beginGoodbye = (event = {}) => {');
     I.reserveNekoModelCatTransition = () => 1;
     vm.runInContext(`${goodbyeBody}\n};`, context);
     return { window, I, manager, model, elements, events, snaps, saves, context, dispatchReturn,

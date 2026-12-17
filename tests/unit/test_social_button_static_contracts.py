@@ -34,7 +34,7 @@ def _extract_social_listener(transpiled_source: str) -> str:
     return (
         _extract_js_function(
             transpiled_source,
-            'window.addEventListener("live2d-social-click", async () => {',
+            re.compile(r"""window\.addEventListener\(\s*['"]live2d-social-click['"]\s*,\s*async\s*\(\)\s*=>\s*\{"""),
         )
         + ");"
     )
@@ -47,8 +47,14 @@ FORGE_DROP_TOKENS_PATH = PROJECT_ROOT / "static" / "forge-drop-tokens.js"
 FORGE_SOUND_DIR = PROJECT_ROOT / "static" / "sounds" / "forge"
 
 
-def _extract_js_function(source: str, signature: str) -> str:
-    start = source.index(signature)
+def _extract_js_function(source: str, signature: str | re.Pattern[str]) -> str:
+    if isinstance(signature, re.Pattern):
+        match = signature.search(source)
+        if match is None:
+            raise ValueError(f"pattern not found: {signature.pattern}")
+        start = match.start()
+    else:
+        start = source.index(signature)
     brace = source.index("{", start)
     depth = 0
     quote = None
@@ -233,7 +239,12 @@ def test_social_theme_bridge_reaches_only_held_windows_and_leaves_reload_gap_to_
         pytest.skip("node is not installed")
     source = _read_transpiled_surface_controls()
     bridge_start = source.index("function isResolvedDarkTheme()")
-    bridge = source[bridge_start:source.index('window.addEventListener("live2d-social-click"', bridge_start)]
+    bridge_end_match = re.search(
+        r"""window\.addEventListener\(\s*['"]live2d-social-click['"]""",
+        source[bridge_start:],
+    )
+    assert bridge_end_match is not None, "social click listener boundary not found"
+    bridge = source[bridge_start:bridge_start + bridge_end_match.start()]
     script = r"""
 const assert = require('node:assert/strict');
 const makeCommunityWindow = () => ({ messages: [], postMessage(data, origin) { this.messages.push({ data, origin }); } });
@@ -940,7 +951,9 @@ def test_slow_social_proof_survives_the_initial_window_navigation_budget():
     source = _read_transpiled_surface_controls()
     helpers = "\n".join(_extract_js_function(source, signature) + ";" for signature in (
         "const fetchNativeSyncTicket = async () =>",
-        'const waitForInitialNativeProof = async (proofPromise, fallback = "") =>',
+        re.compile(
+            r"""const\s+waitForInitialNativeProof\s*=\s*async\s*\(\s*proofPromise\s*,\s*fallback\s*=\s*['"]['"]\s*\)\s*=>"""
+        ),
     ))
     script = r"""
 const assert = require('node:assert/strict');

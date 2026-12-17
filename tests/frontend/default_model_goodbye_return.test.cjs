@@ -44,9 +44,12 @@ function extractResetBlock() {
 
 function extractCanonicalReturnBlock() {
   const start = surfaceSource.indexOf('function restoreReturnBallAfterBlockedModelViewport(event)');
-  const end = surfaceSource.indexOf('window.addEventListener("live2d-return-click", handleReturnClick);', start);
   assert.notEqual(start, -1, 'return viewport recovery helper must exist');
-  assert.notEqual(end, -1, 'canonical return handler must have a stable end marker');
+  const endMatch = /window\.addEventListener\(\s*['"]live2d-return-click['"]\s*,\s*handleReturnClick\s*\);/.exec(
+    surfaceSource.slice(start),
+  );
+  assert.ok(endMatch, 'canonical return handler must have a stable end marker');
+  const end = start + endMatch.index;
   return `${surfaceSource.slice(start, end)}
     window.addEventListener('live2d-return-click', handleReturnClick);
     window.addEventListener('vrm-return-click', handleReturnClick);
