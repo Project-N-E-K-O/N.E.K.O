@@ -150,7 +150,9 @@ def note_availability(payload: object) -> None:
 def _set_tool_available(value: bool) -> None:
     global _tool_available, _next_check_at
     _next_check_at = time.monotonic() + AVAILABILITY_TTL_SECONDS
-    if not value:
+    # Until the first confirmation, neither an unready reply nor a failed
+    # refresh can revoke a first-turn lookup that is waiting for startup.
+    if not value and _confirmed_at:
         _revoke_resident()
     if value == _tool_available:
         return

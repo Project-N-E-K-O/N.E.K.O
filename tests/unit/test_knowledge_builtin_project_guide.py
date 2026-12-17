@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import shutil
 import sqlite3
 from dataclasses import replace
@@ -21,6 +22,7 @@ from tests.knowledge_fixtures import _import, _pack, _started
 pytestmark = pytest.mark.unit
 PACK_ID = "neko.project-guide.zh-cn"
 GUIDES = Path(__file__).resolve().parents[2] / "assets" / "knowledge"
+TOPICS_PER_EDITION = 133
 
 
 def test_each_guide_edition_declares_the_same_distinct_topics():
@@ -31,17 +33,71 @@ def test_each_guide_edition_declares_the_same_distinct_topics():
         editions = [translation(entry["tags"]) for entry in entries]
         assert all(edition and edition[1] == language for edition in editions)
         topics = {edition[0] for edition in editions}
-        assert len(topics) == len(entries) == 108
+        assert len(topics) == len(entries) == TOPICS_PER_EDITION
+        # Retired deployment, telemetry and SDK cards must not reappear under their old IDs.
+        assert topics.isdisjoint(f"guide-{n:03}" for n in (11, 12, 47, 48, 49, 50, 51, 88, 101))
+        text = json.dumps(entries, ensure_ascii=False).casefold()
+        for term in ("do_not_track", "launcher.py", "docker compose", "readme", "token_usage.json"):
+            assert term not in text, (language, term)
         topic_sets.append(topics)
     assert all(topics == topic_sets[0] for topics in topic_sets)
 
 
 @pytest.mark.parametrize("language", ["zh-cn", "zh-tw", "en", "ja", "ko", "ru"])
-def test_visit_invitation_card_explains_the_code_alphabet(language):
+def test_screen_sharing_help_names_the_current_controls(language):
+    locale = {"zh-cn": "zh-CN", "zh-tw": "zh-TW"}.get(language, language)
+    path = GUIDES.parents[1] / "static" / "locales" / f"{locale}.json"
+    labels = json.loads(path.read_text(encoding="utf-8"))
+    menu = labels["avatarMenu"]
+    toggles = labels["settings"]["toggles"]
+    guide = GUIDES / f"neko.project-guide.{language}.json"
+    entries = json.loads(guide.read_text(encoding="utf-8"))["entries"]
+    topics = {translation(card["tags"])[0]: card for card in entries}
+    # The quick panel now uses a positive screen-viewing switch. Starting
+    # a desktop call with sharing enabled is a separate user choice.
+    for topic in ("guide-042", "guide-043"):
+        assert menu["quick"]["screenWatch"] in topics[topic]["summary"]
+    for topic in ("guide-033", "guide-043", "guide-161", "guide-162"):
+        instructions = topics[topic]["summary"] + topics[topic]["content"]
+        assert toggles["proactiveChat"] in instructions
+        assert menu["settings"]["nav"]["chat"] in instructions
+        assert menu["settings"]["chat"]["topics"] in instructions
+    for topic in ("guide-043", "guide-162"):
+        assert toggles["proactiveVisionChat"] in topics[topic]["content"]
+    assert menu["settings"]["voice"]["autoScreen"] in topics["guide-042"]["content"]
+    assert menu["settings"]["voice"]["autoScreen"] in topics["guide-160"]["summary"]
+
+
+@pytest.mark.parametrize("language", ["zh-cn", "zh-tw", "en", "ja", "ko", "ru"])
+def test_guide_points_to_visible_actions_in_each_language(language):
+    root = GUIDES.parents[1]
+    locale = {"zh-cn": "zh-CN", "zh-tw": "zh-TW"}.get(language, language)
+    labels = json.loads((root / "static/locales" / f"{locale}.json").read_text(encoding="utf-8"))
     path = GUIDES / f"neko.project-guide.{language}.json"
     entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
-    card = next(entry for entry in entries if translation(entry["tags"]) == ("guide-103", language))
-    assert all(part in card["summary"] for part in ("10", "A–Z", "2–7"))
+    topics = {translation(entry["tags"])[0]: entry for entry in entries}
+    # The social hub offers direct invitations. The old code form has no entry point.
+    assert "guide-103" not in topics
+    assert labels["visit"]["socialHub"]["invite"] in topics["guide-104"]["summary"]
+    for topic, key in (("guide-091", "toolDrawerPlay"), ("guide-096", "toolDrawerWatch")):
+        assert labels["chat"][key] in topics[topic]["summary"]
+    chat = labels["avatarMenu"]["settings"]["chat"]
+    assert chat["surfaceMode"] in topics["guide-116"]["summary"]
+    assert chat["surfaceFull"] in topics["guide-116"]["content"]
+    for topic, key in (
+        ("guide-127", "vaultPanelTitle"),
+        ("guide-131", "strongMemory"),
+        ("guide-134", "openTutorialManager"),
+    ):
+        assert labels["memory"][key] in topics[topic]["summary"]
+    for topic in ("guide-064", "guide-070"):
+        assert labels["character"]["advancedSettings"] in topics[topic]["summary"]
+    # head.market opens the market. packs.market only describes the source of a pack.
+    console = root / "frontend/plugin-manager/src/i18n/knowledge-console"
+    filename = "en-US" if language == "en" else locale
+    messages = (console / f"{filename}.ts").read_text(encoding="utf-8")
+    market = re.search(r"""head:\s*\{\s*market:\s*['"]([^'"]+)""", messages)
+    assert market and market[1] in topics["guide-109"]["summary"]
 
 
 async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_path, monkeypatch):
@@ -51,8 +107,30 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
         service = routes._service
         record = load_registry(tmp_path).packs[PACK_ID]
         assert record.enabled and record.auto_context and record.origin == "builtin"
-        assert record.entries == 648
+        assert record.entries == 6 * TOPICS_PER_EDITION
         for language, question, title in [
+            ("zh-CN", "怎么打开设置", "认识猫娘计划"),
+            ("zh-CN", "我想给你换个声音", "注册和应用角色音色"),
+            ("zh-CN", "怎么进入知识库", "打开知识库管理页"),
+            ("zh-CN", "知识库订阅的包有新版了怎么办", "更新已订阅的知识包"),
+            ("zh-CN", "怎么发布知识包新版", "发布知识包的新版本"),
+            ("zh-CN", "怎么手动更新数据包", "更新已订阅的知识包"),
+            ("zh-CN", "怎么主动开始小游戏", "开始内置小游戏"),
+            ("zh-CN", "怎么调出完整聊天窗口", "切换聊天窗口形态"),
+            ("zh-CN", "怎么点歌", "打开点歌台"),
+            ("zh-CN", "怎么开启强力记忆模式", "开启强力记忆模式"),
+            ("zh-CN", "插件怎么卸载", "更新和卸载插件"),
+            ("zh-CN", "新手教程在哪里", "重看新手引导"),
+            ("zh-CN", "怎么重置新手教程", "重看新手引导"),
+            ("zh-CN", "怎么让她最近别提某件事", "让她牢记或暂时别提一段记忆"),
+            ("zh-CN", "怎么关闭插件", "查看已安装的插件"),
+            ("zh-CN", "怎么调你的音量", "选择麦克风和调整音量"),
+            ("zh-CN", "我不想让你主动看屏幕", "隐私模式的作用"),
+            ("zh-CN", "我想让你主动看屏幕", "允许猫娘主动看屏幕"),
+            ("zh-CN", "怎么让你不要主动看我的屏幕", "隐私模式的作用"),
+            ("zh-CN", "怎么让你看到我的屏幕", "语音通话中手动共享屏幕"),
+            ("zh-CN", "怎么关闭自动共享屏幕", "设置通话时自动共享屏幕"),
+            ("en", "How do I update a knowledge pack?", "Updating a subscribed knowledge pack"),
             ("zh-CN", "主动搭话怎么开", "开启主动搭话"),
             ("zh-TW", "主動搭話怎麼開", "開啟主動搭話"),
             ("zh-TW", "隱私模式是什麼", "隱私模式的作用"),
@@ -91,6 +169,12 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
             if question == "主动搭话怎么开":
                 passage = context["knowledge"]["context"].partition("内容:")[2]
                 assert 0 <= passage.find("总开关") < passage.find("至少一种搭话方式")
+        for question in (
+            "我今天好累", "我想你了", "我不是想让你主动看屏幕", "关闭远程用量遥测",
+            "从源码启动猫娘计划", "使用邀请码去别人家", "帮我翻译这句话", "今天感觉没什么灵感",
+        ):
+            context = await service.turn_context(text=question, language="zh-CN")
+            assert not context["knowledge"]["card_ids"], question
         disabled = await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
         assert disabled["disabled_entries"] == 6
         query = "How do I turn on proactive chat?"
@@ -183,6 +267,15 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("zh-CN", "我不是不想开启主动搭话", None),
     ("zh-CN", "我不是不想开启主动搭话，但现在要关闭主动搭话", "让猫娘暂停主动打扰"),
     ("ru", "Не хочу отключить проактивный чат.", None),
+    ("ru", "Мне нужно не включить проактивный чат, а выключить его.", None),
+    ("ru", "Мне не нужно включить проактивный чат", None),
+    ("ru", "Не включить проактивный чат, а выключить", None),
+    ("ru", "Не хочу включить проактивный чат", None),
+    ("ru", "Не надо разрешить ей смотреть на мой экран", None),
+    ("ru", "Мне не нужно разрешить ей смотреть на мой экран", None),
+    ("ru", "Не хочу разрешить ей смотреть на мой экран", "Действие режима приватности"),
+    ("ru", "Как разрешить ей смотреть на мой экран?", "Разрешение на автоматический просмотр экрана"),
+    ("ru", "Как включить проактивный чат?", "Как включить инициативные беседы"),
     ("ru", "Подскажите, как отключить проактивный чат?", "Приостановка инициативных разговоров"),
     ("en", "Please, how do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
     ("en", "Please how do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
@@ -195,6 +288,11 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
     ("ja", "自分で画面を見るのを許可したいわけではない", None),
     ("ja", "画面の自動認識について、画面を見るのを止めたい", "プライバシーモードの働き"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않은데", "프라이버시 모드의 효과"),
+    ("ko", "먼저 말 걸기 켜기 말고 그냥 꺼 주세요", None),
+    ("ko", "먼저 말 걸기 켜기 싫습니다", "먼저 말 걸기 일시 중지"),
+    ("ko", "먼저 말 걸기 켜기 싫은데요", "먼저 말 걸기 일시 중지"),
+    ("ko", "자동으로 내 화면을 보게 하고 싶지 않아요", "프라이버시 모드의 효과"),
+    ("ko", "자동으로 내 화면을 보게 하고 싶어요", "자동으로 화면을 보게 하기"),
     ("ko", "자동 화면 인식에 대해, 자동으로 내 화면을 보게 하고 싶지 않으면 어떻게 설정하나요?", "프라이버시 모드의 효과"),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않았는데 이제는 보게 하고 싶어요", None),
     ("ko", "자동으로 내 화면을 보게 하고 싶지 않거든요", "프라이버시 모드의 효과"),
@@ -303,7 +401,7 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
     try:
         await service.start()
         record = load_registry(tmp_path).packs[PACK_ID]
-        assert record.entries == 648
+        assert record.entries == 6 * TOPICS_PER_EDITION
         assert record.installed_at == prior.installed_at
         assert not record.enabled and not record.auto_context and not record.local_embedding
         assert set(record.disabled_titles) == {
@@ -405,7 +503,7 @@ async def test_five_language_upgrade_preserves_topic_and_individual_opt_outs(tmp
     # older client disabled only the Simplified Chinese card of another.
     registry = load_registry(root)
     previous = registry.packs[PACK_ID]
-    assert previous.entries == 540 and len(previous.disabled_titles) == 5
+    assert previous.entries == 5 * TOPICS_PER_EDITION and len(previous.disabled_titles) == 5
     disabled = (*previous.disabled_titles, "开启主动搭话", title_key(retired_title))
     if damage in ("stale_title", "unmapped_title"):
         disabled += ("retired and unrecognized title",)
@@ -612,6 +710,6 @@ async def test_deferred_legacy_upgrade_remembers_explicit_removal(tmp_path, monk
         if remove:
             assert PACK_ID not in registry.packs
         else:
-            assert registry.packs[PACK_ID].entries == 648
+            assert registry.packs[PACK_ID].entries == 6 * TOPICS_PER_EDITION
     finally:
         await service.stop()

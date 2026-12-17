@@ -106,6 +106,33 @@ def test_first_chat_can_request_context_before_the_availability_refresh():
     assert public_knowledge.should_request_turn_context()
 
 
+@pytest.mark.parametrize("status", [200, 503])
+async def test_startup_refresh_keeps_in_flight_first_turn(memory_server, monkeypatch, status):
+    import time
+
+    from main_logic import turn_context
+
+    # A cold start can happen long after the machine booted.
+    monkeypatch.setattr(public_knowledge, "AVAILABILITY_EXPIRY_SECONDS", -1.0)
+    memory_server(lambda request: httpx.Response(
+        status, json={"ok": True, "ready": False, "tool_available": False},
+    ))
+
+    async def query(_url, payload, *, deadline):
+        await public_knowledge._refresh_availability(48912)
+        assert not public_knowledge.tool_available()
+        return {"ok": True, "tool_available": True,
+                "knowledge": {"context": "guide body", "card_ids": ["guide/entry"]}}
+
+    monkeypatch.setattr(turn_context, "_post_json", query)
+    assert public_knowledge.should_request_turn_context()
+    result = await turn_context._fetch_knowledge(48912, "guide", [], "en", time.monotonic() + 3)
+    context = turn_context.build_turn_context({"knowledge": result}, "en")
+    assert context and context.resident_ids == ("guide/entry",)
+    public_knowledge.note_availability({"ready": True, "tool_available": False})
+    assert not context.resident_valid()
+
+
 def test_unknown_startup_expires_even_with_repeated_unready_replies(monkeypatch):
     from types import SimpleNamespace
 

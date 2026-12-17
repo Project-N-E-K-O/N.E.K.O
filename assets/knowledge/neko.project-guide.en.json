@@ -15,7 +15,8 @@
           "NEKO project"
         ],
         "recognition": [
-          "What is Project NEKO?"
+          "What is Project NEKO?",
+          "How do I open settings?"
         ]
       },
       "tags": [
@@ -24,8 +25,8 @@
         "English",
         "translation:guide-001:en"
       ],
-      "summary": "N.E.K.O. is an open-source AI companion. Chat by text or voice, share your screen, play games together and build shared memories.",
-      "content": "The app runs locally and stores character profiles on your device. Use hosted models or configure your own. Your companion has an avatar, can start conversations, visit friends and use plugins. Text chat is a good place to start."
+      "summary": "Chat by text or voice and play games with your companion. Use the settings button beside her to open the quick panel.",
+      "content": "Choose “Settings” for chat, voice and character options or “AI Service” to change providers."
     },
     {
       "title": "Things to do with your companion",
@@ -34,7 +35,8 @@
           "companion activities"
         ],
         "recognition": [
-          "What can we do together?"
+          "What can we do together?",
+          "What can you do with me?"
         ]
       },
       "tags": [
@@ -44,47 +46,7 @@
         "translation:guide-002:en"
       ],
       "summary": "Chat about your day, share your screen, play built-in games or give your companion permission to use tools for a task.",
-      "content": "Try Proactive Chat if you want her to speak first, or Character Settings to make your own character. Game plugins, community activities and device sync each have their own setup."
-    },
-    {
-      "title": "A companion who can also handle tasks",
-      "terms": {
-        "alias": [
-          "companion vs assistant"
-        ],
-        "recognition": [
-          "How is NEKO different from a task assistant?",
-          "How does NEKO compare with OpenClaw or SillyTavern?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "About the project",
-        "English",
-        "translation:guide-003:en"
-      ],
-      "summary": "The same character stays with you, with her own appearance and long-term memories. Carrying out tasks is one part of that relationship.",
-      "content": "Voice, vision and memory share a runtime. NekoPower can hand work to a tool or familiar while she keeps chatting. She remembers things you actually did together alongside her written backstory."
-    },
-    {
-      "title": "Platforms and mobile availability",
-      "terms": {
-        "alias": [
-          "mobile beta"
-        ],
-        "recognition": [
-          "Can I use NEKO on my phone or Linux?",
-          "Is the mobile app out of beta?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "Platforms",
-        "English",
-        "translation:guide-004:en"
-      ],
-      "summary": "The desktop project supports Windows, macOS and Linux, with source and Docker deployment options. This branch's README describes mobile as a closed beta.",
-      "content": "Check the release channel, OS and CPU architecture before downloading. Turn on cross-device sync separately. Smart hardware is on the roadmap."
+      "content": "To let her start conversations, turn on “Proactive Chat” in “Settings” → “Chat” and choose topics. Create a character under “Settings” → “Character” → “Character card”."
     },
     {
       "title": "Interface languages",
@@ -94,153 +56,39 @@
         ],
         "recognition": [
           "Which languages does the interface support?",
-          "Does the interface support Traditional Chinese?"
+          "Does the interface support Traditional Chinese?",
+          "How do I change the interface language?",
+          "How do I switch the menus to English?"
         ]
       },
       "tags": [
         "Getting started",
-        "Platforms",
+        "Settings",
         "English",
         "translation:guide-005:en"
       ],
-      "summary": "The interface supports Simplified and Traditional Chinese, English, Japanese, Korean, Russian, Spanish and Portuguese.",
-      "content": "Your conversation language and the languages available for speech recognition and synthesis depend on your model and speech provider."
+      "summary": "On supported desktop versions, “Settings” → “Appearance” → “Interface language” offers Simplified and Traditional Chinese, English, Japanese, Korean, Russian, Spanish and Portuguese.",
+      "content": "For her reply language, select a character in “Settings” → “Character” → “Character card” and adjust “Language Preference” under “Advanced Settings”."
     },
     {
-      "title": "Project vision and release roadmap",
-      "terms": {
-        "alias": [
-          "NEKO roadmap"
-        ],
-        "recognition": [
-          "What features are planned for NEKO?",
-          "Are smart devices or in-house models already available?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "Roadmap",
-        "English",
-        "translation:guide-006:en"
-      ],
-      "summary": "The project aims to keep one companion and her memories across devices. Long-term plans include a social platform for companions, plugins, cloud services, device sync and smart hardware.",
-      "content": "This README lists agents in v0.7, memory, desktop pets and two-player games in v0.8, and Linux and companion networking in v0.9. It also lists v0.9.1. General skills and policies, in-house models, chat rooms and hardware are v1.0 or later goals. Check the release notes for a specific version."
-    },
-    {
-      "title": "K.U.R.O. and N.E.K.O.",
-      "terms": {
-        "alias": [
-          "KURO demo"
-        ],
-        "recognition": [
-          "What is KURO and where can I try it?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "Related projects",
-        "English",
-        "translation:guide-007:en"
-      ],
-      "summary": "K.U.R.O. is a standalone game built on the N.E.K.O. technology stack.",
-      "content": "The README lists it as a related project in development. Demo releases are at https://github.com/Project-N-E-K-O/K.U.R.O/releases."
-    },
-    {
-      "title": "Official installers",
-      "terms": {
-        "alias": [
-          "NEKO download"
-        ],
-        "recognition": [
-          "Where can I download NEKO?",
-          "Should I get the Steam build or the source code?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "Installation guide",
-        "English",
-        "translation:guide-008:en"
-      ],
-      "summary": "Start at the official site or the Steam listing. GitHub Releases has standalone builds. Use the source checkout for development.",
-      "content": "Official site: https://project-neko.cn. Steam app ID: 4099310. Releases: https://github.com/Project-N-E-K-O/N.E.K.O/releases. Choose a build for your OS and architecture."
-    },
-    {
-      "title": "Documentation and issue reports",
+      "title": "Checking the version and sending feedback",
       "terms": {
         "alias": [
           "report a bug"
         ],
         "recognition": [
-          "Where can I find the docs or report a problem?"
+          "Where can I report a problem?",
+          "Which version am I using?"
         ]
       },
       "tags": [
         "Getting started",
-        "Help and contributions",
+        "Instructions",
         "English",
         "translation:guide-009:en"
       ],
-      "summary": "The Chinese developer documentation is at https://project-neko.online/zh-CN/. Report bugs or specific suggestions through GitHub Issues.",
-      "content": "The docs cover getting started, configuration, architecture, APIs, plugins, deployment and contributing. Include your version, platform, reproduction steps and what happened: https://github.com/Project-N-E-K-O/N.E.K.O/issues."
-    },
-    {
-      "title": "License and contributing",
-      "terms": {
-        "alias": [
-          "Apache license"
-        ],
-        "recognition": [
-          "How can I contribute to NEKO?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "Help and contributions",
-        "English",
-        "translation:guide-010:en"
-      ],
-      "summary": "The main project uses Apache License 2.0. Read CONTRIBUTING.md before contributing and check NOTICE and the respective licenses for third-party components.",
-      "content": "Repository: https://github.com/Project-N-E-K-O/N.E.K.O. The README lists a developer Discord and QQ group 1092413003. You can also extend the app independently with the plugin SDK."
-    },
-    {
-      "title": "Running from source",
-      "terms": {
-        "alias": [
-          "source installation"
-        ],
-        "recognition": [
-          "How do I run NEKO from source?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "Setup",
-        "English",
-        "translation:guide-011:en"
-      ],
-      "summary": "This branch requires Python 3.11, uv and Node.js (^22.12.0 or >=24.0.0) to build the frontend.",
-      "content": "Run git clone --filter=blob:none https://github.com/Project-N-E-K-O/N.E.K.O.git, enter N.E.K.O and run uv sync. Build with bash build_frontend.sh on macOS/Linux or build_frontend.bat on Windows. Start with uv run python launcher.py and open the address printed by the launcher."
-    },
-    {
-      "title": "Deploying with Docker",
-      "terms": {
-        "alias": [
-          "Docker setup"
-        ],
-        "recognition": [
-          "How do I start NEKO in Docker?",
-          "What goes into the Docker environment file?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "Setup",
-        "English",
-        "translation:guide-012:en"
-      ],
-      "summary": "The source includes a Linux Docker setup. The README requires Docker Compose v2.24 or newer.",
-      "content": "In docker/, copy env.template to .env, set NEKO_CORE_API and NEKO_CORE_API_KEY for your provider and run docker compose up -d. HTTP/HTTPS default to 48911/48912. Override with NEKO_HTTP_PORT and NEKO_HTTPS_PORT. See docker/README_Docker.md for mounts and upgrades."
+      "summary": "On desktop, open “Settings” → “About” for the current version and how to update.",
+      "content": "If “Feedback and suggestions” is available, include your version, steps and what went wrong. Hide private details and keys in screenshots."
     },
     {
       "title": "Choosing storage on first launch",
@@ -258,8 +106,8 @@
         "English",
         "translation:guide-013:en"
       ],
-      "summary": "At the first storage prompt choose Recommended Storage Location to accept the recommendation, or Other Location to open the location picker.",
-      "content": "A fresh setup recommends an N.E.K.O subfolder in local AppData on Windows, Library/Application Support on macOS or the XDG data directory (usually ~/.local/share) on Linux. For an existing setup read the path shown."
+      "summary": "At the first storage prompt, select “Recommended Storage Location” to accept the suggested location or “Other Location” to choose a folder.",
+      "content": "Check the existing and target locations. For a custom folder choose “Use this location” and review the preview before confirming."
     },
     {
       "title": "Using a different data directory",
@@ -268,7 +116,9 @@
           "custom storage location"
         ],
         "recognition": [
-          "Can I move my data to a different folder?"
+          "Can I move my data to a different folder?",
+          "How do I move my data to another drive?",
+          "Move the app data to another drive"
         ]
       },
       "tags": [
@@ -277,28 +127,8 @@
         "English",
         "translation:guide-014:en"
       ],
-      "summary": "Choose Other Location at the storage prompt. Compare the current, recommended and target paths before submitting.",
-      "content": "Use Select Folder or enter an absolute path, then select Use this location. If migration is offered, check the preview, free space and restart notice before confirming. The steps depend on whether the location actually changes."
-    },
-    {
-      "title": "Plugin market figures in the README",
-      "terms": {
-        "alias": [
-          "plugin market statistics"
-        ],
-        "recognition": [
-          "How large was the community plugin market?",
-          "When were the plugin download figures measured?"
-        ]
-      },
-      "tags": [
-        "Getting started",
-        "About the project",
-        "English",
-        "translation:guide-015:en"
-      ],
-      "summary": "In October 2026 the README recorded over 100 plugins, over 10,000 downloads and more than 50 active developers.",
-      "content": "Those figures are a dated snapshot. For the current catalog and available versions, visit https://market.project-neko.cn."
+      "summary": "To move your data, open “Memory” → “Settings” → “Change Storage Location” or, on desktop, “Settings” → “Desktop” → “Change storage location”.",
+      "content": "Choose the folder and review the paths, space and move preview. Confirming restarts the app. The old data stays by default."
     },
     {
       "title": "Using the free hosted service",
@@ -308,7 +138,8 @@
         ],
         "recognition": [
           "Do I need my own API key?",
-          "Do I need to buy a model to start chatting?"
+          "Do I need to buy a model to start chatting?",
+          "Do I need to pay for the free version?"
         ]
       },
       "tags": [
@@ -317,8 +148,8 @@
         "English",
         "translation:guide-016:en"
       ],
-      "summary": "The project offers a free hosted route without a personal key. The README lists voice, text, vision, agent models and speech synthesis.",
-      "content": "Open Settings → API Keys beside the character to see voice and general providers. With your own provider, its rates, quotas and available models apply."
+      "summary": "The free option works without a personal API key.",
+      "content": "In “AI Service” choose “Free” to start. For a personal key choose “Your own key”. Members can check “Subscription”. Limits and fees vary by service."
     },
     {
       "title": "Changing model providers",
@@ -327,7 +158,9 @@
           "model provider settings"
         ],
         "recognition": [
-          "Where do I enter or change my model API key?"
+          "Where do I enter or change my model API key?",
+          "How do I change the chat model?",
+          "How do I test my API key?"
         ]
       },
       "tags": [
@@ -336,8 +169,8 @@
         "English",
         "translation:guide-017:en"
       ],
-      "summary": "Open Settings → API Keys, select the provider, enter its key and model and choose Save Settings.",
-      "content": "Realtime voice and text chat use different model slots. Memory processing can also have its own settings. If one feature fails after a switch, check its slot, model and key."
+      "summary": "Open “AI Service” in the quick panel and select “Your own key”. Pick a provider and model, enter the key, run “Test” and save if successful.",
+      "content": "Text and live voice can use different providers. A cloud provider receives the inputs it processes. Keep keys out of chat."
     },
     {
       "title": "Text works but voice fails",
@@ -346,7 +179,8 @@
           "voice connection error"
         ],
         "recognition": [
-          "Why can I type but not start a voice call?"
+          "Why can I type but not start a voice call?",
+          "Text works but calls fail"
         ]
       },
       "tags": [
@@ -355,28 +189,8 @@
         "English",
         "translation:guide-018:en"
       ],
-      "summary": "Text uses ChatCompletion. Realtime voice needs a compatible Realtime service. A working text reply only verifies the text route.",
-      "content": "Check the voice provider and credentials under Settings → API Keys, then microphone permissions. A failed voice session reports an error. You can still use the text box."
-    },
-    {
-      "title": "Local storage and offline use",
-      "terms": {
-        "alias": [
-          "offline chat"
-        ],
-        "recognition": [
-          "Can I use NEKO without an internet connection?",
-          "Does everything I say stay on my computer?"
-        ]
-      },
-      "tags": [
-        "Models and services",
-        "Runtime requirements",
-        "English",
-        "translation:guide-019:en"
-      ],
-      "summary": "The interface, profiles and default memory storage can be local. Offline chat depends on the actual models, recognition and synthesis services you select.",
-      "content": "Hosted requests go to the provider. Prepare all required models, resources and services locally for offline use. Community features, market subscriptions and cloud sync require a network."
+      "summary": "If text works but calls fail, open “AI Service” and check the voice provider and its key separately.",
+      "content": "Check the microphone in “Settings” → “Voice” and allow access in your system or browser. Resolve the reported error and retry the call."
     },
     {
       "title": "Speech recognition and synthesis",
@@ -394,8 +208,8 @@
         "English",
         "translation:guide-020:en"
       ],
-      "summary": "ASR transcribes your voice. TTS reads replies aloud. A realtime voice model may also supply its own voice capabilities.",
-      "content": "Check recognition and the microphone for transcription errors. Check voice and synthesis settings for the character's sound. Local options include faster-whisper, CosyVoice and GPT-SoVITS alongside cloud services."
+      "summary": "Speech recognition turns your words into text. Speech synthesis reads replies aloud.",
+      "content": "Check “Settings” → “Voice” for microphone or recognition issues. To change her voice, open “Settings” → “Character” → “Voice Clone”."
     },
     {
       "title": "When chat cannot understand an image",
@@ -415,7 +229,7 @@
         "translation:guide-021:en"
       ],
       "summary": "Text chat needs a model that accepts images. Select an image-capable chat model for a new configuration.",
-      "content": "Older configurations can still use a dedicated vision model through a compatibility path. Check Chat Model under Settings → API Keys. Changing ASR or voice will not fix image understanding."
+      "content": "Check image support for the chat model in “AI Service”, then send the screenshot with your question."
     },
     {
       "title": "Asking a question in chat",
@@ -433,8 +247,8 @@
         "English",
         "translation:guide-022:en"
       ],
-      "summary": "Type your question and click Send. Try asking how to make her speak first or what privacy mode controls.",
-      "content": "Text replies can use enabled public knowledge. Use in retrieval makes a pack searchable. Auto context lets relevant material be included before the reply."
+      "summary": "Type a question and select “Send”. Try “How do I turn on proactive chat?” or “How do I turn off screen viewing?”",
+      "content": "For questions about a picture, attach a screenshot or import an image and check the preview before sending."
     },
     {
       "title": "Starting a voice call",
@@ -443,7 +257,10 @@
           "voice chat"
         ],
         "recognition": [
-          "How do I start talking to her by voice?"
+          "How do I start talking to her by voice?",
+          "How do I mute the microphone during a call?",
+          "How do I end a voice call?",
+          "How do I mute myself?"
         ]
       },
       "tags": [
@@ -452,7 +269,7 @@
         "English",
         "translation:guide-023:en"
       ],
-      "summary": "Use Voice Control beside the character, allow microphone access and speak once connected.",
+      "summary": "Click the microphone button “Voice Chat” beside your companion. Allow access, wait for connection and speak. Click again to end the call.",
       "content": "If nothing is heard, check system or browser permissions, the selected input device and any session errors. Mute Microphone temporarily disables input."
     },
     {
@@ -463,7 +280,8 @@
         ],
         "recognition": [
           "Can I record a message without starting a call?",
-          "Can I listen before sending my recording?"
+          "Can I listen before sending my recording?",
+          "How do I send a voice message?"
         ]
       },
       "tags": [
@@ -472,8 +290,8 @@
         "English",
         "translation:guide-024:en"
       ],
-      "summary": "Use the recording control in a text composer that offers it. This records a message separately from a realtime call.",
-      "content": "Follow the control to finish recording. When the preview appears, listen, send or cancel according to the options shown."
+      "summary": "In text chat select “Record a voice message”, allow microphone access, speak and stop when prompted.",
+      "content": "She reads a transcript. If a preview appears, listen before sending or cancel. The button may be hidden during calls or without speech recognition."
     },
     {
       "title": "Standalone speech recognition",
@@ -492,8 +310,8 @@
         "English",
         "translation:guide-025:en"
       ],
-      "summary": "Standalone ASR transcribes speech first, then sends the text through ordinary chat. Recognition and reply models can be configured separately.",
-      "content": "Check that your voice provider supports this mode and review Speech Recognition. An ASR error ends that input. Follow the error message before starting a new voice session."
+      "summary": "In “Settings” → “Voice”, “Independent Speech Recognition” transcribes what you say before the chat model replies.",
+      "content": "If the switch is unavailable, read the hint next to it. If you set a separate recognition service in “AI Service”, check it there."
     },
     {
       "title": "Attaching a screenshot or image",
@@ -511,7 +329,7 @@
         "English",
         "translation:guide-026:en"
       ],
-      "summary": "Use Screenshot in the composer for a new capture or Import Image for an existing file.",
+      "summary": "On the compact toolbar use “Capture” for a capture or “Image” for a saved image. In the full window use image import.",
       "content": "Choose and confirm a crop if needed. Review queued images, remove anything you do not want to share, add a question and press Send. Continuous screen sharing is optional."
     },
     {
@@ -522,7 +340,11 @@
         ],
         "recognition": [
           "How do I share one window during a call?",
-          "How do I stop manually sharing a window?"
+          "How do I stop manually sharing a window?",
+          "How do I stop screen sharing?",
+          "How do I share a window during a call?",
+          "How can I show you my screen?",
+          "Share just one window"
         ]
       },
       "tags": [
@@ -531,7 +353,7 @@
         "English",
         "translation:guide-027:en"
       ],
-      "summary": "During the call choose Screen Share beside the character, select a screen or window offered by the client and grant capture permission.",
+      "summary": "During a desktop call use the arrow by the microphone to pick a screen or window under “Screen Share”. Use the nearby share button to start or stop. In a browser confirm the source when prompted.",
       "content": "Stop sharing when finished. Manual sharing works independently of automatic screen capture. For one image use the screenshot control in chat."
     },
     {
@@ -542,7 +364,8 @@
         ],
         "recognition": [
           "Can I shorten replies or let me interrupt?",
-          "Where are message merging and expression bubbles?"
+          "Where are message merging and expression bubbles?",
+          "Her answers are too long"
         ]
       },
       "tags": [
@@ -551,8 +374,8 @@
         "English",
         "translation:guide-028:en"
       ],
-      "summary": "Open Settings → Chat Settings beside the character for Merge Messages, Allow Interrupt and Expression Bubble.",
-      "content": "The same panel offers Response Length Limit for text replies. Voice conversations have their own output path."
+      "summary": "Open “Settings” → “Chat” for “Merge Messages”, “Allow Interrupt” and “Response Length Limit” for text replies.",
+      "content": "To change “Expression Bubble”, open “Settings” → “Avatar”."
     },
     {
       "title": "Focus Mode and Natural Expression",
@@ -570,7 +393,7 @@
         "English",
         "translation:guide-029:en"
       ],
-      "summary": "Find Focus Mode and Natural Expression under Settings → Chat Settings.",
+      "summary": "Find “Focus Mode” and “Natural Expression” under “Settings” → “Advanced”.",
       "content": "Focus Mode encourages deeper thought on sensitive or complex topics. Natural Expression addresses repetitive or formulaic wording from earlier replies. Adjust each for the issue you hear."
     },
     {
@@ -580,7 +403,9 @@
           "voice cloning"
         ],
         "recognition": [
-          "How do I give my character a custom voice?"
+          "How do I give my character a custom voice?",
+          "How can I change your voice?",
+          "Can I make her sound like a recording?"
         ]
       },
       "tags": [
@@ -589,8 +414,8 @@
         "English",
         "translation:guide-030:en"
       ],
-      "summary": "Open Settings → Character Settings → Voice Cloning, supply a reference recording as required by the provider and choose Register Voice.",
-      "content": "Preview a voice under Registered Voices and apply it to the current character. The README lists MiniMax and Qwen/CosyVoice. Voice compatibility varies by route."
+      "summary": "To have her speak in the voice of an existing recording, use that clip as the sample. Open “Settings” → “Character” → “Voice Clone”, supply a reference recording as required by the provider and choose Register Voice.",
+      "content": "Preview a voice under Registered Voices and apply it to the current character. Voice compatibility varies by route."
     },
     {
       "title": "Enrolling a speaker voiceprint",
@@ -600,7 +425,9 @@
         ],
         "recognition": [
           "How does NEKO recognize who is speaking?",
-          "What is the difference between a CAM++ voiceprint and a cloned voice?"
+          "What is the difference between a voiceprint and a cloned voice?",
+          "How do I get her to recognize my voice?",
+          "Teach her to recognize my voice"
         ]
       },
       "tags": [
@@ -609,8 +436,8 @@
         "English",
         "translation:guide-031:en"
       ],
-      "summary": "Where available, open Settings → Voice Identity, select Start enrollment and read the passages as prompted.",
-      "content": "Wait for each segment to pass its quality check and finish saving. Voiceprints identify the speaker. Choose the companion's speaking voice separately in voice settings."
+      "summary": "To help her recognize your voice, open “Settings” → “Privacy” → “Voice Identity” and start enrollment. Read each passage as prompted.",
+      "content": "Finish the recordings, save and reopen the microphone as prompted so she can recognize you. To change her voice use “Settings” → “Character” → “Voice Clone”."
     },
     {
       "title": "How the local wake word works",
@@ -629,8 +456,8 @@
         "English",
         "translation:guide-032:en"
       ],
-      "summary": "The optional sherpa-onnx wake word runs locally. Enable it and provide the required models and runtime resources.",
-      "content": "A ready wake word can trigger activation in voiceprint-activation scenarios. Voiceprint enrollment works separately. Check component status if the wake-word resources have not loaded."
+      "summary": "In “Settings” → “Privacy” → “Voice Identity” finish enrolling your voiceprint to reveal “Enable wake word”.",
+      "content": "Download the wake word model when prompted. Once ready, enable “Voice activation”, reopen the microphone on the main screen and say the wake word."
     },
     {
       "title": "Enabling proactive chat",
@@ -647,7 +474,11 @@
           "How can I get NEKO to start conversations?",
           "Can my companion be the first to say hello?",
           "How can I get her to break the silence?",
-          "proactive chat"
+          "proactive chat",
+          "How do I get you to start conversations?",
+          "How do I get her to start the conversation?",
+          "Can she start conversations?",
+          "Can she talk to me first?"
         ]
       },
       "tags": [
@@ -670,8 +501,8 @@
         "match:sentence-prefixes:i want to|i'd like to|i’d like to|i would like to",
         "match:sentence-prefix:please"
       ],
-      "summary": "Ordinary proactive chat needs the Proactive Chat switch and at least one topic source. Privacy Mode can stay on.",
-      "content": "Open Settings beside the character and turn on the main Proactive Chat switch. Then hover over that row and enable at least one source in its sidebar, such as Music Recommendation or News Website. She can start a conversation when conditions allow. Music and news work with Privacy Mode on, without sharing your screen."
+      "summary": "In “Settings” → “Chat”, turn on “Proactive Chat” and choose at least one topic.",
+      "content": "With “Proactive Chat” on, select a source such as “Music Recommendation” under “What she can bring up”. You can leave “Screen viewing” off for music."
     },
     {
       "title": "Changing how often she starts a chat",
@@ -692,7 +523,7 @@
         "English",
         "translation:guide-034:en"
       ],
-      "summary": "If she starts conversations too often or too rarely, expand Proactive Chat in Settings and adjust Minimum Interval.",
+      "summary": "Adjust “How often” in “Settings” → “Chat”. For finer control over time between attempts, use “Settings” → “Advanced” → “Minimum Interval”.",
       "content": "A longer interval leaves more time between attempts. Speaking, typing or another activity can delay a conversation beyond this minimum."
     },
     {
@@ -713,8 +544,8 @@
         "English",
         "translation:guide-035:en"
       ],
-      "summary": "If you enabled spontaneous conversations and she still stays quiet, check the main Proactive Chat switch and enable at least one available source in its sidebar. With every source off, no chat is scheduled.",
-      "content": "If Screen Share is the only source, check privacy and capture permissions or try a non-screen source. Typing, talking, sleep or an activity controlling chat can delay a turn."
+      "summary": "In “Settings” → “Chat”, check “Proactive Chat” and select at least one item under “What she can bring up”.",
+      "content": "If you only selected “Screen Share”, check “Screen viewing” and screen capture permission. Try music instead. Speaking or typing may delay a conversation."
     },
     {
       "title": "Choosing proactive topics",
@@ -733,8 +564,8 @@
         "English",
         "translation:guide-036:en"
       ],
-      "summary": "Expand Proactive Chat in Settings. Keep the sources you want and turn off the others.",
-      "content": "For music alone, keep Music Recommendation. To stop invitations, disable Mini-game Invites. An enabled source can be used when it has something available."
+      "summary": "Under “Settings” → “Chat” → “What she can bring up”, keep only the topics you want.",
+      "content": "For song suggestions alone, select “Music Recommendation” and clear news, videos and the other topics."
     },
     {
       "title": "News, personal feeds and community topics",
@@ -752,8 +583,8 @@
         "English",
         "translation:guide-037:en"
       ],
-      "summary": "Choose News Website, Video Website, Your feed and nekoverse separately in the Proactive Chat sidebar.",
-      "content": "Trends depend on region and availability. Personal posts come from connected platforms. Check Media Credentials for their login settings. The community source uses public cards from the discovery feed."
+      "summary": "Choose “News Website”, “Video Website” or “Personal Updates” under “Settings” → “Chat” → “What she can bring up”.",
+      "content": "To talk about your own feed, use “Connect accounts” beside “Personal Updates” and follow the prompts for your platform."
     },
     {
       "title": "Screen-sharing suggestions during work or play",
@@ -772,8 +603,8 @@
         "English",
         "translation:guide-038:en"
       ],
-      "summary": "In the Proactive Chat sidebar under Settings, adjust Screen-sharing suggestions to control prompts when a work or leisure context is detected.",
-      "content": "Disabling prompts leaves existing screen-sharing and proactive settings as they are. To stop automatic viewing, change privacy mode or the screen source itself."
+      "summary": "Use “Settings” → “Advanced” → “Screen-sharing suggestions” to choose whether to get screen sharing suggestions during work or leisure.",
+      "content": "Turning off suggestions leaves current sharing unchanged. To stop automatic viewing, turn off “Screen viewing” on the quick panel."
     },
     {
       "title": "Pausing unsolicited conversation",
@@ -788,7 +619,9 @@
           "How do I get her to stop starting chats?",
           "Can I have quiet time and still type to her?",
           "Can she wait for me to speak before chatting?",
-          "How do I pause unsolicited conversations?"
+          "How do I pause unsolicited conversations?",
+          "Please stop starting conversations",
+          "How do I stop her from starting a conversation?"
         ]
       },
       "tags": [
@@ -824,47 +657,8 @@
         "match:sentence-prefixes:i want to|i'd like to|i’d like to|i would like to",
         "match:sentence-prefix:please"
       ],
-      "summary": "If you only want replies when you speak to her, turn off Proactive Chat in Settings beside the character to stop ordinary scheduled conversation attempts.",
+      "summary": "Turn off “Proactive Chat” on the quick panel to pause conversation starters.",
       "content": "You can still start a chat. To stop only one kind of topic, leave the main switch on and disable that source. End any manually started screen share with its own stop control."
-    },
-    {
-      "title": "Avoiding repeated proactive lines",
-      "terms": {
-        "alias": [
-          "proactive anti-repetition"
-        ],
-        "recognition": [
-          "How does she avoid repeating the same opener?",
-          "How does BM25 reduce repeated proactive topics?"
-        ]
-      },
-      "tags": [
-        "Proactive chat",
-        "How it works",
-        "English",
-        "translation:guide-040:en"
-      ],
-      "summary": "Proactive chat searches a corpus by keyword to reduce repetition of previously used lines.",
-      "content": "Public knowledge packs provide searchable references such as guides. Importing a guide does not schedule its sentences as openers or guarantee every future reply will be unique."
-    },
-    {
-      "title": "How break reminders arise",
-      "terms": {
-        "alias": [
-          "proactive break reminder"
-        ],
-        "recognition": [
-          "Will she tell me to take a break at a fixed time?"
-        ]
-      },
-      "tags": [
-        "Proactive chat",
-        "How it works",
-        "English",
-        "translation:guide-041:en"
-      ],
-      "summary": "The companion can suggest a break while you work, sometimes by inviting you to play a mini-game.",
-      "content": "These reminders depend on context, chat conditions and repetition checks. For a task due at a specific time use a reminder tool. The minimum chat interval is not a timer."
     },
     {
       "title": "What privacy mode does",
@@ -881,7 +675,13 @@
           "Can she still see my active window?",
           "Can I keep my current window hidden from my companion?",
           "How do I stop her observing my desktop?",
-          "How do I enable privacy mode?"
+          "How do I enable privacy mode?",
+          "How do I turn off screen viewing?",
+          "How do I disable screen viewing?",
+          "Please stop looking at my screen",
+          "How do I stop automatic screen viewing?",
+          "How do I stop you looking at my screen automatically?",
+          "Can I keep her from checking my screen?"
         ]
       },
       "tags": [
@@ -910,8 +710,8 @@
         "match:action:look at my screen",
         "match:action:see my screen"
       ],
-      "summary": "Turn on Privacy Mode to keep the app you are using private. Your companion stops looking at your screen on her own and stops using the active window to infer what you are doing.",
-      "content": "Toggle it in Settings beside the character. You can still send screenshots or share the screen manually, and keep non-screen chat sources such as music and news."
+      "summary": "For privacy, turn off “Screen viewing” on the quick panel or in “Settings” → “Privacy”. She stops viewing your screen on her own and checking the active window.",
+      "content": "You can still send screenshots. Stop any ongoing share separately. On desktop, also turn off “Auto-share screen in voice chat” in “Settings” → “Voice” to prevent sharing when calls start."
     },
     {
       "title": "Allowing automatic screen viewing",
@@ -923,7 +723,10 @@
           "What do I need to enable so she can see my screen on her own?",
           "I enabled the screen source. What else needs to be on?",
           "How do I let my companion see my screen automatically?",
-          "What else does she need after I allow screen capture?"
+          "What else does she need after I allow screen capture?",
+          "How do I enable screen viewing?",
+          "How do I enable automatic screen viewing?",
+          "Can she see what's on my screen and comment on it?"
         ]
       },
       "tags": [
@@ -945,8 +748,8 @@
         "match:action:see my screen",
         "match:lead-ins:neko|hey|hey neko|so|ok|okay"
       ],
-      "summary": "For automatic viewing, Privacy Mode must be off, Proactive Chat on, and Screen Share on.",
-      "content": "Open Settings beside the character. Turn off Privacy Mode, turn on Proactive Chat, then hover over that row and turn on Screen Share in its sidebar. Grant capture permission if your system or browser asks. Automatic viewing during a voice call needs the same settings: one off and two on."
+      "summary": "To let her start conversations about your screen, enable “Screen viewing”, “Proactive Chat” and the “Screen Share” topic.",
+      "content": "Turn on “Screen viewing” and “Proactive Chat” on the quick panel. Select “Screen Share” under “Settings” → “Chat” → “What she can bring up” and allow screen capture when prompted."
     },
     {
       "title": "Keeping proactive chat private",
@@ -967,8 +770,8 @@
         "English",
         "translation:guide-044:en"
       ],
-      "summary": "To let her start a chat while keeping your screen to yourself, enable both Privacy Mode and Proactive Chat and leave at least one non-screen source on.",
-      "content": "For example, keep Music Recommendation and turn off Screen Share in the sidebar. She can still pick a topic without capturing the screen."
+      "summary": "In the quick panel, turn “Proactive Chat” on and “Screen viewing” off.",
+      "content": "Under “Settings” → “Chat” → “What she can bring up”, clear “Screen Share” and keep at least one other topic such as “Music Recommendation”."
     },
     {
       "title": "Masking chat in captures",
@@ -987,7 +790,7 @@
         "English",
         "translation:guide-045:en"
       ],
-      "summary": "Enable Hide Chat in Screenshots in Settings. When the app can locate chat history and choices, it masks those areas before sending the image.",
+      "summary": "Enable “Hide Chat in Screenshots” under “Settings” → “Privacy”. When chat history and choices can be located, those areas are masked before sending.",
       "content": "The input box is outside the mask. If positions cannot be confirmed, for example with the browser behind another window in a full-screen share, the original image is sent. Crop manually for precise control."
     },
     {
@@ -1006,106 +809,8 @@
         "English",
         "translation:guide-046:en"
       ],
-      "summary": "Turn on Save Screenshots Locally in Settings. Manual captures go in the Pictures folder inside your active N.E.K.O data folder. If that location is unavailable, N.E.K.O uses N.E.K.O/Pictures in your home folder when available.",
-      "content": "If you moved your data out of the home-folder N.E.K.O directory and kept the old directory, the app skips that fallback. Saving fails if no writable location is available. While running, the app cleans these copies after seven days. This controls local copies. Separate vision settings govern automatic screen viewing."
-    },
-    {
-      "title": "What usage telemetry collects",
-      "terms": {
-        "alias": [
-          "token telemetry"
-        ],
-        "recognition": [
-          "Does telemetry collect my messages or screenshots?"
-        ]
-      },
-      "tags": [
-        "Screen and privacy",
-        "Data handling",
-        "English",
-        "translation:guide-047:en"
-      ],
-      "summary": "The README describes default-on usage telemetry for token counts, models, call types, errors, versions, coarse settings and usage metrics, plus a pseudonymous device identifier.",
-      "content": "It excludes raw conversations, audio, screenshots and API keys. A configured cloud model may receive input to fulfill a request. Switching off screen awareness and opting out of telemetry are separate actions."
-    },
-    {
-      "title": "Opting out of remote usage telemetry",
-      "terms": {
-        "alias": [
-          "disable telemetry"
-        ],
-        "recognition": [
-          "How do I stop sending usage statistics?",
-          "How do I opt out of token reporting in Docker?"
-        ]
-      },
-      "tags": [
-        "Screen and privacy",
-        "Settings",
-        "English",
-        "translation:guide-048:en"
-      ],
-      "summary": "Set DO_NOT_TRACK=1 or NEKO_DO_NOT_TRACK=1 in the launch environment and restart N.E.K.O.",
-      "content": "For Docker, configure docker/.env and recreate the container with docker compose up -d as documented. Usage may still be recorded locally in token_usage.json."
-    },
-    {
-      "title": "Device identifiers and Steam64",
-      "terms": {
-        "alias": [
-          "Steam64 telemetry"
-        ],
-        "recognition": [
-          "When is my Steam ID included in telemetry?",
-          "Does signing out of Steam stop telemetry?"
-        ]
-      },
-      "tags": [
-        "Screen and privacy",
-        "Data handling",
-        "English",
-        "translation:guide-049:en"
-      ],
-      "summary": "A derived pseudonymous ID links statistics from the same device. Release builds can also report Steam64 when Steamworks is ready and returns a nonzero ID.",
-      "content": "Source-run telemetry metadata excludes Steam64. Signing out affects whether the account ID is available for that run. Use the telemetry opt-out environment variable to stop remote reporting."
-    },
-    {
-      "title": "Telemetry versus model requests",
-      "terms": {
-        "alias": [
-          "cloud model data"
-        ],
-        "recognition": [
-          "Does disabling telemetry also stop sending input to cloud models?"
-        ]
-      },
-      "tags": [
-        "Screen and privacy",
-        "Data handling",
-        "English",
-        "translation:guide-050:en"
-      ],
-      "summary": "Turning off token telemetry stops remote usage reporting. Selected cloud models may still receive input needed for conversation, recognition, synthesis or memory processing.",
-      "content": "Only knowledge excerpts selected for the request enter its model context. Cross-device sync and community sharing have separate transfers and settings."
-    },
-    {
-      "title": "Local event logs and telemetry retention",
-      "terms": {
-        "alias": [
-          "event log retention"
-        ],
-        "recognition": [
-          "How long are local events and server telemetry kept?",
-          "Does opting out erase old telemetry or upload crash fingerprints?"
-        ]
-      },
-      "tags": [
-        "Screen and privacy",
-        "Data handling",
-        "English",
-        "translation:guide-051:en"
-      ],
-      "summary": "The README separates local events such as crash fingerprints and tutorial steps from remote usage statistics. Opting out affects future reporting.",
-      "content": "Local events-YYYYMMDD.jsonl files have a seven-day cleanup window. The server's default raw-event retention is 180 days and can be changed per deployment. Aggregates have a separate lifecycle."
+      "summary": "This option requires a local session that supports saving. Enable “Save Screenshots Locally” in “Settings” → “Privacy”. Manual captures normally go to Pictures in the current data folder.",
+      "content": "The app clears these screenshots after seven days while running. Copy any you want to keep to another folder."
     },
     {
       "title": "Switching the active character",
@@ -1114,7 +819,8 @@
           "switch character"
         ],
         "recognition": [
-          "How do I change who I'm chatting with?"
+          "How do I change who I'm chatting with?",
+          "How do I switch characters?"
         ]
       },
       "tags": [
@@ -1123,7 +829,7 @@
         "English",
         "translation:guide-052:en"
       ],
-      "summary": "Open Settings → Character Settings → General, find the target card and choose Switch character.",
+      "summary": "Open “Settings” → “Character” → “Character card”, find the character and click “Switch”.",
       "content": "Viewing or editing a card does not switch the active companion. If a voice session prevents switching, end the call first."
     },
     {
@@ -1142,7 +848,7 @@
         "English",
         "translation:guide-053:en"
       ],
-      "summary": "Open Settings → Character Settings → General, select the character, edit the persona fields and choose Save changes.",
+      "summary": "Open “Settings” → “Character” → “Character card”, select the character, edit the persona fields and choose Save changes.",
       "content": "Check the character name first. My Profile describes you. The companion's settings belong on her own card."
     },
     {
@@ -1153,7 +859,10 @@
         ],
         "recognition": [
           "Can I import a character from a PNG or share just her settings?",
-          "Will an ordinary screenshot work as a character card?"
+          "Will an ordinary screenshot work as a character card?",
+          "How do I import a character card?",
+          "How do I export a character card?",
+          "Load a character from a PNG"
         ]
       },
       "tags": [
@@ -1162,7 +871,7 @@
         "English",
         "translation:guide-054:en"
       ],
-      "summary": "In the card manager choose Import Character Card → Import N.E.K.O character card and select a PNG with character data or a .nekocfg file.",
+      "summary": "A picture from a friend can carry a character profile. Open “Settings” → “Character” → “Character card”, select “Import” → “Import N.E.K.O character card”, then choose a character PNG or .nekocfg file.",
       "content": "Select the intended character on export. Export Character Card exports the card, while Export Settings Only shares just settings. An ordinary PNG screenshot may contain no importable character data."
     },
     {
@@ -1172,7 +881,10 @@
           "avatar model import"
         ],
         "recognition": [
-          "Where do I import a new avatar?"
+          "Where do I import a new avatar?",
+          "How do I change my avatar model?",
+          "How do I change models?",
+          "Change how she looks"
         ]
       },
       "tags": [
@@ -1181,8 +893,8 @@
         "English",
         "translation:guide-055:en"
       ],
-      "summary": "Go to Settings → Character Settings → Chara Appearance, choose the model type and Import, then find the resource in that type's list.",
-      "content": "Live2D, VRM, MMD and PNGTuber use different structures. Use Save Settings to keep changes. Persona and voice are managed under general settings and voice cloning."
+      "summary": "Keep the same character and change her look by switching models. Go to “Settings” → “Character” → “Chara Appearance”, choose the model type and Import, then find the resource in that type's list.",
+      "content": "Save the appearance changes. To switch the model used for text chat or voice instead, open “AI Service” on the quick panel."
     },
     {
       "title": "Supported avatar formats",
@@ -1201,7 +913,7 @@
         "translation:guide-056:en"
       ],
       "summary": "Live2D uses 2D models with parameter animation. VRM and MMD are 3D. PNGTuber uses images and supported performance data.",
-      "content": "The appearance page accepts .vrm or ZIP for VRM and .pmx, .pmd or ZIP for MMD. VMD is a motion file. PNGTuber has its own importer. Changing an extension does not convert the format."
+      "content": "Import by type in “Chara Appearance”. VRM takes .vrm or ZIP, MMD takes .pmx, .pmd or ZIP. VMD is for motions. PNGTuber takes .pngRemix or .save."
     },
     {
       "title": "Sharing assets through Steam Workshop",
@@ -1221,7 +933,7 @@
         "translation:guide-057:en"
       ],
       "summary": "The Workshop distributes cards, models and reference voices. After subscribing in Steam, open My Subscriptions in character management and choose Refresh Subscriptions if needed.",
-      "content": "A Workshop item's reference audio can be sent to voice cloning. Register it with the relevant voice service. Workshop access in source builds depends on Steamworks and account status."
+      "content": "To share your own item, use “Upload to Workshop” on its page and check you have permission to publish it. A Workshop item's reference audio can be sent to voice cloning. Register it with the relevant voice service."
     },
     {
       "title": "Avatar animation and render quality",
@@ -1240,7 +952,7 @@
         "English",
         "translation:guide-058:en"
       ],
-      "summary": "Open Settings → Animation Settings for quality, frame-rate and tracking options supported by this avatar.",
+      "summary": "Check “Settings” → “Avatar” for quality, frame rate and mouse tracking options supported by this model.",
       "content": "Lower quality or frame rate to reduce load. Use Fullscreen Tracking or Local Tracking to change tracking range. Available controls depend on the model."
     },
     {
@@ -1250,7 +962,8 @@
           "hide and restore character"
         ],
         "recognition": [
-          "How do I stop dragging her accidentally or bring her back?"
+          "How do I stop dragging her accidentally or bring her back?",
+          "How do I bring my character back?"
         ]
       },
       "tags": [
@@ -1259,8 +972,8 @@
         "English",
         "translation:guide-059:en"
       ],
-      "summary": "Toggle the character's lock to prevent dragging or unlock again. To put her away temporarily, choose Ask Her to Leave.",
-      "content": "Use Ask Her to Return to restore her. Locking, temporarily hiding and switching characters are separate actions. You can keep using the same profile."
+      "summary": "Click the lock to prevent dragging, then click again to unlock. Choose “Take a Break” to put her away for a while.",
+      "content": "Select “Return” to chat again. Both actions keep the same character selected."
     },
     {
       "title": "Edge peeking and automatic cat form",
@@ -1278,27 +991,8 @@
         "English",
         "translation:guide-060:en"
       ],
-      "summary": "Drag an edge-peeking character back from the screen edge. The desktop tray settings have an option to enable edge peeking.",
-      "content": "The home character popup separately offers Cat Settings → Auto Cat Mode, which controls cat form after a period without interaction."
-    },
-    {
-      "title": "Sending pose to another app",
-      "terms": {
-        "alias": [
-          "VMC pose output"
-        ],
-        "recognition": [
-          "Can I send the avatar's motion to other software?"
-        ]
-      },
-      "tags": [
-        "Characters and desktop pets",
-        "Integration",
-        "English",
-        "translation:guide-061:en"
-      ],
-      "summary": "NEKO can send pose data over VMC to a compatible external application.",
-      "content": "The receiving app must support the relevant VMC data. To change only the local model use Chara Appearance."
+      "summary": "On desktop, drag her back from the screen edge or turn off “Edge Peek” in “Settings” → “Avatar”.",
+      "content": "Turn off “Auto Cat Mode” on the same page to keep her from changing into a cat after inactivity."
     },
     {
       "title": "Creating a character profile",
@@ -1316,7 +1010,7 @@
         "English",
         "translation:guide-062:en"
       ],
-      "summary": "Open Settings → Character Settings → General. In the new character form enter a distinct profile name and persona, then choose Confirm New NEKO.",
+      "summary": "Open “Settings” → “Character” → “Character card”, choose “New Character”, fill in the name and personality and select “Confirm New NEKO”.",
       "content": "Use the creation form for a separate character. Save changes on an existing profile edits that character. Choose a different name if it is already taken."
     },
     {
@@ -1346,7 +1040,8 @@
           "reply language preference"
         ],
         "recognition": [
-          "How do I ask her to reply in another language?"
+          "How do I ask her to reply in another language?",
+          "How do I change her reply language?"
         ]
       },
       "tags": [
@@ -1355,27 +1050,8 @@
         "English",
         "translation:guide-064:en"
       ],
-      "summary": "Open the character's existing form under Character Settings → General and select a language in Language Preference.",
+      "summary": "Select a character in “Settings” → “Character” → “Character card”, expand “Advanced Settings” and set “Language Preference”.",
       "content": "The page saves the choice. It influences replies, alongside the persona and the language of the conversation. The interface language is a separate setting."
-    },
-    {
-      "title": "How long-term memories form",
-      "terms": {
-        "alias": [
-          "long-term memory stages"
-        ],
-        "recognition": [
-          "How does she remember time we spend together?"
-        ]
-      },
-      "tags": [
-        "Memory and sync",
-        "How it works",
-        "English",
-        "translation:guide-065:en"
-      ],
-      "summary": "Recent chat can become summaries, then facts, reflections and models. Recent conversation and long-term impressions serve different purposes.",
-      "content": "The project distinguishes self-knowledge, social relationships and experience of acting. Self and person models are in use. Learning tool selection from corrections is an early capability. General skills are on the roadmap."
     },
     {
       "title": "When past events come to mind",
@@ -1394,8 +1070,8 @@
         "English",
         "translation:guide-066:en"
       ],
-      "summary": "Settings → Chat Settings → Auto-recall memories controls automatic recall in text chat and standalone speech-to-text.",
-      "content": "Recent chat and some long-term information enter context directly. She can also look up the past or answer an explicit question after automatic recall is off. Retrieval uses keywords and, where available, vectors."
+      "summary": "Use “Settings” → “Advanced” → “Auto-recall memories” to control automatic recall in text and transcribed chats.",
+      "content": "Even with it off, you can ask about a particular memory. Mention a name or event to help her find it."
     },
     {
       "title": "Browsing and correcting memories",
@@ -1413,8 +1089,8 @@
         "English",
         "translation:guide-067:en"
       ],
-      "summary": "Open Settings → Memory Browser, select the correct character and record, edit where allowed and choose Save.",
-      "content": "You can also correct her in chat. Confirmations and denials adjust evidence and help resolve contradictions. Editing one chat record does not immediately rewrite all long-term impressions."
+      "summary": "In “Memory” select a character. Check “Our Imprint” and “How They See You” for memories. “Recent Chats” shows recent messages. “Chat History” is searchable and read-only.",
+      "content": "If the record is editable, save your changes. In chat you can also say what she got wrong and provide the correction."
     },
     {
       "title": "Importing another companion's memories",
@@ -1433,28 +1109,8 @@
         "English",
         "translation:guide-068:en"
       ],
-      "summary": "Select the receiving character in Memory Browser, open Import External Memory, check the format and choose Choose Markdown or ZIP.",
-      "content": "OpenClaw and Hermes Markdown and Molili exports are supported. Verify the target, then use Import into selected character. Use the knowledge library for a reference document shared by characters."
-    },
-    {
-      "title": "Memories scoped by person or group",
-      "terms": {
-        "alias": [
-          "group memory"
-        ],
-        "recognition": [
-          "Can she keep different people's memories apart?",
-          "Do visits and group chats share the same memories?"
-        ]
-      },
-      "tags": [
-        "Memory and sync",
-        "How it works",
-        "English",
-        "translation:guide-069:en"
-      ],
-      "summary": "Social memories can be scoped to a particular person or group so impressions stay with the right subject.",
-      "content": "Visits already use separate memory scopes. A group-chat plugin can use this too if it supplies the corresponding identity and scope."
+      "summary": "Select the receiving character in “Memory”. Open “Memory tools” → “Import memory” and click “Choose files”.",
+      "content": "Use OpenClaw or Hermes Markdown files or workspace ZIPs, or a Molili export. Check the preview and character before confirming. Add ordinary documents to the knowledge base."
     },
     {
       "title": "Syncing chat and memory across devices",
@@ -1464,7 +1120,9 @@
         ],
         "recognition": [
           "How do I sync a character's conversations?",
-          "How do I move our chat history to my other computer?"
+          "How do I move our chat history to my other computer?",
+          "How do I sync my character across computers?",
+          "Continue our chats on another device"
         ]
       },
       "tags": [
@@ -1473,7 +1131,7 @@
         "English",
         "translation:guide-070:en"
       ],
-      "summary": "Sign in to the community account. Open the character under Character Settings → General, turn on Character profile and recent memory and save. Enable sync per character.",
+      "summary": "Sign in to the community, select a character in “Settings” → “Character” → “Character card”, expand “Advanced Settings”, turn on “Character profile and recent memory” and save. Repeat for each character you want to sync.",
       "content": "Enabling and saving on desktop includes existing recent history. Sync also covers long-term memory snapshots and confirmed profile data. For saved profiles check channels under More settings. Verify the account and character first."
     },
     {
@@ -1515,26 +1173,6 @@
       "content": "Save slots are keyed by character name. Characters of the same name from different sources can share a slot. Check the name and listed overwrite scope before creating or restoring a snapshot."
     },
     {
-      "title": "Facts, reflections and recovery",
-      "terms": {
-        "alias": [
-          "memory recovery after restart"
-        ],
-        "recognition": [
-          "Will she recover every memory after a crash?",
-          "Why didn't one correction immediately change her personality?"
-        ]
-      },
-      "tags": [
-        "Memory and sync",
-        "Mechanics",
-        "English",
-        "translation:guide-073:en"
-      ],
-      "summary": "Facts provide evidence for reflections. Only sufficiently stable reflections may enter long-term personality. The system handles duplicate and conflicting clues.",
-      "content": "A change log and pending maintenance tasks allow processing to resume after restart. Work may still be pending on exit, and data never written to disk cannot be guaranteed recoverable."
-    },
-    {
       "title": "Shared knowledge versus personal memory",
       "terms": {
         "alias": [
@@ -1561,7 +1199,10 @@
           "knowledge manager"
         ],
         "recognition": [
-          "Where can I find my knowledge packs?"
+          "Where can I find my knowledge packs?",
+          "How do I open the knowledge base?",
+          "Where is the knowledge base?",
+          "Where can I manage her reference material?"
         ]
       },
       "tags": [
@@ -1570,8 +1211,8 @@
         "English",
         "translation:guide-075:en"
       ],
-      "summary": "Open NekoPower beside the character, expand User Plugin, open Management Panel and select Knowledge base.",
-      "content": "Overview shows service status and the main switch. Entries shows cards, Data packs manages material and Diagnostics shows query and index information."
+      "summary": "Open the quick panel with the settings button beside your companion. Click “NekoPower” to open the console and choose “Knowledge base”.",
+      "content": "If “NekoPower” is missing, turn off “Hide NekoPower Entry” under “Settings” → “Advanced”. Use “Overview” for the main switch, “Entries” to read entries and “Data packs” to manage packs. Open “More” → “Diagnostics” for recent lookups."
     },
     {
       "title": "Importing a JSON or ZIP knowledge pack",
@@ -1580,7 +1221,8 @@
           "import knowledge pack"
         ],
         "recognition": [
-          "How do I install a knowledge pack I downloaded?"
+          "How do I install a knowledge pack I downloaded?",
+          "How do I install a knowledge pack?"
         ]
       },
       "tags": [
@@ -1590,7 +1232,7 @@
         "translation:guide-076:en"
       ],
       "summary": "In Knowledge base → Data packs, choose Import data pack, select a valid pack JSON or ZIP and wait for the background import.",
-      "content": "Ordinary local imports start with Use in retrieval and Auto context off. Enable the desired options and check Enable knowledge in the overview."
+      "content": "After a local import, select the pack name and open “Settings”. Enable “Use in retrieval” and “Auto context” as needed. Check “Look things up while chatting” under “Overview”."
     },
     {
       "title": "Adding a document to knowledge",
@@ -1599,7 +1241,9 @@
           "document import"
         ],
         "recognition": [
-          "How can I teach her from a PDF or Word file?"
+          "How can I teach her from a PDF or Word file?",
+          "How do I add a PDF to the knowledge base?",
+          "Can she use my notes as a reference?"
         ]
       },
       "tags": [
@@ -1608,8 +1252,8 @@
         "English",
         "translation:guide-077:en"
       ],
-      "summary": "In Knowledge base → Data packs choose Import data pack. Select a TXT, Markdown, DOCX or PDF file, choose the target pack and click Preview document.",
-      "content": "Check the extracted text before Confirm import. When adding to an enabled pack, review its retrieval scope. Matching excerpts may be sent to your configured cloud model."
+      "summary": "You can add a Word document or PDF as reference material. In Knowledge base → Data packs choose Import data pack. Select a TXT, Markdown, DOCX or PDF file, choose the target pack and click Preview document.",
+      "content": "Review the text before “Confirm import”. New packs are off by default. Select “Enable retrieval for this new pack after import” for search. Confirm additions to active packs, as matching passages may go to your cloud model."
     },
     {
       "title": "Using installed knowledge automatically",
@@ -1619,7 +1263,9 @@
         ],
         "recognition": [
           "How do I make chat use the material I installed?",
-          "I installed a knowledge pack. Why isn't she using it?"
+          "I installed a knowledge pack. Why isn't she using it?",
+          "When should I turn on automatic reference?",
+          "How do I turn off automatic reference for a pack?"
         ]
       },
       "tags": [
@@ -1628,8 +1274,8 @@
         "English",
         "translation:guide-078:en"
       ],
-      "summary": "In Knowledge base → Overview, turn on “Enable knowledge”. Under Data packs, switch on “Use in retrieval” and “Auto context” for the target pack.",
-      "content": "Search participation permits model-initiated lookup. Automatic reference retrieves related material before replies in text or standalone speech-to-text chat. Try a card title or a specific alias. Unrelated small talk needs no reference."
+      "summary": "Turn on “Look things up while chatting” in “Knowledge base” → “Overview”. Under “Data packs”, click the pack name and enable “Use in retrieval” and “Auto context” in “Settings”.",
+      "content": "“Use in retrieval” allows searches. “Auto context” adds relevant material to text and transcribed voice chats. To keep manual search only, turn off “Auto context”."
     },
     {
       "title": "Disabling a knowledge topic and its translations",
@@ -1649,8 +1295,8 @@
         "English",
         "translation:guide-079:en"
       ],
-      "summary": "In Knowledge base → Entries, find the entry and check its title, summary and text in Details. Disabling it also disables every translation of that topic in the same pack.",
-      "content": "An entry without translations is disabled on its own. To exclude the whole pack from searches, turn off Use in retrieval for that pack."
+      "summary": "Search “Knowledge base” → “Entries”, open the entry, check the text and turn off its switch.",
+      "content": "This disables all translations of the same topic in that pack. To exclude the entire pack, turn off “Use in retrieval” in “Data packs”."
     },
     {
       "title": "Local vectors and keyword lookup",
@@ -1660,7 +1306,9 @@
         ],
         "recognition": [
           "Can I look up a knowledge card before its vectors are ready?",
-          "Why does the vector index say it is waiting for a model?"
+          "Why does the vector index say it is waiting for a model?",
+          "Why is my knowledge pack waiting for a model?",
+          "Can I search before indexing is done?"
         ]
       },
       "tags": [
@@ -1669,8 +1317,8 @@
         "English",
         "translation:guide-080:en"
       ],
-      "summary": "Once a pack's text index is built, names and keywords can be searched. Local vectors lets the local model add semantic indexing when ready.",
-      "content": "Check vector status in Data packs. Vectors help with paraphrases. With keywords alone try the actual feature name. Generic word overlap does not guarantee an automatic reference."
+      "summary": "Click the pack name in “Data packs” and check “Settings” → “Local vectors”. If it is waiting for a model, follow the status hint.",
+      "content": "Once text indexing finishes, you can search enabled packs by title or keyword. Vectors help with different wording. Export requires all vectors to be ready."
     },
     {
       "title": "Exporting or publishing knowledge",
@@ -1680,7 +1328,8 @@
         ],
         "recognition": [
           "How do I export my pack or share it on the market?",
-          "Does an exported pack include my original PDF?"
+          "Does an exported pack include my original PDF?",
+          "How do I publish a knowledge pack on the market?"
         ]
       },
       "tags": [
@@ -1689,17 +1338,17 @@
         "English",
         "translation:guide-081:en"
       ],
-      "summary": "Open Documents / export for the pack and find Export data package. Export when local vectors are complete, then find the result under Exported packages.",
+      "summary": "In “Knowledge base” → “Data packs”, click the pack name and open “Export”. When vectors are ready, select “Export data package”. Download the result or choose “Publish to market” next to it.",
       "content": "The export contains all current entries, without original attachments or old versions. Market publication makes its text and vectors public. Sign in, review the material and confirm what you wish to publish."
     },
     {
-      "title": "Document history and market subscriptions",
+      "title": "Replacing and restoring knowledge documents",
       "terms": {
         "alias": [
-          "knowledge pack updates"
+          "document version history"
         ],
         "recognition": [
-          "How do I restore a document or update a subscribed pack?"
+          "How do I restore an earlier document?"
         ]
       },
       "tags": [
@@ -1708,8 +1357,8 @@
         "English",
         "translation:guide-082:en"
       ],
-      "summary": "Open Version history in a local pack's Documents / export and use Restore on the version you want.",
-      "content": "For market packs select Subscribe in the plugin market under Data packs. Manage subscription updates and cancellation in the market. Ordinary local imports use local source management."
+      "summary": "In “Data packs”, select a pack you made from documents. Under “Source documents” choose “Add document” or “Replace” beside a file.",
+      "content": "To go back, open “Version history” beside the document, choose a version and select “Restore”. For an active pack confirm that restored text may be searched."
     },
     {
       "title": "NekoPower and familiars",
@@ -1729,7 +1378,7 @@
         "translation:guide-083:en"
       ],
       "summary": "NekoPower lets her get things done with tools. A single step can call a plugin directly. A multi-step task can go to a familiar.",
-      "content": "Within its configured permissions a familiar may use plugins, MCP, computer or browser controls. It works in the background while the character keeps chatting."
+      "content": "Open “NekoPower” on the quick panel and choose “Familiars” to see tasks. You can keep chatting while a familiar works and review requests for permission as they appear."
     },
     {
       "title": "Enabling tools and permissions",
@@ -1739,7 +1388,9 @@
         ],
         "recognition": [
           "How do I give her permission to use a tool?",
-          "Where do I enable browser control?"
+          "Where do I enable browser control?",
+          "Where did the NekoPower button go?",
+          "Ask before controlling my mouse"
         ]
       },
       "tags": [
@@ -1748,18 +1399,17 @@
         "English",
         "translation:guide-084:en"
       ],
-      "summary": "Open NekoPower beside the character. Check its main switch and the permissions needed for Keyboard/Mouse Control, Browser Control or User Plugin.",
-      "content": "The main switch, service readiness and individual permissions are separate. Resolve an offline or unready service first. Asking how a feature works requires no computer-control permission."
+      "summary": "If hidden, turn off “Hide NekoPower Entry” in “Settings” → “Advanced” first. Use the star beside “NekoPower” on the quick panel to switch tools on or off. Click the name to open the console.",
+      "content": "Turning the master switch off stops tasks and plugins. Chat stays available. Review permissions in “Settings” → “Common” and choose when to ask before using the keyboard, mouse or browser. Asking how a feature works needs no desktop control."
     },
     {
       "title": "Checking a familiar's task progress",
       "terms": {
         "alias": [
-          "task overlay"
+          "familiar tasks"
         ],
         "recognition": [
-          "How can I see what my familiar is doing?",
-          "Will hiding the task overlay stop the familiar?"
+          "Where can I see my tasks?"
         ]
       },
       "tags": [
@@ -1768,8 +1418,8 @@
         "English",
         "translation:guide-085:en"
       ],
-      "summary": "Enable the task overlay in NekoPower display settings to see ongoing tasks near the character on the home screen.",
-      "content": "The familiar runtime setting is Show the task panel on the main window. Hiding the overlay leaves tasks running. To stop a task use its task actions."
+      "summary": "Open “NekoPower” and check “Familiars” → “Now” for current work and requests awaiting your reply.",
+      "content": "To look up earlier tasks, switch to “Tasks” and open the task for details."
     },
     {
       "title": "Installing community plugins",
@@ -1778,7 +1428,8 @@
           "plugin market installation"
         ],
         "recognition": [
-          "How do I install a plugin from the community?"
+          "How do I install a plugin from the community?",
+          "How do I install plugins?"
         ]
       },
       "tags": [
@@ -1787,17 +1438,19 @@
         "English",
         "translation:guide-086:en"
       ],
-      "summary": "Open Management Panel from the NekoPower → User Plugin sidebar. In Plugin Market, find the plugin and follow its installation details.",
-      "content": "Return to Plugins to check status and required configuration. Plugins add tools or behaviors. Manage packs containing reference text in the knowledge library."
+      "summary": "Open “NekoPower” on the quick panel, go to “Plugins” → “Market”, find the plugin, review its details and install it.",
+      "content": "Return to “Installed” to check status and configuration. Review access under “Permissions overview”."
     },
     {
-      "title": "Which plugins are built in",
+      "title": "Checking installed plugins",
       "terms": {
         "alias": [
-          "bundled plugins"
+          "plugin list"
         ],
         "recognition": [
-          "Does NEKO include reminders, search or MCP?"
+          "Where can I see installed plugins?",
+          "Where do I check plugin permissions?",
+          "How do I turn off a plugin?"
         ]
       },
       "tags": [
@@ -1806,66 +1459,8 @@
         "English",
         "translation:guide-087:en"
       ],
-      "summary": "The repository includes web search, an MCP adapter, reminders and LifeKit. The adapter connects supported external tools.",
-      "content": "Availability depends on enablement, dependencies, credentials and tool configuration. Community plugins add game companions, diaries and livestream interaction."
-    },
-    {
-      "title": "Developing and publishing plugins",
-      "terms": {
-        "alias": [
-          "plugin SDK"
-        ],
-        "recognition": [
-          "How do I build my own plugin?"
-        ]
-      },
-      "tags": [
-        "NekoPower and plugins",
-        "Development guide",
-        "English",
-        "translation:guide-088:en"
-      ],
-      "summary": "The project supplies a plugin SDK and the neko-plugin CLI. Developer docs: https://project-neko.online/zh-CN/plugins/.",
-      "content": "Use the docs and CLI templates to learn structure, lifecycle and tool declarations. Verify the plugin loads in your local manager, then follow the market's publishing process."
-    },
-    {
-      "title": "Livestream and diary plugins",
-      "terms": {
-        "alias": [
-          "livestream helper and diary"
-        ],
-        "recognition": [
-          "Can she respond to viewers or keep a diary?"
-        ]
-      },
-      "tags": [
-        "NekoPower and plugins",
-        "Community extensions",
-        "English",
-        "translation:guide-089:en"
-      ],
-      "summary": "The README lists community plugins for live comments, audience profiles and interaction, and a companion diary of daily events and moods.",
-      "content": "Check the listing for platforms, credentials and version notes. The diary plugin controls its own records, separately from the character's long-term memory."
-    },
-    {
-      "title": "Explaining a setting versus changing it",
-      "terms": {
-        "alias": [
-          "self-service settings"
-        ],
-        "recognition": [
-          "Can she tell whether my privacy switch is on or change it for me?",
-          "Will asking how to turn a feature on actually change it?"
-        ]
-      },
-      "tags": [
-        "NekoPower and plugins",
-        "Scope of actions",
-        "English",
-        "translation:guide-090:en"
-      ],
-      "summary": "Knowledge can explain what a feature does and how to turn it on. Reading or changing your actual configuration requires a supported settings operation.",
-      "content": "Self-service tools cover registered settings only. Some changes need confirmation. Privacy mode is user-controlled in the interface. A knowledge card alone cannot show the current switch state."
+      "summary": "Go to “NekoPower” → “Plugins” → “Installed” to see which plugins are present and running on this device.",
+      "content": "Open plugin details and toggle “Use this plugin”. For regular plugins this also controls startup next time. Choose “Permissions overview” to review permissions."
     },
     {
       "title": "Accepting a mini-game invitation",
@@ -1874,7 +1469,9 @@
           "built-in mini-games"
         ],
         "recognition": [
-          "How do I play a built-in game with her?"
+          "How do I play a built-in game with her?",
+          "What games can we play together?",
+          "How do I start a mini-game?"
         ]
       },
       "tags": [
@@ -1883,8 +1480,8 @@
         "English",
         "translation:guide-091:en"
       ],
-      "summary": "Activities include air basketball, badminton, football, draw-and-guess and watching together. Accept an ordinary game invitation with Let's play!.",
-      "content": "Choose Maybe later or Not feeling it to defer or decline. To get invites, enable Proactive Chat in Settings and Mini-game Invites in its sidebar. Watch Together and Theater use their own invitation wording."
+      "summary": "On the compact chat toolbar select “Play together” and pick a game. Play basketball, badminton, football or draw-and-guess together. Select “Let's play!” on a mini-game invitation to start.",
+      "content": "Choose “Maybe later” to postpone or “Not feeling it” to decline. Watching together and theater have separate invitations."
     },
     {
       "title": "Playing air basketball",
@@ -1972,7 +1569,10 @@
         ],
         "recognition": [
           "How can we watch a Bilibili video together?",
-          "Can she pick a video for us?"
+          "Can she pick a video for us?",
+          "How do we watch a video together?",
+          "Where is Watch Together?",
+          "Can we watch a Bilibili clip together?"
         ]
       },
       "tags": [
@@ -1981,7 +1581,7 @@
         "English",
         "translation:guide-096:en"
       ],
-      "summary": "Accept with Let's watch!. Choose Let the companion pick, Browse the library, or paste a supported Bilibili link and choose Prepare.",
+      "summary": "To start a session yourself, select “Watch together” on the compact chat toolbar. Accept with Let's watch!. Choose Let the companion pick, Browse the library, or paste a supported Bilibili link and choose Prepare.",
       "content": "After preparation, select the video and start with Watch together. Afterwards revisit clips or pick another video. If preparation fails check the link and source, and make sure the media service is reachable."
     },
     {
@@ -2000,86 +1600,8 @@
         "English",
         "translation:guide-097:en"
       ],
-      "summary": "Expand Proactive Chat under Settings and choose Enter beside Theater. Pick a script and choose Start, or Continue for a resumable performance.",
-      "content": "The entry opens the picker. The adjacent switch controls invitations. Preview the story and both roles. Import script accepts compatible Numeric v2 scripts. More scripts opens the script market."
-    },
-    {
-      "title": "Playing external games with plugins",
-      "terms": {
-        "alias": [
-          "co-op game plugins"
-        ],
-        "recognition": [
-          "Can we play Minecraft or Overcooked together?"
-        ]
-      },
-      "tags": [
-        "Games and Theater",
-        "Community extensions",
-        "English",
-        "translation:guide-098:en"
-      ],
-      "summary": "The README gives Overcooked! 2, Slay the Spire 2 and Minecraft as examples. You need a corresponding extension and compatible game version and configuration.",
-      "content": "Minecraft support is no longer bundled. Check its market listing for supported versions, data sources and activation requirements before playing."
-    },
-    {
-      "title": "Using the companion as a game copilot",
-      "terms": {
-        "alias": [
-          "game commentary"
-        ],
-        "recognition": [
-          "Can she comment on my game without controlling it?",
-          "Can she comment on a KARDS match or give callouts in War Thunder?"
-        ]
-      },
-      "tags": [
-        "Games and Theater",
-        "Community extensions",
-        "English",
-        "translation:guide-099:en"
-      ],
-      "summary": "Plugins for supported games can read telemetry, state or visuals to offer advice and commentary. Examples include War Thunder, Strinova, World of Warships and KARDS.",
-      "content": "The README also lists progress-aware chat for Genshin Impact, Honkai: Star Rail, Civilization VI and RimWorld. Check the plugin for version support. Commentary alone needs no automatic control."
-    },
-    {
-      "title": "Letting the companion play a game",
-      "terms": {
-        "alias": [
-          "automatic gameplay"
-        ],
-        "recognition": [
-          "Which games can she actually control?",
-          "Can she comment on Slay the Spire 2 without playing my cards?"
-        ]
-      },
-      "tags": [
-        "Games and Theater",
-        "Community extensions",
-        "English",
-        "translation:guide-100:en"
-      ],
-      "summary": "The README says PVZ Agent can analyze and act. The Slay the Spire 2 plugin can comment and suggest plays, with optional automatic card play.",
-      "content": "Other community examples include Titanfall 2, Half-Life, Portal and Subnautica. Configure the plugin and explicitly enable automatic play before handing over control. You can take over when needed."
-    },
-    {
-      "title": "Extending the mini-games",
-      "terms": {
-        "alias": [
-          "mini-game SDK"
-        ],
-        "recognition": [
-          "Where do I start making a mini-game?"
-        ]
-      },
-      "tags": [
-        "Games and Theater",
-        "Development guide",
-        "English",
-        "translation:guide-101:en"
-      ],
-      "summary": "The project provides a mini-game SDK and a game vision service for new companion activities.",
-      "content": "Existing games handle startup, play, chat, ending and memory options. See static/game/sdk/README.md and the existing adapters for integration. Players only need to accept an invitation."
+      "summary": "In “Settings” → “Chat” → “What she can bring up”, click the arrow beside “Theater”. Pick a script to start or continue a story in progress.",
+      "content": "The topic switch controls invitations. Preview the story and roles, import a script or browse the script market from the picker."
     },
     {
       "title": "Enabling visits and framing the avatar",
@@ -2098,28 +1620,8 @@
         "English",
         "translation:guide-102:en"
       ],
-      "summary": "On home screens where visits are available, the Visit switch in Settings lets the companion visit or receive a guest.",
-      "content": "Hover over the visit row for Speak aloud while visiting, Framing, Quality and Visit self-introduction. Availability depends on the feature rollout in your build."
-    },
-    {
-      "title": "Visiting with an invitation code",
-      "terms": {
-        "alias": [
-          "visit invitation code"
-        ],
-        "recognition": [
-          "Where do I enter a friend's ten-character visit code?",
-          "My friend sent me a visit code. What do I do with it?"
-        ]
-      },
-      "tags": [
-        "Visits and community",
-        "Instructions",
-        "English",
-        "translation:guide-103:en"
-      ],
-      "summary": "In the visit join flow, enter their 10-character code (uppercase A–Z and digits 2–7), choose Next, verify the destination and choose Go.",
-      "content": "The host can accept or decline. Check the visit status bar if the code expired, the host has not accepted, or another visit is active."
+      "summary": "Where available, use “Visits” in “Settings” → “nekoverse” to allow or stop visits in either direction.",
+      "content": "On the same page, adjust voice, framing and quality for visits and write a short introduction."
     },
     {
       "title": "Inviting a mutual follower",
@@ -2139,7 +1641,7 @@
         "translation:guide-104:en"
       ],
       "summary": "On a desktop build that supports targeted invites, sign in to nekoverse. Select an online mutual follower in the visits friend list, choose Invite and wait for a response.",
-      "content": "A missing mutual follow, offline friend or pending invitation can prevent this option. Acceptance and room entry are separate stages. Check the status bar for connection and reception progress."
+      "content": "Both sides need visits enabled. Before the first visit as guest or host, review the introduction and remove anything you don't want repeated. Offline friends and pending invitations can prevent a new invite."
     },
     {
       "title": "Ending a visit and choosing a memory",
@@ -2191,7 +1693,8 @@
         "recognition": [
           "What can I do in the nekoverse?",
           "Where do I find the community's weekly picks?",
-          "What can I do in Neko Universe?"
+          "What can I do in Neko Universe?",
+          "Why is nekoverse locked?"
         ]
       },
       "tags": [
@@ -2200,8 +1703,8 @@
         "English",
         "translation:guide-107:en"
       ],
-      "summary": "The nekoverse is the community for browsing creators’ work and weekly picks. The official community is at https://community.project-neko.cn. The README lists story cards, a YUI-curated feed, weekly overlooked gems, creator rankings and a points shop.",
-      "content": "Open nekoverse in the app. Viewing public cards, forging or sharing cards, and messaging friends are separate actions. Local chat and memory storage do not publish them."
+      "summary": "Open “nekoverse” on the home screen to browse public story cards and recommendations or check messages from friends.",
+      "content": "New users may see a countdown. Access unlocks after three calendar days from first use. Existing users may already have access. If the button is missing, turn off “Hide nekoverse Entry” in “Settings” → “nekoverse”."
     },
     {
       "title": "Turning off ticket-drop effects",
@@ -2220,8 +1723,1081 @@
         "English",
         "translation:guide-108:en"
       ],
-      "summary": "Beside the character open Settings → Animation Settings and adjust Ticket Drop Effects.",
+      "summary": "Turn off “Ticket Drop Effects” in “Settings” → “nekoverse”.",
       "content": "This controls the local presentation when a ticket drops. Open the community through nekoverse to check your tickets or use the forge."
+    },
+    {
+      "title": "Subscribing to a knowledge pack",
+      "terms": {
+        "alias": [
+          "knowledge pack subscription"
+        ],
+        "recognition": [
+          "How do I subscribe to a knowledge pack?",
+          "Where can I unsubscribe from a knowledge pack?",
+          "Do local packs get market updates?",
+          "Where do I subscribe to knowledge packs?"
+        ]
+      },
+      "tags": [
+        "Shared knowledge",
+        "Instructions",
+        "English",
+        "translation:guide-109:en"
+      ],
+      "summary": "In “Knowledge base”, select “Find in the market”. Find the work in the market and follow the prompts to subscribe and install.",
+      "content": "Check the subscription label and version in “Data packs”. Unsubscribe in the market. Creating or importing a local pack does not subscribe you to a work with the same name."
+    },
+    {
+      "title": "Updating a subscribed knowledge pack",
+      "terms": {
+        "alias": [
+          "knowledge pack updates"
+        ],
+        "recognition": [
+          "How do I update a knowledge pack?",
+          "Can I update my subscribed pack later?",
+          "How do I manually update a data pack?",
+          "Where can I update after choosing Later?",
+          "How do I install an update I skipped?"
+        ]
+      },
+      "tags": [
+        "Shared knowledge",
+        "Instructions",
+        "English",
+        "translation:guide-110:en"
+      ],
+      "summary": "Subscribers can still install a release after dismissing its notification. Opening “Knowledge base” checks market subscriptions. All packs in the prompt start selected. Review the notes, uncheck any you want to skip and click “Update selected”.",
+      "content": "After “Later”, open “Data packs” and click “Pack updates” beside the pack, or click its name and choose “Settings” → “Update”."
+    },
+    {
+      "title": "Publishing a new version of a knowledge pack",
+      "terms": {
+        "alias": [
+          "knowledge pack update review"
+        ],
+        "recognition": [
+          "How do I publish a new version of my pack?",
+          "How do I send an updated pack to subscribers?"
+        ]
+      },
+      "tags": [
+        "Shared knowledge",
+        "Instructions",
+        "English",
+        "translation:guide-111:en"
+      ],
+      "summary": "To send a revised edition to your subscribers, update your original listing. After editing the documents, export again. In “Export”, choose “Publish to market” for the new export, sign in and select the original work under “Choose a work to update”.",
+      "content": "Add optional release notes. Check the text and vectors you will share, confirm and click “Submit update for review”. Subscribers can receive a notice after approval."
+    },
+    {
+      "title": "Choosing a microphone and adjusting volume",
+      "terms": {
+        "alias": [
+          "microphone test",
+          "voice volume"
+        ],
+        "recognition": [
+          "How do I change your volume?",
+          "How do I switch microphones?",
+          "How do I adjust the volume?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-112:en"
+      ],
+      "summary": "In “Settings” → “Voice” choose “Microphone” and “Speaker”. Raise “Her volume” if her replies sound too quiet.",
+      "content": "If she has trouble hearing you, open desktop settings and click “Start” under “Mic test”. Speak and watch the meter. Increase “Microphone Gain” slightly if input is low."
+    },
+    {
+      "title": "Changing the theme and chat font",
+      "terms": {
+        "alias": [
+          "dark mode",
+          "chat font"
+        ],
+        "recognition": [
+          "How do I switch to dark mode?",
+          "How do I change the chat font?",
+          "How do I change themes?"
+        ]
+      },
+      "tags": [
+        "Getting started",
+        "Settings",
+        "English",
+        "translation:guide-113:en"
+      ],
+      "summary": "Use the day and night button in the quick panel or choose a theme under “Settings” → “Appearance” → “Theme”.",
+      "content": "On desktop, pick a typeface in “Chat font” on the same page."
+    },
+    {
+      "title": "Turning on translated subtitles",
+      "terms": {
+        "alias": [
+          "subtitle translation"
+        ],
+        "recognition": [
+          "How do I change the subtitle language?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Settings",
+        "English",
+        "translation:guide-114:en"
+      ],
+      "summary": "In “Settings” → “Advanced”, enable “Subtitle Translation” and choose “Subtitle language”.",
+      "content": "Adjust “Font size”, colors or opacity where available. The character's preferred reply language is a separate setting."
+    },
+    {
+      "title": "Customizing desktop shortcuts",
+      "terms": {
+        "alias": [
+          "global hotkeys"
+        ],
+        "recognition": [
+          "How can I change keyboard shortcuts?"
+        ]
+      },
+      "tags": [
+        "Getting started",
+        "Settings",
+        "English",
+        "translation:guide-115:en"
+      ],
+      "summary": "On desktop, open “Settings” → “Hotkeys”. Click the key field for an action such as a voice call or screenshot, then press a key or combination.",
+      "content": "Press Esc to cancel recording. “Restore defaults” restores all shortcuts, including any others you customized."
+    },
+    {
+      "title": "Switching chat window modes",
+      "terms": {
+        "alias": [
+          "Compact chat"
+        ],
+        "recognition": [
+          "How do I open the full chat window?",
+          "How do I get the compact chat bar?",
+          "Where did my full chat window go?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Settings",
+        "English",
+        "translation:guide-116:en"
+      ],
+      "summary": "Open “Settings” → “Chat” → “Chat window mode”.",
+      "content": "Use “Compact” for the bar and “Full” for the window. Turn off “Collapse after sending with Enter” to keep it open after sending."
+    },
+    {
+      "title": "Editing the chat toolbar",
+      "terms": {
+        "alias": [
+          "Chat toolbar"
+        ],
+        "recognition": [
+          "How do I get a missing chat tool back?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-117:en"
+      ],
+      "summary": "Select “Arrange” on the compact chat toolbar.",
+      "content": "Drag to reorder, tap to remove or pick a tool from the tray to restore it. Select “Done”. Narrow bars hide tools that don't fit."
+    },
+    {
+      "title": "Opening the jukebox",
+      "terms": {
+        "alias": [
+          "Music player"
+        ],
+        "recognition": [
+          "How do I play music?",
+          "How do I skip a song?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-118:en"
+      ],
+      "summary": "Select “Music” on the compact chat toolbar.",
+      "content": "Pick a track from the playlist. Use the player to pause, resume or skip. Open the jukebox manager to import music."
+    },
+    {
+      "title": "Using suggested replies",
+      "terms": {
+        "alias": [
+          "Reply suggestions"
+        ],
+        "recognition": [
+          "How do I see reply options?",
+          "Can I pick from a few replies?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-119:en"
+      ],
+      "summary": "Select “Ideas” on the compact chat toolbar.",
+      "content": "After she answers, pick a suggested reply or type your own. Select the tool again to turn suggestions off."
+    },
+    {
+      "title": "Translating chat messages",
+      "terms": {
+        "alias": [
+          "Chat translation"
+        ],
+        "recognition": [
+          "How do I translate text chat?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-120:en"
+      ],
+      "summary": "To read a text message in another language, use chat translation. Select “Subs” on the compact chat toolbar.",
+      "content": "Select the tool again to stop translating. For translated captions during calls use “Settings” → “Advanced” → “Subtitle Translation”."
+    },
+    {
+      "title": "Sending and adding stickers",
+      "terms": {
+        "alias": [
+          "Custom stickers"
+        ],
+        "recognition": [
+          "How do I send my own stickers?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-121:en"
+      ],
+      "summary": "Select “Stickers” on the compact chat toolbar.",
+      "content": "Pick a sticker to send it. To add your own, import PNG, JPEG, GIF or WebP images up to 4 MB each in the panel."
+    },
+    {
+      "title": "Exporting chat history",
+      "terms": {
+        "alias": [
+          "Chat export"
+        ],
+        "recognition": [
+          "How do I save a chat as an image?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-122:en"
+      ],
+      "summary": "Select “Export” on the compact chat toolbar.",
+      "content": "Select messages or all, then choose “Export Selected”. Check the preview, choose Markdown or an image and export."
+    },
+    {
+      "title": "Managing interactive props",
+      "terms": {
+        "alias": [
+          "Custom props"
+        ],
+        "recognition": [
+          "How do I make a prop?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-123:en"
+      ],
+      "summary": "Select “Arrange” on the compact chat toolbar.",
+      "content": "Select “Manage, make props” to manage props. Return to toolbar editing to place a prop on the bar."
+    },
+    {
+      "title": "Adding plugins to the chat bar",
+      "terms": {
+        "alias": [
+          "Plugin shortcuts"
+        ],
+        "recognition": [
+          "How do I add a plugin to the chat toolbar?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-124:en"
+      ],
+      "summary": "Select “Arrange” on the compact chat toolbar.",
+      "content": "Search for the plugin and add it. Right-click its button to choose what a click does, such as opening a panel or running an available action."
+    },
+    {
+      "title": "Editing my profile",
+      "terms": {
+        "alias": [
+          "My profile"
+        ],
+        "recognition": [
+          "How do I tell her my name?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Material management",
+        "English",
+        "translation:guide-125:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Character card” → “My Profile”.",
+      "content": "Enter your profile name and any optional details to share, then select “Save My Profile”. Edit her character card to change her personality."
+    },
+    {
+      "title": "Creating a local character from the cloud",
+      "terms": {
+        "alias": [
+          "Cloud character"
+        ],
+        "recognition": [
+          "How do I get my synced character on a new PC?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Settings",
+        "English",
+        "translation:guide-126:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Character card” → “From Cloud”.",
+      "content": "Sign in to the same community account first. Check the synced character and select “Create this character on this device”. If the list is empty, check sync on the original device."
+    },
+    {
+      "title": "Backing up and restoring memories",
+      "terms": {
+        "alias": [
+          "Memory vault"
+        ],
+        "recognition": [
+          "How do I restore an earlier memory backup?",
+          "Back up her memories"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Instructions",
+        "English",
+        "translation:guide-127:en"
+      ],
+      "summary": "Make a backup before editing memories so you can return to it later. Open “Memory” → “Memory tools” → “Memory Vault”.",
+      "content": "Select the character first and create a restore point. Check its name and time before confirming “Restore”. Current memories are backed up before restoration."
+    },
+    {
+      "title": "Viewing a character's original profile",
+      "terms": {
+        "alias": [
+          "Protected memories"
+        ],
+        "recognition": [
+          "Why can't I edit the original character profile?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Instructions",
+        "English",
+        "translation:guide-128:en"
+      ],
+      "summary": "Open “Memory” → “Memory tools” → “Character Card”.",
+      "content": "Select the character to read the protected original. To change the current persona, use “Settings” → “Character” → “Character card”."
+    },
+    {
+      "title": "Visit history and blocked users",
+      "terms": {
+        "alias": [
+          "Visit memories"
+        ],
+        "recognition": [
+          "How do I view past visits?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Instructions",
+        "English",
+        "translation:guide-129:en"
+      ],
+      "summary": "Open “Memory” → “Memory tools” → “Visit memories”.",
+      "content": "Sign in and select a character. “Visit records” shows visits still on record. Unblock people in the blocklist. Before clearing, check whether only this character is selected."
+    },
+    {
+      "title": "Automatic memory organization",
+      "terms": {
+        "alias": [
+          "Memory consolidation"
+        ],
+        "recognition": [
+          "How do I turn off automatic memory organization?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Settings",
+        "English",
+        "translation:guide-130:en"
+      ],
+      "summary": "Open “Memory” → “Settings” → “Auto Memory Review”.",
+      "content": "When enabled, memories are organized and merged after conversations. Switch it off to pause. Recall during chat is controlled by “Settings” → “Advanced” → “Auto-recall memories”."
+    },
+    {
+      "title": "Enabling enhanced memory",
+      "terms": {
+        "alias": [
+          "Strong memory mode"
+        ],
+        "recognition": [
+          "How can she remember more details?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Settings",
+        "English",
+        "translation:guide-131:en"
+      ],
+      "summary": "Open “Memory” → “Settings” → “Powerful Memory Mode”.",
+      "content": "Enable this to retain more detail. It uses more model requests. Turn it off here to reduce usage."
+    },
+    {
+      "title": "Clearing conversations",
+      "terms": {
+        "alias": [
+          "Clear chat history"
+        ],
+        "recognition": [
+          "How do I delete chat messages?",
+          "Will clearing the chat delete my notes?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Instructions",
+        "English",
+        "translation:guide-132:en"
+      ],
+      "summary": "Open “Memory” → “Settings” → “Clear chat”.",
+      "content": "Check the selected character before confirming. Clearing conversations keeps memos and theater stories. To keep a copy first, use “Export” on the chat toolbar."
+    },
+    {
+      "title": "Checking repetitive phrases",
+      "terms": {
+        "alias": [
+          "Verbal habits"
+        ],
+        "recognition": [
+          "Why does she keep repeating a phrase?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Instructions",
+        "English",
+        "translation:guide-133:en"
+      ],
+      "summary": "Open “Memory” → “Repetitions”.",
+      "content": "Select a character and reply range, then run the check. Review frequent phrases and look under “Catchphrases” for ones being suppressed."
+    },
+    {
+      "title": "Replaying tutorials",
+      "terms": {
+        "alias": [
+          "Beginner tutorial"
+        ],
+        "recognition": [
+          "How do I restart the tutorial?",
+          "How do I replay the tutorial?",
+          "How do I reset the tutorial?",
+          "Where do I find the tutorial?",
+          "Can I replay one tutorial day?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Instructions",
+        "English",
+        "translation:guide-134:en"
+      ],
+      "summary": "Open “Memory” → “Guide”.",
+      "content": "Choose a tutorial and confirm the reset. Pick a day of the seven-day home guide, the click tutorial or a specific page tutorial."
+    },
+    {
+      "title": "Installing a model from the workshop",
+      "terms": {
+        "alias": [
+          "Model workshop"
+        ],
+        "recognition": [
+          "How do I open the model workshop?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-135:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Chara Appearance” → “Model Workshop”.",
+      "content": "Where available, pick a model in the market and install it. The previous model stays selected. Choose the new model in the list and select “Save Settings”."
+    },
+    {
+      "title": "Editing a Live2D face",
+      "terms": {
+        "alias": [
+          "Live2D face editor"
+        ],
+        "recognition": [
+          "How do I save face edits?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-136:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Chara Appearance”.",
+      "content": "Select a compatible Live2D model. Open “Face Edit”, preview and save the adjustments, then return and choose “Save Settings”."
+    },
+    {
+      "title": "Previewing motions and keeping an expression",
+      "terms": {
+        "alias": [
+          "Persistent expression"
+        ],
+        "recognition": [
+          "How do I preview model motions?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-137:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Chara Appearance”.",
+      "content": "Pick a model and try “Motion Preview”. On compatible Live2D models use “Persist. Expr.” and select “Save Settings”."
+    },
+    {
+      "title": "Adjusting VRM lighting",
+      "terms": {
+        "alias": [
+          "VRM lights"
+        ],
+        "recognition": [
+          "How do I light my VRM avatar?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-138:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Chara Appearance”.",
+      "content": "Select a VRM model. Adjust “VRM Lighting Settings”, check the preview and choose “Save Settings”."
+    },
+    {
+      "title": "Restoring the default model",
+      "terms": {
+        "alias": [
+          "Reset avatar"
+        ],
+        "recognition": [
+          "How do I get the default model back?",
+          "How do I reset my model?",
+          "I want the original avatar back"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-139:en"
+      ],
+      "summary": "Open “Settings” → “Avatar” → “Restore default model”.",
+      "content": "Check the current character before confirming the reset. To select a different installed model use “Settings” → “Character” → “Chara Appearance”."
+    },
+    {
+      "title": "Choosing startup and away forms",
+      "terms": {
+        "alias": [
+          "Startup form"
+        ],
+        "recognition": [
+          "How do I start in cat form?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-140:en"
+      ],
+      "summary": "Open “Settings” → “Avatar”.",
+      "content": "In “Form at startup” choose a model, cat or breathing orb. Set “Form after she leaves” separately unless you start as a cat, which keeps the away form a cat too."
+    },
+    {
+      "title": "Hiding and locking at the screen edge",
+      "terms": {
+        "alias": [
+          "Edge peek lock"
+        ],
+        "recognition": [
+          "Why can't I drag her at the edge?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-141:en"
+      ],
+      "summary": "Open “Settings” → “Avatar” → “Edge Peek”.",
+      "content": "Use “Stealth Mode” to peek only during interaction. With “Lock and fade on hover” she fades on hover and cannot be dragged while peeking. Unlock to move her."
+    },
+    {
+      "title": "Cat gravity and sounds",
+      "terms": {
+        "alias": [
+          "Cat sounds"
+        ],
+        "recognition": [
+          "How do I turn off meowing?"
+        ]
+      },
+      "tags": [
+        "Characters and desktop pets",
+        "Settings",
+        "English",
+        "translation:guide-142:en"
+      ],
+      "summary": "Open “Settings” → “Avatar”.",
+      "content": "Enable “Gravity Cat” to let the cat fall and drag her back up. Toggle “Cat Audio” for meows and other cat sounds."
+    },
+    {
+      "title": "Importing existing voices",
+      "terms": {
+        "alias": [
+          "Previously registered voices"
+        ],
+        "recognition": [
+          "How do I import a voice I already registered?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-143:en"
+      ],
+      "summary": "Open “Settings” → “Character” → “Voice Clone” → “Import existing voice”.",
+      "content": "With a supported provider, check the account, select voices and choose “Import selected voice”. Pick one under “Registered Voices” to apply it."
+    },
+    {
+      "title": "Designing a voice from text",
+      "terms": {
+        "alias": [
+          "Voice design"
+        ],
+        "recognition": [
+          "Can I create a voice without a recording?",
+          "Design a voice without a sample"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-144:en"
+      ],
+      "summary": "If you have no recording, describe how you want the voice to sound. Open “Settings” → “Character” → “Voice Clone” → “Voice Design”.",
+      "content": "Choose a supported provider. Describe the sound and tone, select the language preference, preview and choose “Register Voice”."
+    },
+    {
+      "title": "Noise reduction, spatial sound and effects",
+      "terms": {
+        "alias": [
+          "Spatial audio"
+        ],
+        "recognition": [
+          "How do I reduce microphone noise?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Settings",
+        "English",
+        "translation:guide-145:en"
+      ],
+      "summary": "Open “Settings” → “Voice”.",
+      "content": "Turn on “Noise Reduction” for the microphone. “Spatial Audio” makes her voice follow her position. Adjust “Sound effects” separately for sound effects."
+    },
+    {
+      "title": "Local speech recognition",
+      "terms": {
+        "alias": [
+          "On-device transcription"
+        ],
+        "recognition": [
+          "How do I transcribe speech locally?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "How it works",
+        "English",
+        "translation:guide-146:en"
+      ],
+      "summary": "Open “Settings” → “Voice” → “Independent Speech Recognition”.",
+      "content": "Enable separate recognition. If available, choose “Local speech recognition”, install the requested components and start another call. Chat still uses the selected model."
+    },
+    {
+      "title": "Configuring speech synthesis separately",
+      "terms": {
+        "alias": [
+          "Disable TTS"
+        ],
+        "recognition": [
+          "How do I turn off text to speech?"
+        ]
+      },
+      "tags": [
+        "Models and services",
+        "Settings",
+        "English",
+        "translation:guide-147:en"
+      ],
+      "summary": "Open “AI Service” → “Advanced”.",
+      "content": "Find speech synthesis and pick a service and model. Enable “Disable TTS” and save to stop using speech synthesis. To resume, clear the option and check the voice."
+    },
+    {
+      "title": "Changing opacity and theme packs",
+      "terms": {
+        "alias": [
+          "Chat bar opacity"
+        ],
+        "recognition": [
+          "Where do I adjust menu transparency?",
+          "How do I make the chat bar transparent?"
+        ]
+      },
+      "tags": [
+        "Getting started",
+        "Settings",
+        "English",
+        "translation:guide-148:en"
+      ],
+      "summary": "Open “Settings” → “Appearance”.",
+      "content": "Use “Menu opacity” for buttons and panels, “Chat bar opacity” for the chat bar. Lower values mean more transparency. Open “Theme packages” if available to manage themes."
+    },
+    {
+      "title": "Desktop autostart and quitting",
+      "terms": {
+        "alias": [
+          "Launch at login"
+        ],
+        "recognition": [
+          "How do I quit the desktop app completely?",
+          "Why is it still running after I close the window?"
+        ]
+      },
+      "tags": [
+        "Getting started",
+        "Settings",
+        "English",
+        "translation:guide-149:en"
+      ],
+      "summary": "Open “Settings” → “Desktop”.",
+      "content": "Set “Launch at startup” to choose whether to start with the system. Closing a window can leave the app running. To quit, use the N.E.K.O tray or menu bar menu and confirm if prompted."
+    },
+    {
+      "title": "Keeping the window on top and streaming",
+      "terms": {
+        "alias": [
+          "Always on top"
+        ],
+        "recognition": [
+          "How can streaming software capture her window?",
+          "How do I turn off always on top?"
+        ]
+      },
+      "tags": [
+        "Getting started",
+        "Settings",
+        "English",
+        "translation:guide-150:en"
+      ],
+      "summary": "Open “Settings” → “Desktop”.",
+      "content": "Use “Always on top” to stay above other windows. Enable “Window Mode” for a regular window a streaming app can select. Switching reloads the window."
+    },
+    {
+      "title": "Saving power and preventing sleep",
+      "terms": {
+        "alias": [
+          "Desktop power saving"
+        ],
+        "recognition": [
+          "How do I keep the computer awake?"
+        ]
+      },
+      "tags": [
+        "Getting started",
+        "Settings",
+        "English",
+        "translation:guide-151:en"
+      ],
+      "summary": "Open “Settings” → “Desktop”.",
+      "content": "For Live2D use “Power Saving Mode” to reduce the drawing area or “Power-Saving Peek” to do so only at the edge. Enable “Prevent computer sleep” separately to keep the computer awake."
+    },
+    {
+      "title": "Signing in to the community",
+      "terms": {
+        "alias": [
+          "Community login"
+        ],
+        "recognition": [
+          "How do I switch community accounts?"
+        ]
+      },
+      "tags": [
+        "Visits and community",
+        "Community activities",
+        "English",
+        "translation:guide-152:en"
+      ],
+      "summary": "Open “Settings” → “nekoverse” → “nekoverse account”.",
+      "content": "On desktop choose “Sign in”, approve in the browser and check the account back in settings. To switch, sign out here first."
+    },
+    {
+      "title": "Choosing the status friends see",
+      "terms": {
+        "alias": [
+          "Invisible status"
+        ],
+        "recognition": [
+          "How do I appear offline to friends?"
+        ]
+      },
+      "tags": [
+        "Visits and community",
+        "Instructions",
+        "English",
+        "translation:guide-153:en"
+      ],
+      "summary": "Open “nekoverse”.",
+      "content": "In the visits panel select your status and choose “Online”, “Away” or “Invisible”. Invisible shows you as offline. The list shows mutual followers."
+    },
+    {
+      "title": "Scheduling tasks",
+      "terms": {
+        "alias": [
+          "Scheduled tasks"
+        ],
+        "recognition": [
+          "How do I set up a recurring task?"
+        ]
+      },
+      "tags": [
+        "NekoPower and plugins",
+        "Instructions",
+        "English",
+        "translation:guide-154:en"
+      ],
+      "summary": "Open “NekoPower” → “Familiars” → “Scheduled tasks”.",
+      "content": "Select “New schedule”. Enter a name and instructions, choose once or recurring, check the time and save. The familiar gets the task when due. Edit or delete it here."
+    },
+    {
+      "title": "Updating and uninstalling plugins",
+      "terms": {
+        "alias": [
+          "Plugin updates"
+        ],
+        "recognition": [
+          "How do I update plugins?",
+          "How do I uninstall a plugin?",
+          "How can I remove an installed plugin?"
+        ]
+      },
+      "tags": [
+        "NekoPower and plugins",
+        "How it works",
+        "English",
+        "translation:guide-155:en"
+      ],
+      "summary": "Open “NekoPower” → “Plugins” → “Installed”.",
+      "content": "Choose “More” → “Check for updates” and select available updates. For a removable plugin open its details menu, choose “Uninstall” and review the prompt before confirming."
+    },
+    {
+      "title": "Choosing knowledge or example dialogue",
+      "terms": {
+        "alias": [
+          "Pack content type"
+        ],
+        "recognition": [
+          "What is the difference between knowledge and corpus?"
+        ]
+      },
+      "tags": [
+        "Shared knowledge",
+        "Settings",
+        "English",
+        "translation:guide-156:en"
+      ],
+      "summary": "Open “Knowledge base” → “Data packs”.",
+      "content": "Select the pack name and open “Settings” → “Content type”. Use “Knowledge” for facts or “Corpus” for examples of speech. Choose the original pack type to follow the author."
+    },
+    {
+      "title": "Removing a pack and deleting exports",
+      "terms": {
+        "alias": [
+          "Delete a knowledge pack"
+        ],
+        "recognition": [
+          "Why is my export still there after removing a pack?",
+          "How do I remove a local pack?"
+        ]
+      },
+      "tags": [
+        "Shared knowledge",
+        "Material management",
+        "English",
+        "translation:guide-157:en"
+      ],
+      "summary": "Open “Knowledge base” → “Data packs”.",
+      "content": "Select the name and use “Remove” in “Settings” to remove the pack and its entries. Delete saved exports separately under “Exported packages”. Downloaded copies and market listings are unaffected by deleting an export."
+    },
+    {
+      "title": "Checking knowledge search results",
+      "terms": {
+        "alias": [
+          "Knowledge diagnostics"
+        ],
+        "recognition": [
+          "How do I check recent knowledge searches?"
+        ]
+      },
+      "tags": [
+        "Shared knowledge",
+        "Settings",
+        "English",
+        "translation:guide-158:en"
+      ],
+      "summary": "Open “Knowledge base” → “More” → “Diagnostics”.",
+      "content": "Review recent searches and results. If something is missing, check the main switch, “Use in retrieval” and the entry switch. For automatic use in chat enable “Auto context” too."
+    },
+    {
+      "title": "Keeping a memory or pausing mentions",
+      "terms": {
+        "alias": [
+          "Memory pinning"
+        ],
+        "recognition": [
+          "How do I stop her mentioning a memory for now?"
+        ]
+      },
+      "tags": [
+        "Memory and sync",
+        "Instructions",
+        "English",
+        "translation:guide-159:en"
+      ],
+      "summary": "Open “Memory” → “How They See You”.",
+      "content": "Expand an entry. Choose “Pin” to mark it as important or “Mute for now” to pause mentions. Use “Unmute” to resume. If there are earlier versions, review the text before “Restore”."
+    },
+    {
+      "title": "Automatic screen sharing on calls",
+      "terms": {
+        "alias": [
+          "Share screen on voice calls"
+        ],
+        "recognition": [
+          "How do I stop calls from automatically sharing my screen?",
+          "How do I share my screen automatically?",
+          "Why is the screen shared when I call?"
+        ]
+      },
+      "tags": [
+        "Chat and voice",
+        "Instructions",
+        "English",
+        "translation:guide-160:en"
+      ],
+      "summary": "If your screen is shared every time you start a call, check the desktop call setting. Open “Settings” → “Voice” → “Auto-share screen in voice chat”.",
+      "content": "On desktop, enabling this tries to share the current screen when you start a call with the voice button. Turn it off for manual sharing. Stop an active share separately. “Screen viewing” controls proactive viewing."
+    },
+    {
+      "title": "Starting and pausing proactive chat",
+      "terms": {
+        "alias": [
+          "Proactive Chat settings",
+          "Conversation starters and topics"
+        ],
+        "recognition": [
+          "Can she speak first when I stay quiet?",
+          "Can she pick a topic and talk to me on her own?",
+          "How do I let her start a chat?",
+          "Where can I pause conversation starters?",
+          "How do I stop her from talking first for a while?",
+          "I want to decide when we chat"
+        ]
+      },
+      "tags": [
+        "Proactive chat",
+        "Settings",
+        "English",
+        "translation:guide-161:en"
+      ],
+      "summary": "Use the “Proactive Chat” switch to choose whether your character can speak first when you’re quiet. You can pause these prompts at any time.",
+      "content": "In “Settings” → “Chat”, turn on “Proactive Chat” and select at least one topic under “What she can bring up”. To pause, turn off “Proactive Chat” on the quick panel. You can still start a chat. For fewer interruptions, lower “How often”."
+    },
+    {
+      "title": "Automatic screen viewing and privacy",
+      "terms": {
+        "alias": [
+          "Screen viewing settings",
+          "Desktop viewing permissions"
+        ],
+        "recognition": [
+          "Can she see my desktop on her own?",
+          "How do I stop her from looking at my screen?",
+          "Does she know which app I am using?",
+          "Can she comment on what I’m doing on screen?",
+          "Can I let her see my screen while we chat?",
+          "Can she chat without looking at my desktop?"
+        ]
+      },
+      "tags": [
+        "Screen and privacy",
+        "Settings",
+        "English",
+        "translation:guide-162:en"
+      ],
+      "summary": "The quick panel’s “Screen viewing” switch controls whether she can check your screen on her own. Switch it off to prevent automatic capture and active window detection.",
+      "content": "For comments about what’s on screen, enable both “Screen viewing” and “Proactive Chat”. In “Settings” → “Chat” → “What she can bring up”, select “Screen Share” and grant capture permission when asked. Other topics work with viewing off. End manual sharing separately. Call auto-sharing has its own switch in “Settings” → “Voice”."
     }
   ]
 }
