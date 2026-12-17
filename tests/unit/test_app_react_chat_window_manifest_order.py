@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
-from tests.static_app_parts import js_part_paths
+from tests.static_app_parts import domain_source_paths, js_part_paths, load_domain_sources_manifest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 APP_REACT_CHAT_WINDOW_DIR = PROJECT_ROOT / "static" / "app" / "app-react-chat-window"
@@ -50,14 +50,19 @@ def test_parts_manifest_matches_disk_and_template_script_order():
     assert index_parts == manifest_parts
     assert chat_parts == manifest_parts
 
-    assert manifest_parts.index("bootstrap-01-surface-protocol.js") < manifest_parts.index(
-        "bootstrap-02-shell-state-machine.js"
+    domain_manifest = load_domain_sources_manifest()
+    migrated_sources = [
+        Path(src).name
+        for src in domain_manifest["directories"]["static/app/app-react-chat-window"]["sources"]
+    ]
+    assert migrated_sources.index("bootstrap-01-surface-protocol.ts") < migrated_sources.index(
+        "bootstrap-02-shell-state-machine.ts"
     )
-    assert manifest_parts.index("bootstrap-02-shell-state-machine.js") < manifest_parts.index(
-        "bootstrap-03-launch-coordinator.js"
+    assert migrated_sources.index("bootstrap-02-shell-state-machine.ts") < migrated_sources.index(
+        "bootstrap-03-launch-coordinator.ts"
     )
-    assert manifest_parts.index("bootstrap-03-launch-coordinator.js") < manifest_parts.index(
-        "bootstrap-state-and-geometry.js"
+    assert migrated_sources.index("bootstrap-03-launch-coordinator.ts") < migrated_sources.index(
+        "bootstrap-state-and-geometry.ts"
     )
     assert manifest_parts.index("visit-chat.js") < manifest_parts.index("resize-drag-and-api.js")
 
@@ -99,8 +104,15 @@ def _setup_manifest_fixture_dirs(tmp_path: Path) -> tuple[Path, Path, Path, Path
 
 def test_python_part_loader_follows_manifest_order_and_rejects_drift(tmp_path: Path):
     manifest_parts = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["parts"]
-    py_names = [path.name for path in js_part_paths(APP_REACT_CHAT_WINDOW_DIR)]
-    assert py_names == manifest_parts
+    domain_manifest = load_domain_sources_manifest()
+    migrated_names = [
+        Path(src).name
+        for src in domain_manifest["directories"]["static/app/app-react-chat-window"]["sources"]
+    ]
+    with pytest.raises(AssertionError, match="registered in domain-sources.json"):
+        js_part_paths(APP_REACT_CHAT_WINDOW_DIR)
+    py_names = [path.name for path in domain_source_paths(APP_REACT_CHAT_WINDOW_DIR)]
+    assert py_names == [*migrated_names, *manifest_parts]
     assert py_names != sorted(py_names), "manifest order must govern over alphabetical order"
 
     custom_dir, fallback_dir, unlisted_dir, missing_dir = _setup_manifest_fixture_dirs(tmp_path)
@@ -118,16 +130,23 @@ def test_node_part_loader_follows_manifest_order_and_rejects_drift(tmp_path: Pat
         pytest.skip("Node.js is required")
 
     manifest_parts = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))["parts"]
+    domain_manifest = load_domain_sources_manifest()
+    migrated_names = [
+        Path(src).name
+        for src in domain_manifest["directories"]["static/app/app-react-chat-window"]["sources"]
+    ]
+    expected_real_names = [*migrated_names, *manifest_parts]
     custom_dir, fallback_dir, unlisted_dir, missing_dir = _setup_manifest_fixture_dirs(tmp_path)
 
     node_script = (
         """
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { jsPartPaths } = require(__UTILS__);
+const { domainSourcePaths, jsPartPaths } = require(__UTILS__);
 
 const expectedReal = __EXPECTED_REAL__;
-const actualReal = jsPartPaths(__REAL_DIR__).map((p) => path.basename(p));
+assert.throws(() => jsPartPaths(__REAL_DIR__), /registered in domain-sources\\.json/);
+const actualReal = domainSourcePaths(__REAL_DIR__).map((p) => path.basename(p));
 assert.deepEqual(actualReal, expectedReal);
 
 assert.deepEqual(
@@ -142,7 +161,7 @@ assert.throws(() => jsPartPaths(__UNLISTED_DIR__), /unlisted JavaScript parts/);
 assert.throws(() => jsPartPaths(__MISSING_DIR__), /manifest part missing on disk/);
 """
         .replace("__UTILS__", json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs")))
-        .replace("__EXPECTED_REAL__", json.dumps(manifest_parts))
+        .replace("__EXPECTED_REAL__", json.dumps(expected_real_names))
         .replace("__REAL_DIR__", json.dumps(str(APP_REACT_CHAT_WINDOW_DIR)))
         .replace("__CUSTOM_DIR__", json.dumps(str(custom_dir)))
         .replace("__FALLBACK_DIR__", json.dumps(str(fallback_dir)))

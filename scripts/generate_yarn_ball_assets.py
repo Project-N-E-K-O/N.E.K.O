@@ -16,7 +16,7 @@
 
 The ball body comes from docs/design/ui-overhaul/yarn-ball/yarn-ball-body.png
 (no tail). The tail is never painted by hand: it is the same vector curve the
-web page draws (static/app/app-react-chat-window/yarn-ball.js, SPEC block),
+web page draws (frontend/app-shell/src/chat-host/yarn-ball.ts, SPEC block),
 rasterised here, so the desktop frames and the page agree on its shape.
 
 File names, canvases and frame counts stay the ones the desktop shell reads
@@ -43,7 +43,7 @@ from PIL import Image, ImageChops, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_BODY = ROOT / "docs" / "design" / "ui-overhaul" / "yarn-ball" / "yarn-ball-body.png"
-SPEC_JS = ROOT / "static" / "app" / "app-react-chat-window" / "yarn-ball.js"
+SPEC_JS = ROOT / "frontend" / "app-shell" / "src" / "chat-host" / "yarn-ball.ts"
 OUT_DIR = ROOT / "static" / "assets" / "neko-idle"
 
 SS = 4  # supersampling for the tail strokes
@@ -67,7 +67,11 @@ OUTLINE_SLACK_PER_1X_PIXEL = 5
 
 def load_spec() -> dict:
     text = SPEC_JS.read_text(encoding="utf-8")
-    m = re.search(r"/\* yarn-spec:begin \*/\s*var SPEC = (\{.*?\});\s*/\* yarn-spec:end \*/", text, re.S)
+    m = re.search(
+        r"/\* yarn-spec:begin \*/\s*(?:export\s+)?(?:const|var)\s+SPEC(?:\s*:[^=]+)?\s*=\s*(\{.*?\});\s*/\* yarn-spec:end \*/",
+        text,
+        re.S,
+    )
     if not m:
         raise SystemExit(f"SPEC block not found in {SPEC_JS}")
     return json.loads(m.group(1))
@@ -78,7 +82,7 @@ UNIT = SPEC["unit"]
 VISIBLE_RATIO = SPEC["visibleRatio"]
 
 
-# ---------------------------------------------------------------- tail curve (mirrors yarn-ball.js)
+# ---------------------------------------------------------------- tail curve (mirrors yarn-ball.ts)
 
 def root_point() -> tuple[float, float]:
     r = SPEC["root"]
@@ -111,7 +115,7 @@ def build_tail(length: float, ang_deg: float, curl: float) -> list[tuple[float, 
 
 
 def smooth(pts: list[tuple[float, float]], steps: int = 6) -> list[tuple[float, float]]:
-    """Same curve as smoothPath() in yarn-ball.js, sampled into a dense polyline."""
+    """Same curve as smoothPath() in yarn-ball.ts, sampled into a dense polyline."""
     out = [pts[0]]
     cur = pts[0]
     for i in range(1, len(pts) - 1):

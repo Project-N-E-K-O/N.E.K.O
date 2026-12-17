@@ -8,6 +8,26 @@
 
 export type ChatSurfaceMode = 'full' | 'compact' | 'minimized';
 
+export type {
+  ChatLaunchSource,
+  ChatSurfaceBounds,
+  ChatSurfaceCapabilities,
+  ChatSurfaceCommand,
+  ChatSurfaceCommandResult,
+  ChatSurfaceGeometry,
+  ChatSurfaceHostKind,
+  ChatSurfaceLeaseOwner,
+  ChatSurfaceOwnerLease,
+  ChatSurfaceProtocolApi,
+  ChatSurfaceProtocolStatus,
+  ChatSurfaceSnapshot,
+  ChatSurfaceSnapshotIngestResult,
+  ChatSurfaceSuppressionReason,
+  CompactChatState,
+  MinimizedImplementation,
+  RestorableChatSurfaceMode,
+} from './chat-surface-protocol';
+
 export type AvatarKind = 'live2d' | 'vrm' | 'mmd' | 'pngtuber';
 
 /**

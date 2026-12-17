@@ -1,32 +1,229 @@
 /**
- * app-react-chat-window/bootstrap-state-and-geometry.js
- * Host-side controller for the exported React chat window.
+ * frontend/app-shell/src/chat-host/bootstrap-state-and-geometry.ts
+ * Host-side controller bootstrap state, preferences, and compact-surface geometry
+ * (migrated from `static/app/app-react-chat-window/bootstrap-state-and-geometry.js`).
  *
- * Contract copied from the original entrypoint:
- * - Dynamically loads the React bundle if needed
- * - Owns window open/close/minimize/drag state
- * - Owns chat view props + messages state
- * - Exposes a stable bridge for host code / IPC adapters
- * Load all parts in filename order; this is a classic global script (no import/export).
+ * Contract:
+ * - Preserves `window.__appReactChatWindowParts` (`I.*`) transition bridge so
+ *   the 12 remaining unmigrated classic-script slices under
+ *   `static/app/app-react-chat-window/` interoperate seamlessly.
+ * - Binds `I.state` and `I.lastRestorableChatSurfaceMode` into `I.shellStateMachine`
+ *   during `initBootstrapStateAndGeometry()`.
+ * - Strictly zero top-level side effects: all state, preferences listeners, and
+ *   `I.*` bindings are initialized only when `initBootstrapStateAndGeometry()` runs.
  */
-(function () {
-    'use strict';
 
-    window.reactChatWindowHost = window.reactChatWindowHost || {};
-    const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
-I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+import { VALID_COMPACT_CHAT_STATES } from '@neko/shared-contracts/chat-surface-protocol';
+
+// The active compact↔minimized cycle. `full` is intentionally NOT here: it is
+// the frozen legacy surface, entered only via an explicit setChatSurfaceMode
+// ('full') (e.g. the NEKO-PC tray toggle), never by cycling through compact.
+export const CHAT_SURFACE_MODE_SEQUENCE = ['compact', 'minimized'] as const;
+
+// Full set of valid surface modes for normalization. Keeps `full` a first-class
+// mode the host honors when set, without letting it pollute the compact cycle.
+export const CHAT_SURFACE_MODES = ['full', 'compact', 'minimized'] as const;
+
+const GALGAME_STORAGE_KEY = 'neko.reactChatWindow.galgameMode';
+const CHAT_SURFACE_MODE_STORAGE_KEY = 'neko.reactChatWindow.chatSurfaceMode';
+const CHAT_FONT_PRESET_STORAGE_KEY = 'neko.reactChatWindow.fontPreset';
+const CHAT_FONT_PRESET_ATTRIBUTE = 'data-neko-chat-font-preset';
+const COMPACT_CHAT_STATES = VALID_COMPACT_CHAT_STATES;
+
+const MOBILE_MAX_HEIGHT_RATIO = 0.85;
+const COMPACT_SURFACE_RESIZE_MAX_WIDTH = 720;
+const COMPACT_SURFACE_MOBILE_MIN_WIDTH = 180;
+const COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER = 16;
+const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'neko.reactChatWindow.compactSurfacePosition';
+const IDLE_CAT1_COMPACT_MIRROR_TIMEOUT_MS = 1600;
+
+export interface ChatHostCoreParts {
+    restoreChatFontPresetPreference?: () => string;
+    isCompactOnlyElectronRuntimeChatHost?: () => boolean;
+    coerceChatSurfaceModeForHost?: (mode: any) => string;
+    normalizeCompactChatState?: (mode: any) => string;
+    getCurrentChatSurfaceMode?: () => string;
+    getCurrentCompactChatState?: () => string;
+    isHomeCompactSurfaceRoute?: () => boolean;
+    isDesktopHomeCompactSurfaceRoute?: () => boolean;
+    getNextChatSurfaceMode?: (mode: any) => string;
+    resetCompactChatState?: () => void;
+    readInitialChatSurfaceMode?: () => string;
+    persistChatSurfaceModePreference?: (mode: any) => void;
+    readGalgameModePreference?: () => boolean;
+    persistGalgameModePreference?: (enabled: any) => void;
+    getEffectiveComposerHidden?: () => boolean;
+    getNekoGoodbyeModeActive?: () => boolean;
+    hasLocalGoodbyeModeSource?: () => boolean;
+    getEffectiveGalgameEnabled?: () => boolean;
+    applyGalgameBodyClass?: () => void;
+    getEffectiveComposerAttachmentsVisible?: () => boolean;
+    syncComposerAttachmentsVisibility?: (previousVisible?: any) => boolean;
+    noteCompactSurfaceManualDragRelease?: () => void;
+    isCompactSurfaceManualDragReleaseGuardActive?: () => boolean;
+    handleDesktopCompactLayoutChange?: (layout: any) => void;
+    getElectronCompactLayoutOverride?: () => any;
+    getMobileMaxHeight?: () => number;
+    $?: (id: string) => HTMLElement | null;
+    isElectronChatWindow?: () => boolean;
+    isSameWindowChatHost?: () => boolean;
+    usesPageMinimizedBall?: () => boolean;
+    getSameWindowChatApi?: () => any;
+    getSurfaceGeometry?: () => any;
+    isHostDragActive?: () => boolean;
+    isElectronLinuxRuntime?: () => boolean;
+    isMobileWidth?: () => boolean;
+    isCompactHomeMinimizeBallEnabled?: () => boolean;
+    isElectronCompactExternalBallEnabled?: () => boolean;
+    isHomeCompactMinimizeBallRoute?: () => boolean;
+    getCompactMinimizeBallAvatarBounds?: () => any;
+    shouldDelayCompactSurfaceOpenForModel?: () => boolean;
+    getCompactSurfaceMobileWidthBounds?: () => { minWidth: number; maxWidth: number };
+    getCompactSurfaceResizeMaxWidth?: () => number;
+    getCompactSurfaceMetrics?: () => { width: number; height: number; heightMeasured: boolean };
+    clampCompactSurfacePosition?: (left: number, top: number, metrics: any) => { left: number; top: number };
+    loadCompactSurfacePosition?: (metrics: any) => { left: number; top: number } | null;
+    saveCompactSurfaceWidth?: (width: any) => void;
+    getCompactSurfaceDesktopWindowBounds?: () => any;
+    getCompactSurfaceResizeScreenRect?: (rect: any) => any;
+    hideIdleCat1CompactMirror?: (reason?: any) => void;
+    refreshIdleCat1CompactMirrorPosition?: () => void;
+    handleIdleCat1CompactMirrorState?: (event: any) => void;
+    handleIdleCat1PlayYarnVisibility?: (event: any) => void;
+    dispatchCompactSurfaceLayoutChange?: (rect: any) => void;
+    applyCompactSurfaceRect?: (left: any, top: any, width: any, height: any, options?: any) => any;
+    seedCompactSurfaceAnchorForRender?: () => void;
+    getCurrentCompactSurfaceRect?: () => any;
+    getCompactSurfaceDesktopWindowX?: () => number;
+    [key: string]: any;
+}
+
+function normalizeChatFontPreset(value: any): 'system' | 'handwritten' {
+    return value === 'system' ? 'system' : 'handwritten';
+}
+
+function normalizeChatSurfaceMode(mode: any): string {
+    return (CHAT_SURFACE_MODES as readonly string[]).indexOf(mode) >= 0 ? mode : 'compact';
+}
+
+function normalizeCompactDesktopRect(raw: any): any {
+    if (!raw) return null;
+    const left = Number(raw.left);
+    const top = Number(raw.top);
+    const width = Number(raw.width);
+    const height = Number(raw.height);
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
+        return null;
+    }
+    if (width <= 0 || height <= 0) return null;
+    return {
+        left,
+        top,
+        width,
+        height,
+        right: Number.isFinite(Number(raw.right)) ? Number(raw.right) : left + width,
+        bottom: Number.isFinite(Number(raw.bottom)) ? Number(raw.bottom) : top + height,
+    };
+}
+
+function serializeCompactSurfaceRectSnapshot(rect: any): string {
+    const normalized = normalizeCompactDesktopRect(rect);
+    if (!normalized) return '';
+    return [
+        Math.round(normalized.left),
+        Math.round(normalized.top),
+        Math.round(normalized.width),
+        Math.round(normalized.height),
+    ].join(':');
+}
+
+function getCompactDesktopLayoutAnchorSnapshot(layout: any): string {
+    if (!layout) return '';
+    const anchorVersion = Number(layout.anchorVersion);
+    if (Number.isFinite(anchorVersion)) {
+        return 'version:' + Math.round(anchorVersion);
+    }
+    const screenSnapshot = serializeCompactSurfaceRectSnapshot(layout.surfaceScreenRect);
+    if (screenSnapshot) return 'screen:' + screenSnapshot;
+    const pageSnapshot = serializeCompactSurfaceRectSnapshot(layout.surface);
+    return pageSnapshot ? 'page:' + pageSnapshot : '';
+}
+
+function normalizeCompactDesktopWorkArea(raw: any): any {
+    if (!raw) return null;
+    const left = Number.isFinite(Number(raw.left)) ? Number(raw.left) : Number(raw.x);
+    const top = Number.isFinite(Number(raw.top)) ? Number(raw.top) : Number(raw.y);
+    const width = Number(raw.width);
+    const height = Number(raw.height);
+    if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
+        return null;
+    }
+    if (width <= 0 || height <= 0) return null;
+    return {
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+    };
+}
+
+function normalizeCompactDesktopWindowBounds(raw: any): any {
+    const area = normalizeCompactDesktopWorkArea(raw);
+    if (!area) return null;
+    return {
+        x: area.left,
+        y: area.top,
+        width: area.width,
+        height: area.height,
+        left: area.left,
+        top: area.top,
+        right: area.right,
+        bottom: area.bottom,
+    };
+}
+
+function normalizeSurfaceGeometryRect(raw: any): { x: number; y: number; width: number; height: number } | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const x = Number(raw.x !== undefined ? raw.x : raw.left);
+    const y = Number(raw.y !== undefined ? raw.y : raw.top);
+    const width = Number(raw.width);
+    const height = Number(raw.height);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+        return null;
+    }
+    if (width <= 0 || height <= 0) return null;
+    return { x, y, width, height };
+}
+
+function normalizeSurfaceZoomFactor(raw: any): number {
+    const z = Number(raw);
+    return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
+}
+
+function normalizeSurfaceViewportRevision(raw: any): number | null {
+    if (raw === undefined || raw === null) return null;
+    const rev = Number(raw);
+    return Number.isFinite(rev) && rev >= 0 ? Math.floor(rev) : null;
+}
+
+function normalizeIdleCat1CompactMirrorAssetUrl(value: any): string {
+    return String(value || '').split(/[?#]/, 1)[0];
+}
+
+export function initBootstrapStateAndGeometry(): ChatHostCoreParts {
+    const win = window as any;
+    win.reactChatWindowHost = win.reactChatWindowHost || {};
+    const I: ChatHostCoreParts = win.__appReactChatWindowParts || (win.__appReactChatWindowParts = {});
+
+    I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.STORAGE_LEFT_KEY = 'neko.reactChatWindow.left';
     I.STORAGE_TOP_KEY = 'neko.reactChatWindow.top';
     I.STORAGE_WIDTH_KEY = 'neko.reactChatWindow.width';
     I.STORAGE_HEIGHT_KEY = 'neko.reactChatWindow.height';
-    var GALGAME_STORAGE_KEY = 'neko.reactChatWindow.galgameMode';
-    var CHAT_SURFACE_MODE_STORAGE_KEY = 'neko.reactChatWindow.chatSurfaceMode';
-    var CHAT_FONT_PRESET_STORAGE_KEY = 'neko.reactChatWindow.fontPreset';
-    var CHAT_FONT_PRESET_ATTRIBUTE = 'data-neko-chat-font-preset';
-
-    function normalizeChatFontPreset(value) {
-        return value === 'system' ? 'system' : 'handwritten';
-    }
 
     function readChatFontPreset() {
         try {
@@ -36,9 +233,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         }
     }
 
-    function applyChatFontPreset(value) {
-        var preset = normalizeChatFontPreset(value);
-        if (document.documentElement) {
+    function applyChatFontPreset(value: any) {
+        const preset = normalizeChatFontPreset(value);
+        if (typeof document !== 'undefined' && document.documentElement) {
             document.documentElement.setAttribute(CHAT_FONT_PRESET_ATTRIBUTE, preset);
         }
         return preset;
@@ -52,7 +249,8 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         if (I.chatFontPresetSyncInstalled) return;
         I.chatFontPresetSyncInstalled = true;
 
-        window.addEventListener('storage', function (event) {
+        if (typeof window.addEventListener !== 'function') return;
+        window.addEventListener('storage', function (event: any) {
             if (
                 event.storageArea === window.localStorage
                 && (event.key === CHAT_FONT_PRESET_STORAGE_KEY || event.key === null)
@@ -60,9 +258,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
                 applyChatFontPreset(event.newValue);
             }
         });
-        window.addEventListener('neko:chat-font-preset-changed', function (event) {
-            var detail = event && event.detail;
-            var preset = detail && detail.preset != null
+        window.addEventListener('neko:chat-font-preset-changed', function (event: any) {
+            const detail = event && event.detail;
+            const preset = detail && detail.preset != null
                 ? detail.preset
                 : readChatFontPreset();
             applyChatFontPreset(preset);
@@ -72,6 +270,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     // Install live synchronization immediately, but defer the initial read until
     // initAfterStorageBarrier() has resolved the active storage namespace.
     installChatFontPresetSync();
+
     I.GALGAME_HISTORY_LIMIT = 6;
     I.EVENT_PREFIX = 'react-chat-window:';
     // The web minimized ball draws its body from the tail-less drawing (128px covers 3x) and its tail as a
@@ -136,14 +335,6 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.tutorialChatRequestSeq = 0;
     I.homeTutorialCompactChatStateSnapshot = null;
     I._sortKeySeq = 0; // monotonically increasing sortKey counter
-    var COMPACT_CHAT_STATES = ['default', 'options', 'input'];
-    // The active compact↔minimized cycle. `full` is intentionally NOT here: it is
-    // the frozen legacy surface, entered only via an explicit setChatSurfaceMode
-    // ('full') (e.g. the NEKO-PC tray toggle), never by cycling through compact.
-    var CHAT_SURFACE_MODE_SEQUENCE = ['compact', 'minimized'];
-    // Full set of valid surface modes for normalization. Keeps `full` a first-class
-    // mode the host honors when set, without letting it pollute the compact cycle.
-    var CHAT_SURFACE_MODES = ['full', 'compact', 'minimized'];
 
     I.state = {
         viewProps: null,
@@ -199,87 +390,84 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         choicePrompt: null,
         // dedupe set：已经 window.open 过的 mini-game session_id。键集，行为按 set 用。
         // 防止 endpoint 路径 + WS push 路径同一 session 双开窗口。
-        _launchedMiniGameSessionIds: Object.create(null)
+        _launchedMiniGameSessionIds: Object.create(null),
     };
 
     if (I.shellStateMachine && typeof I.shellStateMachine.bindHostParts === 'function') {
         I.shellStateMachine.bindHostParts(I);
     }
 
-    function normalizeChatSurfaceMode(mode) {
-        return CHAT_SURFACE_MODES.indexOf(mode) >= 0 ? mode : 'compact';
-    }
-
     function isCompactOnlyElectronChatHost() {
-        var body = document.body;
+        const body = typeof document !== 'undefined' ? document.body : null;
         return !!(
             body
-            && I.isElectronChatWindow()
+            && I.isElectronChatWindow!()
             && body.getAttribute('data-chat-host-kind') === 'compact'
         );
     }
 
     function isElectronChatRuntime() {
-        var body = document.body;
+        const body = typeof document !== 'undefined' ? document.body : null;
+        const userAgent = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
         return !!(
-            (body && body.classList.contains('neko-electron-runtime')) ||
-            window.nekoChatWindow ||
-            /Electron/i.test(navigator.userAgent || '') ||
-            (window.process && window.process.versions && window.process.versions.electron)
+            (body && body.classList.contains('neko-electron-runtime'))
+            || win.nekoChatWindow
+            || /Electron/i.test(userAgent)
+            || (win.process && win.process.versions && win.process.versions.electron)
         );
     }
 
     I.isCompactOnlyElectronRuntimeChatHost = function isCompactOnlyElectronRuntimeChatHost() {
         return !!(isCompactOnlyElectronChatHost() && isElectronChatRuntime());
-    }
+    };
 
     I.coerceChatSurfaceModeForHost = function coerceChatSurfaceModeForHost(mode) {
-        var normalized = normalizeChatSurfaceMode(mode);
+        const normalized = normalizeChatSurfaceMode(mode);
         // /chat 是 Electron 紧凑宿主；full 由 /chat_full 独立窗口承载，避免历史 full 状态污染透明承载窗。
         if (normalized === 'full' && isCompactOnlyElectronChatHost()) {
             return 'compact';
         }
         return normalized;
-    }
+    };
 
     I.normalizeCompactChatState = function normalizeCompactChatState(mode) {
-        return COMPACT_CHAT_STATES.indexOf(mode) >= 0 ? mode : 'default';
-    }
+        return (COMPACT_CHAT_STATES as readonly string[]).indexOf(mode) >= 0 ? mode : 'default';
+    };
 
     I.getCurrentChatSurfaceMode = function getCurrentChatSurfaceMode() {
         if (I.shellStateMachine && typeof I.shellStateMachine.getSurfaceMode === 'function') {
             return I.shellStateMachine.getSurfaceMode();
         }
-        return I.coerceChatSurfaceModeForHost(I.state.chatSurfaceMode);
-    }
+        return I.coerceChatSurfaceModeForHost!(I.state.chatSurfaceMode);
+    };
 
     I.getCurrentCompactChatState = function getCurrentCompactChatState() {
-        return I.normalizeCompactChatState(I.state.compactChatState);
-    }
+        return I.normalizeCompactChatState!(I.state.compactChatState);
+    };
 
     I.isHomeCompactSurfaceRoute = function isHomeCompactSurfaceRoute() {
-        var body = document.body;
+        const body = typeof document !== 'undefined' ? document.body : null;
         return !!(
             body
             && body.classList.contains('subtitle-web-host')
-            && I.getCurrentChatSurfaceMode() === 'compact'
+            && I.getCurrentChatSurfaceMode!() === 'compact'
         );
-    }
+    };
 
     I.isDesktopHomeCompactSurfaceRoute = function isDesktopHomeCompactSurfaceRoute() {
-        var body = document.body;
+        const body = typeof document !== 'undefined' ? document.body : null;
         return !!(
-            I.isElectronChatWindow()
+            I.isElectronChatWindow!()
             && body
             && body.classList.contains('subtitle-web-host')
             && document.querySelector('.compact-chat-surface-shell')
         );
-    }
+    };
 
     I.getNextChatSurfaceMode = function getNextChatSurfaceMode(mode) {
-        var normalized = I.coerceChatSurfaceModeForHost(mode);
+        const normalized = I.coerceChatSurfaceModeForHost!(mode);
         if (normalized === 'minimized') {
-            return I.coerceChatSurfaceModeForHost(I.lastRestorableChatSurfaceMode);
+            return I.coerceChatSurfaceModeForHost!(I.lastRestorableChatSurfaceMode);
         }
         // Any real surface — compact or the revived legacy full — minimizes to the
         // ball; restoring returns to the last real surface via the branch above.
@@ -288,11 +476,11 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         // resolve full -> sequence[0] -> compact, which surfaced as "full minimize
         // jumps to compact". Minimizing is the same intent from either surface.
         return 'minimized';
-    }
+    };
 
     I.resetCompactChatState = function resetCompactChatState() {
         I.state.compactChatState = 'default';
-    }
+    };
 
     // Default surface when the user has no persisted preference yet.
     //   - Web / browser (wide) → `full` (the complete chat window).
@@ -307,14 +495,14 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     // way, so a host can force the default without relying on the markers above.
     function getDefaultChatSurfaceMode() {
         try {
-            if (window.__NEKO_CHAT_DEFAULT_COMPACT__ === true) return 'compact';
-            if (window.__NEKO_CHAT_DEFAULT_COMPACT__ === false) return 'full';
+            if (win.__NEKO_CHAT_DEFAULT_COMPACT__ === true) return 'compact';
+            if (win.__NEKO_CHAT_DEFAULT_COMPACT__ === false) return 'full';
         } catch (_) {}
-        if (I.isElectronChatWindow()) return 'compact';
+        if (I.isElectronChatWindow!()) return 'compact';
         try {
-            if (window.__LANLAN_IS_ELECTRON_PET__) return 'compact';
+            if (win.__LANLAN_IS_ELECTRON_PET__) return 'compact';
         } catch (_) {}
-        if (I.isMobileWidth()) return 'compact';
+        if (I.isMobileWidth!()) return 'compact';
         return 'full';
     }
 
@@ -325,18 +513,18 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     }
 
     function readChatSurfaceModePreference() {
-        var fallback = I.coerceChatSurfaceModeForHost(getDefaultChatSurfaceMode());
+        const fallback = I.coerceChatSurfaceModeForHost!(getDefaultChatSurfaceMode());
         if (!shouldPersistChatSurfaceModePreference()) {
             return fallback;
         }
         try {
-            var raw = localStorage.getItem(CHAT_SURFACE_MODE_STORAGE_KEY);
+            const raw = localStorage.getItem(CHAT_SURFACE_MODE_STORAGE_KEY);
             // The storage key holds the last restorable surface: 'compact' or the
             // revived legacy 'full'. An explicit stored choice wins; otherwise we
             // fall back to the per-runtime default (web=full / Electron=compact).
             // A stray 'minimized' never lingers — rewrite it to the fallback.
-            if (raw === 'full') return I.coerceChatSurfaceModeForHost('full');
-            if (raw === 'compact') return I.coerceChatSurfaceModeForHost('compact');
+            if (raw === 'full') return I.coerceChatSurfaceModeForHost!('full');
+            if (raw === 'compact') return I.coerceChatSurfaceModeForHost!('compact');
             if (raw === 'minimized') {
                 localStorage.setItem(CHAT_SURFACE_MODE_STORAGE_KEY, fallback);
             }
@@ -347,11 +535,11 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     }
 
     I.readInitialChatSurfaceMode = function readInitialChatSurfaceMode() {
-        var body = document.body;
-        var declaredModeAttr = body
+        const body = typeof document !== 'undefined' ? document.body : null;
+        const declaredModeAttr = body
             ? body.getAttribute('data-initial-chat-surface-mode')
             : '';
-        var declaredMode = declaredModeAttr ? normalizeChatSurfaceMode(declaredModeAttr) : '';
+        const declaredMode = declaredModeAttr ? normalizeChatSurfaceMode(declaredModeAttr) : '';
         if (declaredMode === 'compact' || declaredMode === 'full') {
             if (declaredMode === 'full' && isCompactOnlyElectronChatHost()) {
                 return 'compact';
@@ -359,7 +547,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             return declaredMode;
         }
         return readChatSurfaceModePreference();
-    }
+    };
 
     I.persistChatSurfaceModePreference = function persistChatSurfaceModePreference(mode) {
         // Persist only the restorable surfaces (compact/full); minimized restores
@@ -372,51 +560,51 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         try {
             localStorage.setItem(CHAT_SURFACE_MODE_STORAGE_KEY, mode);
         } catch (_) {}
-    }
+    };
 
     I.readGalgameModePreference = function readGalgameModePreference() {
         try {
-            var raw = localStorage.getItem(GALGAME_STORAGE_KEY);
+            const raw = localStorage.getItem(GALGAME_STORAGE_KEY);
             if (raw === null) return true; // default ON per spec
             return raw === 'true';
         } catch (_) {
             return true;
         }
-    }
+    };
 
     I.persistGalgameModePreference = function persistGalgameModePreference(enabled) {
         try {
             localStorage.setItem(GALGAME_STORAGE_KEY, enabled ? 'true' : 'false');
         } catch (_) {}
-    }
+    };
 
     // composer 隐藏（请她离开）时强制视为 OFF：保留 state.galgameModeEnabled，
     // 但摘掉 body class，让 chat.html / preload-chat-react 里依赖该 class 的
     // 高最小高度 / 窗口最小高度 CSS 不再撑住空白输入区。
     // body class 切换、change 事件 payload 都走这个 helper，避免逻辑分叉。
     I.getEffectiveComposerHidden = function getEffectiveComposerHidden() {
-        var catLocalTextOnly = typeof I.isCatLocalChatActive === 'function'
+        const catLocalTextOnly = typeof I.isCatLocalChatActive === 'function'
             && I.isCatLocalChatActive();
         return !!(
             !I.state.homeTutorialInputLocked
             && !catLocalTextOnly
             && (I.state.composerHidden || I.state.goodbyeComposerHidden)
         );
-    }
+    };
 
     I.getNekoGoodbyeModeActive = function getNekoGoodbyeModeActive() {
         try {
-            if (typeof window.isNekoGoodbyeModeActive === 'function') {
-                return !!window.isNekoGoodbyeModeActive();
+            if (typeof win.isNekoGoodbyeModeActive === 'function') {
+                return !!win.isNekoGoodbyeModeActive();
             }
         } catch (_) {}
         return !!(
-            (window.live2dManager && window.live2dManager._goodbyeClicked)
-            || (window.vrmManager && window.vrmManager._goodbyeClicked)
-            || (window.mmdManager && window.mmdManager._goodbyeClicked)
-            || (window.__nekoGoodbyeSilentState && window.__nekoGoodbyeSilentState.active === true)
+            (win.live2dManager && win.live2dManager._goodbyeClicked)
+            || (win.vrmManager && win.vrmManager._goodbyeClicked)
+            || (win.mmdManager && win.mmdManager._goodbyeClicked)
+            || (win.__nekoGoodbyeSilentState && win.__nekoGoodbyeSilentState.active === true)
         );
-    }
+    };
 
     I.hasLocalGoodbyeModeSource = function hasLocalGoodbyeModeSource() {
         // Standalone chat pages inherit window.isNekoGoodbyeModeActive from
@@ -425,35 +613,35 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         // result or an actual local manager/silent-state object can safely
         // drive localOnly goodbye recomputation.
         try {
-            if (typeof window.isNekoGoodbyeModeActive === 'function'
-                && window.isNekoGoodbyeModeActive()) {
+            if (typeof win.isNekoGoodbyeModeActive === 'function'
+                && win.isNekoGoodbyeModeActive()) {
                 return true;
             }
         } catch (_) {}
         return !!(
-            window.live2dManager
-            || window.vrmManager
-            || window.mmdManager
-            || (window.__nekoGoodbyeSilentState && typeof window.__nekoGoodbyeSilentState === 'object')
+            win.live2dManager
+            || win.vrmManager
+            || win.mmdManager
+            || (win.__nekoGoodbyeSilentState && typeof win.__nekoGoodbyeSilentState === 'object')
         );
-    }
+    };
 
     I.getEffectiveGalgameEnabled = function getEffectiveGalgameEnabled() {
         return !!I.state.galgameModeEnabled
-            && !I.getEffectiveComposerHidden()
+            && !I.getEffectiveComposerHidden!()
             && !(typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive());
-    }
+    };
 
     I.applyGalgameBodyClass = function applyGalgameBodyClass() {
         if (typeof document === 'undefined' || !document.body) return;
-        document.body.classList.toggle('galgame-mode-enabled', I.getEffectiveGalgameEnabled());
-    }
+        document.body.classList.toggle('galgame-mode-enabled', I.getEffectiveGalgameEnabled!());
+    };
 
     // 镜像 galgame 的 body class 策略：附件区（截图 / 导入图片）出现时贴
     // body 上 composer-has-attachments，让 chat.html 的 min-height 兜底和
     // preload-chat-react.js 的 Electron resize 下限同时感知。否则附件直接
     // 把 .composer-input 顶出可视区域 —— galgame 的 385px 兜底不覆盖它。
-    function applyAttachmentsBodyClass(hasAttachments) {
+    function applyAttachmentsBodyClass(hasAttachments: any) {
         if (typeof document === 'undefined' || !document.body) return;
         document.body.classList.toggle('composer-has-attachments', !!hasAttachments);
     }
@@ -462,24 +650,23 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         return !!(
             I.state.composerAttachments
             && I.state.composerAttachments.length > 0
-            && !I.getEffectiveComposerHidden()
+            && !I.getEffectiveComposerHidden!()
             && !(typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive())
         );
-    }
+    };
 
     I.syncComposerAttachmentsVisibility = function syncComposerAttachmentsVisibility(previousVisible) {
-        var nextVisible = I.getEffectiveComposerAttachmentsVisible();
+        const nextVisible = I.getEffectiveComposerAttachmentsVisible!();
         applyAttachmentsBodyClass(nextVisible);
         if (previousVisible !== undefined && previousVisible !== nextVisible) {
             I.dispatchHostEvent('composer-attachments-change', { hasAttachments: nextVisible });
         }
         return nextVisible;
-    }
+    };
     // No module-eval apply: state defaults to off here; init() resolves the
     // persisted preference and calls setGalgameModeEnabled(...) which flips
     // the class and fires the change event chat.html listens to.
 
-    var MOBILE_MAX_HEIGHT_RATIO = 0.85;
     I.MOBILE_MESSAGE_MIN_HEIGHT = 60;
     I.DESKTOP_DEFAULT_LEFT_RATIO = 0.05;
     I.MOBILE_MIN_HEIGHT = 150;
@@ -487,18 +674,12 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.MOBILE_EXPAND_CLICK_GUARD_MS = 700;
     I.MOBILE_EXPAND_CLICK_GUARD_RADIUS = 24;
     I.MOBILE_EXPAND_VISUAL_GUARD_MS = 900;
-    var COMPACT_MINIMIZE_BALL_VIEWPORT_PAD = 12;
-    var COMPACT_MINIMIZE_BALL_AVATAR_GAP = -4;
-    var COMPACT_MINIMIZE_BALL_AVATAR_VERTICAL_RATIO = 0.58;
     I.COMPACT_SURFACE_MAX_WIDTH = 430;
-    var COMPACT_SURFACE_RESIZE_MAX_WIDTH = 720;
-    var COMPACT_SURFACE_MOBILE_MIN_WIDTH = 180;
     // 桌面端 compact surface 可拖到的最短宽度。默认/初始宽度仍为 COMPACT_SURFACE_MAX_WIDTH=430
     // （见 getCompactSurfaceMetrics），这里只放宽 resize 下限，让用户能把对话条拖得更窄。
     // 须与 react-neko-chat App.tsx 的 COMPACT_SURFACE_RESIZE_(MOBILE_)MIN_WIDTH 同步，
     // 否则 React 侧拖到的宽度会在 phase=end 时被 host 这份 clamp 顶回去。
     I.COMPACT_SURFACE_DESKTOP_MIN_WIDTH = 180;
-    var COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER = 16;
     I.COMPACT_SURFACE_VIEWPORT_PAD_X = 16;
     I.COMPACT_SURFACE_VIEWPORT_PAD_TOP = 12;
     I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM = 18;
@@ -506,7 +687,6 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.COMPACT_SURFACE_DEFAULT_HEIGHT = 64;
     I.COMPACT_SURFACE_SINGLE_LINE_HEIGHT = 58;
     I.COMPACT_SURFACE_AVATAR_VERTICAL_RATIO = 0.72;
-    var COMPACT_SURFACE_POSITION_STORAGE_KEY = 'neko.reactChatWindow.compactSurfacePosition';
     I.mobileUserHeight = 0; // 用户手动设置的手机端高度（0 = 自动）
     I.mobileLayoutFrame = 0;
     I.mobileExpandClickGuard = null;
@@ -517,8 +697,8 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.COMPACT_SURFACE_IDLE_SETTLE_FRAME_COUNT = 3;
     I.compactSurfaceTrackingSettleFramesRemaining = 0;
     I.compactSurfaceAnchorSnapshot = '';
-    var compactDesktopSurfaceAnchorSnapshot = '';
-    var compactSurfaceManualDragReleaseUntil = 0;
+    let compactDesktopSurfaceAnchorSnapshot = '';
+    let compactSurfaceManualDragReleaseUntil = 0;
     I.compactInteractionGeometrySnapshot = '';
     I.compactSurfaceAnchorLocked = false;
     I.compactSurfaceBottom = null;
@@ -533,58 +713,14 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     I.compactSurfaceResizeSession = null;
     I.compactSurfaceDesktopResizeActive = false;
     I.compactSurfaceDesktopDragActive = false;
-    var IDLE_CAT1_COMPACT_MIRROR_TIMEOUT_MS = 1600;
-    var idleCat1CompactMirrorElement = null;
-    var idleCat1CompactMirrorTimer = 0;
-    var idleCat1CompactMirrorLastDetail = null;
-
-    function normalizeCompactDesktopRect(raw) {
-        if (!raw) return null;
-        var left = Number(raw.left);
-        var top = Number(raw.top);
-        var width = Number(raw.width);
-        var height = Number(raw.height);
-        if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
-            return null;
-        }
-        if (width <= 0 || height <= 0) return null;
-        return {
-            left: left,
-            top: top,
-            width: width,
-            height: height,
-            right: Number.isFinite(Number(raw.right)) ? Number(raw.right) : left + width,
-            bottom: Number.isFinite(Number(raw.bottom)) ? Number(raw.bottom) : top + height
-        };
-    }
-
-    function serializeCompactSurfaceRectSnapshot(rect) {
-        var normalized = normalizeCompactDesktopRect(rect);
-        if (!normalized) return '';
-        return [
-            Math.round(normalized.left),
-            Math.round(normalized.top),
-            Math.round(normalized.width),
-            Math.round(normalized.height)
-        ].join(':');
-    }
-
-    function getCompactDesktopLayoutAnchorSnapshot(layout) {
-        if (!layout) return '';
-        var anchorVersion = Number(layout.anchorVersion);
-        if (Number.isFinite(anchorVersion)) {
-            return 'version:' + Math.round(anchorVersion);
-        }
-        var screenSnapshot = serializeCompactSurfaceRectSnapshot(layout.surfaceScreenRect);
-        if (screenSnapshot) return 'screen:' + screenSnapshot;
-        var pageSnapshot = serializeCompactSurfaceRectSnapshot(layout.surface);
-        return pageSnapshot ? 'page:' + pageSnapshot : '';
-    }
+    let idleCat1CompactMirrorElement: any = null;
+    let idleCat1CompactMirrorTimer = 0;
+    let idleCat1CompactMirrorLastDetail: any = null;
 
     I.handleDesktopCompactLayoutChange = function handleDesktopCompactLayoutChange(layout) {
         I.compactSurfaceDesktopDragActive = !!(layout && layout.dragging);
-        var nextAnchorSnapshot = getCompactDesktopLayoutAnchorSnapshot(layout);
-        var baseAnchorChanged = false;
+        const nextAnchorSnapshot = getCompactDesktopLayoutAnchorSnapshot(layout);
+        let baseAnchorChanged = false;
         if (!nextAnchorSnapshot) {
             baseAnchorChanged = !!compactDesktopSurfaceAnchorSnapshot || !layout;
             compactDesktopSurfaceAnchorSnapshot = '';
@@ -593,8 +729,8 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             compactDesktopSurfaceAnchorSnapshot = nextAnchorSnapshot;
         }
         if (baseAnchorChanged && !I.compactSurfaceDesktopResizeActive) {
-            var localCompactDragActive = !!(I.dragState && I.dragState.compactSurface);
-            var manualDragReleaseGuardActive = typeof I.isCompactSurfaceManualDragReleaseGuardActive === 'function'
+            const localCompactDragActive = !!(I.dragState && I.dragState.compactSurface);
+            const manualDragReleaseGuardActive = typeof I.isCompactSurfaceManualDragReleaseGuardActive === 'function'
                 && I.isCompactSurfaceManualDragReleaseGuardActive();
             if (!localCompactDragActive && !manualDragReleaseGuardActive) {
                 I.compactSurfaceAnchorLocked = false;
@@ -603,107 +739,48 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         }
         // 桌面侧布局变化（窗口移动/跨屏等）：立即唤醒短 settle，避免静止态停帧后漏掉新 anchor。
         I.scheduleCompactMinimizeBallTracking();
-    }
-
-    function normalizeCompactDesktopWorkArea(raw) {
-        if (!raw) return null;
-        var left = Number.isFinite(Number(raw.left)) ? Number(raw.left) : Number(raw.x);
-        var top = Number.isFinite(Number(raw.top)) ? Number(raw.top) : Number(raw.y);
-        var width = Number(raw.width);
-        var height = Number(raw.height);
-        if (!Number.isFinite(left) || !Number.isFinite(top) || !Number.isFinite(width) || !Number.isFinite(height)) {
-            return null;
-        }
-        if (width <= 0 || height <= 0) return null;
-        return {
-            left: left,
-            top: top,
-            width: width,
-            height: height,
-            right: left + width,
-            bottom: top + height
-        };
-    }
-
-    function normalizeCompactDesktopWindowBounds(raw) {
-        var area = normalizeCompactDesktopWorkArea(raw);
-        if (!area) return null;
-        return {
-            x: area.left,
-            y: area.top,
-            width: area.width,
-            height: area.height,
-            left: area.left,
-            top: area.top,
-            right: area.right,
-            bottom: area.bottom
-        };
-    }
+    };
 
     I.getElectronCompactLayoutOverride = function getElectronCompactLayoutOverride() {
-        if (!I.isElectronChatWindow()) return null;
-        var layout = window.__nekoDesktopCompactLayout;
+        if (!I.isElectronChatWindow!()) return null;
+        const layout = win.__nekoDesktopCompactLayout;
         if (!layout) return null;
-        var surface = normalizeCompactDesktopRect(layout.surface);
+        const surface = normalizeCompactDesktopRect(layout.surface);
         if (!surface) return null;
-        var surfaceScreenRect = normalizeCompactDesktopRect(layout.surfaceScreenRect);
-        var ball = normalizeCompactDesktopRect(layout.ball);
-        var workArea = normalizeCompactDesktopWorkArea(layout.workArea);
-        var windowBounds = normalizeCompactDesktopWindowBounds(layout.windowBounds);
-        var compactChoicePlacement = layout.compactChoicePlacement === 'above' || layout.compactChoicePlacement === 'below'
+        const surfaceScreenRect = normalizeCompactDesktopRect(layout.surfaceScreenRect);
+        const ball = normalizeCompactDesktopRect(layout.ball);
+        const workArea = normalizeCompactDesktopWorkArea(layout.workArea);
+        const windowBounds = normalizeCompactDesktopWindowBounds(layout.windowBounds);
+        const compactChoicePlacement = layout.compactChoicePlacement === 'above' || layout.compactChoicePlacement === 'below'
             ? layout.compactChoicePlacement
             : null;
         return {
-            surface: surface,
-            surfaceScreenRect: surfaceScreenRect,
-            ball: ball,
-            workArea: workArea,
-            windowBounds: windowBounds,
-            compactChoicePlacement: compactChoicePlacement
+            surface,
+            surfaceScreenRect,
+            ball,
+            workArea,
+            windowBounds,
+            compactChoicePlacement,
         };
-    }
+    };
 
     I.getMobileMaxHeight = function getMobileMaxHeight() {
         return Math.max(I.MOBILE_MIN_HEIGHT, Math.floor(window.innerHeight * MOBILE_MAX_HEIGHT_RATIO));
-    }
+    };
 
     I.$ = function $(id) {
-        return document.getElementById(id);
-    }
+        return typeof document !== 'undefined' ? document.getElementById(id) : null;
+    };
 
     I.isElectronChatWindow = function isElectronChatWindow() {
         // chat.html 用 <body class="electron-chat-window">；Electron 独立聊天窗口。
         // 本 PR 的所有移动端改动都必须对它无感，作为显式隔离在全局 touch 处理里用来短路。
-        return !!(document.body && document.body.classList.contains('electron-chat-window'));
-    }
-
-    function normalizeSurfaceGeometryRect(raw) {
-        if (!raw || typeof raw !== 'object') return null;
-        var x = Number(raw.x !== undefined ? raw.x : raw.left);
-        var y = Number(raw.y !== undefined ? raw.y : raw.top);
-        var width = Number(raw.width);
-        var height = Number(raw.height);
-        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
-            return null;
-        }
-        if (width <= 0 || height <= 0) return null;
-        return { x: x, y: y, width: width, height: height };
-    }
-
-    function normalizeSurfaceZoomFactor(raw) {
-        var z = Number(raw);
-        return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
-    }
-
-    function normalizeSurfaceViewportRevision(raw) {
-        if (raw === undefined || raw === null) return null;
-        var rev = Number(raw);
-        return Number.isFinite(rev) && rev >= 0 ? Math.floor(rev) : null;
-    }
+        return !!(typeof document !== 'undefined' && document.body && document.body.classList.contains('electron-chat-window'));
+    };
 
     function isLegacySameWindowChatHost() {
-        var flag = window.__NEKO_SAME_WINDOW_CHAT__;
-        return !!(flag && flag.enabled === true && I.isElectronChatWindow());
+        const flag = win.__NEKO_SAME_WINDOW_CHAT__;
+        return !!(flag && flag.enabled === true && I.isElectronChatWindow!());
     }
 
     // Same-window mode (V3-6): under Track 1A protocol v1 authoritative snapshots,
@@ -716,7 +793,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             && typeof I.surfaceProtocol.hasAuthoritativeSnapshot === 'function'
             && I.surfaceProtocol.hasAuthoritativeSnapshot()
         ) {
-            var hostKind = typeof I.surfaceProtocol.getHostKind === 'function'
+            const hostKind = typeof I.surfaceProtocol.getHostKind === 'function'
                 ? I.surfaceProtocol.getHostKind()
                 : null;
             if (hostKind !== null) {
@@ -726,37 +803,37 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             }
         }
         return isLegacySameWindowChatHost();
-    }
+    };
 
     // 收起后的球由本页画：网页，以及同窗的桌面聊天页。
     I.usesPageMinimizedBall = function usesPageMinimizedBall() {
-        return !I.isElectronChatWindow() || I.isSameWindowChatHost();
-    }
+        return !I.isElectronChatWindow!() || I.isSameWindowChatHost!();
+    };
 
     // 同窗时桌面端提供的视图接口（改视图大小、报可点范围）；不在同窗里时为 null。
     I.getSameWindowChatApi = function getSameWindowChatApi() {
-        if (!I.isSameWindowChatHost()) return null;
-        var api = window.__nekoSameWindowChat;
+        if (!I.isSameWindowChatHost!()) return null;
+        const api = win.__nekoSameWindowChat;
         return api && api.enabled === true ? api : null;
-    }
+    };
 
     // Authoritative surface geometry accessor (DIPs + zoomFactor + viewportRevision).
     // Prefers Track 1A `surfaceProtocol.getGeometry()`, then same-window preload
     // `getGeometry()`, falling back to legacy same-window `getBounds()`/`getWorkArea()`.
     I.getSurfaceGeometry = function getSurfaceGeometry() {
-        var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
-        var raw = null;
+        const proto = I.surfaceProtocol || win.nekoChatSurfaceProtocol || null;
+        let raw: any = null;
         if (proto && typeof proto.getGeometry === 'function') {
             try { raw = proto.getGeometry(); } catch (_) { raw = null; }
         }
-        var sameWindowApi = I.getSameWindowChatApi();
+        const sameWindowApi = I.getSameWindowChatApi!();
         if (!raw && sameWindowApi && typeof sameWindowApi.getGeometry === 'function') {
             try { raw = sameWindowApi.getGeometry(); } catch (_) { raw = null; }
         }
         if (raw && typeof raw === 'object') {
-            var bounds = normalizeSurfaceGeometryRect(raw.bounds);
-            var workArea = normalizeSurfaceGeometryRect(raw.workArea);
-            var hostBounds = normalizeSurfaceGeometryRect(raw.hostBounds);
+            let bounds = normalizeSurfaceGeometryRect(raw.bounds);
+            let workArea = normalizeSurfaceGeometryRect(raw.workArea);
+            let hostBounds = normalizeSurfaceGeometryRect(raw.hostBounds);
             if (!bounds && sameWindowApi && typeof sameWindowApi.getBounds === 'function') {
                 try { bounds = normalizeSurfaceGeometryRect(sameWindowApi.getBounds()); } catch (_) {}
             }
@@ -768,21 +845,21 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             }
             if (bounds || workArea || hostBounds) {
                 return {
-                    bounds: bounds,
-                    workArea: workArea,
-                    hostBounds: hostBounds,
+                    bounds,
+                    workArea,
+                    hostBounds,
                     hostKind: typeof raw.hostKind === 'string' && raw.hostKind ? raw.hostKind : null,
                     displayId: typeof raw.displayId === 'string' && raw.displayId ? raw.displayId : null,
                     zoomFactor: normalizeSurfaceZoomFactor(raw.zoomFactor),
                     viewportRevision: normalizeSurfaceViewportRevision(raw.viewportRevision),
-                    seq: raw.seq !== undefined && raw.seq !== null && Number.isFinite(Number(raw.seq)) ? Number(raw.seq) : null
+                    seq: raw.seq !== undefined && raw.seq !== null && Number.isFinite(Number(raw.seq)) ? Number(raw.seq) : null,
                 };
             }
         }
         if (sameWindowApi) {
-            var legacyBounds = null;
-            var legacyWorkArea = null;
-            var legacyHostBounds = null;
+            let legacyBounds = null;
+            let legacyWorkArea = null;
+            let legacyHostBounds = null;
             if (typeof sameWindowApi.getBounds === 'function') {
                 try { legacyBounds = normalizeSurfaceGeometryRect(sameWindowApi.getBounds()); } catch (_) {}
             }
@@ -801,248 +878,237 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
                     displayId: null,
                     zoomFactor: 1,
                     viewportRevision: null,
-                    seq: null
+                    seq: null,
                 };
             }
         }
         return null;
-    }
+    };
 
     // V3-9 guardrail: returns true while desktop host owns an active drag
     // (authoritative `snapshot.hostDragActive` or active local host-drag handoff).
     I.isHostDragActive = function isHostDragActive() {
-        var proto = I.surfaceProtocol || window.nekoChatSurfaceProtocol || null;
+        const proto = I.surfaceProtocol || win.nekoChatSurfaceProtocol || null;
         if (proto && typeof proto.getLatestSnapshot === 'function') {
-            var snap = null;
+            let snap: any = null;
             try { snap = proto.getLatestSnapshot(); } catch (_) { snap = null; }
             if (snap && snap.hostDragActive === true) return true;
         }
         if (I.shellStateMachine && typeof I.shellStateMachine.getState === 'function') {
-            var state = null;
+            let state: any = null;
             try { state = I.shellStateMachine.getState(); } catch (_) { state = null; }
             if (state && state.hostDragActive === true) return true;
         }
         return !!(I.dragState && I.dragState.hostDrag === true);
-    }
+    };
 
     I.isElectronLinuxRuntime = function isElectronLinuxRuntime() {
-        var runtime = window.__NEKO_DESKTOP_RUNTIME__ || {};
+        const runtime = win.__NEKO_DESKTOP_RUNTIME__ || {};
         return !!(
-            I.isElectronChatWindow()
+            I.isElectronChatWindow!()
             && (
-                runtime.isLinux ||
-                runtime.isLinuxX11 ||
-                runtime.platform === 'linux'
+                runtime.isLinux
+                || runtime.isLinuxX11
+                || runtime.platform === 'linux'
             )
         );
-    }
+    };
 
     I.isMobileWidth = function isMobileWidth() {
         // chat.html 是 Electron 独立窗口，始终按 PC 行为处理（即使用户把窗口拖窄到 <768px），
         // 通过 <body class="electron-chat-window"> 从"手机端布局"中排除。
-        if (I.isElectronChatWindow()) {
+        if (I.isElectronChatWindow!()) {
             return false;
         }
         // index.html 的 Electron Pet 窗口同理：永不进入手机模式（黑背景 + 窄布局）。
         // 标记 __LANLAN_IS_ELECTRON_PET__ 由 index.html 头部脚本同步注入。
-        if (window.__LANLAN_IS_ELECTRON_PET__) {
+        if (win.__LANLAN_IS_ELECTRON_PET__) {
             return false;
         }
         return window.innerWidth <= 768;
-    }
+    };
 
     I.isCompactHomeMinimizeBallEnabled = function isCompactHomeMinimizeBallEnabled() {
-        var overlay = I.getOverlay();
+        const overlay = I.getOverlay();
         return !!(
-            I.isHomeCompactSurfaceRoute()
+            I.isHomeCompactSurfaceRoute!()
             && overlay
             && !overlay.hidden
-            && I.getCurrentChatSurfaceMode() !== 'minimized'
+            && I.getCurrentChatSurfaceMode!() !== 'minimized'
         );
-    }
+    };
 
     I.isElectronCompactExternalBallEnabled = function isElectronCompactExternalBallEnabled() {
-        return !!(I.isElectronChatWindow() && window.__nekoDesktopCompactExternalBall);
-    }
+        return !!(I.isElectronChatWindow!() && win.__nekoDesktopCompactExternalBall);
+    };
 
     I.isHomeCompactMinimizeBallRoute = function isHomeCompactMinimizeBallRoute() {
-        var overlay = I.getOverlay();
-        var body = document.body;
+        const overlay = I.getOverlay();
+        const body = typeof document !== 'undefined' ? document.body : null;
         return !!(
             body
             && body.classList.contains('subtitle-web-host')
             && overlay
             && !overlay.hidden
         );
-    }
+    };
 
     I.getCompactMinimizeBallAvatarBounds = function getCompactMinimizeBallAvatarBounds() {
-        if (I.isElectronChatWindow()) {
-            return normalizeCompactDesktopRect(window.__nekoDesktopAvatarBounds);
+        if (I.isElectronChatWindow!()) {
+            return normalizeCompactDesktopRect(win.__nekoDesktopAvatarBounds);
         }
 
-        var managers = [
-            window.live2dManager,
-            window.vrmManager,
-            window.mmdManager
+        const managers = [
+            win.live2dManager,
+            win.vrmManager,
+            win.mmdManager,
         ];
-        for (var i = 0; i < managers.length; i += 1) {
-            var manager = managers[i];
+        for (let i = 0; i < managers.length; i += 1) {
+            const manager = managers[i];
             if (!manager || !manager.currentModel || typeof manager.getModelScreenBounds !== 'function') continue;
-            if (manager === window.mmdManager && !manager.currentModel.mesh) continue;
+            if (manager === win.mmdManager && !manager.currentModel.mesh) continue;
             try {
-                var bounds = normalizeCompactDesktopRect(manager.getModelScreenBounds());
+                const bounds = normalizeCompactDesktopRect(manager.getModelScreenBounds());
                 if (bounds) return bounds;
             } catch (_) {}
         }
         return null;
-    }
-
-    function getCompactMinimizeBallPlacement(bounds) {
-        var normalized = normalizeCompactDesktopRect(bounds);
-        if (!normalized) return null;
-        var left = normalized.left - I.MINIMIZED_SIZE - COMPACT_MINIMIZE_BALL_AVATAR_GAP;
-        var top = normalized.top + normalized.height * COMPACT_MINIMIZE_BALL_AVATAR_VERTICAL_RATIO - I.MINIMIZED_SIZE / 2 + I.MINIMIZED_DOWN_OFFSET;
-        var maxLeft = Math.max(COMPACT_MINIMIZE_BALL_VIEWPORT_PAD, window.innerWidth - I.MINIMIZED_SIZE - COMPACT_MINIMIZE_BALL_VIEWPORT_PAD);
-        var maxTop = Math.max(COMPACT_MINIMIZE_BALL_VIEWPORT_PAD, window.innerHeight - I.MINIMIZED_SIZE - COMPACT_MINIMIZE_BALL_VIEWPORT_PAD);
-        return {
-            width: I.MINIMIZED_SIZE,
-            height: I.MINIMIZED_SIZE,
-            left: Math.max(COMPACT_MINIMIZE_BALL_VIEWPORT_PAD, Math.min(Math.round(left), maxLeft)),
-            top: Math.max(COMPACT_MINIMIZE_BALL_VIEWPORT_PAD, Math.min(Math.round(top), maxTop))
-        };
-    }
-
-    function getCompactMinimizeBallTarget() {
-        if (!I.isHomeCompactMinimizeBallRoute()) {
-            return null;
-        }
-        if (I.isElectronCompactExternalBallEnabled()) {
-            return null;
-        }
-
-        var avatarBounds = I.getCompactMinimizeBallAvatarBounds();
-        var avatarPlacement = getCompactMinimizeBallPlacement(avatarBounds);
-        if (avatarPlacement) {
-            window.__nekoCompactMinimizeBallFallbackActive = false;
-            return avatarPlacement;
-        }
-
-        window.__nekoCompactMinimizeBallFallbackActive = true;
-        return {
-            width: I.MINIMIZED_SIZE,
-            height: I.MINIMIZED_SIZE,
-            left: COMPACT_MINIMIZE_BALL_VIEWPORT_PAD,
-            top: Math.max(
-                COMPACT_MINIMIZE_BALL_VIEWPORT_PAD,
-                window.innerHeight - I.MINIMIZED_SIZE - 34
-            )
-        };
-    }
+    };
 
     I.shouldDelayCompactSurfaceOpenForModel = function shouldDelayCompactSurfaceOpenForModel() {
         return false;
-    }
+    };
 
     I.getCompactSurfaceMobileWidthBounds = function getCompactSurfaceMobileWidthBounds() {
-        var viewportWidth = Math.max(1, window.innerWidth || 0);
-        var viewportMax = Math.max(
+        const viewportWidth = Math.max(1, window.innerWidth || 0);
+        const viewportMax = Math.max(
             1,
-            Math.min(COMPACT_SURFACE_RESIZE_MAX_WIDTH, viewportWidth - COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER)
+            Math.min(COMPACT_SURFACE_RESIZE_MAX_WIDTH, viewportWidth - COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER),
         );
-        var minWidth = Math.min(COMPACT_SURFACE_MOBILE_MIN_WIDTH, viewportMax);
+        const minWidth = Math.min(COMPACT_SURFACE_MOBILE_MIN_WIDTH, viewportMax);
         return {
             minWidth: Math.round(minWidth),
-            maxWidth: Math.round(Math.max(minWidth, viewportMax))
+            maxWidth: Math.round(Math.max(minWidth, viewportMax)),
         };
-    }
+    };
 
     I.getCompactSurfaceResizeMaxWidth = function getCompactSurfaceResizeMaxWidth() {
-        if (I.isMobileWidth()) {
-            return I.getCompactSurfaceMobileWidthBounds().maxWidth;
+        if (I.isMobileWidth!()) {
+            return I.getCompactSurfaceMobileWidthBounds!().maxWidth;
         }
         return Math.max(
             I.COMPACT_SURFACE_MAX_WIDTH,
-            Math.min(COMPACT_SURFACE_RESIZE_MAX_WIDTH, window.innerWidth - (I.COMPACT_SURFACE_VIEWPORT_PAD_X * 2))
+            Math.min(COMPACT_SURFACE_RESIZE_MAX_WIDTH, window.innerWidth - (I.COMPACT_SURFACE_VIEWPORT_PAD_X * 2)),
         );
+    };
+
+    function loadCompactSurfaceStoredWidth() {
+        try {
+            const raw = window.localStorage.getItem(COMPACT_SURFACE_POSITION_STORAGE_KEY);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            const width = Number(parsed && parsed.width);
+            if (!Number.isFinite(width) || width <= 0) return null;
+            const maxWidth = I.getCompactSurfaceResizeMaxWidth!();
+            const minWidth = I.isMobileWidth!()
+                ? I.getCompactSurfaceMobileWidthBounds!().minWidth
+                : I.COMPACT_SURFACE_DESKTOP_MIN_WIDTH;
+            return Math.round(Math.max(minWidth, Math.min(width, maxWidth)));
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function saveCompactSurfacePosition(left: number, top: number, width: number, height: number) {
+        try {
+            const payload: Record<string, number> = {
+                left: Math.round(left),
+                top: Math.round(top),
+                height: Math.round(height),
+            };
+            if (Number.isFinite(Number(width)) && Number(width) > 0) {
+                payload.width = Math.round(Number(width));
+            }
+            window.localStorage.setItem(COMPACT_SURFACE_POSITION_STORAGE_KEY, JSON.stringify(payload));
+        } catch (_) {}
     }
 
     I.getCompactSurfaceMetrics = function getCompactSurfaceMetrics() {
-        var shell = I.getShell();
-        var baseRect = I.getCompactSurfaceBaseRect();
-        var rect = baseRect || (shell ? I.normalizeCompactDomRect(shell.getBoundingClientRect()) : null);
-        var mobileWidthBounds = I.isMobileWidth() ? I.getCompactSurfaceMobileWidthBounds() : null;
-        var defaultWidth = I.isMobileWidth()
-            ? mobileWidthBounds.maxWidth
+        const shell = I.getShell();
+        const baseRect = I.getCompactSurfaceBaseRect();
+        const rect = baseRect || (shell ? I.normalizeCompactDomRect(shell.getBoundingClientRect()) : null);
+        const mobileWidthBounds = I.isMobileWidth!() ? I.getCompactSurfaceMobileWidthBounds!() : null;
+        const defaultWidth = I.isMobileWidth!()
+            ? mobileWidthBounds!.maxWidth
             : Math.min(I.COMPACT_SURFACE_MAX_WIDTH, Math.max(280, window.innerWidth - (I.COMPACT_SURFACE_VIEWPORT_PAD_X * 2)));
-        var measuredWidth = rect && rect.width > 0 ? rect.width : 0;
-        var storedWidth = loadCompactSurfaceStoredWidth();
+        const measuredWidth = rect && rect.width > 0 ? rect.width : 0;
+        const storedWidth = loadCompactSurfaceStoredWidth();
         // 有用户拖拽记忆（stored）时以它为准——桌面端允许小于默认 430（仅 clamp 到 [桌面最短, resize 上限]），
         // 否则 applyCompactSurfacePosition 等重算会用 max(default,…) 把拖窄后的宽度顶回 430。
         // 无 stored 时才回退默认宽度（首次/重置仍为 430，不改默认）。
-        var width;
-        if (I.isMobileWidth() && storedWidth) {
+        let width: number;
+        if (I.isMobileWidth!() && storedWidth) {
             width = storedWidth;
         } else if (storedWidth && storedWidth > 0) {
             // 桌面端有拖拽记忆：以 stored 为准，可小于默认 430（仅 clamp 到 [桌面最短, resize 上限]）。
             width = Math.round(Math.min(
                 Math.max(storedWidth, I.COMPACT_SURFACE_DESKTOP_MIN_WIDTH),
-                I.getCompactSurfaceResizeMaxWidth()
+                I.getCompactSurfaceResizeMaxWidth!(),
             ));
         } else {
             width = Math.round(Math.min(
                 Math.max(defaultWidth, measuredWidth),
-                I.getCompactSurfaceResizeMaxWidth()
+                I.getCompactSurfaceResizeMaxWidth!(),
             ));
         }
-        var height = rect && rect.height > 0 ? rect.height : I.COMPACT_SURFACE_DEFAULT_HEIGHT;
+        const height = rect && rect.height > 0 ? rect.height : I.COMPACT_SURFACE_DEFAULT_HEIGHT;
         return {
-            width: width,
-            height: height,
+            width,
+            height,
             // True only when the height comes from the mounted compact composer, not a fallback.
-            heightMeasured: !!(baseRect && baseRect.height > 0)
+            heightMeasured: !!(baseRect && baseRect.height > 0),
         };
-    }
+    };
 
     I.clampCompactSurfacePosition = function clampCompactSurfacePosition(left, top, metrics) {
-        var width = metrics.width || I.COMPACT_SURFACE_MAX_WIDTH;
-        var height = metrics.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT;
-        var layoutOverride = I.getElectronCompactLayoutOverride();
+        const width = metrics.width || I.COMPACT_SURFACE_MAX_WIDTH;
+        const height = metrics.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT;
+        const layoutOverride = I.getElectronCompactLayoutOverride!();
         if (layoutOverride && layoutOverride.windowBounds && layoutOverride.workArea) {
-            var windowBounds = layoutOverride.windowBounds;
-            var workArea = layoutOverride.workArea;
-            var screenLeft = windowBounds.x + left;
-            var screenTop = windowBounds.y + top;
-            var screenMinLeft = workArea.left + I.COMPACT_SURFACE_VIEWPORT_PAD_X;
-            var screenMaxLeft = Math.max(screenMinLeft, workArea.right - width - I.COMPACT_SURFACE_VIEWPORT_PAD_X);
-            var screenMinTop = workArea.top + I.COMPACT_SURFACE_VIEWPORT_PAD_TOP;
-            var screenMaxTop = Math.max(screenMinTop, workArea.bottom - height - I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM);
+            const windowBounds = layoutOverride.windowBounds;
+            const workArea = layoutOverride.workArea;
+            const screenLeft = windowBounds.x + left;
+            const screenTop = windowBounds.y + top;
+            const screenMinLeft = workArea.left + I.COMPACT_SURFACE_VIEWPORT_PAD_X;
+            const screenMaxLeft = Math.max(screenMinLeft, workArea.right - width - I.COMPACT_SURFACE_VIEWPORT_PAD_X);
+            const screenMinTop = workArea.top + I.COMPACT_SURFACE_VIEWPORT_PAD_TOP;
+            const screenMaxTop = Math.max(screenMinTop, workArea.bottom - height - I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM);
             return {
                 left: Math.max(screenMinLeft, Math.min(screenLeft, screenMaxLeft)) - windowBounds.x,
-                top: Math.max(screenMinTop, Math.min(screenTop, screenMaxTop)) - windowBounds.y
+                top: Math.max(screenMinTop, Math.min(screenTop, screenMaxTop)) - windowBounds.y,
             };
         }
-        var minLeft = I.isMobileWidth() ? 8 : I.COMPACT_SURFACE_VIEWPORT_PAD_X;
-        var maxLeft = Math.max(minLeft, window.innerWidth - width - minLeft);
-        var maxTop = Math.max(
+        const minLeft = I.isMobileWidth!() ? 8 : I.COMPACT_SURFACE_VIEWPORT_PAD_X;
+        const maxLeft = Math.max(minLeft, window.innerWidth - width - minLeft);
+        const maxTop = Math.max(
             I.COMPACT_SURFACE_VIEWPORT_PAD_TOP,
-            window.innerHeight - height - I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM
+            window.innerHeight - height - I.COMPACT_SURFACE_VIEWPORT_PAD_BOTTOM,
         );
         return {
             left: Math.max(minLeft, Math.min(left, maxLeft)),
-            top: Math.max(I.COMPACT_SURFACE_VIEWPORT_PAD_TOP, Math.min(top, maxTop))
+            top: Math.max(I.COMPACT_SURFACE_VIEWPORT_PAD_TOP, Math.min(top, maxTop)),
         };
-    }
+    };
 
     I.loadCompactSurfacePosition = function loadCompactSurfacePosition(metrics) {
         try {
-            var raw = window.localStorage.getItem(COMPACT_SURFACE_POSITION_STORAGE_KEY);
+            const raw = window.localStorage.getItem(COMPACT_SURFACE_POSITION_STORAGE_KEY);
             if (!raw) return null;
-            var parsed = JSON.parse(raw);
-            var left = Number(parsed && parsed.left);
-            var top = Number(parsed && parsed.top);
+            const parsed = JSON.parse(raw);
+            const left = Number(parsed && parsed.left);
+            let top = Number(parsed && parsed.top);
             if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
-            var savedHeight = Number(parsed.height);
+            const savedHeight = Number(parsed.height);
             // Before the composer mounts the height is a placeholder, so keep the saved top
             // until a real measurement is available.
             if (metrics.heightMeasured === true) {
@@ -1052,107 +1118,76 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
                     // Legacy records store only the top edge of an unknown height. Keep that top
                     // on the first measured restore, then hold its bottom so a growing composer
                     // extends upward. The next save records the measured height.
-                    var legacyKey = left + ':' + top;
+                    const legacyKey = left + ':' + top;
                     if (!I.compactSurfaceLegacyBottom || I.compactSurfaceLegacyBottom.key !== legacyKey) {
                         I.compactSurfaceLegacyBottom = { key: legacyKey, bottom: top + metrics.height };
                     }
                     top = I.compactSurfaceLegacyBottom.bottom - metrics.height;
                 }
             }
-            return I.clampCompactSurfacePosition(left, top, metrics);
+            return I.clampCompactSurfacePosition!(left, top, metrics);
         } catch (_) {
             return null;
         }
-    }
-
-    function loadCompactSurfaceStoredWidth() {
-        try {
-            var raw = window.localStorage.getItem(COMPACT_SURFACE_POSITION_STORAGE_KEY);
-            if (!raw) return null;
-            var parsed = JSON.parse(raw);
-            var width = Number(parsed && parsed.width);
-            if (!Number.isFinite(width) || width <= 0) return null;
-            var maxWidth = I.getCompactSurfaceResizeMaxWidth();
-            var minWidth = I.isMobileWidth()
-                ? I.getCompactSurfaceMobileWidthBounds().minWidth
-                : I.COMPACT_SURFACE_DESKTOP_MIN_WIDTH;
-            return Math.round(Math.max(minWidth, Math.min(width, maxWidth)));
-        } catch (_) {
-            return null;
-        }
-    }
-
-    function saveCompactSurfacePosition(left, top, width, height) {
-        try {
-            var payload = {
-                left: Math.round(left),
-                top: Math.round(top),
-                height: Math.round(height)
-            };
-            if (Number.isFinite(Number(width)) && Number(width) > 0) {
-                payload.width = Math.round(Number(width));
-            }
-            window.localStorage.setItem(COMPACT_SURFACE_POSITION_STORAGE_KEY, JSON.stringify(payload));
-        } catch (_) {}
-    }
+    };
 
     I.saveCompactSurfaceWidth = function saveCompactSurfaceWidth(width) {
         try {
-            var raw = window.localStorage.getItem(COMPACT_SURFACE_POSITION_STORAGE_KEY);
-            var payload = raw ? JSON.parse(raw) : {};
+            const raw = window.localStorage.getItem(COMPACT_SURFACE_POSITION_STORAGE_KEY);
+            let payload = raw ? JSON.parse(raw) : {};
             if (!payload || typeof payload !== 'object') payload = {};
             payload.width = Math.round(Number(width));
             window.localStorage.setItem(COMPACT_SURFACE_POSITION_STORAGE_KEY, JSON.stringify(payload));
         } catch (_) {}
-    }
+    };
 
     I.getCompactSurfaceDesktopWindowBounds = function getCompactSurfaceDesktopWindowBounds() {
-        var layoutOverride = I.getElectronCompactLayoutOverride();
-        var windowBounds = layoutOverride && layoutOverride.windowBounds;
+        const layoutOverride = I.getElectronCompactLayoutOverride!();
+        const windowBounds = layoutOverride && layoutOverride.windowBounds;
         if (!windowBounds) return null;
-        var x = Number(windowBounds.x);
-        var y = Number(windowBounds.y);
+        const x = Number(windowBounds.x);
+        const y = Number(windowBounds.y);
         if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
         return windowBounds;
-    }
+    };
 
     I.getCompactSurfaceResizeScreenRect = function getCompactSurfaceResizeScreenRect(rect) {
         if (!rect) return null;
         if (I.compactSurfaceResizeSession) {
-            var screenLeft = I.compactSurfaceResizeSession.side === 'left'
+            const screenLeft = I.compactSurfaceResizeSession.side === 'left'
                 ? I.compactSurfaceResizeSession.anchorRightScreen - rect.width
                 : I.compactSurfaceResizeSession.anchorLeftScreen;
             return {
                 left: Math.round(screenLeft),
                 top: Math.round(I.compactSurfaceResizeSession.anchorTopScreen),
                 width: Math.round(rect.width),
-                height: Math.round(rect.height)
+                height: Math.round(rect.height),
             };
         }
-        var windowBounds = I.getCompactSurfaceDesktopWindowBounds();
+        const windowBounds = I.getCompactSurfaceDesktopWindowBounds!();
         if (!windowBounds) return null;
         return {
             left: Math.round(Number(windowBounds.x) + rect.left),
             top: Math.round(Number(windowBounds.y) + rect.top),
             width: Math.round(rect.width),
-            height: Math.round(rect.height)
+            height: Math.round(rect.height),
         };
-    }
+    };
 
     function getIdleCat1CompactMirrorElement() {
         if (idleCat1CompactMirrorElement && idleCat1CompactMirrorElement.isConnected) {
             return idleCat1CompactMirrorElement;
         }
-        var host = document.body;
+        const host = typeof document !== 'undefined' ? document.body : null;
         if (!host) return null;
-        var element = document.createElement('div');
+        const element = document.createElement('div');
         element.id = 'neko-idle-cat1-compact-mirror';
         element.className = 'neko-idle-cat1-compact-mirror';
         element.setAttribute('data-compact-geometry-owner', 'surface');
         element.setAttribute('data-compact-geometry-item', 'cat1Mirror');
         element.setAttribute('aria-hidden', 'true');
         element.hidden = true;
-        var image = document.createElement('img');
+        const image = document.createElement('img');
         image.className = 'neko-idle-cat1-compact-mirror-art';
         image.alt = '';
         image.draggable = false;
@@ -1169,8 +1204,9 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     }
 
     I.hideIdleCat1CompactMirror = function hideIdleCat1CompactMirror(reason) {
+        void reason;
         clearIdleCat1CompactMirrorTimer();
-        var element = idleCat1CompactMirrorElement;
+        const element = idleCat1CompactMirrorElement;
         if (element) {
             element.hidden = true;
             element.removeAttribute('data-active');
@@ -1184,62 +1220,62 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         idleCat1CompactMirrorLastDetail = null;
         I.scheduleCompactMinimizeBallTracking();
         I.syncCompactInteractionGeometry();
-    }
+    };
 
     function getIdleCat1CompactMirrorWindowBounds() {
-        var windowBounds = I.getCompactSurfaceDesktopWindowBounds();
+        const windowBounds = I.getCompactSurfaceDesktopWindowBounds!();
         if (windowBounds) return windowBounds;
-        var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
+        const geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
         if (geo && geo.bounds && Number.isFinite(Number(geo.bounds.x)) && Number.isFinite(Number(geo.bounds.y))) {
             return {
                 x: Number(geo.bounds.x),
                 y: Number(geo.bounds.y),
                 width: Number(geo.bounds.width) || 0,
-                height: Number(geo.bounds.height) || 0
+                height: Number(geo.bounds.height) || 0,
             };
         }
         if (I.legacyDesktopShim && typeof I.legacyDesktopShim.getFallbackWindowOrigin === 'function') {
-            return I.legacyDesktopShim.getFallbackWindowOrigin({ allowBrowserFallback: !I.isElectronChatWindow() });
+            return I.legacyDesktopShim.getFallbackWindowOrigin({ allowBrowserFallback: !I.isElectronChatWindow!() });
         }
         return { x: 0, y: 0 };
     }
 
-    function getIdleCat1CompactMirrorPageRect(detail) {
-        var surface = normalizeCompactDesktopRect(detail && detail.surfaceScreenRect);
+    function getIdleCat1CompactMirrorPageRect(detail: any) {
+        const surface = normalizeCompactDesktopRect(detail && detail.surfaceScreenRect);
         if (!surface) return null;
-        var catRect = detail && detail.catRect ? detail.catRect : null;
-        var catWidth = Math.round(Number(catRect && catRect.width) || 112);
-        var catHeight = Math.round(Number(catRect && catRect.height) || 112);
+        const catRect = detail && detail.catRect ? detail.catRect : null;
+        const catWidth = Math.round(Number(catRect && catRect.width) || 112);
+        const catHeight = Math.round(Number(catRect && catRect.height) || 112);
         if (catWidth <= 0 || catHeight <= 0) return null;
-        var windowBounds = getIdleCat1CompactMirrorWindowBounds();
-        var surfaceLeft = surface.left - (Number(windowBounds.x) || 0);
-        var surfaceTop = surface.top - (Number(windowBounds.y) || 0);
-        var sidePadding = Math.max(0, Number(detail && detail.sidePaddingPx) || 12);
-        var capInset = Math.max(sidePadding, surface.height / 2 + sidePadding);
-        var edgePadding = Math.min(capInset, Math.max(0, surface.width / 2));
-        var minCenterX = surfaceLeft + edgePadding;
-        var maxCenterX = surfaceLeft + surface.width - edgePadding;
-        var ratio = Number(detail && detail.anchorRatio);
+        const windowBounds = getIdleCat1CompactMirrorWindowBounds();
+        const surfaceLeft = surface.left - (Number(windowBounds.x) || 0);
+        const surfaceTop = surface.top - (Number(windowBounds.y) || 0);
+        const sidePadding = Math.max(0, Number(detail && detail.sidePaddingPx) || 12);
+        const capInset = Math.max(sidePadding, surface.height / 2 + sidePadding);
+        const edgePadding = Math.min(capInset, Math.max(0, surface.width / 2));
+        const minCenterX = surfaceLeft + edgePadding;
+        const maxCenterX = surfaceLeft + surface.width - edgePadding;
+        let ratio = Number(detail && detail.anchorRatio);
         if (!Number.isFinite(ratio)) ratio = 0.5;
         ratio = Math.max(0, Math.min(1, ratio));
-        var centerX = maxCenterX >= minCenterX
+        const centerX = maxCenterX >= minCenterX
             ? minCenterX + (maxCenterX - minCenterX) * ratio
             : surfaceLeft + surface.width / 2;
-        var overlap = Number(detail && detail.overlapPx);
+        let overlap = Number(detail && detail.overlapPx);
         if (!Number.isFinite(overlap)) overlap = 28;
         return {
             left: Math.round(centerX - catWidth / 2),
             top: Math.round(surfaceTop - catHeight + overlap),
             width: catWidth,
-            height: catHeight
+            height: catHeight,
         };
     }
 
     function getIdleCat1CompactMirrorPlayYarnResource() {
-        var registry = window.NekoCatResourceRegistry;
+        const registry = win.NekoCatResourceRegistry;
         if (!registry || typeof registry.getAppearance !== 'function') return null;
         try {
-            var resource = registry.getAppearance('action.cat1.play_yarn', { random: false });
+            const resource = registry.getAppearance('action.cat1.play_yarn', { random: false });
             if (!resource || !resource.metadata || resource.metadata.wideArt !== true) return null;
             return resource;
         } catch (_) {
@@ -1248,56 +1284,51 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     }
 
     function getIdleCat1CompactMirrorDefaultSrc() {
-        var registry = window.NekoCatResourceRegistry;
+        const registry = win.NekoCatResourceRegistry;
         if (!registry || typeof registry.getAppearance !== 'function') return '';
         try {
-            var resource = registry.getAppearance('idle.cat1', { random: false });
+            const resource = registry.getAppearance('idle.cat1', { random: false });
             return resource && resource.available && resource.url ? String(resource.url) : '';
         } catch (_) {
             return '';
         }
     }
 
-    function normalizeIdleCat1CompactMirrorAssetUrl(value) {
-        return String(value || '').split(/[?#]/, 1)[0];
-    }
-
-    function isIdleCat1CompactMirrorWideArt(src) {
-        var resource = getIdleCat1CompactMirrorPlayYarnResource();
+    function isIdleCat1CompactMirrorWideArt(src: any) {
+        const resource = getIdleCat1CompactMirrorPlayYarnResource();
         if (!resource) return false;
-        var normalizedSrc = normalizeIdleCat1CompactMirrorAssetUrl(src);
+        const normalizedSrc = normalizeIdleCat1CompactMirrorAssetUrl(src);
         if (!normalizedSrc) return false;
-        var urls = Array.isArray(resource.urls) ? resource.urls : [];
+        let urls = Array.isArray(resource.urls) ? resource.urls : [];
         if (!urls.length && resource.url) urls = [resource.url];
-        return urls.some(function (url) {
+        return urls.some(function (url: any) {
             return normalizeIdleCat1CompactMirrorAssetUrl(url) === normalizedSrc;
         });
     }
 
-    function showIdleCat1CompactMirror(detail) {
-        var element = getIdleCat1CompactMirrorElement();
-        var rect = getIdleCat1CompactMirrorPageRect(detail);
+    function showIdleCat1CompactMirror(detail: Record<string, any>) {
+        const element = getIdleCat1CompactMirrorElement();
+        const rect = getIdleCat1CompactMirrorPageRect(detail);
         if (!element || !rect) {
-            I.hideIdleCat1CompactMirror('invalid');
+            I.hideIdleCat1CompactMirror!('invalid');
             return;
         }
-        idleCat1CompactMirrorLastDetail = Object.assign({}, detail || {});
-        var image = element.querySelector('.neko-idle-cat1-compact-mirror-art');
+        idleCat1CompactMirrorLastDetail = Object.assign({}, detail);
+        const image = element.querySelector('.neko-idle-cat1-compact-mirror-art');
         if (image) {
-            var src = detail && detail.assetUrl ? String(detail.assetUrl) : getIdleCat1CompactMirrorDefaultSrc();
+            const src = detail.assetUrl ? String(detail.assetUrl) : getIdleCat1CompactMirrorDefaultSrc();
             if (!src) {
                 // 没有可用的猫图时不显示镜像，避免沿用上一次的图片。
-                I.hideIdleCat1CompactMirror('missing_asset');
+                I.hideIdleCat1CompactMirror!('missing_asset');
                 return;
             }
             if (image.getAttribute('src') !== src) image.setAttribute('src', src);
-            if ((detail && detail.wideArt === true) || isIdleCat1CompactMirrorWideArt(src)) {
+            if (detail.wideArt === true || isIdleCat1CompactMirrorWideArt(src)) {
                 element.setAttribute('data-neko-cat1-wide-art', 'true');
             } else {
                 element.removeAttribute('data-neko-cat1-wide-art');
             }
-            var artLayout = detail &&
-                (detail.artLayout === 'wide-centered' || detail.artLayout === 'tall-bottom')
+            const artLayout = (detail.artLayout === 'wide-centered' || detail.artLayout === 'tall-bottom')
                 ? detail.artLayout
                 : '';
             if (artLayout) {
@@ -1305,7 +1336,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             } else {
                 element.removeAttribute('data-neko-cat1-art-layout');
             }
-            image.style.transform = detail && detail.facingRight ? 'scaleX(-1)' : 'scaleX(1)';
+            image.style.transform = detail.facingRight ? 'scaleX(-1)' : 'scaleX(1)';
         }
         element.style.left = rect.left + 'px';
         element.style.top = rect.top + 'px';
@@ -1315,27 +1346,27 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         element.setAttribute('data-active', 'true');
         clearIdleCat1CompactMirrorTimer();
         idleCat1CompactMirrorTimer = window.setTimeout(function () {
-            I.hideIdleCat1CompactMirror('timeout');
+            I.hideIdleCat1CompactMirror!('timeout');
         }, IDLE_CAT1_COMPACT_MIRROR_TIMEOUT_MS);
         I.scheduleCompactMinimizeBallTracking();
         I.syncCompactInteractionGeometry();
     }
 
     I.refreshIdleCat1CompactMirrorPosition = function refreshIdleCat1CompactMirrorPosition() {
-        var element = idleCat1CompactMirrorElement;
+        const element = idleCat1CompactMirrorElement;
         if (!element || element.hidden || !idleCat1CompactMirrorLastDetail) return;
-        var rect = getIdleCat1CompactMirrorPageRect(idleCat1CompactMirrorLastDetail);
+        const rect = getIdleCat1CompactMirrorPageRect(idleCat1CompactMirrorLastDetail);
         if (!rect) return;
         element.style.left = rect.left + 'px';
         element.style.top = rect.top + 'px';
         element.style.width = rect.width + 'px';
         element.style.height = rect.height + 'px';
         I.syncCompactInteractionGeometry();
-    }
+    };
 
-    function shouldIgnoreIdleCat1CompactMirrorState(detail) {
+    function shouldIgnoreIdleCat1CompactMirrorState(detail: any) {
         return !!(
-            window.__LANLAN_IS_ELECTRON_PET__
+            win.__LANLAN_IS_ELECTRON_PET__
             && detail
             && detail.via === 'local'
             && detail.source === 'pet-window'
@@ -1343,21 +1374,21 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
     }
 
     I.handleIdleCat1CompactMirrorState = function handleIdleCat1CompactMirrorState(event) {
-        var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
         if (shouldIgnoreIdleCat1CompactMirrorState(detail)) return;
         if (!detail || !detail.active) {
-            I.hideIdleCat1CompactMirror(detail && detail.reason ? detail.reason : 'inactive');
+            I.hideIdleCat1CompactMirror!(detail && detail.reason ? detail.reason : 'inactive');
             return;
         }
         showIdleCat1CompactMirror(detail);
-    }
+    };
 
-    function getIdleCat1PlayYarnReleaseTargetRect(detail) {
+    function getIdleCat1PlayYarnReleaseTargetRect(detail: any) {
         if (!detail || typeof detail !== 'object') return null;
-        var screenTarget = normalizeCompactDesktopRect(detail.targetScreenRect);
-        if (screenTarget && !I.isElectronChatWindow()) {
-            var geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
-            var origin = geo && geo.bounds && Number.isFinite(Number(geo.bounds.x)) && Number.isFinite(Number(geo.bounds.y))
+        const screenTarget = normalizeCompactDesktopRect(detail.targetScreenRect);
+        if (screenTarget && !I.isElectronChatWindow!()) {
+            const geo = typeof I.getSurfaceGeometry === 'function' ? I.getSurfaceGeometry() : null;
+            const origin = geo && geo.bounds && Number.isFinite(Number(geo.bounds.x)) && Number.isFinite(Number(geo.bounds.y))
                 ? { x: Number(geo.bounds.x), y: Number(geo.bounds.y) }
                 : (I.legacyDesktopShim && typeof I.legacyDesktopShim.getFallbackWindowOrigin === 'function'
                     ? I.legacyDesktopShim.getFallbackWindowOrigin({ allowBrowserFallback: true })
@@ -1367,37 +1398,37 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
                     left: screenTarget.left - origin.x,
                     top: screenTarget.top - origin.y,
                     width: screenTarget.width,
-                    height: screenTarget.height
+                    height: screenTarget.height,
                 });
             }
         }
         return normalizeCompactDesktopRect(detail.targetRect);
     }
 
-    function applyIdleCat1PlayYarnRelease(detail) {
+    function applyIdleCat1PlayYarnRelease(detail: any) {
         if (!detail || !detail.releaseDrag) return;
         if (I.dragState) {
             I.stopDrag({ suppressClick: true });
         }
-        if (I.isElectronChatWindow()) return;
-        var shell = I.getShell();
+        if (I.isElectronChatWindow!()) return;
+        const shell = I.getShell();
         if (!shell || !shell.classList || !shell.classList.contains('is-minimized')) return;
-        var target = getIdleCat1PlayYarnReleaseTargetRect(detail);
+        const target = getIdleCat1PlayYarnReleaseTargetRect(detail);
         if (!target) return;
-        var shellRect = shell.getBoundingClientRect();
-        var width = shellRect && shellRect.width > 0 ? shellRect.width : I.MINIMIZED_SIZE;
-        var height = shellRect && shellRect.height > 0 ? shellRect.height : I.MINIMIZED_SIZE;
+        const shellRect = shell.getBoundingClientRect();
+        const width = shellRect && shellRect.width > 0 ? shellRect.width : I.MINIMIZED_SIZE;
+        const height = shellRect && shellRect.height > 0 ? shellRect.height : I.MINIMIZED_SIZE;
         I.applyPosition(
             target.left + target.width / 2 - width / 2,
-            target.top + target.height / 2 - height / 2
+            target.top + target.height / 2 - height / 2,
         );
         I.syncCompactInteractionGeometry();
     }
 
     I.handleIdleCat1PlayYarnVisibility = function handleIdleCat1PlayYarnVisibility(event) {
-        var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
-        var hidden = !!(detail && detail.hidden);
-        var shell = I.getShell();
+        const detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+        const hidden = !!(detail && detail.hidden);
+        const shell = I.getShell();
         if (shell && shell.classList) {
             if (hidden && shell.classList.contains('is-minimized')) {
                 shell.setAttribute('data-neko-cat1-play-hidden', 'true');
@@ -1410,42 +1441,45 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         if (!hidden) {
             applyIdleCat1PlayYarnRelease(detail);
         }
-        var bridge = window.nekoChatWindow;
+        const bridge = win.nekoChatWindow;
         if (bridge && typeof bridge.setCompactChatBallTemporarilyHidden === 'function') {
             try {
                 bridge.setCompactChatBallTemporarilyHidden(hidden, {
                     releaseDrag: !!(detail && detail.releaseDrag),
                     targetScreenRect: detail && detail.targetScreenRect ? detail.targetScreenRect : null,
-                    releaseReason: detail && detail.releaseReason ? detail.releaseReason : ''
+                    releaseReason: detail && detail.releaseReason ? detail.releaseReason : '',
                 });
             } catch (_) {}
         }
-    }
+    };
 
     I.dispatchCompactSurfaceLayoutChange = function dispatchCompactSurfaceLayoutChange(rect) {
-        var detail = rect || null;
-        if (detail && I.isElectronChatWindow()) {
+        let detail = rect || null;
+        if (detail && I.isElectronChatWindow!()) {
             detail = Object.assign({}, detail, {
-                screenRect: I.getCompactSurfaceResizeScreenRect(detail),
-                resizeActive: !!I.compactSurfaceResizeSession
+                screenRect: I.getCompactSurfaceResizeScreenRect!(detail),
+                resizeActive: !!I.compactSurfaceResizeSession,
             });
         }
         if (detail) {
             detail = Object.assign({}, detail, {
-                dragging: !!(I.dragState && I.dragState.compactSurface) || I.compactSurfaceDesktopDragActive
+                dragging: !!(I.dragState && I.dragState.compactSurface) || I.compactSurfaceDesktopDragActive,
             });
         }
-        window.dispatchEvent(new CustomEvent('neko:compact-surface-layout-change', {
-            detail: detail
-        }));
-    }
+        const CustomEventCtor = win.CustomEvent || (typeof CustomEvent === 'function' ? CustomEvent : null);
+        if (typeof window.dispatchEvent === 'function' && typeof CustomEventCtor === 'function') {
+            window.dispatchEvent(new CustomEventCtor('neko:compact-surface-layout-change', {
+                detail,
+            }));
+        }
+    };
 
     I.applyCompactSurfaceRect = function applyCompactSurfaceRect(left, top, width, height, options) {
-        var shell = I.getShell();
+        const shell = I.getShell();
         if (!shell) return null;
 
-        var safeWidth = Number(width);
-        var safeHeight = Number(height);
+        let safeWidth = Number(width);
+        let safeHeight = Number(height);
         if (!Number.isFinite(safeWidth) || safeWidth <= 0) {
             safeWidth = I.COMPACT_SURFACE_MAX_WIDTH;
         }
@@ -1453,22 +1487,22 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             safeHeight = I.COMPACT_SURFACE_DEFAULT_HEIGHT;
         }
 
-        var clamped = I.clampCompactSurfacePosition(Number(left) || 0, Number(top) || 0, {
+        const clamped = I.clampCompactSurfacePosition!(Number(left) || 0, Number(top) || 0, {
             width: safeWidth,
-            height: safeHeight
+            height: safeHeight,
         });
-        var rect = {
+        const rect = {
             left: Math.round(clamped.left),
             top: Math.round(clamped.top),
             width: Math.round(safeWidth),
-            height: Math.round(safeHeight)
+            height: Math.round(safeHeight),
         };
 
         I.compactSurfaceAnchorSnapshot = [
             rect.left,
             rect.top,
             rect.width,
-            rect.height
+            rect.height,
         ].join(':');
         I.compactSurfaceAnchorLocked = true;
         if (!options?.preserveBottom || !Number.isFinite(I.compactSurfaceBottom)) {
@@ -1482,7 +1516,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         document.documentElement.style.setProperty('--compact-surface-top', rect.top + 'px');
         document.documentElement.style.setProperty('--compact-surface-width', rect.width + 'px');
         document.documentElement.style.setProperty('--compact-surface-height', rect.height + 'px');
-        if (I.isElectronChatWindow()) {
+        if (I.isElectronChatWindow!()) {
             shell.style.setProperty('--desktop-compact-surface-left', rect.left + 'px');
             shell.style.setProperty('--desktop-compact-surface-top', rect.top + 'px');
             shell.style.setProperty('--desktop-compact-surface-width', rect.width + 'px');
@@ -1494,31 +1528,31 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         }
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
         shell.style.transform = 'none';
-        if (options && options.persist && !I.isElectronChatWindow()) {
+        if (options && options.persist && !I.isElectronChatWindow!()) {
             saveCompactSurfacePosition(rect.left, I.compactSurfaceBottom - rect.height, rect.width, rect.height);
         }
-        I.dispatchCompactSurfaceLayoutChange(rect);
+        I.dispatchCompactSurfaceLayoutChange!(rect);
         I.syncCompactInteractionGeometry();
         return rect;
-    }
+    };
 
     I.seedCompactSurfaceAnchorForRender = function seedCompactSurfaceAnchorForRender() {
-        var shell = I.getShell();
-        if (!shell || I.getCurrentChatSurfaceMode() !== 'compact') return;
+        const shell = I.getShell();
+        if (!shell || I.getCurrentChatSurfaceMode!() !== 'compact') return;
         if (I.compactSurfaceAnchorLocked) return;
         if (I.compactSurfaceDesktopResizeActive || I.compactSurfaceResizeSession) return;
         if ((I.dragState && I.dragState.compactSurface) || I.compactSurfaceDesktopDragActive) return;
         if (shell.hasAttribute('data-compact-surface-anchor-ready')) return;
-        var layoutOverride = I.getElectronCompactLayoutOverride();
-        var target = I.getCompactSurfaceTarget(layoutOverride);
+        const layoutOverride = I.getElectronCompactLayoutOverride!();
+        const target = I.getCompactSurfaceTarget(layoutOverride);
         if (!target) {
             shell.removeAttribute('data-compact-surface-anchor-ready');
             return;
         }
-        var left = Math.round(target.left);
-        var top = Math.round(target.top);
-        var width = Math.round(target.width);
-        var height = Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT);
+        const left = Math.round(target.left);
+        const top = Math.round(target.top);
+        const width = Math.round(target.width);
+        const height = Math.round(target.height || I.COMPACT_SURFACE_DEFAULT_HEIGHT);
         shell.style.setProperty('--compact-surface-left', left + 'px');
         shell.style.setProperty('--compact-surface-top', top + 'px');
         shell.style.setProperty('--compact-surface-width', width + 'px');
@@ -1527,7 +1561,7 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
         document.documentElement.style.setProperty('--compact-surface-top', top + 'px');
         document.documentElement.style.setProperty('--compact-surface-width', width + 'px');
         document.documentElement.style.setProperty('--compact-surface-height', height + 'px');
-        if (I.isElectronChatWindow() || (layoutOverride && layoutOverride.surface)) {
+        if (I.isElectronChatWindow!() || (layoutOverride && layoutOverride.surface)) {
             shell.style.setProperty('--desktop-compact-surface-left', left + 'px');
             shell.style.setProperty('--desktop-compact-surface-top', top + 'px');
             shell.style.setProperty('--desktop-compact-surface-width', width + 'px');
@@ -1542,30 +1576,31 @@ I.BUNDLE_SRC = '/static/react/neko-chat/neko-chat-window.iife.js';
             document.documentElement.style.setProperty('--compact-desktop-workarea-height', Math.round(layoutOverride.workArea.height) + 'px');
         }
         shell.setAttribute('data-compact-surface-anchor-ready', 'true');
-    }
+    };
 
     I.getCurrentCompactSurfaceRect = function getCurrentCompactSurfaceRect() {
-        var shell = I.getShell();
+        const shell = I.getShell();
         if (!shell) return null;
-        var domRect = I.normalizeCompactDomRect(shell.getBoundingClientRect());
+        const domRect = I.normalizeCompactDomRect(shell.getBoundingClientRect());
         if (!domRect) return null;
-        var css = window.getComputedStyle ? window.getComputedStyle(document.documentElement) : null;
-        var cssLeft = css ? parseFloat(css.getPropertyValue('--compact-surface-left')) : NaN;
-        var cssTop = css ? parseFloat(css.getPropertyValue('--compact-surface-top')) : NaN;
-        var cssWidth = css ? parseFloat(css.getPropertyValue('--compact-surface-width')) : NaN;
-        var cssHeight = css ? parseFloat(css.getPropertyValue('--compact-surface-height')) : NaN;
+        const css = window.getComputedStyle ? window.getComputedStyle(document.documentElement) : null;
+        const cssLeft = css ? parseFloat(css.getPropertyValue('--compact-surface-left')) : NaN;
+        const cssTop = css ? parseFloat(css.getPropertyValue('--compact-surface-top')) : NaN;
+        const cssWidth = css ? parseFloat(css.getPropertyValue('--compact-surface-width')) : NaN;
+        const cssHeight = css ? parseFloat(css.getPropertyValue('--compact-surface-height')) : NaN;
         return {
             left: Number.isFinite(cssLeft) ? cssLeft : domRect.left,
             top: Number.isFinite(cssTop) ? cssTop : domRect.top,
             width: Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : domRect.width,
-            height: Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : domRect.height
+            height: Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : domRect.height,
         };
-    }
+    };
 
     I.getCompactSurfaceDesktopWindowX = function getCompactSurfaceDesktopWindowX() {
-        var windowBounds = I.getCompactSurfaceDesktopWindowBounds();
-        var x = Number(windowBounds && windowBounds.x);
+        const windowBounds = I.getCompactSurfaceDesktopWindowBounds!();
+        const x = Number(windowBounds && windowBounds.x);
         return Number.isFinite(x) ? x : 0;
-    }
+    };
 
-})();
+    return I;
+}

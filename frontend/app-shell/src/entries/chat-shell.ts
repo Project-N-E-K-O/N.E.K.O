@@ -1,5 +1,6 @@
 import { ensureAppShellRegistry } from '../runtime-registry';
 import { registerCatResourceRegistryDomain } from '../avatar/cat-resource-registry';
+import { registerChatHostCoreDomain } from '../chat-host';
 import { registerInterpageDomain } from '../interpage/listeners-and-api';
 import { registerUiDomain } from '../ui/wrapup-final-guards';
 
@@ -7,5 +8,6 @@ import { registerUiDomain } from '../ui/wrapup-final-guards';
 // Top-level evaluation MUST stay strictly side-effect-free.
 const registry = ensureAppShellRegistry();
 registerCatResourceRegistryDomain(registry);
+registerChatHostCoreDomain(registry);
 registerInterpageDomain(registry);
 registerUiDomain(registry);

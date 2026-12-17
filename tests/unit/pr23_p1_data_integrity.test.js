@@ -1292,7 +1292,9 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         doc.addEventListener = () => {};
     }
     // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
-    for (const part of ['bootstrap-state-and-geometry.js', 'geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']) {
+    const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+    runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', ctx).initBootstrapStateAndGeometry();
+    for (const part of ['geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']) {
         vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window', part), 'utf8'), ctx);
     }
     vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);

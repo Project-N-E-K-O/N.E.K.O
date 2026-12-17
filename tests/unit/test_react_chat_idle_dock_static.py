@@ -160,9 +160,9 @@ def test_electron_idle_dock_uses_desktop_return_ball_bridge():
 
 
 def test_full_chat_min_height_guard_recognizes_native_88px_collapsed_window():
-    source = (APP_REACT_CHAT_WINDOW_PATH / "standalone-window-adapter.js").read_text(encoding="utf-8")
+    source = _read(APP_REACT_CHAT_WINDOW_PATH / "standalone-window-adapter.js")
 
-    assert "var ELECTRON_COLLAPSED_MAX_SIZE = 90;" in source
+    assert "ELECTRON_COLLAPSED_MAX_SIZE = 90;" in source
     assert "b.width <= ELECTRON_COLLAPSED_MAX_SIZE" in source
     assert "b.height <= ELECTRON_COLLAPSED_MAX_SIZE" in source
     assert "b.width <= BALL + 4 && b.height <= BALL + 4" not in source
