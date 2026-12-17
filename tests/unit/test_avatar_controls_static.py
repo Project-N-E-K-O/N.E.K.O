@@ -47,7 +47,7 @@ def test_mobile_screen_share_state_reconciles_after_capture_attempts():
     controls_source = _read("static/app/app-ui/surface-floating-controls.js")
 
     assert "document.getElementById('screenButton')" not in state_source
-    assert "const sessionControl = window.nekoSessionControl;" in state_source
+    assert "const sessionControl: any = window.nekoSessionControl;" in state_source
     assert "sessionControl.isScreenSharing()" in state_source
     assert "this.setButtonActive('screen', readSessionScreenSharing());" in state_source
     assert re.search(
@@ -68,8 +68,8 @@ def test_desktop_avatar_toolbar_exposes_screen_share_quick_control_for_every_ren
     screen_source = _read("static/app/app-screen.js")
     bootstrap_source = _read("static/app/app-ui/bootstrap-goodbye-and-toasts.js")
 
-    assert "ManagerPrototype.createScreenShareQuickButton = function(btnWrapper)" in state_source
-    assert "ManagerPrototype.createVoiceSessionQuickControls = function(btnWrapper)" in state_source
+    assert "ManagerPrototype.createScreenShareQuickButton = function(this: any, btnWrapper?: any)" in state_source
+    assert "ManagerPrototype.createVoiceSessionQuickControls = function(this: any, btnWrapper?: any)" in state_source
     assert "createVoiceSessionQuickControlSlot(screenShareBtn)" in state_source
     assert "createVoiceSessionQuickControlSlot(muteBtn)" in state_source
     assert "`${opts.buttonClassPrefix} ${prefix}-screen-share-quick-btn neko-screen-share-quick-btn`" in state_source

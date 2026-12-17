@@ -1,19 +1,21 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const {
+  readAvatarPartSource,
+  extractFunctionSource,
+} = require('./_avatar_base_vm_helper.cjs');
 
-const projectRoot = path.resolve(__dirname, '..', '..');
-const dragPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
-const journeyPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
-const actionsPath = path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-actions-and-audio.js');
+const dragPath = 'idle-drag-and-subactions.js';
+const journeyPath = 'idle-journey-and-presentation.js';
+const actionsPath = 'idle-actions-and-audio.js';
 
-function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+function sourceBetween(partName, startMarker, endMarker) {
+  const source = readAvatarPartSource(partName);
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
-  assert.ok(start >= 0 && end > start, `${path.basename(filePath)} helper slice not found`);
+  assert.ok(start >= 0 && end > start, `${path.basename(partName)} helper slice not found`);
   return source.slice(start, end);
 }
 
@@ -302,6 +304,8 @@ test('independent stretch runner and hiss entry keep hard gates and one owned li
     'function _getNekoIdleCat1StretchActionState',
     'function _getNekoIdleCat1PlayActionState'
   ), context);
+  vm.runInContext(extractFunctionSource(readAvatarPartSource(actionsPath), 'initIdleActionsAndAudio'), context);
+  context.initIdleActionsAndAudio();
 
   assert.equal(typeof context.window.NekoCatIdlePresentation.requestCat1HissStretch, 'function');
   assert.equal(typeof context.window.NekoCatIdlePresentation.requestCat1Happy, 'function');

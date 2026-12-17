@@ -6,8 +6,21 @@ const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
 const { readMigratedPartSource } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const {
+    readAvatarPartSource,
+    extractFunctionSource,
+} = require(path.join(projectRoot, 'tests/frontend/_avatar_base_vm_helper.cjs'));
 
 function readFunction(relativePath, name) {
+    if (relativePath.startsWith('static/avatar/avatar-ui-buttons/')) {
+        const source = readAvatarPartSource(path.basename(relativePath), { repoRoot: projectRoot });
+        const extracted = extractFunctionSource(source, name);
+        assert.doesNotThrow(
+            () => new vm.Script(`${extracted}\nvoid ${name};`),
+            `invalid extracted function ${name}`
+        );
+        return extracted;
+    }
     const source = relativePath.startsWith('static/app/app-ui/')
         ? readMigratedPartSource(relativePath, { repoRoot: projectRoot, transpile: true })
         : fs.readFileSync(path.join(projectRoot, relativePath), 'utf8');
@@ -60,6 +73,15 @@ test('CAT1 desktop chat rect uses the Niri virtual viewport origin after physica
         },
         _NEKO_IDLE_DESKTOP_COMPACT_SURFACE_RECT_STALE_MS: 10_000,
         _NEKO_IDLE_DESKTOP_CHAT_RECT_STALE_MS: 2_500,
+        avatarBaseState: {
+            desktopChatMinimizedState: null,
+            desktopCompactSurfaceState: {
+                visible: true,
+                screenRect: { x: 295, y: 200, width: 88, height: 88 },
+                updatedAt: Date.now(),
+                sourceUpdatedAt: Date.now()
+            }
+        },
         _nekoIdleDesktopChatMinimizedState: null,
         _nekoIdleDesktopCompactSurfaceState: {
             visible: true,
@@ -103,6 +125,15 @@ test('CAT1 desktop chat rect ignores a stale virtual origin after physical crop 
         },
         _NEKO_IDLE_DESKTOP_COMPACT_SURFACE_RECT_STALE_MS: 10_000,
         _NEKO_IDLE_DESKTOP_CHAT_RECT_STALE_MS: 2_500,
+        avatarBaseState: {
+            desktopChatMinimizedState: null,
+            desktopCompactSurfaceState: {
+                visible: true,
+                screenRect: { x: 1300, y: 200, width: 88, height: 88 },
+                updatedAt: Date.now(),
+                sourceUpdatedAt: Date.now()
+            }
+        },
         _nekoIdleDesktopChatMinimizedState: null,
         _nekoIdleDesktopCompactSurfaceState: {
             visible: true,
@@ -754,18 +785,18 @@ test('model-to-cat anchor converts client managers once but keeps Live2D virtual
 });
 
 test('CAT1 drag writes virtual coordinates without subtracting the crop offset twice', () => {
-    const source = fs.readFileSync(
-        path.join(projectRoot, 'static/avatar/avatar-ui-buttons/methods-return.js'),
-        'utf8'
+    const source = readMigratedPartSource(
+        'static/avatar/avatar-ui-buttons/methods-return.js',
+        { repoRoot: projectRoot }
     );
     const handleMoveSource = readSection(
         source,
-        "const handleMove = (clientX, clientY, sourceEvent = null, movePoint = null) => {",
-        "const handleStart = (clientX, clientY, pointerType = 'mouse', sourceEvent = null, startPoint = null) => {"
+        "const handleMove = (clientX?: any, clientY?: any, sourceEvent: any = null, movePoint: any = null) => {",
+        "const handleStart = (clientX?: any, clientY?: any, pointerType: any = 'mouse', sourceEvent: any = null, startPoint: any = null) => {"
     );
     const handleStartSource = readSection(
         source,
-        "const handleStart = (clientX, clientY, pointerType = 'mouse', sourceEvent = null, startPoint = null) => {",
+        "const handleStart = (clientX?: any, clientY?: any, pointerType: any = 'mouse', sourceEvent: any = null, startPoint: any = null) => {",
         "const handleEnd = () => {"
     );
     const handleEndSource = readSection(
@@ -773,7 +804,7 @@ test('CAT1 drag writes virtual coordinates without subtracting the crop offset t
         "const handleEnd = () => {",
         "container.addEventListener('mousedown'"
     );
-    const mouseMoveSource = readSection(source, "mouseMove: (e) => {", "mouseUp: handleEnd,");
+    const mouseMoveSource = readSection(source, "mouseMove: (e?: any) => {", "mouseUp: handleEnd,");
     const windowBlurSource = readSection(
         source,
         "windowBlur: () => {",
@@ -781,7 +812,7 @@ test('CAT1 drag writes virtual coordinates without subtracting the crop offset t
     );
     const cropStateAppliedSource = readSection(
         source,
-        "cropStateApplied: (event) => {",
+        "cropStateApplied: (event?: any) => {",
         "document.addEventListener('mousemove'"
     );
     const cropReadySource = readSection(
@@ -791,8 +822,8 @@ test('CAT1 drag writes virtual coordinates without subtracting the crop offset t
     );
     const finishStateSource = readSection(
         source,
-        "const finishDragState = (moved, safetyToken, suppressClick = moved) => {",
-        "const resetDragStateAfterMissingEnd = (safetyToken) => {"
+        "const finishDragState = (moved?: any, safetyToken?: any, suppressClick: any = moved) => {",
+        "const resetDragStateAfterMissingEnd = (safetyToken?: any) => {"
     );
 
     assert.match(handleMoveSource, /const virtualViewport = _getNekoDesktopVirtualViewportSize\(\);/);
@@ -813,7 +844,7 @@ test('CAT1 drag writes virtual coordinates without subtracting the crop offset t
     );
     assert.match(
         mouseMoveSource,
-        /mouseMove: \(e\) => \{[\s\S]*?if \(shouldUseGlobalCursorForMouseDrag\(\)\) return;[\s\S]*?!shouldIgnoreMissingMouseButtons\(\)[\s\S]*?handleMove\(point\.x, point\.y, e, point\);/
+        /mouseMove: \(e\?: any\) => \{[\s\S]*?if \(shouldUseGlobalCursorForMouseDrag\(\)\) return;[\s\S]*?!shouldIgnoreMissingMouseButtons\(\)[\s\S]*?handleMove\(point\.x, point\.y, e, point\);/
     );
     assert.match(
         handleEndSource,
@@ -865,15 +896,15 @@ test('CAT1 Niri drag preserves the exact pointer grab point across crop changes'
 });
 
 test('CAT1 Niri mouse drag has one authoritative movement source', () => {
-    const source = fs.readFileSync(
-        path.join(projectRoot, 'static/avatar/avatar-ui-buttons/methods-return.js'),
-        'utf8'
+    const source = readMigratedPartSource(
+        'static/avatar/avatar-ui-buttons/methods-return.js',
+        { repoRoot: projectRoot }
     );
 
     assert.match(source, /dragUsesGlobalCursor = pointerType === 'mouse' && canPollNiriDragCursor\(\);/);
     assert.match(
         source,
-        /mouseMove: \(e\) => \{[\s\S]*?if \(shouldUseGlobalCursorForMouseDrag\(\)\) return;[\s\S]*?const rawPoint = getDragPoint\(e, e\.clientX, e\.clientY\);[\s\S]*?getContinuousDomMouseDragPoint\(rawPoint, e\)/
+        /mouseMove: \(e\?: any\) => \{[\s\S]*?if \(shouldUseGlobalCursorForMouseDrag\(\)\) return;[\s\S]*?const rawPoint = getDragPoint\(e, e\.clientX, e\.clientY\);[\s\S]*?getContinuousDomMouseDragPoint\(rawPoint, e\)/
     );
     assert.match(
         source,
@@ -1086,13 +1117,13 @@ test('CAT1 cursor polling keeps global coordinates while the Niri Pet crop expan
 });
 
 test('CAT1 movement paths never consume cropped container rects directly', () => {
-    const journey = fs.readFileSync(
-        path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js'),
-        'utf8'
+    const journey = readMigratedPartSource(
+        'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js',
+        { repoRoot: projectRoot }
     );
-    const drag = fs.readFileSync(
-        path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js'),
-        'utf8'
+    const drag = readMigratedPartSource(
+        'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js',
+        { repoRoot: projectRoot }
     );
 
     assert.doesNotMatch(journey, /(?:catRect|currentRect|containerRect|const rect) = container\.getBoundingClientRect\(\)/);
@@ -1101,9 +1132,9 @@ test('CAT1 movement paths never consume cropped container rects directly', () =>
 });
 
 test('CAT1 return click publishes the virtual rect used by model restore', () => {
-    const source = fs.readFileSync(
-        path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-playground.js'),
-        'utf8'
+    const source = readMigratedPartSource(
+        'static/avatar/avatar-ui-buttons/idle-playground.js',
+        { repoRoot: projectRoot }
     );
 
     assert.match(

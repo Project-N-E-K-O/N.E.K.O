@@ -93,7 +93,7 @@ def test_cat1_hiss_easter_egg_reuses_the_independent_stretch_presentation():
     assert "appendStickerItem(hissReply.stickerUrl, reply, pending.requestId);" in manager_source
     assert "'ฅ(`ꈊ´ฅ)'" in lexicon_source
     assert "'(ฅ`ω´ฅ)'" in lexicon_source
-    assert index_source.index("idle-actions-and-audio.js") < index_source.index("cat-local-chat.js")
+    assert index_source.index('data-init-domain="avatar-ui-buttons-base"') < index_source.index("cat-local-chat.js")
 
 
 def test_cat_text_only_prop_is_shared_and_auto_dock_is_guarded():

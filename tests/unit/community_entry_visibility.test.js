@@ -4,16 +4,11 @@
 // 在 vm 里跑真实源码，验证持久化、按钮显隐和跨窗口同步。
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const METHODS_SOURCE = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/methods-buttons.js'),
-    'utf8'
-);
+const { readAvatarPartSource } = require('../frontend/_avatar_base_vm_helper.cjs');
+const METHODS_SOURCE = readAvatarPartSource('methods-buttons.js');
 const STORAGE_KEY = 'neko.communityEntry.hidden';
 
 function loadCommunityEntry({ stored } = {}) {
@@ -59,6 +54,7 @@ function loadCommunityEntry({ stored } = {}) {
         window
     });
     vm.runInContext(METHODS_SOURCE, context, { filename: 'methods-buttons.js' });
+    context.initMethodsButtons();
     return {
         api: window.nekoCommunityEntry,
         storage,

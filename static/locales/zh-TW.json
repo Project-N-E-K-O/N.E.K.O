@@ -22,6 +22,23 @@
         "unavailable": "目前無法使用思路書籤。請在本機主控的工作模式下開啟專注計時功能。"
     },
     "companionSession": {
+        "album": {
+            "title": "她的興趣冊",
+            "localCopy": "本機副本",
+            "cover": "歌單封面",
+            "story": "短篇手帳",
+            "draft": "創作中",
+            "finished": "已完成",
+            "enlarge": "放大",
+            "collapse": "收起",
+            "pair": "最近兩件（舊→新）",
+            "needPair": "同類成品還不足兩件。",
+            "practice": "完成次數包含重訪舊作。",
+            "revisit": "重訪第 {edition} 期",
+            "canAddTracks": "我能在封面背面排曲目表了。",
+            "canAddEnding": "我能為短篇再寫一種結局了。",
+            "anotherEnding": "另一種結局"
+        },
         "workTimer": {
             "focusDone": "這輪專注結束啦，伸個懶腰吧。",
             "restDone": "休息時間到啦，照你的步調來吧。"
@@ -860,6 +877,9 @@
         }
     },
     "chat": {
+        "noCompletedJournal": "她還沒寫完第一篇短篇。",
+        "noCompletedCover": "她還沒做好第一張歌單封面。",
+        "workReadUnavailable": "暫時無法開啟作品，請稍後再試。",
         "audioMessageRecord": "錄製語音訊息",
         "audioMessageStop": "停止並傳送",
         "audioHistoryMessage": "語音訊息",

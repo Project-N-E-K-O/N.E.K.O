@@ -1,4 +1,4 @@
-"""Ratchet tests for Track 1B-C4a (avatar home-extras and desktop-window TS migration)."""
+"""Ratchet tests for Track 1B-C4a + 1B-C4c (avatar home-extras, desktop-window, and full slot cutover)."""
 
 from __future__ import annotations
 
@@ -14,21 +14,6 @@ PET_SHELL_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "pe
 CHAT_SHELL_ENTRY = REPO_ROOT / "frontend" / "app-shell" / "src" / "entries" / "chat-shell.ts"
 TEMPLATES_DIR = REPO_ROOT / "templates"
 INDEX_TEMPLATE = TEMPLATES_DIR / "index.html"
-
-RETAINED_BASE_JS_PARTS = (
-    "cat-resource-registry.js",
-    "core.js",
-    "idle-assets-and-question.js",
-    "idle-playground.js",
-    "idle-actions-and-audio.js",
-    "idle-drag-and-subactions.js",
-    "idle-journey-and-presentation.js",
-    "idle-cat-mind-observations.js",
-    "methods-setup.js",
-    "methods-buttons.js",
-    "methods-return.js",
-    "methods-state-and-cleanup.js",
-)
 
 MIGRATED_HOME_EXTRAS = {
     "collision-deformation.js": "frontend/app-shell/src/avatar/home-extras/collision-deformation.ts",
@@ -46,6 +31,8 @@ MIGRATED_DESKTOP_WINDOW = {
 
 ALL_MIGRATED_FILES = {**MIGRATED_HOME_EXTRAS, **MIGRATED_DESKTOP_WINDOW}
 
+CAT_REGISTRY_DOMAIN = "cat-resource-registry"
+AVATAR_BASE_DOMAIN = "avatar-ui-buttons-base"
 HOME_EXTRAS_DOMAIN = "avatar-ui-buttons-home-extras"
 DESKTOP_WINDOW_DOMAIN = "avatar-ui-buttons-desktop-window"
 DESKTOP_WINDOW_REQUIRED_GLOBALS = [
@@ -68,20 +55,15 @@ def _production_ts_files() -> list[Path]:
     return sorted(result)
 
 
-def test_migrated_legacy_files_removed_and_12_base_parts_preserved():
-    """Verify the 8 migrated JS files are deleted while the 12 base parts remain intact."""
-    for legacy_name in ALL_MIGRATED_FILES:
-        legacy_path = LEGACY_AVATAR_DIR / legacy_name
-        assert not legacy_path.exists(), (
-            f"Legacy script must be removed after 1B-C4a migration: {legacy_path}"
-        )
-
-    remaining_js = sorted(p.name for p in LEGACY_AVATAR_DIR.glob("*.js"))
-    assert remaining_js == sorted(RETAINED_BASE_JS_PARTS)
+def test_legacy_avatar_ui_buttons_directory_completely_removed():
+    """Verify the entire static/avatar/avatar-ui-buttons/ legacy directory is deleted after 1B-C4c."""
+    assert not LEGACY_AVATAR_DIR.exists(), (
+        f"Legacy avatar-ui-buttons directory must be removed after 1B-C4c: {LEGACY_AVATAR_DIR}"
+    )
 
 
 def test_avatar_ts_modules_exist_and_stay_strictly_erasable():
-    """Verify all 10 TS modules exist, ban eval/Function, and avoid non-erasable TS syntax."""
+    """Verify all 10 home/desktop TS modules exist, ban eval/Function, and avoid non-erasable TS syntax."""
     expected_ts_rels = sorted(
         [
             *ALL_MIGRATED_FILES.values(),
@@ -109,7 +91,7 @@ def test_avatar_ts_modules_exist_and_stay_strictly_erasable():
 
 
 def test_domain_sources_manifest_and_shell_entries_contract():
-    """Verify domain-sources.json mappings, directories exclusion, and pet-shell registration."""
+    """Verify domain-sources.json mappings, directory entry, and pet-shell registration."""
     manifest = json.loads(DOMAIN_SOURCES_PATH.read_text(encoding="utf-8"))
     assert manifest["version"] == 1
 
@@ -123,13 +105,15 @@ def test_domain_sources_manifest_and_shell_entries_contract():
     assert desktop_entry["initScript"] == "static/dist/app-shell/init.js"
     assert desktop_entry["requiresGlobals"] == DESKTOP_WINDOW_REQUIRED_GLOBALS
 
-    assert "static/avatar/avatar-ui-buttons" not in manifest["directories"], (
-        "static/avatar/avatar-ui-buttons must NOT be registered in directories while 12 base JS files remain"
+    assert "static/avatar/avatar-ui-buttons" in manifest["directories"], (
+        "static/avatar/avatar-ui-buttons must be registered in directories after 1B-C4c cutover"
     )
+    dir_sources = set(manifest["directories"]["static/avatar/avatar-ui-buttons"]["sources"])
 
     for legacy_name, ts_rel in ALL_MIGRATED_FILES.items():
         legacy_key = f"static/avatar/avatar-ui-buttons/{legacy_name}"
         assert manifest["files"][legacy_key] == ts_rel
+        assert ts_rel in dir_sources
         assert (REPO_ROOT / ts_rel).is_file()
 
     pet_entry_text = PET_SHELL_ENTRY.read_text(encoding="utf-8")
@@ -142,14 +126,12 @@ def test_domain_sources_manifest_and_shell_entries_contract():
 
 
 def test_index_template_slot_order_and_zero_inline_init():
-    """Verify templates/index.html replaces all 8 script tags with exact zero-inline init slots."""
+    """Verify templates/index.html replaces all legacy avatar-ui-buttons script tags with exact init slots."""
     html = INDEX_TEMPLATE.read_text(encoding="utf-8")
 
-    for legacy_name in ALL_MIGRATED_FILES:
-        assert f"/static/avatar/avatar-ui-buttons/{legacy_name}" not in html, (
-            f"Legacy script tag still present in index.html: {legacy_name}"
-        )
-
+    assert "/static/avatar/avatar-ui-buttons/" not in html, (
+        "No legacy /static/avatar/avatar-ui-buttons/ script tag may remain in index.html"
+    )
     assert "__NEKO_APP_SHELL__" not in html
     assert "initDomain(" not in html
 
@@ -161,35 +143,38 @@ def test_index_template_slot_order_and_zero_inline_init():
     assert head_match is not None
     assert bundle_tag in head_match.group(1)
 
+    registry_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{CAT_REGISTRY_DOMAIN}"></script>'
+    )
     home_init_tag = (
         '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
         f'data-init-domain="{HOME_EXTRAS_DOMAIN}"></script>'
+    )
+    base_init_tag = (
+        '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
+        f'data-init-domain="{AVATAR_BASE_DOMAIN}"></script>'
     )
     desktop_init_tag = (
         '<script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" '
         f'data-init-domain="{DESKTOP_WINDOW_DOMAIN}"></script>'
     )
+    assert html.count(registry_init_tag) == 1
     assert html.count(home_init_tag) == 1
+    assert html.count(base_init_tag) == 1
     assert html.count(desktop_init_tag) == 1
 
-    # Slot 1: after cat-resource-registry.js and before core.js
-    registry_idx = html.index("/static/avatar/avatar-ui-buttons/cat-resource-registry.js")
+    # Slot 1: cat-resource-registry -> avatar-ui-buttons-home-extras -> avatar-ui-buttons-base
+    registry_idx = html.index(registry_init_tag)
     home_init_idx = html.index(home_init_tag)
-    core_idx = html.index("/static/avatar/avatar-ui-buttons/core.js")
-    assert registry_idx < home_init_idx < core_idx
+    base_init_idx = html.index(base_init_tag)
+    assert registry_idx < home_init_idx < base_init_idx
 
     # Slot 2: after app-desktop-window-sensing.js and before ui init.js
     sensing_idx = html.index("/static/app/app-desktop-window-sensing.js")
     desktop_init_idx = html.index(desktop_init_tag)
     ui_init_idx = html.index('data-init-domain="ui"')
-    assert sensing_idx < desktop_init_idx < ui_init_idx
-
-    # All 12 retained base JS parts remain loaded in index.html.
-    prev_idx = -1
-    for part_name in RETAINED_BASE_JS_PARTS:
-        idx = html.index(f"/static/avatar/avatar-ui-buttons/{part_name}")
-        assert idx > prev_idx, f"Retained base part out of order in index.html: {part_name}"
-        prev_idx = idx
+    assert base_init_idx < sensing_idx < desktop_init_idx < ui_init_idx
 
 
 def test_other_templates_do_not_reference_home_only_avatar_domains():

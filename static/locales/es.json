@@ -22,6 +22,23 @@
         "unavailable": "Marcador no disponible. Activa el temporizador de concentración en el modo de trabajo del dispositivo de control local."
     },
     "companionSession": {
+        "album": {
+            "title": "Su cuaderno",
+            "localCopy": "Copia local",
+            "cover": "Portada de lista",
+            "story": "Relato",
+            "draft": "En curso",
+            "finished": "Terminado",
+            "enlarge": "Ampliar",
+            "collapse": "Contraer",
+            "pair": "Las dos más recientes (de la anterior a la nueva)",
+            "needPair": "Aún no he terminado dos obras de este tipo.",
+            "practice": "El total incluye las reediciones.",
+            "revisit": "Reedición del número {edition}",
+            "canAddTracks": "Ya puedo añadir la lista de canciones en la contraportada.",
+            "canAddEnding": "Ya puedo escribir un final alternativo para un cuento.",
+            "anotherEnding": "Otro final"
+        },
         "workTimer": {
             "focusDone": "Se acabó el tiempo de concentración. Estírate un poco.",
             "restDone": "Se acabó el descanso. Vuelve cuando quieras."
@@ -860,6 +877,9 @@
         }
     },
     "chat": {
+        "noCompletedJournal": "Todavía no ha terminado ningún cuento.",
+        "noCompletedCover": "Todavía no ha terminado ninguna portada de lista de reproducción.",
+        "workReadUnavailable": "No se pudo abrir la obra. Vuelve a intentarlo en un momento.",
         "audioMessageRecord": "Grabar mensaje de voz",
         "audioMessageStop": "Detener y enviar",
         "audioHistoryMessage": "Mensaje de voz",

@@ -9,26 +9,23 @@ const {
   readMigratedPartSource,
   runMigratedPartInContext,
 } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
+const {
+  readAvatarPartSource,
+  extractFunctionSource,
+} = require('./_avatar_base_vm_helper.cjs');
 const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
 const templatePath = path.join(projectRoot, 'templates/index.html');
 const cssPath = path.join(projectRoot, 'static/css/index.css');
-const journeyPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js'
-);
-const actionsPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/idle-actions-and-audio.js'
-);
+const journeyPart = 'idle-journey-and-presentation.js';
+const actionsPart = 'idle-actions-and-audio.js';
 
-function sourceBetween(filePath, startMarker, endMarker) {
-  const source = fs.readFileSync(filePath, 'utf8');
+function sourceBetween(partName, startMarker, endMarker) {
+  const source = readAvatarPartSource(partName, { repoRoot: projectRoot });
   const start = source.indexOf(startMarker);
   const end = source.indexOf(endMarker, start);
-  assert.ok(start >= 0 && end > start, `${path.basename(filePath)} slice not found`);
-  const gravityStart = source.indexOf('function _pauseNekoIdleCat1JourneyForGravity(');
-  const gravityHelper = filePath === journeyPath && gravityStart >= 0
-    ? source.slice(gravityStart, source.indexOf('\n}', gravityStart) + 2) + '\n'
+  assert.ok(start >= 0 && end > start, `${partName} slice not found: ${startMarker} -> ${endMarker}`);
+  const gravityHelper = partName === journeyPart && source.includes('function _pauseNekoIdleCat1JourneyForGravity(')
+    ? extractFunctionSource(source, '_pauseNekoIdleCat1JourneyForGravity') + '\n'
     : '';
   return gravityHelper + source.slice(start, end);
 }
@@ -352,28 +349,22 @@ test('door walk is desktop-only and stays inside the desktop interaction module'
   assert.doesNotMatch(template, /idle-desktop-window-door-walk\.js/);
   assert.match(source, /(?:TARGET_KIND|KIND)\s*=\s*['"]desktop-window-door-walk['"]/);
   assert.doesNotMatch(source, /NekoCatMind/);
-  const journeySource = fs.readFileSync(
-    path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js'),
-    'utf8'
-  );
+  const journeySource = readAvatarPartSource(journeyPart, { repoRoot: projectRoot });
   assert.match(journeySource, /function _tryStartNekoIdleCat1DoorWalk/);
   assert.match(journeySource, /_tryStartNekoIdleCat1DoorWalk\([\s\S]*?button,[\s\S]*?target/);
   const pairStepSource = sourceBetween(
-    journeyPath,
-    'function _stepNekoIdleCat1PairMove(button, startedAt, timestamp)',
+    journeyPart,
+    'function _stepNekoIdleCat1PairMove(',
     'function _startNekoIdleCat1PairMove'
   );
   assert.doesNotMatch(pairStepSource, /_tryStartNekoIdleCat1DoorWalk|solo-small-move/);
   const pairSource = sourceBetween(
-    journeyPath,
+    journeyPart,
     'function _prepareNekoIdleCat1PairMoveStart',
     'function _refreshNekoIdleCat1Observer'
   );
   assert.doesNotMatch(pairSource, /_tryStartNekoIdleCat1DoorWalk|NekoDesktopWindowDoorWalk/);
-  const cancelSource = fs.readFileSync(
-    path.join(projectRoot, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js'),
-    'utf8'
-  );
+  const cancelSource = readAvatarPartSource('idle-drag-and-subactions.js', { repoRoot: projectRoot });
   assert.match(cancelSource, /function _cancelNekoIdleCat1Journey[\s\S]*?NekoDesktopWindowDoorWalk[\s\S]*?recover:\s*false/);
   assert.match(css, /\.neko-desktop-window-door/);
   assert.match(css, /is-cat1-desktop-window-door-clipped/);
@@ -401,8 +392,8 @@ test('the door adapter only accepts the existing minimized-yarn walk', () => {
   };
   vm.createContext(context);
   vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _tryStartNekoIdleCat1DoorWalk(button, target, continuation)',
+    journeyPart,
+    'function _tryStartNekoIdleCat1DoorWalk(',
     'function _getNekoIdleCat1JourneyDoorContinuation'
   ), context);
 
@@ -437,7 +428,7 @@ test('door ownership remains visible through the shared independent-action gate'
   };
   vm.createContext(context);
   vm.runInContext(sourceBetween(
-    actionsPath,
+    actionsPart,
     'function _isNekoIdleDesktopWindowTopEdgeActionActive',
     'function _clearNekoIdleCat1PlayActionTimers'
   ), context);
@@ -477,8 +468,8 @@ test('a new CAT1 minimized-yarn walk enters the ordinary step where the door is 
   };
   vm.createContext(context);
   vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _startNekoIdleCat1Walk(button, target)',
+    journeyPart,
+    'function _startNekoIdleCat1Walk(',
     'function _scheduleNekoIdleCat1WalkStart'
   ), context);
 
@@ -512,8 +503,8 @@ test('an existing pending walk frame remains the only door-check owner', () => {
   };
   vm.createContext(context);
   vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _startNekoIdleCat1Walk(button, target)',
+    journeyPart,
+    'function _startNekoIdleCat1Walk(',
     'function _scheduleNekoIdleCat1WalkStart'
   ), context);
 
@@ -577,9 +568,9 @@ test('an existing walk retries the door on the next frame after the first check 
   };
   vm.createContext(context);
   vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _stepNekoIdleCat1Walk(button, timestamp)',
-    'function _startNekoIdleCat1Walk(button, target)'
+    journeyPart,
+    'function _stepNekoIdleCat1Walk(',
+    'function _startNekoIdleCat1Walk('
   ), context);
 
   context._stepNekoIdleCat1Walk(button, 1000);
@@ -636,14 +627,14 @@ test('the real door runner rechecks a changed blocking window on the next existi
     _finishNekoIdleCat1Walk: () => {},
   });
   vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _tryStartNekoIdleCat1DoorWalk(button, target, continuation)',
+    journeyPart,
+    'function _tryStartNekoIdleCat1DoorWalk(',
     'function _completeNekoIdleCat1WalkActivity'
   ), runtime.context);
   vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _stepNekoIdleCat1Walk(button, timestamp)',
-    'function _startNekoIdleCat1Walk(button, target)'
+    journeyPart,
+    'function _stepNekoIdleCat1Walk(',
+    'function _startNekoIdleCat1Walk('
   ), runtime.context);
 
   runtime.setSharedSilently(sensingResult(1, { x: 400, y: 600, width: 300, height: 150 }));
@@ -683,8 +674,8 @@ test('journey continuation remains owned only while the same walk and target sur
   };
   vm.createContext(context);
   vm.runInContext(sourceBetween(
-    journeyPath,
-    'function _getNekoIdleCat1JourneyDoorContinuation(button, state)',
+    journeyPart,
+    'function _getNekoIdleCat1JourneyDoorContinuation(',
     'function _completeNekoIdleCat1WalkActivity'
   ), context);
   const continuation = context._getNekoIdleCat1JourneyDoorContinuation(button, state);

@@ -2218,9 +2218,9 @@ test('契约：PNGTuber / 猫形态游乐场 / VN Motion 的帧循环均已接�
         assert.match(src, /requestPacedFrame/, file + ' 必须调用 requestPacedFrame');
     }
     const dragSubactionsSrc = read('static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
-    assert.match(dragSubactionsSrc, /typeof state\.frame === 'function'/);
-    assert.match(dragSubactionsSrc, /typeof state\.syncFrame === 'function'/);
-    assert.match(dragSubactionsSrc, /typeof state\.pairMoveFrame === 'function'/);
+    assert.match(dragSubactionsSrc, /typeof state\.frame === ['"]function['"]/);
+    assert.match(dragSubactionsSrc, /typeof state\.syncFrame === ['"]function['"]/);
+    assert.match(dragSubactionsSrc, /typeof state\.pairMoveFrame === ['"]function['"]/);
 
     // 2b. idle-desktop-window-interactions 的 schedulePacedFrame/cancelPacedFrame 必须定义在调用它们的 initDesktopWindowDoorWalk 函数作用域内
     const interactionsSrc = read('static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js');
@@ -2232,8 +2232,8 @@ test('契约：PNGTuber / 猫形态游乐场 / VN Motion 的帧循环均已接�
 
     // 2c. idle-playground.js 默认地面/空中水平阻尼须按 dt*60 缩放，低帧率调度下不改变滑行距离
     const pgSrc = read('static/avatar/avatar-ui-buttons/idle-playground.js');
-    assert.match(pgSrc, /Math\.pow\(_NEKO_IDLE_CAT1_PLAYGROUND_GROUND_DAMPING,\s*Math\.max\(0,\s*dt \* 60\)\)/);
-    assert.match(pgSrc, /Math\.pow\(_NEKO_IDLE_CAT1_PLAYGROUND_HORIZONTAL_DAMPING,\s*Math\.max\(0,\s*dt \* 60\)\)/);
+    assert.match(pgSrc, /Math\.pow\((?:[A-Za-z0-9_$]+\.)?_NEKO_IDLE_CAT1_PLAYGROUND_GROUND_DAMPING,\s*Math\.max\(0,\s*dt \* 60\)\)/);
+    assert.match(pgSrc, /Math\.pow\((?:[A-Za-z0-9_$]+\.)?_NEKO_IDLE_CAT1_PLAYGROUND_HORIZONTAL_DAMPING,\s*Math\.max\(0,\s*dt \* 60\)\)/);
 
     // 3. PNGTuber 对偶协议检查
     for (const sym of [

@@ -191,13 +191,11 @@ test('a mood change hidden by a playing reaction refreshes the idle loop when it
 });
 
 test('a failed sad idle falls back to the versioned base and later sad reactions still show', async () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
   const vm = require('node:vm');
-  const source = fs.readFileSync(path.join(__dirname, '..', '..',
-    'static/avatar/avatar-ui-buttons/methods-return.js'), 'utf8');
+  const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
+  const source = readAvatarPartSource('methods-return.js');
   const start = source.indexOf('const _NEKO_IDLE_RETURN_ART_RETRY_DELAYS_MS');
-  const end = source.indexOf('Object.assign(AvatarButtonMixin.methods', start);
+  const end = source.indexOf('function initMethodsReturn(', start);
   assert.ok(start >= 0 && end > start);
   const r = setup(false);
   vm.runInContext(source.slice(start, end), r.context);

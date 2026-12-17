@@ -84,7 +84,9 @@ def test_sample_pngtuber_manifest_labels_migrated_webp_assets_correctly():
 def test_aliases_point_at_the_same_stemmed_registry_resource():
     # New registry media without a retired twin need no alias; only check that
     # every alias lands on a live registry URL for the same logical asset.
-    registry = (STATIC_DIR / "avatar/avatar-ui-buttons/cat-resource-registry.js").read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts
+
+    registry = read_path_or_parts(STATIC_DIR / "avatar/avatar-ui-buttons/cat-resource-registry.js")
     registry_paths = set(re.findall(r"/static/(assets/cat-resources/[^'\"]+)", registry))
     for legacy, current in LEGACY_STATIC_ASSET_ALIASES.items():
         assert current in registry_paths, current

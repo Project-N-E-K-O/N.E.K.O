@@ -900,9 +900,11 @@ def test_cat_visit_shared_world_is_host_authoritative_and_bounded() -> None:
 
 
 def test_active_cat_visit_reuses_playground_entry_without_starting_solo_world() -> None:
-    source = PLAYGROUND_PATH.read_text(encoding="utf-8")
+    from tests.static_app_parts import read_path_or_parts
+
+    source = read_path_or_parts(PLAYGROUND_PATH)
     block = source.split(
-        "function _handleNekoIdleCat1PlaygroundEntryRequest(event)", 1
+        "function _handleNekoIdleCat1PlaygroundEntryRequest(", 1
     )[1].split("if (typeof window !== 'undefined')", 1)[0]
     assert "window.nekoVisitCatScene" in block
     assert "visitCatScene.isActive()" in block

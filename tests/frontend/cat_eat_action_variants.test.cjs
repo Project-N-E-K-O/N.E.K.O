@@ -1,28 +1,14 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 
-const ROOT = path.resolve(__dirname, '..', '..');
-const CORE_PATH = path.join(
-  ROOT,
-  'static/avatar/avatar-ui-buttons/core.js',
-);
-const ACTIONS_PATH = path.join(
-  ROOT,
-  'static/avatar/avatar-ui-buttons/idle-actions-and-audio.js',
-);
-const DRAG_PATH = path.join(
-  ROOT,
-  'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js',
-);
-const PRESENTATION_PATH = path.join(
-  ROOT,
-  'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js',
-);
-const ACTIONS_SOURCE = fs.readFileSync(ACTIONS_PATH, 'utf8');
-const CORE_SOURCE = fs.readFileSync(CORE_PATH, 'utf8');
+const CONSTANTS_PATH = 'frontend/app-shell/src/avatar/floating-controls/constants.ts';
+const ACTIONS_PATH = 'idle-actions-and-audio.js';
+const DRAG_PATH = 'idle-drag-and-subactions.js';
+const PRESENTATION_PATH = 'idle-journey-and-presentation.js';
+const ACTIONS_SOURCE = readAvatarPartSource(ACTIONS_PATH);
+const CORE_SOURCE = readAvatarPartSource(CONSTANTS_PATH);
 const EAT_SOURCE = ACTIONS_SOURCE.slice(
   0,
   ACTIONS_SOURCE.indexOf('const _NEKO_IDLE_CAT1_VISUAL_ACTION_PROFILES'),
@@ -43,7 +29,7 @@ test('the production eat pool declares exactly the three intended slots', () => 
     /const _NEKO_IDLE_CAT1_EAT_ASSET_SLOTS = Object\.freeze\(\[([\s\S]*?)\]\);/,
   );
   assert.ok(match, 'eat asset slot list');
-  const actualSlots = Array.from(match[1].matchAll(/'([^']+)'/g), (entry) => entry[1]);
+  const actualSlots = Array.from(match[1].matchAll(/['"]([^'"]+)['"]/g), (entry) => entry[1]);
   assert.deepEqual(actualSlots, Array.from(EAT_SLOTS));
 });
 
@@ -276,8 +262,8 @@ test('rejected eat requests do not consume a random selection', () => {
 });
 
 test('all active eat art consumers read the run-scoped variant getter', () => {
-  const dragSource = fs.readFileSync(DRAG_PATH, 'utf8');
-  const presentationSource = fs.readFileSync(PRESENTATION_PATH, 'utf8');
+  const dragSource = readAvatarPartSource(DRAG_PATH);
+  const presentationSource = readAvatarPartSource(PRESENTATION_PATH);
   assert.match(
     dragSource,
     /_isNekoIdleCat1EatActionActive\(button\)[\s\S]*return _getNekoIdleCat1EatActionAssetUrl\(button\)/,

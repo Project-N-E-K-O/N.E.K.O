@@ -15,6 +15,7 @@
 """Protocol constants shared by conversation-settings persistence paths."""
 
 WORK_COMPANION_KEYS = {"hobbies": "companionHobbies", "focus": "companionFocus"}
+FIRST_WORK_MARKER = ".companion-hobbies-default"
 
 ALLOWED_CONVERSATION_SETTINGS = frozenset({
     *WORK_COMPANION_KEYS.values(),

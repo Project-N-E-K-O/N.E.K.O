@@ -85,7 +85,9 @@ def test_appear_starts_without_a_tail_and_bounce_ends_without_one():
 
 
 def _core_constant(name):
-    m = re.search(rf"const {name} = (\d+);", CORE_JS.read_text(encoding="utf-8"))
+    from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
+
+    m = re.search(rf"const {name} = (\d+);", read_avatar_ui_buttons_source())
     assert m, name
     return int(m.group(1))
 

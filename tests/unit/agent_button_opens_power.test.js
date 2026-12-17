@@ -11,10 +11,8 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const METHODS_SOURCE = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/methods-buttons.js'),
-    'utf8'
-);
+const { readAvatarPartSource } = require(path.join(PROJECT_ROOT, 'tests/frontend/_avatar_base_vm_helper.cjs'));
+const METHODS_SOURCE = readAvatarPartSource('methods-buttons.js', { repoRoot: PROJECT_ROOT });
 
 class FakeElement {
     constructor(tagName) {
@@ -83,6 +81,9 @@ function load({ popupOpen = false, withHud = true, tutorial = {}, needsStream = 
         AvatarButtonMixin, clearTimeout, console, document, setTimeout, window
     });
     vm.runInContext(METHODS_SOURCE, context, { filename: 'methods-buttons.js' });
+    if (typeof context.initMethodsButtons === 'function') {
+        context.initMethodsButtons();
+    }
 
     const Proto = {};
     AvatarButtonMixin.methods.buttons(Proto, 'live2d', {});

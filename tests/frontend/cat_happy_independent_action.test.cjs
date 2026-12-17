@@ -5,16 +5,19 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const ACTIONS_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-actions-and-audio.js');
-const ASSETS_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-assets-and-question.js');
-const DRAG_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js');
-const RETURN_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/methods-return.js');
-const PRESENTATION_PATH = path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js');
-const ACTIONS_SOURCE = fs.readFileSync(ACTIONS_PATH, 'utf8');
-const ASSETS_SOURCE = fs.readFileSync(ASSETS_PATH, 'utf8');
-const DRAG_SOURCE = fs.readFileSync(DRAG_PATH, 'utf8');
-const RETURN_SOURCE = fs.readFileSync(RETURN_PATH, 'utf8');
-const PRESENTATION_SOURCE = fs.readFileSync(PRESENTATION_PATH, 'utf8');
+const {
+  readAvatarPartSource,
+  extractFunctionSource,
+} = require('./_avatar_base_vm_helper.cjs');
+const ACTIONS_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-actions-and-audio.ts');
+const DRAG_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-drag-and-subactions.ts');
+const RETURN_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/floating-controls/methods-return.ts');
+const PRESENTATION_PATH = path.join(ROOT, 'frontend/app-shell/src/avatar/cat-playground/idle-journey-and-presentation.ts');
+const ACTIONS_SOURCE = readAvatarPartSource('idle-actions-and-audio.js');
+const ASSETS_SOURCE = readAvatarPartSource('idle-assets-and-question.js');
+const DRAG_SOURCE = readAvatarPartSource('idle-drag-and-subactions.js');
+const RETURN_SOURCE = readAvatarPartSource('methods-return.js');
+const PRESENTATION_SOURCE = readAvatarPartSource('idle-journey-and-presentation.js');
 
 const CASES = Object.freeze({
   happy: Object.freeze({
@@ -219,8 +222,11 @@ function cssDeclarations(source, selector) {
 function javascriptFilesUnder(directory) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const target = path.join(directory, entry.name);
-    if (entry.isDirectory()) return javascriptFilesUnder(target);
-    return entry.isFile() && entry.name.endsWith('.js') ? [target] : [];
+    if (entry.isDirectory()) {
+      if (path.relative(ROOT, target).replace(/\\/g, '/') === 'static/dist') return [];
+      return javascriptFilesUnder(target);
+    }
+    return entry.isFile() && (entry.name.endsWith('.js') || (entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts'))) ? [target] : [];
   });
 }
 
@@ -433,8 +439,8 @@ async function flush() {
 
 test('every visual action shares one kernel with an explicit profile and request API', () => {
   const source = visualSource();
-  assert.match(source, /function _playNekoIdleCat1VisualAction\(button, actionKey, options = \{\}\)/);
-  assert.match(source, /function _cancelNekoIdleCat1VisualAction\(button, options = \{\}\)/);
+  assert.match(source, /function _playNekoIdleCat1VisualAction\(\s*button\s*,\s*actionKey\s*,\s*options\s*=\s*\{\}\s*\)/);
+  assert.match(source, /function _cancelNekoIdleCat1VisualAction\(\s*button\s*,\s*options\s*=\s*\{\}\s*\)/);
   assert.doesNotMatch(source, /_beginNekoCatMindStateAction\s*\(/);
   const h = harness();
   assert.deepEqual(Object.keys(h.context.profiles).sort(), Object.keys(ALL_CASES).sort());
@@ -461,15 +467,15 @@ test('every visual action shares one kernel with an explicit profile and request
   vm.runInContext(between(
     ACTIONS_SOURCE,
     'function _requestNekoIdleCat1HappyPresentation',
-    "if (typeof window !== 'undefined') {\n    const presentationApi = {",
+    'function _getNekoIdleCat1PlayActionState',
     'explicit visual presentation APIs',
   ), h.context, { filename: ACTIONS_PATH });
-  vm.runInContext(between(
-    ACTIONS_SOURCE,
-    "if (typeof window !== 'undefined') {\n    const presentationApi = {",
-    'function _getNekoIdleCat1PlayActionState',
-    'public presentation API registration',
-  ), h.context, { filename: ACTIONS_PATH });
+  vm.runInContext(
+    extractFunctionSource(ACTIONS_SOURCE, 'initIdleActionsAndAudio'),
+    h.context,
+    { filename: ACTIONS_PATH },
+  );
+  h.context.initIdleActionsAndAudio();
   for (const [key, entry] of Object.entries(ALL_CASES)) {
     const requestOptions = { source: key };
     assert.equal(typeof h.context.window.NekoCatIdlePresentation[entry.requestApi], 'function');
@@ -1358,7 +1364,7 @@ test('CAT1 right-click gives stroke 50% and splits the other 50% across five ind
   const source = between(
     RETURN_SOURCE,
     'const _NEKO_IDLE_CAT1_VISUAL_ACTION_OTHER_RANDOM_REQUESTS',
-    'Object.assign(AvatarButtonMixin.methods',
+    'function initMethodsReturn(',
     'visual action random contextmenu',
   );
   const expectedOtherRequests = [
@@ -1464,7 +1470,7 @@ test('CAT2 and CAT3 right-click demote to CAT1 and request scared with the share
   const source = between(
     RETURN_SOURCE,
     'const _NEKO_IDLE_CAT1_VISUAL_ACTION_OTHER_RANDOM_REQUESTS',
-    'Object.assign(AvatarButtonMixin.methods',
+    'function initMethodsReturn(',
     'sleep-tier scared contextmenu',
   );
   for (const initialTier of ['cat2', 'cat3']) {
@@ -1525,7 +1531,7 @@ test('sleep-tier rejected request neither demotes nor consumes the context menu'
   const source = between(
     RETURN_SOURCE,
     'const _NEKO_IDLE_CAT1_VISUAL_ACTION_OTHER_RANDOM_REQUESTS',
-    'Object.assign(AvatarButtonMixin.methods',
+    'function initMethodsReturn(',
     'sleep-tier rejected contextmenu',
   );
   let demotions = 0;
@@ -1561,7 +1567,7 @@ test('sleep-tier right-click stays atomic while a transition hard gate is active
   const source = between(
     RETURN_SOURCE,
     'const _NEKO_IDLE_CAT1_VISUAL_ACTION_OTHER_RANDOM_REQUESTS',
-    'Object.assign(AvatarButtonMixin.methods',
+    'function initMethodsReturn(',
     'sleep-tier scared contextmenu',
   );
   let demotions = 0;
@@ -1651,8 +1657,12 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
   const wrapperPattern = wrappers.length
     ? new RegExp(`(?:${wrappers.join('|')})\\s*\\(`)
     : null;
-  for (const filename of javascriptFilesUnder(path.join(ROOT, 'static'))) {
+  for (const filename of [
+    ...javascriptFilesUnder(path.join(ROOT, 'static')),
+    ...javascriptFilesUnder(path.join(ROOT, 'frontend/app-shell/src')),
+  ]) {
     if (filename === ACTIONS_PATH || filename === RETURN_PATH) continue;
+    if (path.relative(ROOT, filename).replace(/\\/g, '/') === 'frontend/app-shell/src/avatar/floating-controls/index.ts') continue;
     const source = fs.readFileSync(filename, 'utf8');
     const relative = path.relative(ROOT, filename);
     assert.doesNotMatch(source, requestPattern, `${relative} has no additional visual action trigger`);
@@ -1671,7 +1681,9 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
     'static/app/app-cat-mind.js',
     'static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js',
   ]) {
-    const source = fs.readFileSync(path.join(ROOT, relative), 'utf8');
+    const source = relative.startsWith('static/avatar/avatar-ui-buttons/')
+      ? readAvatarPartSource(relative)
+      : fs.readFileSync(path.join(ROOT, relative), 'utf8');
     assert.doesNotMatch(source, catMindPattern,
       `${relative} does not register these visual-only actions`);
   }
@@ -1685,7 +1697,7 @@ test('individual visual APIs stay presentation-only while Cat Mind uses grouped 
     /CAT1_INACTIVE_SAD:\s*'cat1_inactive_sad'/,
   );
   assert.match(
-    fs.readFileSync(path.join(ROOT, 'static/avatar/avatar-ui-buttons/idle-assets-and-question.js'), 'utf8'),
+    ASSETS_SOURCE,
     /_playNekoCatMindIdleRandomVisualAction/,
   );
 });
@@ -1698,7 +1710,7 @@ test('all interruption paths cancel the shared owner and action CSS does not alt
     'static/avatar/avatar-ui-buttons/idle-playground.js',
     'static/avatar/avatar-ui-buttons/methods-return.js',
   ]) {
-    const source = fs.readFileSync(path.join(ROOT, relative), 'utf8');
+    const source = readAvatarPartSource(relative);
     assert.match(source, /_cancelNekoIdleCat1VisualAction\s*\(/, `${relative} cancels visual owner`);
     assert.doesNotMatch(source, /_cancelNekoIdleCat1HappyAction\s*\(/, `${relative} has no happy-only cleanup`);
   }
@@ -1726,7 +1738,7 @@ test('all interruption paths cancel the shared owner and action CSS does not alt
 
   const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
   const transitionSource = readMigratedPartSource('static/app/app-ui/return-transitions.js', { repoRoot: ROOT });
-  assert.match(transitionSource, /'is-cat1-visual-action'/);
+  assert.match(transitionSource, /['"]is-cat1-visual-action['"]/);
   assert.match(transitionSource, /removeAttribute\(['"]data-neko-cat1-visual-action['"]\)/);
   assert.match(transitionSource, /removeAttribute\(['"]data-neko-cat1-visual-layout['"]\)/);
   assert.match(
@@ -1798,9 +1810,9 @@ test('wide and tall visual layouts compensate once in each rendering context', (
         `${entry.layout} main relies on flex placement instead of a second ${property} shift`);
     }
   }
-  assert.match(RETURN_SOURCE, /display:\s*'flex'/);
-  assert.match(RETURN_SOURCE, /alignItems:\s*'center'/);
-  assert.match(RETURN_SOURCE, /justifyContent:\s*'center'/);
+  assert.match(RETURN_SOURCE, /display:\s*['"]flex['"]/);
+  assert.match(RETURN_SOURCE, /alignItems:\s*['"]center['"]/);
+  assert.match(RETURN_SOURCE, /justifyContent:\s*['"]center['"]/);
 });
 
 test('outside Playground only the hiss reports playback start, and only after its art loads', async () => {
@@ -1868,8 +1880,8 @@ test('delayed visual action sound schedules before the finish timer even when du
 test('_startNekoIdleSound logs rejection, retries once on pointerdown for NotAllowedError, and cleans up on stop', async () => {
   const soundSlice = between(
     ASSETS_SOURCE,
-    'function _stopNekoIdleSoundAudio(state)',
-    'function _playNekoIdleSound(state, src, volume)',
+    'function _stopNekoIdleSoundAudio(',
+    'function _playNekoIdleSound(',
     'idle sound helpers'
   );
   const warnings = [];
@@ -1992,8 +2004,8 @@ test('_startNekoIdleSound logs rejection, retries once on pointerdown for NotAll
 test('_getNekoIdleGifDurationMs does not permanently cache transient fetch failures', async () => {
   const gifSlice = between(
     DRAG_SOURCE,
-    'function _getNekoIdleGifDurationMs(src)',
-    'function _getNekoIdleAnimationDurationMs(src)',
+    'function _getNekoIdleGifDurationMs(',
+    'function _getNekoIdleAnimationDurationMs(',
     'gif duration cache'
   );
   let attempt = 0;
