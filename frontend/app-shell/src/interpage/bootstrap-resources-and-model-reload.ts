@@ -535,6 +535,7 @@ declare global {
         _modelReloadKey?: string;
         _modelReloadPromise?: Promise<any>;
         __nekoTemporaryAvatarOverrideActive?: boolean;
+        __nekoTemporaryAvatarOverrideToken?: number;
         _pendingModelReload?: {
             targetLanlanName: string;
             reloadOptions: Record<string, any>;
@@ -1643,7 +1644,9 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         : null);
 
                 window.lanlan_config = window.lanlan_config || {};
-                window.lanlan_config.lighting = nextLighting;
+                if (newModelType !== 'pngtuber') {
+                    window.lanlan_config.lighting = nextLighting;
+                }
 
                 console.log('[Model] 模型切换:', {
                     oldType: oldModelType,
@@ -2159,6 +2162,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                         window.pngtuberManager.resumeRendering();
                     }
                     if (window.lanlan_config) {
+                        window.lanlan_config.lighting = nextLighting;
                         window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                     }
                     window.cubism4Model = '';
@@ -2342,6 +2346,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     window.lanlan_config.model_type = newModelType;
                     window.lanlan_config.live3d_sub_type = live3dSubType;
                 }
+                window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
                 window.__nekoTemporaryAvatarOverrideActive = Boolean(temporaryConfig);
 
                 // 5. Success toast
@@ -2364,6 +2369,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     throw new Error(data.error || 'page_config_failed');
                 }
             }
+            return reloadSucceeded;
         } catch (error: any) {
             console.error('[Model] 模型热切换失败:', error);
             if (activeMmdLoadingSessionId) {
@@ -2421,6 +2427,7 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
             if (throwOnError) {
                 throw error;
             }
+            return false;
         } finally {
             if (preparedLive2DModel && window.live2dManager?.currentModel !== preparedLive2DModel) {
                 try {

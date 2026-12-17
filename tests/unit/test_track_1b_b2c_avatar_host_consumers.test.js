@@ -2699,6 +2699,8 @@ test('13. R6 regressions: model-sync & tutorial restoreOverride clear temporary 
             snapshotPayload: {},
             restoring: false,
             proactiveRuntimeHold: true,
+            ownsTemporaryAvatarOverride: true,
+            temporaryAvatarOverrideToken: null,
         };
         await controller.restoreOverride();
         assert.equal(
@@ -2801,5 +2803,361 @@ test('13. R6 regressions: model-sync & tutorial restoreOverride clear temporary 
         assert.equal(preparingLoadCalls, 0, 'preparing VRM with matching URL must not double-trigger loadModel');
     } finally {
         prepVm.cleanup();
+    }
+});
+
+test('14. R8 regressions: ownership token isolation, PNGTuber lighting/bool return, tutorial restore propagation, hidden cold-init defer & Workshop full-path VRM compare', async () => {
+    // (1) handleModelReload returns exact boolean false on {success:false} and preserves existing lighting on PNGTuber abort.
+    {
+        const doc = makeFakeDocument();
+        const l1Lighting = { ambient: 0.42, main: 0.9 };
+        let pngAbort = true;
+        let nextPageConfig = {
+            success: true,
+            model_type: 'pngtuber',
+            model_path: '/png/a.png',
+            pngtuber: { idle_image: '/png/a.png' },
+            lighting: { ambient: 0.99 },
+        };
+        const win = {
+            document: doc,
+            lanlan_config: { lanlan_name: 'Neko', model_type: 'live2d', live3d_sub_type: '', lighting: l1Lighting },
+            appState: { isSwitchingCatgirl: false, _switchAttemptCounter: 1 },
+            isMainUIHiddenByModelManager: () => false,
+            loadPNGTuberAvatar: async (_cfg, opts) => {
+                if (pngAbort) {
+                    if (opts && opts.resultTarget) {
+                        opts.resultTarget.aborted = true;
+                        opts.resultTarget.reason = 'test-aborted';
+                    }
+                    return;
+                }
+                if (opts && opts.resultTarget) {
+                    opts.resultTarget.mounted = true;
+                }
+            },
+            showStatusToast() {},
+            console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+            setTimeout,
+            clearTimeout,
+        };
+        win.window = win;
+        const ctx = vm.createContext({
+            window: win,
+            self: win,
+            document: doc,
+            lanlan_config: win.lanlan_config,
+            console: win.console,
+            setTimeout,
+            clearTimeout,
+            fetch: async () => ({ ok: true, json: async () => nextPageConfig }),
+            BroadcastChannel: undefined,
+        });
+        const rt = {
+            mod: {},
+            S: win.appState,
+            ICEBREAKER_BRIDGE_STORAGE_KEY: 'neko_icebreaker',
+            INTERPAGE_BUS_TOPIC: 'interpage',
+            CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS: 500,
+            _lastCrossWindowIdleActivityAt: 0,
+            yuiGuideTargetGeometryRegistry: null,
+            yuiGuideBridgeCommandBus: null,
+            nekoBroadcastChannel: null,
+            _isRelayingYuiGuideHandoffSent: false,
+            handleNekoBroadcastMessage: null,
+        };
+        const modExports = runMigratedPartInContext(
+            'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+            ctx,
+            { repoRoot: REPO_ROOT }
+        );
+        modExports.initBootstrapResourcesAndModelReload(rt);
+
+        const abortedRes = await rt.handleModelReload('Neko', { suppressToast: true });
+        assert.equal(abortedRes, false, 'aborted PNGTuber reload must return boolean false');
+        assert.deepEqual(win.lanlan_config.lighting, l1Lighting, 'aborted PNGTuber reload must preserve existing lighting L1');
+        assert.equal(win.lanlan_config.model_type, 'live2d', 'aborted PNGTuber reload must restore model_type');
+
+        // Direct caller on {success:false} must receive boolean false (not undefined)
+        win._lastModelReloadKey = '';
+        win._lastModelReloadAt = 0;
+        nextPageConfig = { success: false, error: 'backend_error' };
+        const failedRes = await rt.handleModelReload('Neko', { suppressToast: true });
+        assert.equal(failedRes, false, 'direct handleModelReload caller on {success:false} must receive boolean false');
+    }
+
+    // (2) app-chat-sync.js: stale rollback after role switch OR same-role newer override takeover must not overwrite __nekoTemporaryAvatarOverrideActive;
+    //     receipt.applied after same-role newer override takeover must not clear the newer override.
+    {
+        let mode = 'role-switch-rollback';
+        const syncVm = createHostVm(
+            ['static/app/app-chat-sync.js'],
+            {
+                lanlan_config: { lanlan_name: 'RoleA', model_type: 'live2d', live3d_sub_type: '' },
+                appState: { isSwitchingCatgirl: false, _switchAttemptCounter: 1 },
+                __nekoTemporaryAvatarOverrideActive: true,
+                __nekoTemporaryAvatarOverrideToken: 10,
+                live2dManager: {
+                    _lastLoadedModelPath: '/synced/a.model3.json',
+                    _modelLoadState: 'ready',
+                    getCurrentModel: () => ({ id: 'a' }),
+                },
+                handleModelReload: async (_name, opts) => {
+                    if (opts && opts.temporaryConfig) {
+                        syncVm.win.__nekoTemporaryAvatarOverrideToken = (syncVm.win.__nekoTemporaryAvatarOverrideToken || 0) + 1;
+                        syncVm.win.__nekoTemporaryAvatarOverrideActive = true;
+                        return true;
+                    }
+                    // Rollback path: simulate Role B taking over and clearing override before rollback returns false.
+                    if (mode === 'role-switch-rollback') {
+                        syncVm.win.lanlan_config.lanlan_name = 'RoleB';
+                        syncVm.win.appState._switchAttemptCounter += 1;
+                        syncVm.win.__nekoTemporaryAvatarOverrideToken += 1;
+                        syncVm.win.__nekoTemporaryAvatarOverrideActive = false;
+                        return false;
+                    }
+                    return false;
+                },
+                fetch: async (url, init) => {
+                    const s = String(url);
+                    if (s.includes('/api/chat-sync/status')) {
+                        return { ok: true, json: async () => ({ characters: [{ displayName: syncVm.win.lanlan_config.lanlan_name, characterSyncId: 'u1' }] }) };
+                    }
+                    if (s.includes('/api/chat-sync/characters/u1/model-sync/tok-1') && init?.method === 'POST') {
+                        if (mode === 'same-role-new-owner-on-receipt') {
+                            // Newer override (e.g. tutorial) takes ownership on the SAME character while POST is in flight.
+                            syncVm.win.__nekoTemporaryAvatarOverrideToken += 1;
+                            syncVm.win.__nekoTemporaryAvatarOverrideActive = true;
+                            return { ok: true, json: async () => ({ applied: true }) };
+                        }
+                        return { ok: true, json: async () => ({ applied: false }) };
+                    }
+                    if (s.includes('/api/chat-sync/characters/u1/model-sync')) {
+                        return { ok: true, json: async () => ({ candidate: { name: syncVm.win.lanlan_config.lanlan_name, token: 'tok-1', path: '/synced/a.model3.json' } }) };
+                    }
+                    return { ok: true, json: async () => ({}) };
+                },
+            }
+        );
+        try {
+            await syncVm.win.nekoChatSync.notifyMediaChanged();
+            assert.equal(
+                syncVm.win.__nekoTemporaryAvatarOverrideActive,
+                false,
+                'Role A stale rollback must not write back old true over Role B cleared override'
+            );
+
+            // Same character: newer override takes over during POST receipt -> receipt.applied must NOT clear newer owner's true.
+            mode = 'same-role-new-owner-on-receipt';
+            syncVm.win.lanlan_config.lanlan_name = 'RoleA';
+            syncVm.win.__nekoTemporaryAvatarOverrideActive = false;
+            await syncVm.win.nekoChatSync.notifyMediaChanged();
+            assert.equal(
+                syncVm.win.__nekoTemporaryAvatarOverrideActive,
+                true,
+                'receipt.applied must not clear __nekoTemporaryAvatarOverrideActive after a newer override took ownership on the same character'
+            );
+        } finally {
+            syncVm.cleanup();
+        }
+    }
+
+    // (3) TutorialAvatarReloadController: prep failure before reloadModel must NOT clear model-sync's __nekoTemporaryAvatarOverrideActive
+    //     while still releasing proactiveRuntimeHold; restoreOverride returning false triggers fallback when not switching,
+    //     and defers safely when isSwitchingCatgirl is true.
+    {
+        let showCurrentModelCalls = 0;
+        let reloadModelCalls = 0;
+        let nextRestoreReturn = false;
+        const tutVm = createHostVm(
+            ['static/tutorial/avatar/reload-controller.js'],
+            {
+                __nekoTemporaryAvatarOverrideActive: true,
+                __nekoTemporaryAvatarOverrideToken: 5,
+                lanlan_config: { lanlan_name: 'Neko', model_type: 'pngtuber' },
+                appState: { isSwitchingCatgirl: false },
+                showCurrentModel: async () => { showCurrentModelCalls += 1; },
+            }
+        );
+        try {
+            const controller = tutVm.win.TutorialAvatarReloadController.createController({
+                host: { id: 'tut-host' },
+                resolveCurrentName: async () => '',
+                reloadModel: async () => {
+                    reloadModelCalls += 1;
+                    return nextRestoreReturn;
+                },
+                applyIdentityOverride: () => {},
+            });
+            await assert.rejects(() => controller.beginOverride(), /name unavailable/);
+            assert.equal(
+                tutVm.win.__nekoTemporaryAvatarOverrideActive,
+                true,
+                'tutorial prep failure before reloadModel must NOT clear model-sync temporary override'
+            );
+            assert.equal(controller.isProactiveRuntimeHeld(), false, 'proactiveRuntimeHold must be released on prep failure');
+
+            // Non-switch false return from reloadModel must trigger showCurrentModel fallback.
+            controller.override = {
+                currentName: 'Neko',
+                snapshotPayload: { model_type: 'pngtuber' },
+                restoring: false,
+                proactiveRuntimeHold: true,
+                ownsTemporaryAvatarOverride: true,
+                temporaryAvatarOverrideToken: 5,
+            };
+            await controller.restoreOverride();
+            assert.equal(showCurrentModelCalls, 1, 'restoreOverride must invoke showCurrentModel fallback when reloadModel returns false outside role switch');
+            assert.equal(tutVm.win.__nekoTemporaryAvatarOverrideActive, false, 'owned tutorial override must be cleared after restore');
+
+            // In-flight role switch returning false must NOT invoke showCurrentModel during switch,
+            // and must retry once switch fails back to the same character.
+            showCurrentModelCalls = 0;
+            reloadModelCalls = 0;
+            tutVm.win.appState.isSwitchingCatgirl = true;
+            controller.override = {
+                currentName: 'Neko',
+                snapshotPayload: { model_type: 'pngtuber' },
+                restoring: false,
+                proactiveRuntimeHold: true,
+                ownsTemporaryAvatarOverride: true,
+                temporaryAvatarOverrideToken: tutVm.win.__nekoTemporaryAvatarOverrideToken,
+            };
+            await controller.restoreOverride();
+            assert.equal(showCurrentModelCalls, 0, 'in-flight role switch must not trigger showCurrentModel collision');
+            assert.equal(reloadModelCalls, 1);
+            nextRestoreReturn = true;
+            tutVm.win.appState.isSwitchingCatgirl = false;
+            await new Promise((r) => setTimeout(r, 220));
+            assert.equal(reloadModelCalls, 2, 'deferred restore must retry after role switch finishes on the same character');
+        } finally {
+            tutVm.cleanup();
+        }
+    }
+
+    // (4) vrm-init.js: hidden-by-Model-Manager with UNINITIALIZED vrmManager must defer initThreeJS (no render loop / no unhide).
+    {
+        let initCalls = 0;
+        let loadCalls = 0;
+        const coldVrmMgr = {
+            _isInitialized: false,
+            _isDisposed: false,
+            _animationFrameId: null,
+            scene: null,
+            camera: null,
+            renderer: null,
+            currentModel: null,
+            async initThreeJS() {
+                initCalls += 1;
+                this._isInitialized = true;
+                this._animationFrameId = 99;
+            },
+            async loadModel() { loadCalls += 1; },
+        };
+        const coldVm = createHostVm(
+            ['static/vrm/vrm-init.js'],
+            {
+                VRM_PATHS: { isLoaded: true },
+                convertVRMModelPath: (p) => p,
+                lanlan_config: { lanlan_name: 'Miko', model_type: 'live2d', live3d_sub_type: '' },
+                isMainUIHiddenByModelManager: () => true,
+                vrmManager: coldVrmMgr,
+                fetch: async () => ({
+                    ok: true,
+                    json: async () => ({
+                        '猫娘': {
+                            Miko: {
+                                model_type: 'live3d',
+                                live3d_sub_type: 'vrm',
+                                _reserved: { avatar: { live3d_sub_type: 'vrm', vrm: { model_path: '/user_vrm/miko.vrm' } } },
+                            },
+                        },
+                    }),
+                }),
+            }
+        );
+        try {
+            coldVm.win.VRM_PATHS.isLoaded = true;
+            coldVm.win.vrmManager = coldVrmMgr;
+            await coldVm.win.checkAndLoadVRM();
+            assert.equal(initCalls, 0, 'hidden-by-model-manager check must defer cold initThreeJS');
+            assert.equal(loadCalls, 0, 'hidden-by-model-manager check must not load VRM while cold-deferred');
+            assert.equal(coldVrmMgr._animationFrameId, null, 'render loop must not start while hidden');
+        } finally {
+            coldVm.cleanup();
+        }
+    }
+
+    // (5) vrm-init.js: Workshop VRM comparison uses full normalized path (keeps item ID), while matching equivalent URL encodings.
+    {
+        let serverPath = '/workshop/202/same.vrm';
+        const loadedUrls = [];
+        const wsVrmMgr = {
+            _isInitialized: true,
+            _isDisposed: false,
+            _loadState: 'ready',
+            _isLoadingModel: false,
+            _activeLoadToken: 1,
+            scene: {},
+            camera: {},
+            renderer: { domElement: null },
+            currentModel: { url: '/workshop/101/same.vrm', vrm: { scene: {} } },
+            async loadModel(url) {
+                loadedUrls.push(url);
+                this._activeLoadToken += 1;
+                this.currentModel = { url, vrm: { scene: {} } };
+                this._loadState = 'ready';
+            },
+            resumeRendering() {},
+            setupFloatingButtons() {},
+        };
+        const wsVm = createHostVm(
+            ['static/vrm/vrm-init.js'],
+            {
+                VRM_PATHS: { isLoaded: true },
+                convertVRMModelPath: (p) => p,
+                _vrmPathUtils: {
+                    getFilename: (p) => String(p || '').split('/').pop(),
+                    normalizePath: (p) => String(p || '').toLowerCase(),
+                },
+                lanlan_config: { lanlan_name: 'Miko', model_type: 'live3d', live3d_sub_type: 'vrm' },
+                isMainUIHiddenByModelManager: () => false,
+                vrmManager: wsVrmMgr,
+                fetch: async () => ({
+                    ok: true,
+                    json: async () => ({
+                        '猫娘': {
+                            Miko: {
+                                model_type: 'live3d',
+                                live3d_sub_type: 'vrm',
+                                _reserved: { avatar: { live3d_sub_type: 'vrm', vrm: { model_path: serverPath } } },
+                            },
+                        },
+                    }),
+                }),
+            }
+        );
+        try {
+            wsVm.win.VRM_PATHS.isLoaded = true;
+            wsVm.win.vrmManager = wsVrmMgr;
+            await wsVm.win.checkAndLoadVRM();
+            assert.deepEqual(
+                loadedUrls,
+                ['/workshop/202/same.vrm'],
+                'different Workshop item IDs with identical filename must reload'
+            );
+
+            // Equivalent URL encoding for the same Workshop asset must skip duplicate reload.
+            wsVrmMgr.currentModel = { url: '/workshop/202/my%20avatar.vrm', vrm: { scene: {} } };
+            serverPath = '/workshop/202/my avatar.vrm';
+            await wsVm.win.checkAndLoadVRM();
+            assert.equal(
+                loadedUrls.length,
+                1,
+                'equivalent URL-encoded Workshop path must skip duplicate reload'
+            );
+        } finally {
+            wsVm.cleanup();
+        }
     }
 });

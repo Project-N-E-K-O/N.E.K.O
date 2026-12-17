@@ -1195,6 +1195,10 @@ window.checkAndLoadVRM = async function () {
 
         // 7. 初始化Three.js场景，传入光照配置（如果存在）
         if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
+            if (isHiddenByModelManager()) {
+                console.debug('[VRM Check] 主界面被模型管理器隐藏，推迟 VRM 冷初始化与渲染循环启动');
+                return;
+            }
             const lightingConfig = catgirlConfig.lighting || null;
             try {
                 await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
@@ -1213,41 +1217,51 @@ window.checkAndLoadVRM = async function () {
 
         const isLocalFileUrl = value => /^\/(?:user_vrm|static\/vrm|workshop)\//.test(value || '');
         if (isLocalFileUrl(currentModelUrl) && isLocalFileUrl(modelUrl)) {
-            // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
-            const getFilename = window._vrmPathUtils?.getFilename;
-            const normalizePath = window._vrmPathUtils?.normalizePath;
+            // Normalize local path segments without turning encoded delimiters
+            // into URL query/fragment syntax. Custom URLs retain exact identity.
+            const normalizeLocalUrl = (value) => {
+                try {
+                    const url = new URL(value, 'http://vrm.local');
+                    return url.pathname.split('/').map(segment =>
+                        encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
+                }
+                catch (_) { return value; }
+            };
+            const currentPath = normalizeLocalUrl(currentModelUrl);
+            const newPath = normalizeLocalUrl(modelUrl);
+            const isWorkshopUrl = value => /^\/workshop\//i.test(value || '');
 
-            if (!getFilename || !normalizePath) {
-                console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
-                needReload = true;
-            } else {
-                // Normalize local path segments without turning encoded delimiters
-                // into URL query/fragment syntax. Custom URLs retain exact identity.
-                const normalizeLocalUrl = (value) => {
-                    try {
-                        const url = new URL(value, 'http://vrm.local');
-                        return url.pathname.split('/').map(segment =>
-                            encodeURIComponent(decodeURIComponent(segment))).join('/') + url.search + url.hash;
-                    }
-                    catch (_) { return value; }
-                };
-                const currentPath = normalizeLocalUrl(currentModelUrl);
-                const newPath = normalizeLocalUrl(modelUrl);
-                const currentFilename = getFilename(currentPath);
-                const newFilename = getFilename(newPath);
-
-                // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
-                if (currentFilename && newFilename && currentFilename === newFilename) {
+            if (isWorkshopUrl(currentPath) || isWorkshopUrl(newPath)) {
+                // Workshop 资产按项目 ID 与子目录隔离，不同项目可能共用相同文件名，
+                // 仅当规范化完整路径一致时视为同一资产（等价 URL 编码已在 normalizeLocalUrl 中对齐）。
+                if (currentPath === newPath) {
                     needReload = false;
+                }
+            } else {
+                // 使用共享的路径处理工具函数（避免与 vrm-core.js 重复）
+                const getFilename = window._vrmPathUtils?.getFilename;
+                const normalizePath = window._vrmPathUtils?.normalizePath;
+
+                if (!getFilename || !normalizePath) {
+                    console.warn('[VRM Init] 路径处理工具函数未初始化，跳过路径比较');
+                    needReload = true;
                 } else {
-                    // 如果文件名不同，尝试规范化路径匹配
-                    const normalizedCurrent = normalizePath(currentPath);
-                    const normalizedNew = normalizePath(newPath);
-                    if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
+                    const currentFilename = getFilename(currentPath);
+                    const newFilename = getFilename(newPath);
+
+                    // 首先尝试文件名匹配（最宽松，处理路径前缀差异）
+                    if (currentFilename && newFilename && currentFilename === newFilename) {
                         needReload = false;
-                    } else if (currentModelUrl === modelUrl) {
-                        // 最后尝试完整路径精确匹配
-                        needReload = false;
+                    } else {
+                        // 如果文件名不同，尝试规范化路径匹配
+                        const normalizedCurrent = normalizePath(currentPath);
+                        const normalizedNew = normalizePath(newPath);
+                        if (normalizedCurrent && normalizedNew && normalizedCurrent === normalizedNew) {
+                            needReload = false;
+                        } else if (currentModelUrl === modelUrl) {
+                            // 最后尝试完整路径精确匹配
+                            needReload = false;
+                        }
                     }
                 }
             }

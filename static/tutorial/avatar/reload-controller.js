@@ -102,7 +102,9 @@
                 : '';
             this.override = {
                 activePrefix: activePrefix,
-                restoreRequested: false
+                restoreRequested: false,
+                ownsTemporaryAvatarOverride: false,
+                temporaryAvatarOverrideToken: null
             };
             const override = this.override;
             const ensureOverrideActive = () => {
@@ -154,10 +156,27 @@
                 }
                 ensureOverrideActive();
                 this.setPreparing(true);
-                await this.reloadModel(currentName, tutorialModelPayload, {
-                    temporary: true,
-                    deferRevealPrepared
-                });
+                const tokenBeforeTutorialReload = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+                try {
+                    await this.reloadModel(currentName, tutorialModelPayload, {
+                        temporary: true,
+                        deferRevealPrepared
+                    });
+                    const tokenAfterTutorialReload = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+                    if (tokenAfterTutorialReload === tokenBeforeTutorialReload) {
+                        window.__nekoTemporaryAvatarOverrideToken = tokenBeforeTutorialReload + 1;
+                        window.__nekoTemporaryAvatarOverrideActive = true;
+                    }
+                    override.ownsTemporaryAvatarOverride = true;
+                    override.temporaryAvatarOverrideToken = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+                } catch (reloadErr) {
+                    const tokenAfterErr = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+                    if (tokenAfterErr !== tokenBeforeTutorialReload && window.__nekoTemporaryAvatarOverrideActive === true) {
+                        override.ownsTemporaryAvatarOverride = true;
+                        override.temporaryAvatarOverrideToken = tokenAfterErr;
+                    }
+                    throw reloadErr;
+                }
                 ensureOverrideActive();
                 this.setPreparing(true);
                 this.applyIdentityOverride({
@@ -230,6 +249,7 @@
             override.restoring = true;
 
             const restorePromise = Promise.resolve().then(async () => {
+                let needsDeferredSwitchRestore = false;
                 try {
                     this.clearViewportWatcher();
                     this.revealPrepared();
@@ -238,7 +258,17 @@
                         return;
                     }
 
-                    await this.reloadModel(currentName, snapshotPayload || {});
+                    const restored = await this.reloadModel(currentName, snapshotPayload || {});
+                    if (restored === false) {
+                        const roleStillMatches = !window.lanlan_config?.lanlan_name
+                            || window.lanlan_config.lanlan_name === currentName;
+                        if (!window.appState?.isSwitchingCatgirl && roleStillMatches) {
+                            throw new Error('tutorial avatar restore reload returned false');
+                        }
+                        if (window.appState?.isSwitchingCatgirl && roleStillMatches) {
+                            needsDeferredSwitchRestore = true;
+                        }
+                    }
                 } catch (error) {
                     console.warn('[TutorialAvatarReloadController] 恢复新手教程前用户模型失败:', error);
                     if (typeof window.showCurrentModel === 'function') {
@@ -257,11 +287,44 @@
                     this.revealPrepared();
                     this.clearViewportWatcher();
                     if (this.override === override) {
-                        window.__nekoTemporaryAvatarOverrideActive = false;
+                        if (override.ownsTemporaryAvatarOverride
+                            && (override.temporaryAvatarOverrideToken == null
+                                || (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === override.temporaryAvatarOverrideToken)) {
+                            window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+                            window.__nekoTemporaryAvatarOverrideActive = false;
+                        }
                         this.override = null;
                     }
                     if (this.overridePromise === restorePromise) {
                         this.overridePromise = null;
+                    }
+                    if (needsDeferredSwitchRestore && typeof window.setTimeout === 'function') {
+                        const retryTokenAfterFinally = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+                        const retryName = currentName;
+                        const retrySnapshot = snapshotPayload || {};
+                        const retrySelf = this;
+                        let attempts = 0;
+                        const scheduleDeferredRestore = () => {
+                            attempts += 1;
+                            if (attempts > 40) return;
+                            window.setTimeout(() => {
+                                if (retrySelf.override) return;
+                                if (window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== retryName) {
+                                    return;
+                                }
+                                if (window.appState?.isSwitchingCatgirl) {
+                                    scheduleDeferredRestore();
+                                    return;
+                                }
+                                if ((Number(window.__nekoTemporaryAvatarOverrideToken) || 0) !== retryTokenAfterFinally) {
+                                    return;
+                                }
+                                Promise.resolve(retrySelf.reloadModel(retryName, retrySnapshot)).catch((retryErr) => {
+                                    console.warn('[TutorialAvatarReloadController] 角色切换结束后补恢复模型失败:', retryErr);
+                                });
+                            }, 150);
+                        };
+                        scheduleDeferredRestore();
                     }
                 }
             });

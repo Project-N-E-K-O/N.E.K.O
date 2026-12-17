@@ -383,7 +383,14 @@
         var failed = false;
         var loaded = false;
         var prevTemporaryOverride = Boolean(window.__nekoTemporaryAvatarOverrideActive);
+        var prevTemporaryOverrideToken = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+        var ownedTemporaryOverrideToken = null;
         var enteredTemporaryReload = false;
+        function ownsCurrentTemporaryOverride() {
+            return isCurrentRole()
+                && ownedTemporaryOverrideToken !== null
+                && (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === ownedTemporaryOverrideToken;
+        }
         try {
             var value;
             try { value = await api('/characters/' + uid + '/model-sync'); }
@@ -395,17 +402,27 @@
                 model_type: 'live2d', live3d_sub_type: '', model_path: candidate.path
             }, suppressToast: true, throwOnError: true, preservePreviousUntilLoaded: true });
             if (!isCurrentRole()) return;
+            if (window.__nekoTemporaryAvatarOverrideActive === true
+                && (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === prevTemporaryOverrideToken) {
+                window.__nekoTemporaryAvatarOverrideToken = prevTemporaryOverrideToken + 1;
+            }
+            ownedTemporaryOverrideToken = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
             var manager = window.live2dManager;
             loaded = !!(manager && manager._lastLoadedModelPath === candidate.path && manager._modelLoadState === 'ready'
                 && typeof manager.getCurrentModel === 'function' && manager.getCurrentModel());
             var receipt = await api('/characters/' + uid + '/model-sync/' + candidate.token, 'POST', { loaded: loaded });
             if (receipt.applied && isCurrentRole()) {
-                // 候选模型已被服务端正式提交，清除临时形象标记，避免长期屏蔽跨类型兜底。
-                window.__nekoTemporaryAvatarOverrideActive = false;
+                // 候选模型已被服务端正式提交，仅在仍持有同一覆盖所有权时清除临时形象标记，
+                // 避免覆盖同角色新发起的教程/同步临时覆盖。
+                if (ownsCurrentTemporaryOverride()) {
+                    window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+                    window.__nekoTemporaryAvatarOverrideActive = false;
+                }
             } else if (!receipt.applied && isCurrentRole()) {
                 failed = true;
                 var syncedRollbackOk = await window.handleModelReload(name, { suppressToast: true });
-                if (syncedRollbackOk === false) {
+                if (syncedRollbackOk === false && ownsCurrentTemporaryOverride()) {
+                    window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
                     window.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
                 }
             }
@@ -418,7 +435,12 @@
                     await window.handleModelReload(name, { suppressToast: true })
                         .then(function (ok) { rolledBack = ok !== false; })
                         .catch(function () {});
-                    if (!rolledBack && enteredTemporaryReload) {
+                    var expectedTokenBeforeRollback = ownedTemporaryOverrideToken !== null
+                        ? ownedTemporaryOverrideToken
+                        : prevTemporaryOverrideToken;
+                    if (!rolledBack && enteredTemporaryReload && isCurrentRole()
+                        && (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === expectedTokenBeforeRollback) {
+                        window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
                         window.__nekoTemporaryAvatarOverrideActive = prevTemporaryOverride;
                     }
                 }

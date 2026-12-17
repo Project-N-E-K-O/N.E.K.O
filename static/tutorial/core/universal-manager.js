@@ -2131,6 +2131,7 @@ class UniversalTutorialManager {
         const deferRevealPrepared = options && options.deferRevealPrepared === true;
         const tempConfig = this.buildTutorialTemporaryModelConfig(payload);
         const modelPath = tempConfig.model_path;
+        window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
         window.__nekoTemporaryAvatarOverrideActive = true;
         this.syncTutorialLanlanModelMode({
             model_type: 'live2d'
@@ -2448,7 +2449,13 @@ class UniversalTutorialManager {
             }
             try {
                 await this.waitForLive2dModelLoadIdleOrThrow('before-handle-model-reload');
-                await window.handleModelReload(lanlanName, reloadOptions);
+                const reloadResult = await window.handleModelReload(lanlanName, reloadOptions);
+                if (reloadResult === false) {
+                    if (useTemporaryConfig) {
+                        throw new Error('tutorial_temporary_model_reload_not_applied');
+                    }
+                    return false;
+                }
             } catch (error) {
                 if (!useTemporaryConfig) {
                     throw error;
@@ -2984,12 +2991,9 @@ class UniversalTutorialManager {
     restoreTutorialAvatarOverride() {
         const controller = this.ensureTutorialAvatarReloadController();
         if (!controller || typeof controller.restoreOverride !== 'function') {
-            window.__nekoTemporaryAvatarOverrideActive = false;
             return Promise.resolve();
         }
-        return Promise.resolve(controller.restoreOverride()).finally(() => {
-            window.__nekoTemporaryAvatarOverrideActive = false;
-        });
+        return Promise.resolve(controller.restoreOverride());
     }
 
     isCurrentRuntimeModelLive2d() {
