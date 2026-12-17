@@ -36,28 +36,21 @@ import os
 from pathlib import Path
 import re
 import stat
-import sys
 import time
 from collections.abc import Iterable, Mapping, Sequence
 
-#: Required non-empty outputs for ``frontend/app-shell``.
-APP_SHELL_REQUIRED_FILES: tuple[str, ...] = (
-    "neko-pet-shell.iife.js",
-    "neko-chat-shell.iife.js",
-    "neko-avatar-buttons-base.iife.js",
-    "neko-minimized-preview.iife.js",
-    "init.js",
-)
-
-#: Required non-empty outputs for ``frontend/react-neko-chat``.
-REACT_CHAT_REQUIRED_FILES: tuple[str, ...] = (
-    "neko-chat-window.iife.js",
-    "neko-chat-window.css",
-)
-
-#: Required non-empty outputs for ``frontend/plugin-manager``.
-PLUGIN_MANAGER_REQUIRED_FILES: tuple[str, ...] = (
-    "index.html",
+from utils.frontend_outputs import (
+    APP_SHELL_REQUIRED_FILES,
+    FRONTEND_BUNDLE_SPECS,
+    PLUGIN_MANAGER_REQUIRED_FILES,
+    REACT_CHAT_REQUIRED_FILES,
+    SKIP_CHECK_ENV,
+    BundleIssue,
+    FrontendBundleSpec,
+    file_size_or_error as _file_size_or_error,
+    has_source_frontend_layout,
+    rebuild_command_hint,
+    required_file_issues,
 )
 
 #: Issue codes indicating missing or empty dist artifacts.
@@ -159,7 +152,6 @@ _IGNORED_SOURCE_SUFFIXES: tuple[str, ...] = (
 )
 
 #: Environment variables for runtime launcher preflight control.
-SKIP_CHECK_ENV = "NEKO_SKIP_FRONTEND_BUNDLE_CHECK"
 STRICT_CHECK_ENV = "NEKO_STRICT_FRONTEND_BUNDLES"
 DEV_BUNDLES_ENV = "NEKO_FRONTEND_DEV_BUNDLES"
 
@@ -173,64 +165,6 @@ _REGISTER_DOMAIN_CALL_RE = re.compile(
     r")\s*,"
 )
 
-
-@dataclasses.dataclass(frozen=True)
-class FrontendBundleSpec:
-    """Declarative build-input and dist-output contract for one frontend bundle."""
-
-    name: str
-    source_dir: str
-    output_dir: str
-    required_files: tuple[str, ...]
-    extra_source_dirs: tuple[str, ...] = ()
-    extra_source_files: tuple[str, ...] = ()
-    extra_source_globs: tuple[str, ...] = ()
-    template_url_prefix: str | None = None
-    domain_manifest: str | None = None
-    html_entrypoint: str | None = None
-    html_base_url_prefix: str | None = None
-
-
-FRONTEND_BUNDLE_SPECS: tuple[FrontendBundleSpec, ...] = (
-    FrontendBundleSpec(
-        name="app-shell",
-        source_dir="frontend/app-shell",
-        output_dir="static/dist/app-shell",
-        required_files=APP_SHELL_REQUIRED_FILES,
-        extra_source_dirs=("frontend/shared-contracts",),
-        template_url_prefix="/static/dist/app-shell/",
-        domain_manifest="frontend/app-shell/domain-sources.json",
-    ),
-    FrontendBundleSpec(
-        name="react-neko-chat",
-        source_dir="frontend/react-neko-chat",
-        output_dir="static/react/neko-chat",
-        required_files=REACT_CHAT_REQUIRED_FILES,
-        extra_source_dirs=("frontend/shared/plugin-motifs",),
-        template_url_prefix="/static/react/neko-chat/",
-    ),
-    FrontendBundleSpec(
-        name="plugin-manager",
-        source_dir="frontend/plugin-manager",
-        output_dir="frontend/plugin-manager/dist",
-        required_files=PLUGIN_MANAGER_REQUIRED_FILES,
-        extra_source_dirs=(
-            "frontend/shared/plugin-motifs",
-            "static/assets/ui",
-        ),
-        extra_source_files=(
-            "static/plugin-ui-sdk/display.js",
-            "static/css/neko-ui.css",
-            "static/neko-ui.js",
-        ),
-        extra_source_globs=(
-            "static/assets/tutorial/highlight/*.png",
-            "static/assets/tutorial/ghost-cursor/*.png",
-        ),
-        html_entrypoint="index.html",
-        html_base_url_prefix="/ui/",
-    ),
-)
 
 BUNDLE_SPECS_BY_NAME: dict[str, FrontendBundleSpec] = {
     spec.name: spec for spec in FRONTEND_BUNDLE_SPECS
@@ -266,17 +200,6 @@ __all__ = (
     "format_bundle_issues",
     "format_launcher_warning_banner",
 )
-
-
-@dataclasses.dataclass(frozen=True)
-class BundleIssue:
-    """One concrete frontend dist validation problem."""
-
-    bundle: str
-    code: str
-    summary: str
-    path: str = ""
-    detail: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -348,12 +271,6 @@ def _env_truthy(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def rebuild_command_hint(platform_name: str | None = None) -> str:
-    """Return the platform-appropriate frontend build script command."""
-    plat = sys.platform if platform_name is None else platform_name
-    return "build_frontend.bat" if plat == "win32" else "./build_frontend.sh"
-
-
 def bundle_names_for_projects(project_paths: Sequence[str]) -> tuple[str, ...]:
     """Map project names or repo-relative paths (e.g. ``frontend/plugin-manager``) to bundle names."""
     names: list[str] = []
@@ -382,38 +299,10 @@ def parse_dev_bundles_env(raw: str | None) -> tuple[str, ...]:
     return tuple(parsed)
 
 
-def _file_size_or_error(
-    path: Path,
-    *,
-    check_readable: bool = False,
-) -> tuple[int | None, OSError | None]:
-    """Return ``(st_size, None)`` for a regular file, optionally verifying openability."""
-    try:
-        st = path.stat()
-    except OSError as exc:
-        return None, exc
-    if not stat.S_ISREG(st.st_mode):
-        return None, None
-    if check_readable:
-        try:
-            with path.open("rb"):
-                pass
-        except OSError as exc:
-            return None, exc
-    return st.st_size, None
-
-
 def _safe_is_file(path: Path) -> bool:
     """Return True when ``path`` is a regular file, swallowing ``OSError``."""
     size, _ = _file_size_or_error(path)
     return size is not None
-
-
-def has_source_frontend_layout(root: Path) -> bool:
-    """True when ``root`` looks like a source checkout with frontend sources or templates."""
-    if (root / "templates").is_dir():
-        return True
-    return any((root / spec.source_dir).is_dir() for spec in FRONTEND_BUNDLE_SPECS)
 
 
 def _strip_url_query_and_fragment(url: str) -> str:
@@ -604,43 +493,9 @@ def _check_html_entrypoint_assets(
 
 
 def _check_spec_required_outputs(root: Path, spec: FrontendBundleSpec) -> list[BundleIssue]:
-    """Verify every required dist file for ``spec`` exists and is non-empty."""
-    issues: list[BundleIssue] = []
-    output_dir = root / spec.output_dir
-    for filename in spec.required_files:
-        rel_path = f"{spec.output_dir}/{filename}"
-        target = output_dir / filename
-        size, stat_err = _file_size_or_error(target, check_readable=True)
-        if size is None:
-            issues.append(
-                BundleIssue(
-                    bundle=spec.name,
-                    code="missing_output",
-                    path=rel_path,
-                    summary=(
-                        f"{spec.name} dist output unreadable: {rel_path}"
-                        if stat_err is not None and not isinstance(stat_err, FileNotFoundError)
-                        else f"{spec.name} missing required dist output: {rel_path}"
-                    ),
-                    detail=(
-                        str(stat_err)
-                        if stat_err is not None and not isinstance(stat_err, FileNotFoundError)
-                        else ""
-                    ),
-                )
-            )
-            continue
-        if size == 0:
-            issues.append(
-                BundleIssue(
-                    bundle=spec.name,
-                    code="empty_output",
-                    path=rel_path,
-                    summary=f"{spec.name} dist output is empty (0 bytes): {rel_path}",
-                )
-            )
-
+    issues = required_file_issues(root, spec)
     if spec.html_entrypoint and not issues:
+        output_dir = root / spec.output_dir
         entrypoint = output_dir / spec.html_entrypoint
         if _safe_is_file(entrypoint):
             issues.extend(_check_html_entrypoint_assets(root, spec, entrypoint))
