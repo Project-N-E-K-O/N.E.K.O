@@ -67,8 +67,10 @@ def test_default_path_and_two_role_score_rechecks(matches, monkeypatch):
     before_restart = expression.begin(first, ask, "text")
     assert before_restart() is not None
     _, replacement = matches("A")
-    replacement["last_state"]["score"] = {"player": 0, "ai": 0}
+    replacement["last_state"] = {}
     assert before_restart() is None
+    assert _read(first, ask) is None
+    replacement["last_state"]["score"] = {"player": 0, "ai": 0}
     assert _read(first, ask)["game_observation"]["score"] == {"player": 0, "ai": 0}
     assert second_read() is not None
     first.revoke()
@@ -143,6 +145,13 @@ def test_plugin_events_are_data_and_only_for_the_named_round(matches):
     event["fact"]["turn"] = True
     assert _read(owner, previous) is None
     assert _read(owner, "给个提示") is None
+    event["fact"]["turn"] = 4
+    finished = expression.begin(owner, previous, "text")
+    assert finished() is not None
+    _, replacement = matches("A", "sample-plugin")
+    replacement.update(_route_activation_id="round-2", last_state={})
+    assert finished() is None
+    assert _read(owner, previous) is None
 
 
 @pytest.mark.parametrize("case", ["stale", "inactive", "stopped", "pre_game", "missing", "partial"])

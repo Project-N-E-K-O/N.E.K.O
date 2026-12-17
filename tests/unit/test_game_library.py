@@ -65,7 +65,7 @@ async def test_reopen_the_same_guide_without_match_history(chat, match, i, langu
     assert await card(chat, commands["save"]) == label(language, "saved")
     match("soccer", "next")
     assert await card(chat, commands["read"]) == label(language, "missing")
-    match("badminton", "later")
+    match("badminton", "later")["last_state"] = {}
     assert await card(chat, commands["hint"]) == label(language, "hint")
     assert await card(chat, commands["read"]) == page
     assert await card(chat, commands["forget"]) == label(language, "forgotten")

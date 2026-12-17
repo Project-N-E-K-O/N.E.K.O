@@ -502,32 +502,49 @@ def _build_drawing_guess_chat_prompts(
     return system_prompt, _dg._drawing_guess_context_payload(user_payload)
 
 
-def _persona_owner(name: str):
+def _persona_scope(name: str):
     """Capture the existing game role before the first await, without starting one."""
     from main_logic.role_runtime.settings import enabled
-
-    if not enabled():
-        return None
     from main_routers.shared_state import get_session_manager
 
-    return getattr(get_session_manager().get(name), "_role_runtime", None)
+    manager = get_session_manager().get(name) if enabled() else None
+    owner = getattr(manager, "_role_runtime", None)
+    if owner is None:
+        return None, lambda: True
+    generation = owner.reload_generation if owner.current() else None
+
+    def current():
+        return (
+            get_session_manager().get(name) is manager
+            and owner.current()
+            and owner.reload_generation == generation
+        )
+
+    return owner.kernel.role_id, current
 
 
-async def _invoke_persona_line(owner, llm, messages, timeout):
+async def _invoke_persona_line(scope, llm, messages, timeout):
+    role_id, current = scope
+    async with llm:
+        if not current():
+            return None
+        result = await _request_persona_line(role_id, llm, messages, timeout)
+    # Usage belongs to the original role, even if it changed during inference or close.
+    return result if current() else None
+
+
+async def _request_persona_line(role_id, llm, messages, timeout):
     from . import drawing_guess as _dg
 
     async def request_line_with_timeout():
         # Both callers bound the persona excerpt, round facts and recent chat.
         return await _dg.asyncio.wait_for(llm.ainvoke(messages), timeout=timeout)  # noqa: LLM_INPUT_BUDGET
 
-    if owner is None:
+    if role_id is None:
         return await request_line_with_timeout()
-    if not owner.current():
-        return None
     from main_logic.role_runtime.resources import inference_budget
     from utils.token_tracker.receipts import reported_token_counts
 
-    role_id = owner.kernel.role_id
     with inference_budget.attempt(role_id, "game") as admitted:
         if not admitted:
             return None  # The game already supplies a local line for this case.
@@ -581,7 +598,7 @@ async def _generate_persona_chat_line(
             character_profile_prompt=str(char_info.get("character_profile_prompt") or ""),
         )
         set_call_type("drawing_guess_chat")
-        owner = _persona_owner(lanlan_name)
+        scope = _persona_scope(lanlan_name)
         llm = await create_chat_llm_async(
             model,
             str(char_info.get("base_url") or "") or None,
@@ -593,11 +610,10 @@ async def _generate_persona_chat_line(
             max_completion_tokens=400,
             timeout=_dg.GAME_CHAT_TIMEOUT_SECONDS,
         )
-        async with llm:
-            result = await _invoke_persona_line(
-                owner, llm, [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
-                timeout=_dg.GAME_CHAT_TIMEOUT_SECONDS + 2.0,
-            )
+        result = await _invoke_persona_line(
+            scope, llm, [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
+            timeout=_dg.GAME_CHAT_TIMEOUT_SECONDS + 2.0,
+        )
         line = _dg._sanitize_persona_line(getattr(result, "content", ""))
         if _dg._has_unscored_user_guess_success(line, session):
             return None
@@ -776,7 +792,7 @@ async def _generate_persona_game_line(
             character_profile_prompt=str(char_info.get("character_profile_prompt") or ""),
         )
         set_call_type("drawing_guess_game_line")
-        owner = _persona_owner(lanlan_name)
+        scope = _persona_scope(lanlan_name)
         llm = await create_chat_llm_async(
             model,
             str(char_info.get("base_url") or "") or None,
@@ -788,11 +804,10 @@ async def _generate_persona_game_line(
             max_completion_tokens=400,
             timeout=_dg.GAME_EVENT_LINE_TIMEOUT_SECONDS,
         )
-        async with llm:
-            result = await _invoke_persona_line(
-                owner, llm, [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
-                timeout=_dg.GAME_EVENT_LINE_TIMEOUT_SECONDS + 1.0,
-            )
+        result = await _invoke_persona_line(
+            scope, llm, [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
+            timeout=_dg.GAME_EVENT_LINE_TIMEOUT_SECONDS + 1.0,
+        )
         line = _dg._sanitize_persona_line(getattr(result, "content", ""))
         if _dg._has_unscored_user_guess_success(line, session):
             return fallback, "fallback"
