@@ -5,7 +5,7 @@ import json
 import time
 import uuid
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from starlette.requests import HTTPConnection
@@ -34,7 +34,7 @@ def say(owner, text):
 
 
 @pytest.fixture
-def desk(monkeypatch):
+def desk(monkeypatch, request):
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setenv("NEKO_BROWSER_VIEWING", "1")
     monkeypatch.setenv("NEKO_BROWSER_CAPTION_LIMIT", "360")
@@ -53,6 +53,16 @@ def desk(monkeypatch):
             _can_release_proactive=lambda: True, user_language="zh-CN", _user_language_explicit=True,
             _config_manager=SimpleNamespace(aget_model_api_config=AsyncMock(return_value={"model": "stub"})),
         )
+        if getattr(request, "param", None) == "asr" and name == "Alice":
+            from tests.support.asr_fakes import _Runtime
+            from tests.support.core_asr_harness import _install_ready_lifecycle
+
+            voice = _Runtime()
+            _install_ready_lifecycle(voice)
+            for key, value in vars(manager).items():
+                if key != "session":
+                    setattr(voice, key, value)
+            manager = managers[name] = voice
         terminal_control.admit(name, controller, uuid.uuid4(), session_id_map={}, session_manager=managers)
         return runtime.get_runtime(manager)
 
@@ -354,6 +364,74 @@ async def test_a_slow_reader_cannot_outlive_the_player_or_turn(desk, monkeypatch
         await until(lambda: not host.budget._busy)
         assert resources.inference_budget.snapshot()["caption_review"]["active"] == 0
         assert sock.outbox.empty() and host.budget.presented == 0
+    finally:
+        sock.inbox.put_nowait({"kind": "revoke"})
+        await task
+
+
+@pytest.mark.parametrize("desk", ["asr"], indirect=True)
+@pytest.mark.parametrize("other_speech", ["none", "before", "inside", "between", "after", "changed_session", "expired"])
+async def test_independent_asr_owns_only_its_own_speech_rotation(desk, other_speech):
+    from main_logic.core.turn import TurnMixin
+    from main_logic.voice_turn.contracts import VoiceTranscriptEvent
+    from tests.unit.test_turn_context_request_view import _context
+
+    alice, _, host = desk
+    manager = alice.manager
+    manager.current_speech_id = "at-display"
+    manager._takeover_active = False
+    manager.lock = asyncio.Lock()
+    manager.state = SimpleNamespace(mark_user_input_preempt=Mock(), fire=AsyncMock())
+    manager.audio_resampler = Mock()
+    manager.send_user_activity = AsyncMock()
+    manager._clear_tts_pipeline = AsyncMock()
+    if other_speech == "inside":
+        manager.send_user_activity.side_effect = lambda: setattr(manager, "current_speech_id", "other")
+    manager._reset_ai_turn_buffer = Mock()
+    manager.handle_new_message = TurnMixin.handle_new_message.__get__(manager)
+    session = manager.session
+    session.resident_turn_context_ids = list
+    session.submit_external_voice_turn = AsyncMock()
+    manager._start_turn_context = Mock(return_value=None)
+
+    async def collect(*args, **kwargs):
+        await asyncio.sleep(0)
+        return _context()
+
+    async def accept(text, **kwargs):
+        expression.capture_voice_input(
+            manager, on_role_advice=kwargs["on_role_advice"], speech_rotation=kwargs.get("role_speech_rotation"),
+        )(text)
+        return True
+
+    manager.handle_input_transcript = AsyncMock(side_effect=accept)
+    manager._collect_turn_context = collect
+    say(alice, "/neko watch")
+    sock = Socket()
+    task = await sock.start(host)
+    try:
+        page = host.active
+        page.displayed = 1, time.monotonic() - (16 if other_speech == "expired" else 0)
+        page._remember(SimpleNamespace(line=_REPLY))
+        assert page.budget.followup_ready == (other_speech != "expired")
+        if other_speech == "before":
+            manager.current_speech_id = "other"
+        token = manager._asr_runtime._capture_turn_token(manager._asr_lifecycle)
+        assert await manager._prepare_core_voice_turn(token)
+        assert manager.current_speech_id not in {"at-display", "other"}
+        if other_speech == "between":
+            manager.current_speech_id = "other"
+        event = VoiceTranscriptEvent(turn_token=token, provider="qwen", text="刚才为什么这么说？")
+        await manager._dispatch_core_asr_transcript(event, session_ref=session)
+        session.submit_external_voice_turn.assert_awaited_once()
+        context = session.submit_external_voice_turn.await_args.kwargs["turn_context"]
+        if other_speech == "after":
+            manager.current_speech_id = "other"
+        if other_speech == "changed_session":
+            manager.session = SimpleNamespace()
+        assert (_REPLY in context.request_ephemeral().content) is (other_speech == "none")
+        runtime.interrupt(manager)
+        assert _REPLY not in context.request_ephemeral().content
     finally:
         sock.inbox.put_nowait({"kind": "revoke"})
         await task

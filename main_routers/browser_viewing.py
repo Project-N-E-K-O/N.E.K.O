@@ -161,11 +161,18 @@ class Viewing:
             self.budget.followup_ready += 1
 
     def follow_up(self, turn):
-        if (self._shown_at != turn.revision - 1 or not self.current()
-                or self._speech != getattr(self.manager, "current_speech_id", None)):
+        speech = getattr(self.manager, "current_speech_id", None)
+        if self._shown_at != turn.revision - 1 or not self.current():
+            return None
+        if self._speech != speech and not (
+            turn.source == "voice" and turn.speech_rotation == (self._speech, speech)
+        ):
             return None
 
         def read():
+            # Text prepares before its own rotation, independent ASR after.
+            if turn.source == "voice" and speech != getattr(self.manager, "current_speech_id", None):
+                return None
             if turn.current() and self._shown_at == turn.revision - 1 and self.current():
                 if fact := self.branch.read():
                     return json.dumps({"character_activity": fact}, ensure_ascii=False, separators=(",", ":"))
