@@ -2094,4 +2094,27 @@ test('#4958 #1, #3 & #4918 B5: timeout cancels pipeline waiter, rollback resched
   h.host.restoreSwitchSnapshot(switchSnapshot, { rescheduleGalgame: true });
   await flushMicrotasks();
   assert.equal(galgameRescheduleCalls, 1, 'failed switch rollback must reschedule interrupted GalGame options fetch');
+
+  // 4) Host I.setCompactCaption accumulates multi-segment state + isTurnEnded and preserves it across store rebuild
+  h.host.setCompactCaption({ turnId: 'turn-host-seg', segmentId: 'seg-1', text: 'PartOne', isEnded: false });
+  h.host.setCompactCaption({ turnId: 'turn-host-seg', segmentId: 'seg-2', text: 'PartTwo', isEnded: false });
+  assert.equal(h.I.state.compactCaption.text, 'PartOne PartTwo');
+  assert.equal(h.I.state.compactCaption.segments.length, 2);
+
+  // turn-ending marks isEnded=true, isTurnEnded=false; turn-end marks isTurnEnded=true without duplicating joined text
+  h.host.setCompactCaption(Object.assign({}, h.I.state.compactCaption, { isEnded: true, isTurnEnded: false }));
+  assert.equal(h.I.state.compactCaption.text, 'PartOne PartTwo');
+  assert.equal(h.I.state.compactCaption.isEnded, true);
+  assert.equal(h.I.state.compactCaption.isTurnEnded, false);
+
+  h.host.setCompactCaption(Object.assign({}, h.I.state.compactCaption, { isEnded: true, isTurnEnded: true }));
+  assert.equal(h.I.state.compactCaption.text, 'PartOne PartTwo');
+  assert.equal(h.I.state.compactCaption.isEnded, true);
+  assert.equal(h.I.state.compactCaption.isTurnEnded, true);
+  assert.equal(h.I.state.compactCaption.segments.length, 2);
+
+  // Clearing caption resets both host state and store slice cleanly
+  h.host.setCompactCaption(null);
+  assert.equal(h.I.state.compactCaption, null);
+  assert.equal(store.getSnapshot().caption, null);
 });

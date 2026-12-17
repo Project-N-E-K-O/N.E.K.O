@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const ROOT = path.resolve(__dirname, '..', '..');
 const APP_MUSIC_DISPATCH_PATH = path.join(ROOT, 'static', 'app', 'app-music-dispatch.js');
 const APP_BUTTONS_PATH = path.join(ROOT, 'static', 'app', 'app-buttons.js');
+const APP_WEBSOCKET_PATH = path.join(ROOT, 'static', 'app', 'app-websocket.js');
 const TEXT_UTILS_PATH = path.join(ROOT, 'static', 'app', 'app-chat-text-utils.js');
 const ADAPTER_PATH = path.join(ROOT, 'static', 'app', 'app-chat-adapter.js');
 const REACT_HOST_GEOMETRY_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat-window', 'geometry-and-messages.js');
@@ -16,6 +17,7 @@ const REACT_HOST_ACTIONS_PATH = path.join(ROOT, 'static', 'app', 'app-react-chat
 
 const APP_MUSIC_DISPATCH_SOURCE = fs.readFileSync(APP_MUSIC_DISPATCH_PATH, 'utf8');
 const APP_BUTTONS_SOURCE = fs.readFileSync(APP_BUTTONS_PATH, 'utf8');
+const APP_WEBSOCKET_SOURCE = fs.readFileSync(APP_WEBSOCKET_PATH, 'utf8');
 const TEXT_UTILS_SOURCE = fs.readFileSync(TEXT_UTILS_PATH, 'utf8');
 const ADAPTER_SOURCE = fs.readFileSync(ADAPTER_PATH, 'utf8');
 const REACT_HOST_GEOMETRY_SOURCE = fs.readFileSync(REACT_HOST_GEOMETRY_PATH, 'utf8');
@@ -1747,6 +1749,7 @@ test('#4958 #3 (incl. #4917 B3): switch rollback restores pure-spoken turnId, sp
         segmentId: originalSegmentId,
         text: '这是纯口播总结段。',
         isEnded: false,
+        isTurnEnded: false,
     });
 });
 
@@ -1814,4 +1817,257 @@ test('app-buttons waitForAssistantTurnEnd uses AssistantTurnPipeline without set
     await p1;
     assert.equal(resolved1, true);
     assert.equal(setIntervalCalls, 0, 'waitForAssistantTurnEnd must never invoke setInterval');
+});
+
+test('zero-polling waitForAssistantTurnEnd resolves immediately on all 4 in-flight clearing paths (never hangs 15s)', async () => {
+    // Load real app-buttons.js and app-websocket.js helpers into a deterministic fake-clock VM
+    let nowMs = 100000;
+    let nextTimerId = 1;
+    const timers = new Map();
+    const listeners = new Map();
+    const dispatchedEvents = [];
+
+    function fakeSetTimeout(fn, delay) {
+        const id = nextTimerId++;
+        timers.set(id, { id, fn, dueAt: nowMs + Math.max(0, Number(delay) || 0) });
+        return id;
+    }
+    function fakeClearTimeout(id) {
+        timers.delete(id);
+    }
+    function advanceTime(ms) {
+        const target = nowMs + ms;
+        while (true) {
+            let earliest = null;
+            for (const entry of timers.values()) {
+                if (entry.dueAt <= target && (!earliest || entry.dueAt < earliest.dueAt)) {
+                    earliest = entry;
+                }
+            }
+            if (!earliest) break;
+            timers.delete(earliest.id);
+            nowMs = earliest.dueAt;
+            earliest.fn();
+        }
+        nowMs = target;
+    }
+    class FakeCustomEvent {
+        constructor(type, init = {}) {
+            this.type = type;
+            this.detail = init.detail;
+        }
+    }
+    class FakeDate extends Date {
+        constructor(...args) { super(...(args.length ? args : [nowMs])); }
+        static now() { return nowMs; }
+    }
+
+    const S = {
+        assistantTurnId: null,
+        assistantTurnCompletedId: null,
+        assistantPendingTurnServerId: null,
+        assistantTurnAwaitingBubble: false,
+        pendingTextTurnSubmitAt: 0,
+        isTextSessionActive: false,
+        isRecording: false,
+        socket: null,
+        suppressAssistantStreamUntilNextSession: false,
+        incomingAudioEpoch: 0,
+        incomingAudioBlobQueue: [],
+        pendingAudioChunkMetaQueue: [],
+    };
+    const windowObj = {
+        appState: S,
+        lanlan_config: { lanlan_name: 'Neko' },
+        _lastSubmittedText: '',
+        _lastSubmittedRequestId: '',
+        CustomEvent: FakeCustomEvent,
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+            const set = listeners.get(type);
+            if (set) set.delete(fn);
+        },
+        dispatchEvent(evt) {
+            dispatchedEvents.push(evt.type);
+            const set = listeners.get(evt.type);
+            if (set) {
+                for (const fn of Array.from(set)) fn(evt);
+            }
+            return true;
+        },
+        reactChatWindowHost: {
+            clearPendingRollbackDraft() {},
+            updateMessage() {},
+            removeMessage() {},
+            appendMessage() { return 'msg-status-1'; },
+            getState() { return { messages: [] }; },
+        },
+        showStatusToast() {},
+        translateStatusMessage(msg) { return msg; },
+        hasAnyChatModeEnabled() { return false; },
+    };
+    windowObj.window = windowObj;
+    const documentObj = {
+        getElementById() { return null; },
+        addEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+    };
+
+    // Slice isAssistantTextResponseInFlight + snapshotInFlightFlags + waitForAssistantTurnEnd from real app-buttons.js
+    const inflightStart = APP_BUTTONS_SOURCE.indexOf('    function isAssistantTextResponseInFlight(');
+    const waitEnd = APP_BUTTONS_SOURCE.indexOf('    // ======================== init', inflightStart);
+    assert.ok(inflightStart >= 0 && waitEnd > inflightStart);
+    const buttonsCoreSlice = APP_BUTTONS_SOURCE.slice(inflightStart, waitEnd);
+
+    // Slice markTextSubmissionRefused + forgetRefusedSubmission + rerouteToVisit lines from real app-buttons.js
+    const refusedStart = APP_BUTTONS_SOURCE.indexOf('            function notifyTextSubmissionTurnState()');
+    const refusedEnd = APP_BUTTONS_SOURCE.indexOf('            if (isStickerPayload && isRealtimeVoiceBusy())', refusedStart);
+    assert.ok(refusedStart >= 0 && refusedEnd > refusedStart);
+    const refusedSlice = APP_BUTTONS_SOURCE.slice(refusedStart, refusedEnd);
+
+    const markRefusedStart = APP_BUTTONS_SOURCE.indexOf('        mod.markTextSubmissionRefused = function markTextSubmissionRefused(');
+    const markRefusedEnd = APP_BUTTONS_SOURCE.indexOf('        mod.sendAvatarDropPayload =', markRefusedStart);
+    assert.ok(markRefusedStart >= 0 && markRefusedEnd > markRefusedStart);
+    const markRefusedSlice = APP_BUTTONS_SOURCE.slice(markRefusedStart, markRefusedEnd);
+
+    // Slice clearPendingRollbackForRequest & API_POLICY_VIOLATION from real app-websocket.js
+    const wsRollbackStart = APP_WEBSOCKET_SOURCE.indexOf('    function clearPendingRollbackForRequest(');
+    const wsRollbackEnd = APP_WEBSOCKET_SOURCE.indexOf('    function isNewUserIcebreakerMirrorTurnEnd(', wsRollbackStart);
+    assert.ok(wsRollbackStart >= 0 && wsRollbackEnd > wsRollbackStart);
+    const wsRollbackSlice = APP_WEBSOCKET_SOURCE.slice(wsRollbackStart, wsRollbackEnd);
+
+    const policyStart = APP_WEBSOCKET_SOURCE.indexOf("if (statusCode === 'API_POLICY_VIOLATION') {");
+    const policyEnd = APP_WEBSOCKET_SOURCE.indexOf('} else {', policyStart);
+    assert.ok(policyStart >= 0 && policyEnd > policyStart);
+    const policyBranchSlice = APP_WEBSOCKET_SOURCE.slice(policyStart, policyEnd) + '}';
+
+    let setIntervalCalls = 0;
+    const ctx = vm.createContext({
+        window: windowObj,
+        document: documentObj,
+        S,
+        CustomEvent: FakeCustomEvent,
+        Date: FakeDate,
+        console: { log() {}, warn() {}, error() {} },
+        setTimeout: fakeSetTimeout,
+        clearTimeout: fakeClearTimeout,
+        setInterval: () => { setIntervalCalls += 1; return 1; },
+        clearInterval() {},
+    });
+
+    const harness = vm.runInContext(
+        `(function () {
+            var mod = {};
+            var sentTextSubmissions = [];
+            var lastTurnRequestId = '';
+            var lastSessionStartRequestId = '';
+            ${buttonsCoreSlice}
+            ${markRefusedSlice}
+            function notifyStickerTurnState() {
+                window.dispatchEvent(new CustomEvent('neko-sticker-turn-state'));
+            }
+            ${wsRollbackSlice}
+            function triggerSendGuards(requestId, options, visitOwns, theaterOwns) {
+                var reactOptimisticMessageId = 'opt-1';
+                var startedTextSessionHere = true;
+                var AUDIO_MESSAGE_VISIT_REROUTE = 'visit_reroute';
+                function updateReactOptimisticMessageStatus() {}
+                function visitOwnsComposerForAudioMessage() { return !!visitOwns; }
+                function isTheaterOwningChat() { return !!theaterOwns; }
+                ${refusedSlice}
+                return true;
+            }
+            function triggerApiPolicyViolation(requestId) {
+                var statusCode = 'API_POLICY_VIOLATION';
+                var response = { request_id: requestId };
+                var translatedMessage = 'blocked';
+                function clearPendingPartialPolicyStatus() {}
+                function appendAssistantStatusMessage() {}
+                ${policyBranchSlice}
+            }
+            return {
+                waitForAssistantTurnEnd: waitForAssistantTurnEnd,
+                isAssistantTextResponseInFlight: isAssistantTextResponseInFlight,
+                markTextSubmissionRefused: mod.markTextSubmissionRefused,
+                seedSentSubmission: function (reqId, opensTurn) {
+                    sentTextSubmissions.push({ requestId: reqId, messageId: 'm-' + reqId, startedSession: false });
+                    if (opensTurn) lastTurnRequestId = reqId;
+                },
+                triggerSendGuards: triggerSendGuards,
+                clearPendingRollbackForRequest: clearPendingRollbackForRequest,
+                triggerApiPolicyViolation: triggerApiPolicyViolation,
+            };
+        })()`,
+        ctx,
+    );
+
+    const flush = async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    };
+
+    // Case 1: markTextSubmissionRefused (visit mode refuses ordinary text; also tests avatar-drop pure pendingTextTurnSubmitAt)
+    S.pendingTextTurnSubmitAt = nowMs;
+    windowObj._lastSubmittedRequestId = 'req-visit-refused';
+    harness.seedSentSubmission('req-visit-refused', true);
+    let res1 = null;
+    const p1 = harness.waitForAssistantTurnEnd(15000).then((r) => { res1 = r; });
+    harness.markTextSubmissionRefused('req-visit-refused');
+    await flush();
+    assert.equal(harness.isAssistantTextResponseInFlight(), false);
+    assert.equal(res1, 'not_in_flight_event', 'markTextSubmissionRefused must resolve immediately without 15s timeout');
+    await p1;
+
+    // Case 2a: forgetRefusedSubmission on character switch before WS send
+    windowObj._lastSubmittedRequestId = 'req-char-switch';
+    let res2a = null;
+    const p2a = harness.waitForAssistantTurnEnd(15000).then((r) => { res2a = r; });
+    harness.triggerSendGuards('req-char-switch', { expectedLanlanName: 'OtherCatgirl' }, false, false);
+    await flush();
+    assert.equal(res2a, 'not_in_flight_event', 'forgetRefusedSubmission must resolve immediately');
+    await p2a;
+
+    // Case 2b: rerouteToVisit before WS send
+    windowObj._lastSubmittedRequestId = 'req-visit-reroute';
+    let res2b = null;
+    const p2b = harness.waitForAssistantTurnEnd(15000).then((r) => { res2b = r; });
+    harness.triggerSendGuards('req-visit-reroute', { rerouteToVisit: true }, true, false);
+    await flush();
+    assert.equal(res2b, 'not_in_flight_event', 'rerouteToVisit must resolve immediately');
+    await p2b;
+
+    // Case 3a: API_POLICY_VIOLATION (text submission with requestId + pendingTextTurnSubmitAt)
+    S.pendingTextTurnSubmitAt = nowMs;
+    windowObj._lastSubmittedRequestId = 'req-policy-text';
+    let res3a = null;
+    const p3a = harness.waitForAssistantTurnEnd(15000).then((r) => { res3a = r; });
+    harness.triggerApiPolicyViolation('req-policy-text');
+    await flush();
+    assert.equal(res3a, 'not_in_flight_event', 'API_POLICY_VIOLATION (text) must resolve immediately');
+    await p3a;
+
+    // Case 3b: API_POLICY_VIOLATION (screenshot-only with empty _lastSubmittedRequestId and pendingTextTurnSubmitAt > 0)
+    S.pendingTextTurnSubmitAt = nowMs;
+    windowObj._lastSubmittedRequestId = '';
+    let res3b = null;
+    const p3b = harness.waitForAssistantTurnEnd(15000).then((r) => { res3b = r; });
+    harness.triggerApiPolicyViolation('');
+    await flush();
+    assert.equal(res3b, 'not_in_flight_event', 'API_POLICY_VIOLATION (screenshot-only) must resolve immediately');
+    await p3b;
+
+    // Case 4: system 'turn abandoned' (clearPendingRollbackForRequest)
+    windowObj._lastSubmittedRequestId = 'req-abandoned';
+    let res4 = null;
+    const p4 = harness.waitForAssistantTurnEnd(15000).then((r) => { res4 = r; });
+    harness.clearPendingRollbackForRequest('req-abandoned');
+    await flush();
+    assert.equal(res4, 'not_in_flight_event', 'turn abandoned clearPendingRollbackForRequest must resolve immediately');
+    await p4;
+
+    advanceTime(0);
+    assert.equal(setIntervalCalls, 0);
 });

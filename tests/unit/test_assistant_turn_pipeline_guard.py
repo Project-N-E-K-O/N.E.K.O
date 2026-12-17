@@ -40,12 +40,17 @@ MIGRATED_PERIPHERAL_FILES: tuple[str, ...] = (
 )
 
 _GLOBALS_ALT = "|".join(re.escape(name) for name in STREAMING_GLOBALS)
-_WINDOW_REF_RE = re.compile(rf"\b(?:window|globalThis|self)\s*\.\s*(?:{_GLOBALS_ALT})\b")
+_GLOBAL_ACCESS_EXPR = (
+    rf"(?:window|globalThis|self)\s*"
+    rf"(?:\.\s*(?:{_GLOBALS_ALT})\b"
+    rf"|\[\s*(?:'(?:{_GLOBALS_ALT})'|\"(?:{_GLOBALS_ALT})\"|`(?:{_GLOBALS_ALT})`)\s*\])"
+)
+_WINDOW_REF_RE = re.compile(rf"\b{_GLOBAL_ACCESS_EXPR}")
 _WINDOW_WRITE_RE = re.compile(
     rf"(?:"
-    rf"(?:\+\+|--)\s*(?:window|globalThis|self)\s*\.\s*(?:{_GLOBALS_ALT})\b"
+    rf"(?:\+\+|--)\s*{_GLOBAL_ACCESS_EXPR}"
     rf"|"
-    rf"\b(?:window|globalThis|self)\s*\.\s*(?:{_GLOBALS_ALT})\b\s*"
+    rf"\b{_GLOBAL_ACCESS_EXPR}\s*"
     rf"(?:"
     rf"(?:\+\+|--)"
     rf"|(?:[+\-*/%&|^]|&&|\|\||\?\?)?=(?!=)"
@@ -59,62 +64,58 @@ _SET_INTERVAL_POLL_TARGETS: tuple[str, ...] = (
     "isAssistantTextResponseInFlight",
 )
 
+_REGEX_PREFIX_KEYWORDS = frozenset({
+    "return",
+    "case",
+    "throw",
+    "in",
+    "instanceof",
+    "typeof",
+    "void",
+    "delete",
+    "new",
+    "of",
+    "else",
+    "do",
+    "yield",
+    "await",
+})
+_REGEX_PREFIX_PUNCT = frozenset("([{,;:=!&|^~+-*/%?<>")
+
+
+def _can_start_regex_literal(last_token: str | None) -> bool:
+    """Return True when a '/' token can begin a JS regex literal rather than division."""
+    if last_token is None:
+        return True
+    if last_token in _REGEX_PREFIX_KEYWORDS:
+        return True
+    return len(last_token) == 1 and last_token in _REGEX_PREFIX_PUNCT
+
 
 def _strip_js_comments_preserving_strings(source: str) -> str:
-    """Remove // and /* */ comments while keeping string/template/regex literals intact."""
+    """Remove // and /* */ comments while keeping string, template, and regex literals intact."""
     out: list[str] = []
     i = 0
     n = len(source)
-    in_single = False
-    in_double = False
-    in_template = False
+    last_token: str | None = None
     while i < n:
         ch = source[i]
         nxt = source[i + 1] if i + 1 < n else ""
-        if in_single:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == "'":
-                in_single = False
-            i += 1
-            continue
-        if in_double:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            i += 1
-            continue
-        if in_template:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == "`":
-                in_template = False
-            i += 1
-            continue
-        if ch == "'":
-            in_single = True
+        if ch in ("'", '"', "`"):
+            quote = ch
             out.append(ch)
             i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "`":
-            in_template = True
-            out.append(ch)
-            i += 1
+            while i < n:
+                c = source[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(source[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            last_token = "LITERAL"
             continue
         if ch == "/" and nxt == "/":
             i += 2
@@ -129,9 +130,123 @@ def _strip_js_comments_preserving_strings(source: str) -> str:
                 i += 1
             i += 2
             continue
+        if ch == "/" and _can_start_regex_literal(last_token):
+            out.append(ch)
+            i += 1
+            in_char_class = False
+            while i < n:
+                c = source[i]
+                out.append(c)
+                if c == "\\" and i + 1 < n:
+                    out.append(source[i + 1])
+                    i += 2
+                    continue
+                if c == "\n":
+                    i += 1
+                    break
+                if c == "[":
+                    in_char_class = True
+                elif c == "]":
+                    in_char_class = False
+                elif c == "/" and not in_char_class:
+                    i += 1
+                    break
+                i += 1
+            last_token = "LITERAL"
+            continue
+        if ch.isalpha() or ch in ("_", "$"):
+            start = i
+            while i < n and (source[i].isalnum() or source[i] in ("_", "$")):
+                out.append(source[i])
+                i += 1
+            last_token = source[start:i]
+            continue
+        if ch.isdigit():
+            while i < n and (source[i].isalnum() or source[i] in (".", "_")):
+                out.append(source[i])
+                i += 1
+            last_token = "NUMBER"
+            continue
+        if ch in ("+", "-") and nxt == ch:
+            out.append(ch)
+            out.append(nxt)
+            i += 2
+            last_token = ch + nxt
+            continue
         out.append(ch)
+        if not ch.isspace():
+            last_token = ch
         i += 1
     return "".join(out)
+
+
+def _find_balanced_close(code: str, start_idx: int, open_ch: str, close_ch: str) -> int:
+    """Return index just past the matching close_ch, skipping string/template/regex literals."""
+    depth = 1
+    idx = start_idx
+    n = len(code)
+    last_token: str | None = open_ch
+    while idx < n and depth > 0:
+        ch = code[idx]
+        if ch in ("'", '"', "`"):
+            quote = ch
+            idx += 1
+            while idx < n:
+                c = code[idx]
+                if c == "\\" and idx + 1 < n:
+                    idx += 2
+                    continue
+                idx += 1
+                if c == quote:
+                    break
+            last_token = "LITERAL"
+            continue
+        if ch == "/" and _can_start_regex_literal(last_token):
+            idx += 1
+            in_char_class = False
+            while idx < n:
+                c = code[idx]
+                if c == "\\" and idx + 1 < n:
+                    idx += 2
+                    continue
+                if c == "\n":
+                    idx += 1
+                    break
+                if c == "[":
+                    in_char_class = True
+                elif c == "]":
+                    in_char_class = False
+                elif c == "/" and not in_char_class:
+                    idx += 1
+                    break
+                idx += 1
+            last_token = "LITERAL"
+            continue
+        if ch == open_ch:
+            depth += 1
+            last_token = ch
+            idx += 1
+            continue
+        if ch == close_ch:
+            depth -= 1
+            last_token = ch
+            idx += 1
+            continue
+        if ch.isalpha() or ch in ("_", "$"):
+            start = idx
+            while idx < n and (code[idx].isalnum() or code[idx] in ("_", "$")):
+                idx += 1
+            last_token = code[start:idx]
+            continue
+        if ch.isdigit():
+            while idx < n and (code[idx].isalnum() or code[idx] in (".", "_")):
+                idx += 1
+            last_token = "NUMBER"
+            continue
+        if not ch.isspace():
+            last_token = ch
+        idx += 1
+    return idx
 
 
 def _extract_set_interval_calls(code: str) -> list[str]:
@@ -139,17 +254,8 @@ def _extract_set_interval_calls(code: str) -> list[str]:
     bodies: list[str] = []
     for match in re.finditer(r"\bsetInterval\s*\(", code):
         start = match.end()
-        depth = 1
-        idx = start
-        n = len(code)
-        while idx < n and depth > 0:
-            ch = code[idx]
-            if ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-            idx += 1
-        bodies.append(code[start : max(start, idx - 1)])
+        end = _find_balanced_close(code, start, "(", ")")
+        bodies.append(code[start : max(start, end - 1)])
     return bodies
 
 
@@ -223,17 +329,32 @@ def test_no_set_interval_polling_streaming_queue_or_inflight_flag() -> None:
     )
     fn_start = buttons_code.index("function waitForAssistantTurnEnd(")
     brace_open = buttons_code.index("{", fn_start)
-    depth = 1
-    idx = brace_open + 1
-    while idx < len(buttons_code) and depth > 0:
-        if buttons_code[idx] == "{":
-            depth += 1
-        elif buttons_code[idx] == "}":
-            depth -= 1
-        idx += 1
-    wait_fn = buttons_code[fn_start:idx]
+    fn_end = _find_balanced_close(buttons_code, brace_open + 1, "{", "}")
+    wait_fn = buttons_code[fn_start:fn_end]
     assert "setInterval" not in wait_fn, "waitForAssistantTurnEnd must not use setInterval"
     assert "AssistantTurnPipeline" in wait_fn, "waitForAssistantTurnEnd must subscribe to AssistantTurnPipeline"
+
+
+def test_scanner_handles_regex_literals_bracket_access_and_string_parens() -> None:
+    """Verify the static scanner catches regex-line writes, bracket access, and quoted parens."""
+    regex_line = "const urlRe = /https?:\\/\\//; window._realisticGeminiQueue = [];"
+    stripped = _strip_js_comments_preserving_strings(regex_line)
+    assert _WINDOW_WRITE_RE.search(stripped) is not None
+
+    bracket_samples = (
+        "window['_realisticGeminiQueue'] = [];",
+        'window["_realisticGeminiQueue"].push(item);',
+        "globalThis[`_realisticGeminiVersion`] += 1;",
+        "++self['_realisticGeminiVersion'];",
+    )
+    for sample in bracket_samples:
+        assert _WINDOW_WRITE_RE.search(sample) is not None, f"missed write: {sample}"
+        assert _WINDOW_REF_RE.search(sample) is not None, f"missed ref: {sample}"
+
+    interval_sample = "setInterval(function () { console.log(')'); if (isAssistantTextResponseInFlight()) {} }, 200);"
+    bodies = _extract_set_interval_calls(_strip_js_comments_preserving_strings(interval_sample))
+    assert len(bodies) == 1
+    assert "isAssistantTextResponseInFlight" in bodies[0]
 
 
 def test_adapter_owns_pipeline_apis_and_compat_shims() -> None:

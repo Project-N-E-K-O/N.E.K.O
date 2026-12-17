@@ -131,6 +131,169 @@ describe('#4918 B5: store-isolated compact caption slice', () => {
     expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '')
       .toContain('Legacy fallback.');
   });
+
+  it('accumulates batched multi-segment updates inside one act() without dropping the first segment', async () => {
+    vi.useFakeTimers();
+    const container = createContainer();
+    const store = createChatStore();
+    store.patchSurface({ chatSurfaceMode: 'compact' });
+
+    act(() => {
+      mountWithStore(container, store);
+    });
+
+    // Two segments pushed synchronously in the same React 18 batch must both survive in store.caption
+    act(() => {
+      store.setCaption({ turnId: 'turn-batch', segmentId: 'seg-1', text: 'FirstHalf', isEnded: false });
+      store.setCaption({ turnId: 'turn-batch', segmentId: 'seg-2', text: 'SecondHalf', isEnded: false });
+    });
+    expect(store.getSnapshot().caption?.text).toBe('FirstHalf SecondHalf');
+    expect(store.getSnapshot().caption?.segments?.length).toBe(2);
+
+    await advanceCaptionReveal(35, 150);
+    const captionText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+    expect(captionText).toContain('FirstHalf');
+    expect(captionText).toContain('SecondHalf');
+    store.dispose();
+  });
+
+  it('preserves accumulated multi-segment captions across compact -> full -> compact surface switches', async () => {
+    vi.useFakeTimers();
+    const container = createContainer();
+    const store = createChatStore();
+    store.patchSurface({ chatSurfaceMode: 'compact' });
+
+    act(() => {
+      mountWithStore(container, store);
+    });
+
+    act(() => {
+      store.setCaption({ turnId: 'turn-switch', segmentId: 'seg-1', text: 'PartOne', isEnded: false });
+    });
+    act(() => {
+      store.setCaption({ turnId: 'turn-switch', segmentId: 'seg-2', text: 'PartTwo', isEnded: false });
+    });
+    await advanceCaptionReveal(30, 150);
+    expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('PartOne PartTwo');
+
+    // Switch to full (unmounts CompactChatApp) and back to compact
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'full' });
+    });
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'compact' });
+    });
+    await advanceCaptionReveal(30, 150);
+    expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('PartOne PartTwo');
+    store.dispose();
+  });
+
+  it('hands off ended caption to rich companion preview across full -> compact switch only after isTurnEnded=true', async () => {
+    vi.useFakeTimers();
+    const container = createContainer();
+    const store = createChatStore();
+    store.patchSurface({ chatSurfaceMode: 'full' });
+    store.replaceMessages([
+      {
+        id: 'rich-msg-1',
+        role: 'assistant',
+        author: 'Neko',
+        time: '12:00',
+        turnId: 'turn-rich',
+        status: 'sent',
+        blocks: [
+          { type: 'text', text: 'Look at this card' },
+          {
+            type: 'image',
+            url: 'https://example.com/card.png',
+            alt: 'card preview',
+          },
+        ],
+      },
+    ]);
+
+    act(() => {
+      mountWithStore(container, store);
+    });
+
+    // Sentence ended (turn-ending) but turn NOT ended yet -> caption still holds priority for same turn
+    act(() => {
+      store.setCaption({
+        turnId: 'turn-rich',
+        segmentId: 'seg-1',
+        text: 'SpokenCaptionOnly',
+        isEnded: true,
+        isTurnEnded: false,
+      });
+      store.patchSurface({ chatSurfaceMode: 'compact' });
+    });
+    await advanceCaptionReveal(30, 150);
+    expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('SpokenCaptionOnly');
+
+    // Switch back to full, complete the whole turn (isTurnEnded=true), then switch to compact -> rich companion takes over
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'full' });
+      store.setCaption({
+        turnId: 'turn-rich',
+        segmentId: 'seg-1',
+        text: 'SpokenCaptionOnly',
+        isEnded: true,
+        isTurnEnded: true,
+      });
+    });
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'compact' });
+    });
+    await advanceCaptionReveal(10, 150);
+    const handedOffText = container.querySelector('.compact-chat-capsule-text')?.textContent ?? '';
+    expect(handedOffText).toContain('Look at this card');
+    expect(handedOffText).not.toContain('SpokenCaptionOnly');
+    store.dispose();
+  });
+
+  it('clears store.caption when a mirrored game window closes so compact -> full -> compact never resurrects it', async () => {
+    vi.useFakeTimers();
+    const container = createContainer();
+    const store = createChatStore();
+    store.patchSurface({ chatSurfaceMode: 'compact' });
+
+    act(() => {
+      mountWithStore(container, store);
+    });
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
+        detail: { action: 'opened', sessionId: 'game-sess-1', gameType: 'gomoku' },
+      }));
+      window.dispatchEvent(new CustomEvent('neko-assistant-turn-start', {
+        detail: {
+          turnId: 'turn-game-1',
+          meta: { source: 'game_llm', mirror: { session_id: 'game-sess-1' } },
+        },
+      }));
+      store.setCaption({ turnId: 'turn-game-1', segmentId: 'seg-g1', text: 'GameLineTwo', isEnded: false });
+    });
+    await advanceCaptionReveal(25, 150);
+    expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').toContain('GameLineTwo');
+
+    // Closing the game window clears store.caption so subsequent remount stays clean
+    act(() => {
+      window.dispatchEvent(new CustomEvent('neko-game-window-state-change', {
+        detail: { action: 'closed', sessionId: 'game-sess-1', gameType: 'gomoku' },
+      }));
+    });
+    expect(store.getSnapshot().caption).toBeNull();
+
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'full' });
+    });
+    act(() => {
+      store.patchSurface({ chatSurfaceMode: 'compact' });
+    });
+    await advanceCaptionReveal(15, 150);
+    expect(container.querySelector('.compact-chat-capsule-text')?.textContent ?? '').not.toContain('GameLineTwo');
+    store.dispose();
+  });
 });
 
 describe('#4893 C3: FullChatSurface narrowed props contract', () => {

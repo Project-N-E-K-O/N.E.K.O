@@ -850,6 +850,15 @@
         window.addEventListener('neko-assistant-turn-start', function (event) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var nextTurnId = detail && detail.turnId ? String(detail.turnId) : '';
+            var meta = detail && detail.meta && typeof detail.meta === 'object' ? detail.meta : null;
+            var mirror = meta && meta.mirror && typeof meta.mirror === 'object' ? meta.mirror : null;
+            var metaSource = meta && meta.source ? String(meta.source).trim() : '';
+            var isGameMirror = metaSource === 'game_route'
+                || metaSource === 'game_llm'
+                || metaSource === 'game-llm-result';
+            I.state._compactCaptionGameSessionId = (isGameMirror && mirror && mirror.session_id)
+                ? String(mirror.session_id).trim()
+                : '';
             if (I.state.compactCaption && (!nextTurnId || I.state.compactCaption.turnId !== nextTurnId)) {
                 if (typeof I.setCompactCaption === 'function') {
                     I.setCompactCaption(null);
@@ -857,22 +866,57 @@
             }
         });
 
-        function markHostCompactCaptionEnded(event) {
+        window.addEventListener('neko-game-window-state-change', function (event) {
+            var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
+            var sessionId = detail && detail.sessionId ? String(detail.sessionId).trim() : '';
+            var gameType = detail && detail.gameType ? String(detail.gameType).trim() : '';
+            if (detail && detail.action === 'opened') {
+                if (sessionId && gameType) {
+                    I.state._activeCompactGameSessionId = sessionId;
+                }
+                return;
+            }
+            if (!detail || detail.action !== 'closed') {
+                return;
+            }
+            var trackedSessionId = I.state._compactCaptionGameSessionId
+                || I.state._activeCompactGameSessionId
+                || '';
+            var resolvedSessionId = (sessionId && gameType)
+                ? sessionId
+                : (!sessionId && !gameType ? trackedSessionId : '');
+            if (!resolvedSessionId) return;
+            if (I.state._activeCompactGameSessionId === resolvedSessionId) {
+                I.state._activeCompactGameSessionId = '';
+            }
+            if (I.state._compactCaptionGameSessionId !== resolvedSessionId) return;
+            I.state._compactCaptionGameSessionId = '';
+            if (typeof I.setCompactCaption === 'function') {
+                I.setCompactCaption(null);
+            }
+        });
+
+        function markHostCompactCaptionEnded(event, isTurnEnd) {
             var detail = event && event.detail && typeof event.detail === 'object' ? event.detail : null;
             var endedTurnId = detail && detail.turnId ? String(detail.turnId) : '';
             if (endedTurnId
                     && I.state.compactCaption
                     && I.state.compactCaption.turnId === endedTurnId
-                    && !I.state.compactCaption.isEnded
+                    && (!I.state.compactCaption.isEnded || (isTurnEnd && !I.state.compactCaption.isTurnEnded))
                     && typeof I.setCompactCaption === 'function') {
-                I.setCompactCaption(Object.assign({}, I.state.compactCaption, { isEnded: true }));
+                I.setCompactCaption(Object.assign({}, I.state.compactCaption, {
+                    isEnded: true,
+                    isTurnEnded: Boolean(I.state.compactCaption.isTurnEnded || isTurnEnd)
+                }));
             }
         }
-        window.addEventListener('neko-assistant-turn-ending', markHostCompactCaptionEnded);
+        window.addEventListener('neko-assistant-turn-ending', function (event) {
+            markHostCompactCaptionEnded(event, false);
+        });
 
         // Refresh option list whenever an ordinary assistant turn finishes streaming.
         window.addEventListener('neko-assistant-turn-end', function (event) {
-            markHostCompactCaptionEnded(event);
+            markHostCompactCaptionEnded(event, true);
             if (isNewUserIcebreakerTurnEndEvent(event)) return;
             if (!I.state.galgameModeEnabled) return;
             // Read-only terminal: the options request is an LLM call for the controller only.

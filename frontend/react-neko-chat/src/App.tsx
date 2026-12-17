@@ -97,7 +97,13 @@ import CompactExportHistoryPanel, {
 } from './CompactExportHistoryPanel';
 import { getChatCompanionEmptyStateFallback, getChatEmptyStateFallback } from './chat-copy';
 import { i18n } from './i18n';
-import type { ChatCaptionSlice, ChatStore, ChatStoreSlices } from './chat-store';
+import {
+  applyChatCaptionUpdate,
+  normalizeCompactCaptionText,
+  type ChatCaptionSlice,
+  type ChatStore,
+  type ChatStoreSlices,
+} from './chat-store';
 import { shallowEqualObject, useChatStoreSelector } from './useChatStore';
 import {
   type ChatMessage,
@@ -343,19 +349,6 @@ type CompactMessagePreview = {
   isRichCompanion?: boolean;
 };
 
-type CompactCaptionState = {
-  turnId: string;
-  segmentId: string;
-  lastSegmentText: string;
-  segments: Array<{
-    segmentId: string;
-    text: string;
-  }>;
-  text: string;
-  isEnded?: boolean;
-  isTurnEnded?: boolean;
-};
-
 type DesktopCompactChoicePlacementLayout = {
   compactChoicePlacement?: 'above' | 'below' | null;
   surface?: {
@@ -486,90 +479,7 @@ type SpeechPlaybackState = {
   updatedAt: number;
 };
 
-function normalizeCompactPreviewText(text: string): string {
-  return text
-    .replace(/\[play_music:[^\]]*(\]|$)/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function applyCompactCaptionUpdate(
-  current: CompactCaptionState | null,
-  update: {
-    turnId?: string | null;
-    segmentId?: string | null;
-    text?: string | null;
-    isEnded?: boolean;
-  } | null | undefined,
-): CompactCaptionState | null {
-  if (!update) {
-    return null;
-  }
-  const turnId = update.turnId ? String(update.turnId) : '';
-  const text = update.text ? normalizeCompactPreviewText(String(update.text)) : '';
-  const explicitSegmentId = update.segmentId !== undefined && update.segmentId !== null && update.segmentId !== ''
-    ? String(update.segmentId)
-    : '';
-  const isEnded = update.isEnded === true;
-  if (!turnId || !text) {
-    return null;
-  }
-  if (!current || current.turnId !== turnId) {
-    const segmentId = explicitSegmentId || 'legacy-segment-0';
-    return {
-      turnId,
-      segmentId,
-      lastSegmentText: text,
-      segments: [{
-        segmentId,
-        text,
-      }],
-      text,
-      isEnded,
-      isTurnEnded: false,
-    };
-  }
-  const currentSegments = current.segments.length > 0
-    ? current.segments
-    : [{
-      segmentId: current.segmentId || 'legacy-segment-0',
-      text: current.lastSegmentText || current.text,
-    }];
-  const previousSegmentText = current.lastSegmentText || '';
-  const segmentId = explicitSegmentId
-    || (
-      !previousSegmentText
-      || text === previousSegmentText
-      || text.startsWith(previousSegmentText)
-      || previousSegmentText.startsWith(text)
-        ? current.segmentId
-        : `legacy-segment-${currentSegments.length}`
-    );
-  const existingSegmentIndex = currentSegments.findIndex(segment => segment.segmentId === segmentId);
-  const nextSegments = existingSegmentIndex >= 0
-    ? currentSegments.map((segment, index) => (
-      index === existingSegmentIndex
-        ? {
-          segmentId,
-          text,
-        }
-        : segment
-    ))
-    : currentSegments.concat({
-      segmentId,
-      text,
-    });
-  const nextText = normalizeCompactPreviewText(nextSegments.map(segment => segment.text).join(' '));
-  return {
-    turnId,
-    segmentId,
-    lastSegmentText: text,
-    segments: nextSegments,
-    text: nextText,
-    isEnded,
-    isTurnEnded: isEnded ? !!current.isTurnEnded : false,
-  };
-}
+const normalizeCompactPreviewText = normalizeCompactCaptionText;
 
 function splitCompactPreviewGraphemes(text: string): string[] {
   const segmenter = (Intl as typeof Intl & {
@@ -1109,6 +1019,9 @@ const StoreCompactChatAppBridge = memo(function StoreCompactChatAppBridge({
   const extensions = useChatStoreSelector(store, selectExtensionsSlice);
   const chrome = useChatStoreSelector(store, selectCompactChromeFields, shallowEqualObject);
   const handlers = useChatStoreSelector(store, selectCompactHandlersFields, shallowEqualObject);
+  const handleClearStoreCaption = useCallback(() => {
+    store.setCaption(null);
+  }, [store]);
 
   return (
     <CompactChatApp
@@ -1117,6 +1030,7 @@ const StoreCompactChatAppBridge = memo(function StoreCompactChatAppBridge({
       messages={messages as ChatMessage[]}
       storeCaption={caption}
       captionManagedByStore={captionManagedByStore}
+      onClearStoreCaption={handleClearStoreCaption}
       chatSurfaceMode={surface.chatSurfaceMode}
       compactChatState={surface.compactChatState}
       compactMinimizeCancelSeq={surface.compactMinimizeCancelSeq}
@@ -1267,6 +1181,7 @@ export function StoreChatWindowRoot({
 type CompactChatAppProps = ChatWindowProps & {
   storeCaption?: Readonly<ChatCaptionSlice> | null;
   captionManagedByStore?: boolean;
+  onClearStoreCaption?: () => void;
 };
 
 function CompactChatApp({
@@ -1274,6 +1189,7 @@ function CompactChatApp({
   audioMessageActive = false,
   storeCaption = null,
   captionManagedByStore = false,
+  onClearStoreCaption,
   title = i18n('chat.title', 'N.E.K.O Chat'),
   iconSrc = '/static/icons/chat_icon.png',
   messages = defaultMessages,
@@ -1437,23 +1353,21 @@ function CompactChatApp({
   const [compactSpeechVisibleLength, setCompactSpeechVisibleLength] = useState(0);
   const [compactSpeechFallbackRevealActive, setCompactSpeechFallbackRevealActive] = useState(false);
   const [speechPlaybackState, setSpeechPlaybackState] = useState<SpeechPlaybackState | null>(null);
-  const [compactCaptionState, setCompactCaptionState] = useState<CompactCaptionState | null>(() => (
-    captionManagedByStore ? applyCompactCaptionUpdate(null, storeCaption) : null
-  ));
-  const [prevStoreCaption, setPrevStoreCaption] = useState<Readonly<ChatCaptionSlice> | null | undefined>(() => (
-    captionManagedByStore ? storeCaption : undefined
-  ));
-  if (captionManagedByStore && storeCaption !== prevStoreCaption) {
-    setPrevStoreCaption(storeCaption);
-    setCompactCaptionState(current => applyCompactCaptionUpdate(current, storeCaption));
-  }
+  const [legacyCompactCaptionState, setLegacyCompactCaptionState] = useState<Readonly<ChatCaptionSlice> | null>(null);
+  const compactCaptionState = captionManagedByStore
+    ? (storeCaption ?? null)
+    : legacyCompactCaptionState;
   useEffect(() => {
     const resetCompactPreview = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       const streamingTurnIds = detail?.historyRestore === true && detail.conversationReset === false
         && Array.isArray(detail.streamingTurnIds) ? detail.streamingTurnIds : [];
       if (!captionManagedByStore) {
-        setCompactCaptionState(current => current && !current.isEnded && streamingTurnIds.includes(current.turnId) ? current : null);
+        setLegacyCompactCaptionState(current => (
+          current && !current.isEnded && current.turnId && streamingTurnIds.includes(current.turnId)
+            ? current
+            : null
+        ));
       }
       if (!streamingTurnIds.includes(compactSpeechPreviewTurnIdRef.current)) {
         compactSpeechPreviewIdRef.current = '';
@@ -2728,7 +2642,7 @@ function CompactChatApp({
       // would let an ordinary assistant response be cleared as game dialogue.
       compactAssistantTurnGameSessionIdRef.current = mirroredGameSessionId;
       if (!captionManagedByStore) {
-        setCompactCaptionState(current => (
+        setLegacyCompactCaptionState(current => (
           current?.turnId === turnId ? current : null
         ));
       }
@@ -2740,7 +2654,7 @@ function CompactChatApp({
     };
     const settleCompactCaption = (turnId: string, isTurnEnded: boolean) => {
       if (captionManagedByStore) return;
-      setCompactCaptionState(current => (
+      setLegacyCompactCaptionState(current => (
         current?.turnId === turnId
           ? {
             ...current,
@@ -2801,7 +2715,11 @@ function CompactChatApp({
         return;
       }
       compactAssistantTurnGameSessionIdRef.current = '';
-      setCompactCaptionState(null);
+      if (captionManagedByStore) {
+        onClearStoreCaption?.();
+      } else {
+        setLegacyCompactCaptionState(null);
+      }
       compactSpeechPreviewIdRef.current = '';
       compactSpeechPreviewTextRef.current = '';
       compactSpeechPreviewTurnIdRef.current = '';
@@ -2825,7 +2743,7 @@ function CompactChatApp({
       if (!turnId || !text) {
         return;
       }
-      setCompactCaptionState(current => applyCompactCaptionUpdate(current, {
+      setLegacyCompactCaptionState(current => applyChatCaptionUpdate(current, {
         turnId,
         segmentId: explicitSegmentId || null,
         text,
@@ -2849,7 +2767,7 @@ function CompactChatApp({
       }
       window.removeEventListener('neko-game-window-state-change', handleGameWindowStateChange);
     };
-  }, [captionManagedByStore]);
+  }, [captionManagedByStore, onClearStoreCaption]);
 
   // Focus 凝神 indicator: reflect backend enter/exit. The bridge in
   // app-websocket.js translates the `focus_state` ws message into this event.

@@ -1131,11 +1131,13 @@
         if (!turnId || !cleanText) return;
         var segmentId = _state.captionSegmentId || '';
         var isEnded = opts.isEnded === true;
+        var isTurnEnded = isEnded && opts.isTurnEnded === true;
         var syncedToStore = _syncCompactCaptionToHost({
             turnId: turnId,
             segmentId: segmentId || null,
             text: cleanText,
-            isEnded: isEnded
+            isEnded: isEnded,
+            isTurnEnded: isTurnEnded
         });
         window.dispatchEvent(new CustomEvent('neko-compact-caption-update', {
             detail: {
@@ -2882,7 +2884,10 @@
         // so rollback immediately recovers the interrupted caption segment.
         var restoredCaptionText = _state.spokenText || (!_state.spokenSplit ? _state.fullText : '');
         if (_state.turnId && restoredCaptionText) {
-            emitCompactCaptionUpdate(restoredCaptionText, { isEnded: _state.endSealed });
+            emitCompactCaptionUpdate(restoredCaptionText, {
+                isEnded: _state.endSealed,
+                isTurnEnded: _state.endSealed
+            });
         }
         _notifySubscribers({
             type: 'switch-rollback-restored',

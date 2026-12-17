@@ -1974,6 +1974,7 @@
         if (requestId && window._lastSubmittedRequestId === requestId) {
             window._lastSubmittedText = '';
             window._lastSubmittedRequestId = '';
+            notifyStickerTurnState();
         }
     }
 
@@ -5107,6 +5108,7 @@
                         if (statusCode === 'API_POLICY_VIOLATION') {
                             S.pendingTextTurnSubmitAt = 0;
                             clearPendingRollbackForRequest(response.request_id);
+                            notifyStickerTurnState();
                             clearPendingPartialPolicyStatus();
                             appendAssistantStatusMessage(translatedMessage);
                         } else {

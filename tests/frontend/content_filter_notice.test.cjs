@@ -63,6 +63,7 @@ function buildWebsocketStatusHarness(locale) {
     const outputTimeline = [];
     const clearedRollbacks = [];
     let hidePreparingCount = 0;
+    let stickerTurnStateNotifyCount = 0;
     const S = {
         pendingTextTurnSubmitAt: 123456,
         _lastAutoCloseMicToastAt: 0,
@@ -172,12 +173,18 @@ function buildWebsocketStatusHarness(locale) {
         helperScope,
     );
 
+    const notifyStickerTurnState = () => {
+        stickerTurnStateNotifyCount += 1;
+        window.dispatchEvent({ type: 'neko-sticker-turn-state' });
+    };
+
     const statusRunner = vm.runInNewContext(
         `(function(response, statusCode, statusPayload, statusDetails, S, appendAssistantStatusMessage, clearPendingRollbackForRequest, chatContainer, schedulePartialPolicyStatusMessage, clearPendingPartialPolicyStatus) {
             ${wsSource.slice(statusStart, statusEnd)}
         })`,
         {
             window,
+            notifyStickerTurnState,
             console: { log() {}, warn() {}, error() {} },
             document: { getElementById() { return null; } },
         },

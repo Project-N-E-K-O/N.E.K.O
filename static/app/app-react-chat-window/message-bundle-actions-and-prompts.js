@@ -888,25 +888,152 @@
         return true;
     }
 
+    function normalizeHostCompactCaptionText(text) {
+        return String(text || '')
+            .replace(/\[play_music:[^\]]*(\]|$)/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function accumulateHostCompactCaption(current, incoming) {
+        if (!incoming || typeof incoming !== 'object') return null;
+        var turnId = incoming.turnId ? String(incoming.turnId) : '';
+        if (!turnId) return null;
+        var explicitSegmentId = incoming.segmentId ? String(incoming.segmentId) : '';
+        var isEnded = incoming.isEnded === true;
+
+        if (Array.isArray(incoming.segments) && incoming.segments.length > 0) {
+            var clonedSegments = [];
+            for (var i = 0; i < incoming.segments.length; i += 1) {
+                var seg = incoming.segments[i];
+                if (!seg || typeof seg !== 'object') continue;
+                var segText = normalizeHostCompactCaptionText(seg.text);
+                if (!segText) continue;
+                var segId = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
+                clonedSegments.push({ segmentId: segId, text: segText });
+            }
+            if (clonedSegments.length === 0) return null;
+            var joined = normalizeHostCompactCaptionText(clonedSegments.map(function (s) { return s.text; }).join(' '));
+            if (!joined) return null;
+            var tailSeg = clonedSegments[clonedSegments.length - 1];
+            return {
+                turnId: turnId,
+                segmentId: explicitSegmentId || tailSeg.segmentId,
+                lastSegmentText: incoming.lastSegmentText ? normalizeHostCompactCaptionText(incoming.lastSegmentText) : tailSeg.text,
+                segments: clonedSegments,
+                text: joined,
+                isEnded: isEnded,
+                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || (current && current.turnId === turnId && current.isTurnEnded)) : false
+            };
+        }
+
+        var text = normalizeHostCompactCaptionText(incoming.text);
+        if (!text) return null;
+
+        if (!current || current.turnId !== turnId) {
+            var initialSegmentId = explicitSegmentId || 'legacy-segment-0';
+            return {
+                turnId: turnId,
+                segmentId: initialSegmentId,
+                lastSegmentText: text,
+                segments: [{ segmentId: initialSegmentId, text: text }],
+                text: text,
+                isEnded: isEnded,
+                isTurnEnded: isEnded && incoming.isTurnEnded === true
+            };
+        }
+
+        var currentSegments = (Array.isArray(current.segments) && current.segments.length > 0)
+            ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+            : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
+
+        if (text === current.text && (!explicitSegmentId || explicitSegmentId === current.segmentId)) {
+            return {
+                turnId: turnId,
+                segmentId: current.segmentId || currentSegments[currentSegments.length - 1].segmentId,
+                lastSegmentText: current.lastSegmentText || currentSegments[currentSegments.length - 1].text,
+                segments: currentSegments,
+                text: current.text,
+                isEnded: isEnded,
+                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
+            };
+        }
+
+        var prevSegText = current.lastSegmentText || '';
+        var resolvedSegId = explicitSegmentId || (
+            !prevSegText
+            || text === prevSegText
+            || text.indexOf(prevSegText) === 0
+            || prevSegText.indexOf(text) === 0
+                ? (current.segmentId || 'legacy-segment-0')
+                : ('legacy-segment-' + currentSegments.length)
+        );
+        var existingIdx = -1;
+        for (var j = 0; j < currentSegments.length; j += 1) {
+            if (currentSegments[j].segmentId === resolvedSegId) {
+                existingIdx = j;
+                break;
+            }
+        }
+        if (existingIdx >= 0) {
+            currentSegments[existingIdx] = { segmentId: resolvedSegId, text: text };
+        } else {
+            currentSegments.push({ segmentId: resolvedSegId, text: text });
+        }
+        return {
+            turnId: turnId,
+            segmentId: resolvedSegId,
+            lastSegmentText: text,
+            segments: currentSegments,
+            text: normalizeHostCompactCaptionText(currentSegments.map(function (s) { return s.text; }).join(' ')),
+            isEnded: isEnded,
+            isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
+        };
+    }
+
     I.setCompactCaption = function setCompactCaption(caption) {
-        var nextCaption = null;
+        var incoming = null;
         if (caption && typeof caption === 'object') {
             var turnId = caption.turnId ? String(caption.turnId) : null;
             var text = typeof caption.text === 'string' ? caption.text : '';
-            if (turnId && text) {
-                nextCaption = {
+            var hasSegments = Array.isArray(caption.segments) && caption.segments.length > 0;
+            if (turnId && (text || hasSegments)) {
+                incoming = {
                     turnId: turnId,
                     segmentId: caption.segmentId ? String(caption.segmentId) : null,
                     text: text,
-                    isEnded: caption.isEnded === true
+                    isEnded: caption.isEnded === true,
+                    isTurnEnded: caption.isTurnEnded === true
                 };
+                if (hasSegments) {
+                    incoming.segments = caption.segments.map(function (seg) {
+                        return { segmentId: String(seg.segmentId || ''), text: String(seg.text || '') };
+                    });
+                }
+                if (typeof caption.lastSegmentText === 'string' && caption.lastSegmentText) {
+                    incoming.lastSegmentText = caption.lastSegmentText;
+                }
             }
         }
-        I.state.compactCaption = nextCaption;
+        var accumulated = accumulateHostCompactCaption(I.state.compactCaption, incoming);
         if (I.chatStore && typeof I.chatStore.setCaption === 'function') {
-            I.chatStore.setCaption(nextCaption);
+            I.chatStore.setCaption(incoming);
+            if (typeof I.chatStore.getSnapshot === 'function') {
+                var storeSnap = I.chatStore.getSnapshot();
+                if (storeSnap && Object.prototype.hasOwnProperty.call(storeSnap, 'caption')) {
+                    if (storeSnap.caption === null) {
+                        I.state.compactCaption = null;
+                        return null;
+                    }
+                    if (Array.isArray(storeSnap.caption.segments) && storeSnap.caption.segments.length > 0) {
+                        I.state.compactCaption = accumulateHostCompactCaption(null, storeSnap.caption);
+                        return I.state.compactCaption;
+                    }
+                }
+            }
         }
-        return nextCaption;
+        I.state.compactCaption = accumulated;
+        return I.state.compactCaption;
     };
 
     I.mountWindow = function mountWindow(renderHint) {
