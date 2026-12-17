@@ -73,9 +73,8 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
     language = _language(owner.manager)
     last = asks_last_round(turn.text)
     sequence = None
-    if turn.source == "text" and game_hint.apply(owner, state, turn.text):
-        payload = {"game_reaction": {"hints": False, "spoilers": False, "claim_preference_saved": False}}
-    elif last or asks_current_score(turn.text):
+    # Preparing model context must not commit commands, including for mixed input.
+    if last or asks_current_score(turn.text):
         snapshot = state.get("last_state")
         fact = _score(game, snapshot, last=last)
         if not fact:
@@ -203,7 +202,7 @@ async def try_routed_text(owner, state, message: dict) -> bool:
 
 
 async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=None, request_id=None) -> bool:
-    """Read local guides from either the game-owned or ordinary typed turn."""
+    """Handle local guides and hint choices for both ordinary and game-owned text."""
     games = owner.component("games")
     if games is None:
         return False
@@ -213,8 +212,12 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             or (route is not None and route is not state)):
         return False
     op = game_library.action(text)
-    if not op and (route is None or not game_hint.apply(owner, state, text)):
+    choice_scope = None if op else game_hint.apply(owner, state, text)
+    if not op and choice_scope is None:
         return False
+    if choice_scope is not None and callable(on_dispatch_attempted):
+        # The choice is already in effect or queued. A cancelled notice must not replay it.
+        on_dispatch_attempted()
 
     game = state["game_type"]
     activation = state["_route_activation_id"]
@@ -244,7 +247,7 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
         )
     elif same_match():
         selection = games.choice
-        persistent = game_hint.preference(game, text) is not None
+        persistent = choice_scope == "persistent"
 
         async def notice(key):
             locale = _language(manager)

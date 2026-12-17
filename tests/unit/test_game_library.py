@@ -186,6 +186,24 @@ async def test_handbook_reports_only_current_explicit_send_failures(chat, match,
     await chat.aclose()
 
 
+async def test_mixed_chat_does_not_set_a_hint_preference_while_preparing_context(chat, match, monkeypatch):
+    from main_logic import game_hint_preferences
+
+    match()
+    manager = chat.manager
+    write = Mock(return_value=True)
+    monkeypatch.setattr(game_hint_preferences, "set", write)
+    try:
+        await manager._process_stream_input(
+            _input(data="这款游戏以后只陪我玩，不主动讲攻略", attachments=[{"type": "image"}]),
+        )
+        manager.session.stream_text.assert_awaited_once()
+        assert chat.component("games").choice is None
+    finally:
+        await chat.aclose()
+    write.assert_not_called()
+
+
 async def test_book_persists_only_a_role_scoped_source_reference(chat, match, tmp_path):
     match("soccer")
     page = get_locale_text("zh-CN", "soccer.startTutorial.charge", "")

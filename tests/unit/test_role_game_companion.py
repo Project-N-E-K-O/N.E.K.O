@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -162,7 +162,11 @@ async def test_voice_game_observation_skips_reads_and_transcripts_never_change_h
     await asyncio.sleep(0)
     assert readers[0]() is None
     assert owner.component("games").paused is None
-    assert _read(owner, "先别提示了")["game_reaction"]["hints"] is False
+    assert _read(owner, "先别提示了") is None
+    assert owner.component("games").paused is None
+    manager.send_status = AsyncMock()
+    assert await install_game.try_local_read(owner, "先别提示了")
+    manager.send_status.assert_awaited_once()
     assert owner.component("games").paused == "round-1"
 
 

@@ -174,14 +174,28 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
         assert result["line"] == "注意蓄力"
 
 
-@pytest.mark.parametrize("outcome", [
-    "failed", "exception", "saved", "language", "next_chat", "round", "window", "role", "exit", "replaced",
-])
-async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat, match, monkeypatch, outcome):
+@pytest.mark.parametrize("entry,outcome", [
+    (entry, outcome)
+    for entry in ("game", "chat")
+    for outcome in ("failed", "exception", "saved", "language", "next_chat", "replaced")
+] + [("game", outcome) for outcome in ("round", "window", "role", "exit")])
+async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat, match, monkeypatch, entry, outcome):
     from main_logic import game_hint_preferences
+    from tests.unit.test_life_text_ingress import _input
 
-    send, model = playing
+    routed, model = playing
     manager = chat.manager
+    ids = count()
+
+    async def send(text):
+        if entry == "game":
+            return await routed(text)
+        marker = Mock()
+        await manager._process_stream_input(
+            _input(data=text, request_id=f"hint-{next(ids)}"), on_dispatch_attempted=marker,
+        )
+        marker.assert_called_once_with()
+
     games = chat.component("games")
     state = match()
     started, release = threading.Event(), threading.Event()
@@ -202,6 +216,7 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     try:
         # The user command must finish while storage is still blocked.
         await asyncio.wait_for(send("这款游戏以后只陪我玩，不主动讲攻略"), timeout=2)
+        manager.session.stream_text.assert_not_awaited()
         assert await asyncio.to_thread(started.wait, 2)
         manager.send_status.assert_awaited_once_with(accepted)
         manager._send_turn_end_to_frontend.assert_awaited_once()
@@ -231,11 +246,16 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     notices = [item.args[0] for item in manager.send_status.await_args_list]
     commands = 2 if outcome == "replaced" else 1
     assert store.call_count == manager._send_turn_end_to_frontend.await_count == commands
-    if outcome == "next_chat":
+    if outcome == "next_chat" and entry == "game":
         model.assert_awaited_once()
         assert model.await_args.args[2]["userText"] == "你刚才是不是在放水？"
     else:
         model.assert_not_awaited()
+    if outcome == "next_chat" and entry == "chat":
+        manager.session.stream_text.assert_awaited_once()
+        assert manager.session.stream_text.await_args.args[0] == "你刚才是不是在放水？"
+    else:
+        manager.session.stream_text.assert_not_awaited()
     if outcome in ("failed", "exception", "language"):
         assert len(notices) == 2
         assert notices[1] and notices[1] == label(manager.user_language, "hintNotSaved")
@@ -243,8 +263,10 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
         assert notices == [accepted] * commands
 
 
-async def test_hint_preference_without_storage_reports_failure_instead_of_acceptance(playing, chat, monkeypatch):
+@pytest.mark.parametrize("entry", ["game", "chat"])
+async def test_hint_preference_without_storage_reports_failure_instead_of_acceptance(playing, chat, monkeypatch, entry):
     from main_logic import game_hint_preferences
+    from tests.unit.test_life_text_ingress import _input
 
     send, model = playing
     manager = chat.manager
@@ -252,7 +274,14 @@ async def test_hint_preference_without_storage_reports_failure_instead_of_accept
     store = Mock()
     monkeypatch.setattr(game_hint_preferences, "set", store)
 
-    await send("这款游戏以后只陪我玩，不主动讲攻略")
+    command = "这款游戏以后只陪我玩，不主动讲攻略"
+    if entry == "game":
+        await send(command)
+    else:
+        marker = Mock()
+        await manager._process_stream_input(_input(data=command), on_dispatch_attempted=marker)
+        marker.assert_called_once_with()
+    manager.session.stream_text.assert_not_awaited()
     assert chat.component("games").paused == "first"
     store.assert_not_called()
     model.assert_not_awaited()

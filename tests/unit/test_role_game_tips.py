@@ -26,7 +26,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
     monkeypatch.setenv("NEKO_ROLE_RUNTIME", "1")
     monkeypatch.setattr(composition, "install", install_game.install)
     manager = SimpleNamespace(
-        lanlan_name="A", user_language="zh-CN",
+        lanlan_name="A", user_language="zh-CN", send_status=AsyncMock(),
         lanlan_basic_config={"A": {"_reserved": {"character_uid": "a" * 32}}},
         _config_manager=SimpleNamespace(app_docs_dir=tmp_path),
     )
@@ -64,6 +64,10 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         runtime.interrupt(manager)
         return expression.begin(owner, text, "text")
 
+    async def command(text):
+        runtime.interrupt(manager)
+        return await install_game.try_local_read(owner, text)
+
     async def aim(duration=6.1):
         before = len(records)
         event = {"kind": "long_aim", "mode": "duel", "aim_duration": duration,
@@ -76,11 +80,13 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         return ctx
 
     try:
-        assert say(f"「{_HIDE}」") is None
-        assert say(_HIDE + "？") is None
-        assert say(_HIDE + "，换个游戏吧") is None
+        assert not await command(f"「{_HIDE}」")
+        assert not await command(_HIDE + "？")
+        assert not await command(_HIDE + "，换个游戏吧")
+        assert say(_HIDE) is None
         assert owner.component("games").choice is None
-        assert not json.loads(say(_HIDE)())["game_reaction"]["claim_preference_saved"]
+        assert await command(_HIDE)
+        manager.send_status.assert_awaited_once()
         hidden = await aim()
         assert game_fact(hidden)["game_reaction"]["hints"] is False
         if write := owner.component("games").choice.pending:
@@ -89,11 +95,11 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
 
         state["_route_activation_id"] = "second"
         assert hidden.request_ephemeral() is None
-        say("恢复提示")
+        assert await command("恢复提示")
         assert '"hints":false' in (await aim()).request_ephemeral().content
         assert "badminton.startTutorial.charge" in say("怎么挥拍？")()
-        say("这局别剧透")
-        say(_DEFAULT)
+        assert await command("这局别剧透")
+        assert await command(_DEFAULT)
         if write := owner.component("games").choice.pending:
             await write
         assert game_hint_preferences.read(profile, "badminton") is False
@@ -105,7 +111,7 @@ async def test_badminton_opt_out_and_match_mute_control_the_existing_reaction(tm
         allowed = await aim()
         page = game_fact(allowed)["gameTutorial"]
         assert "topic_only" in page and "text" not in page
-        say("先别提示了")
+        assert await command("先别提示了")
         assert '"hints":false' in allowed.request_ephemeral().content
         monkeypatch.delenv("NEKO_ROLE_RUNTIME")
         assert await aim() is None

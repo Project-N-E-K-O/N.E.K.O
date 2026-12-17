@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 
 
 def normalize(text: str) -> str:
@@ -53,12 +54,6 @@ _AUTOMATIC_HINTS = {
     )
     for line in lines
 }
-
-
-def preference(game: str, line: str) -> bool | None:
-    if game != "badminton" or line.splitlines() != [line] or re.search("[?¿]", unicodedata.normalize("NFKC", line)):
-        return None
-    return _AUTOMATIC_HINTS.get(normalize(line))
 
 
 @dataclass(slots=True)
@@ -151,17 +146,17 @@ _RESUME_HINTS = {
 }
 
 
-def apply(owner, state, line: str) -> bool:
-    """One explicit, whole text turn. A one-off question doesn't change future hints."""
+def apply(owner, state, line: str) -> Literal["match", "persistent"] | None:
+    """Return the scope of an accepted command, not the outcome of a pending write."""
     if (state["game_type"] != "badminton" or line.splitlines() != [line]
             or re.search("[?¿]", unicodedata.normalize("NFKC", line))):
-        return False
+        return None
     games = owner.component("games")
     activation = state["_route_activation_id"]
     phrase = normalize(line)
-    change = preference("badminton", line)
+    change = _AUTOMATIC_HINTS.get(phrase)
     if change is None and phrase not in _PAUSE_HINTS and phrase not in _RESUME_HINTS:
-        return False
+        return None
     marker = activation, owner.input_revision
     if games.command != marker:
         games.command = marker
@@ -172,4 +167,4 @@ def apply(owner, state, line: str) -> bool:
                     games.paused = activation
         else:
             games.paused = activation if phrase in _PAUSE_HINTS else None
-    return True
+    return "persistent" if change is not None else "match"
