@@ -165,11 +165,14 @@ class Handbook:
                     parts, request_id="handbook:" + uuid4().hex, source="system", source_name=title,
                 )
                 if sent is False and current():
-                    # The local command is consumed. A failed card is neither a
-                    # save target nor a reason to repeat the operation.
-                    notice = await asyncio.to_thread(
-                        get_locale_text, language, "companionSession.gameHandbook.unavailable", "",
-                    )
+                    # Report a committed change without replaying it. A failed
+                    # display still cannot become a new bookmark target.
+                    if status in ("saved", "forgotten"):
+                        notice = parts[0]["text"]
+                    else:
+                        notice = await asyncio.to_thread(
+                            get_locale_text, language, "companionSession.gameHandbook.unavailable", "",
+                        )
                     if notice and current():
                         await owner.manager.send_status(notice)
                     return

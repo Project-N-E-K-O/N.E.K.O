@@ -25,6 +25,7 @@
         "gameHandbook": {
             "source_badminton": "Badminton · Built-in tutorial",
             "source_soccer": "Soccer · Built-in tutorial",
+            "hintNotSaved": "Could not save your hint preference for future matches. Please try again.",
             "hintChoice": "Hint preference received. This match and future matches have separate settings.",
             "saveHelp": "To keep this for later, say “Save this game tip”.",
             "saved": "Saved. Next match, say “Show me your game notes” for the full text or “Hint from your game notes” for just the topic.",

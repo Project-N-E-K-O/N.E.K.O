@@ -25,6 +25,7 @@
         "gameHandbook": {
             "source_badminton": "Bádminton · Tutorial del juego",
             "source_soccer": "Fútbol · Tutorial del juego",
+            "hintNotSaved": "No se pudo guardar tu preferencia de pistas para futuras partidas. Inténtalo de nuevo.",
             "hintChoice": "Preferencia de pistas recibida. Esta partida y las futuras tienen ajustes independientes.",
             "saveHelp": "Para conservarlo para la próxima partida, di «Guarda este consejo del juego».",
             "saved": "Guardado. En la siguiente partida di «Muéstrame tus notas del juego» para leer el texto o «Una pista de tus notas del juego» para ver solo el tema.",

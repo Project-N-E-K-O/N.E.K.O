@@ -25,6 +25,7 @@
         "gameHandbook": {
             "source_badminton": "Badminton · Tutorial do jogo",
             "source_soccer": "Futebol · Tutorial do jogo",
+            "hintNotSaved": "Não foi possível salvar sua preferência de dicas para as próximas partidas. Tente novamente.",
             "hintChoice": "Preferência de dicas recebida. Esta partida e as próximas têm configurações separadas.",
             "saveHelp": "Para guardar a dica para a próxima partida, diga “Salve esta dica do jogo”.",
             "saved": "Dica salva. Na próxima partida, diga “Mostre suas notas do jogo” para ler o texto ou “Uma dica das notas do jogo” para ver só o tema.",

@@ -1,5 +1,7 @@
 """Game takeover sees main-socket input before the ordinary chat handler."""
 
+import asyncio
+import threading
 from itertools import count
 from unittest.mock import AsyncMock, Mock
 
@@ -121,3 +123,81 @@ async def test_typed_hint_preference_reaches_the_current_game(playing, chat):
     model.assert_not_awaited()
     chat.manager._send_turn_end_to_frontend.assert_awaited_once()
     assert chat.manager._send_turn_end_to_frontend.await_args.args[0]["request_id"] == "req-0"
+
+
+@pytest.mark.parametrize("outcome", ["failed", "exception", "saved", "round", "window", "role", "exit", "replaced"])
+async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat, match, monkeypatch, outcome):
+    from main_logic import game_hint_preferences
+
+    send, model = playing
+    manager = chat.manager
+    games = chat.component("games")
+    state = match()
+    started, release = threading.Event(), threading.Event()
+
+    def write(_identity, _game, disabled):
+        if not disabled:  # The later restore command succeeds.
+            return True
+        started.set()
+        if not release.wait(5):
+            raise TimeoutError("blocked preference write")
+        if outcome == "exception":
+            raise OSError("storage unavailable")
+        return outcome == "saved"
+
+    store = Mock(side_effect=write)
+    monkeypatch.setattr(game_hint_preferences, "set", store)
+    accepted = label("zh-CN", "hintChoice")
+    try:
+        # The user command must finish while storage is still blocked.
+        await asyncio.wait_for(send("这款游戏以后只陪我玩，不主动讲攻略"), timeout=2)
+        assert await asyncio.to_thread(started.wait, 2)
+        manager.send_status.assert_awaited_once_with(accepted)
+        manager._send_turn_end_to_frontend.assert_awaited_once()
+        pending = games.choice.pending
+        assert pending and not pending.done()
+
+        if outcome == "round":
+            match(activation="later")
+        elif outcome == "window":
+            manager.websocket = Mock()
+        elif outcome == "role":
+            chat.revoke()
+        elif outcome == "exit":
+            state["_exit_flow_started"] = True
+        elif outcome == "replaced":
+            await asyncio.wait_for(send("恢复这款游戏的默认提示"), timeout=2)
+    finally:
+        release.set()
+
+    await pending
+    if games.choice.pending is not None:
+        await games.choice.pending
+    notices = [item.args[0] for item in manager.send_status.await_args_list]
+    commands = 2 if outcome == "replaced" else 1
+    assert store.call_count == manager._send_turn_end_to_frontend.await_count == commands
+    model.assert_not_awaited()
+    if outcome in ("failed", "exception"):
+        assert len(notices) == 2
+        assert notices[1] and notices[1] == label("zh-CN", "hintNotSaved")
+    else:
+        assert notices == [accepted] * commands
+
+
+async def test_hint_preference_without_storage_reports_failure_instead_of_acceptance(playing, chat, monkeypatch):
+    from main_logic import game_hint_preferences
+
+    send, model = playing
+    manager = chat.manager
+    monkeypatch.setattr(manager._config_manager, "app_docs_dir", None)
+    store = Mock()
+    monkeypatch.setattr(game_hint_preferences, "set", store)
+
+    await send("这款游戏以后只陪我玩，不主动讲攻略")
+    assert chat.component("games").paused == "first"
+    store.assert_not_called()
+    model.assert_not_awaited()
+    manager._send_turn_end_to_frontend.assert_awaited_once()
+    failure = label("zh-CN", "hintNotSaved")
+    assert failure
+    manager.send_status.assert_awaited_once_with(failure)

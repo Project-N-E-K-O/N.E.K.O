@@ -220,3 +220,35 @@ async def test_mixed_input_is_never_a_bookmark(chat, match):
     manager.render_chat_blocks.assert_not_awaited()
     manager.session.stream_text.assert_awaited_once()
     await chat.aclose()
+
+
+@pytest.mark.parametrize("change,success", [("save", "saved"), ("forget", "forgotten")])
+@pytest.mark.parametrize("committed", [True, False])
+async def test_failed_result_card_reports_the_actual_bookmark_outcome(
+    chat, match, monkeypatch, change, success, committed,
+):
+    match()
+    manager = chat.manager
+    manager.send_status = AsyncMock()
+    page = (await card(chat, "打开游戏手册")).splitlines()[0]
+    if change == "forget":
+        assert await card(chat, "收藏这条游戏教程") == label("zh-CN", "saved")
+
+    # Reject only the result card. The write may already have succeeded.
+    write = Mock(wraps=game_library._bookmark)
+    if not committed:
+        write.side_effect = OSError("storage unavailable")
+    expected = label("zh-CN", success if committed else "unavailable")
+    with monkeypatch.context() as patch:
+        patch.setattr(game_library, "_bookmark", write)
+        patch.setattr(manager.render_chat_blocks, "return_value", False)
+        assert await card(chat, game_library._COMMANDS[change][0]) == expected
+    write.assert_called_once()
+    assert write.call_args.args[2] == change
+    manager.send_status.assert_awaited_once_with(expected)
+
+    match(activation="next")
+    still_saved = committed if change == "save" else not committed
+    assert await card(chat, "看看你的游戏笔记") == (page if still_saved else label("zh-CN", "missing"))
+    manager.session.stream_text.assert_not_awaited()
+    await chat.aclose()

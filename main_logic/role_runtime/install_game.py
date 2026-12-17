@@ -231,9 +231,28 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
     else:
         from utils.locale_text import get_locale_text
 
-        label = await asyncio.to_thread(get_locale_text, language, "companionSession.gameHandbook.hintChoice", "")
-        if label and current():
-            await manager.send_status(label)
+        selection = games.choice
+        persistent = game_hint.preference(game, text) is not None
+
+        async def notice(key):
+            label = await asyncio.to_thread(get_locale_text, language, "companionSession.gameHandbook." + key, "")
+            if label and current() and (not persistent or games.choice is selection):
+                await manager.send_status(label)
+
+        async def failed():
+            await notice("hintNotSaved")
+
+        if persistent and (selection is None or (selection.pending is None and selection.disabled is None)):
+            await failed()
+        else:
+            await notice("hintChoice")
+            # A fast write can finish during the acknowledgement. Register
+            # only after it, so an error can never precede its acceptance.
+            if persistent and current() and games.choice is selection:
+                if selection.pending is not None:
+                    selection.on_failure = failed
+                elif selection.disabled is None:
+                    await failed()
 
     # Ordinary streaming closes its own user turn. System cards never start one.
     if route is not None and current():

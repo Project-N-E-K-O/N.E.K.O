@@ -3,6 +3,7 @@
 import asyncio
 import re
 import unicodedata
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 
@@ -65,6 +66,7 @@ class _Choice:
     match: tuple
     disabled: bool | None = None
     pending: asyncio.Task | None = None
+    on_failure: Callable[[], Awaitable[None]] | None = None
 
 
 # Only in-flight writes survive a match. A quick restart must observe the
@@ -110,6 +112,9 @@ def choice(owner, state, *, change: bool | None = None) -> _Choice | None:
             if _WRITES.get(key) is result.pending:
                 _WRITES.pop(key)
             result.pending = None
+            report, result.on_failure = result.on_failure, None
+        if result.disabled is None and report is not None:
+            await report()
 
     result.pending = loop.create_task(resolve())
     if change is not None:
@@ -161,8 +166,10 @@ def apply(owner, state, line: str) -> bool:
     if games.command != marker:
         games.command = marker
         if change is not None:
-            if choice(owner, state, change=change) is None and change:
-                games.paused = activation
+            if choice(owner, state, change=change) is None:
+                games.choice = None
+                if change:
+                    games.paused = activation
         else:
             games.paused = activation if phrase in _PAUSE_HINTS else None
     return True
