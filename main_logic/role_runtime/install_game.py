@@ -249,11 +249,19 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
         selection = games.choice
         persistent = choice_scope == "persistent"
 
+        def same_choice():
+            return same_match() and (not persistent or games.choice is selection)
+
         async def notice(key):
+            path = "companionSession.gameHandbook." + key
             locale = _language(manager)
-            label = await asyncio.to_thread(get_locale_text, locale, "companionSession.gameHandbook." + key, "")
-            if (label and same_match() and _language(manager) == locale
-                    and (not persistent or games.choice is selection)):
+            label = await asyncio.to_thread(get_locale_text, locale, path, "")
+            # Refresh the wording once if the UI changed during lookup. Language
+            # does not invalidate a save result. Never replay the write or notice.
+            latest = _language(manager)
+            if latest != locale and same_choice():
+                label = await asyncio.to_thread(get_locale_text, latest, path, label)
+            if label and same_choice():
                 await manager.send_status(label)
                 return True
             return False
@@ -267,7 +275,7 @@ async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=
             attempted = await notice("hintChoice")
             # A fast write can finish during the acknowledgement. Register
             # only after it, so an error can never precede its acceptance.
-            if persistent and same_match() and games.choice is selection:
+            if persistent and same_choice():
                 if selection.pending is not None:
                     selection.on_failure = failed
                 elif selection.disabled is None:

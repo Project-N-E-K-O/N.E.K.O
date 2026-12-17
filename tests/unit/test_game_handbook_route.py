@@ -177,7 +177,7 @@ async def test_in_flight_long_aim_drops_a_revoked_tip(playing, chat, match, comm
 @pytest.mark.parametrize("entry,outcome", [
     (entry, outcome)
     for entry in ("game", "chat")
-    for outcome in ("failed", "exception", "saved", "language", "next_chat", "replaced")
+    for outcome in ("failed", "exception", "saved", "language", "during_lookup", "next_chat", "replaced")
 ] + [("game", outcome) for outcome in ("round", "window", "role", "exit")])
 async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat, match, monkeypatch, entry, outcome):
     from main_logic import game_hint_preferences
@@ -213,6 +213,13 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
     store = Mock(side_effect=write)
     monkeypatch.setattr(game_hint_preferences, "set", store)
     accepted = label("zh-CN", "hintChoice")
+    if outcome == "during_lookup":
+        def switch_language(language, key, *args, **kwargs):
+            if key == "companionSession.gameHandbook.hintNotSaved" and language == "zh-CN":
+                manager.user_language = "en"
+            return get_locale_text(language, key, *args, **kwargs)
+
+        monkeypatch.setattr("utils.locale_text.get_locale_text", switch_language)
     try:
         # The user command must finish while storage is still blocked.
         await asyncio.wait_for(send("这款游戏以后只陪我玩，不主动讲攻略"), timeout=2)
@@ -256,7 +263,9 @@ async def test_hint_write_failure_only_notifies_the_current_choice(playing, chat
         assert manager.session.stream_text.await_args.args[0] == "你刚才是不是在放水？"
     else:
         manager.session.stream_text.assert_not_awaited()
-    if outcome in ("failed", "exception", "language"):
+    if outcome == "during_lookup":
+        assert manager.user_language == "en"
+    if outcome in ("failed", "exception", "language", "during_lookup"):
         assert len(notices) == 2
         assert notices[1] and notices[1] == label(manager.user_language, "hintNotSaved")
     else:
