@@ -96,8 +96,13 @@ MMDManager.prototype.setupFloatingButtons = function() {
         if (!mouse) return false;
         if (!this._mmdMousePosTs || (Date.now() - this._mmdMousePosTs > 1500)) return false;
         if (this._mmdLockIcon) {
-            const rect = (this._uiAnchorController && this._uiAnchorController.getCachedLockRect())
-                || (this._mmdLockIcon.style.display !== 'none' ? this._mmdLockIcon.getBoundingClientRect() : null);
+            const lockVisible = this._mmdLockIcon.style.display !== 'none'
+                && this._mmdLockIcon.style.visibility !== 'hidden'
+                && this._mmdLockIcon.style.opacity !== '0';
+            const rect = lockVisible
+                ? ((this._uiAnchorController && this._uiAnchorController.getCachedLockRect())
+                    || this._mmdLockIcon.getBoundingClientRect())
+                : null;
             const expandPx = 8;
             if (rect && mouse.x >= rect.left - expandPx && mouse.x <= rect.right + expandPx &&
                 mouse.y >= rect.top - expandPx && mouse.y <= rect.bottom + expandPx) return true;
@@ -484,7 +489,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
     window.addEventListener('neko:yui-guide-floating-toolbar-suppression-change', suppressionChangeHandler);
 
     // 启动 UI 更新循环
-    this._startUIUpdateLoop();
+    const uiLoopStarted = this._startUIUpdateLoop();
 
     // 初始化后显示按钮（追踪 timer ID 以便 cleanupFloatingButtons 取消滞后回调）
     if (this._initialLayoutTimerId) {
@@ -537,15 +542,18 @@ MMDManager.prototype.setupFloatingButtons = function() {
     this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
     // 通知外部浮动按钮已就绪（通过 AvatarRuntimeHost 统一派发并保留旧事件别名）
-    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
-        window.AvatarRuntimeHost.emitFloatingButtonsReady('mmd', this);
-    } else {
-        window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
-            detail: { kind: 'mmd', manager: this }
-        }));
-        window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready', {
-            detail: { kind: 'mmd', manager: this }
-        }));
+    // 锚点启动显式返回 false（例如共享脚本加载失败）时不发布就绪事件，保留重试路径。
+    if (uiLoopStarted !== false) {
+        if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
+            window.AvatarRuntimeHost.emitFloatingButtonsReady('mmd', this);
+        } else {
+            window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+                detail: { kind: 'mmd', manager: this }
+            }));
+            window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready', {
+                detail: { kind: 'mmd', manager: this }
+            }));
+        }
     }
 };
 
@@ -553,7 +561,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
  * MMD UI dirty-flag anchor loop (delegated to shared window.NekoAvatar3DUIAnchor).
  */
 MMDManager.prototype._startUIUpdateLoop = function() {
-    if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) return;
+    if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) return true;
     if (this._uiAnchorController && typeof this._uiAnchorController.stop === 'function') {
         this._uiAnchorController.stop();
     }
@@ -567,10 +575,11 @@ MMDManager.prototype._startUIUpdateLoop = function() {
     };
 
     if (!window.NekoAvatar3DUIAnchor || typeof window.NekoAvatar3DUIAnchor.createController !== 'function') {
-        return;
+        console.warn('[MMD UI] window.NekoAvatar3DUIAnchor unavailable; deferring floating buttons ready signal');
+        return false;
     }
 
-    window.NekoAvatar3DUIAnchor.createController({
+    const controller = window.NekoAvatar3DUIAnchor.createController({
         manager: this,
         prefix: 'mmd',
         containerId: 'mmd-floating-buttons',
@@ -595,6 +604,7 @@ MMDManager.prototype._startUIUpdateLoop = function() {
         onNearModelChange: (near) => { this._mmdUiNearModel = near; },
         enableHoverFade: true
     });
+    return !!controller;
 };
 
 /**

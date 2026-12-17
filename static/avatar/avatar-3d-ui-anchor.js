@@ -402,6 +402,10 @@
             let cachedFadeContainer = null;
             let fadeObserver = null;
             let buttonsObserver = null;
+            let buttonsResizeObserver = null;
+            let lastObservedToolbarWidth = 0;
+            let lastObservedToolbarHeight = 0;
+            let toolbarSizeStale = false;
             let lastPointerClientX = NaN;
             let lastPointerClientY = NaN;
 
@@ -460,15 +464,61 @@
                     try { buttonsObserver.disconnect(); } catch (_) {}
                     buttonsObserver = null;
                 }
-                if (!el || typeof MutationObserver !== 'function') return;
-                try {
-                    buttonsObserver = new MutationObserver(() => {
-                        if (stopped) return;
-                        markDirty('state');
-                    });
-                    buttonsObserver.observe(el, { attributes: true, attributeFilter: ['data-in-tutorial'] });
-                } catch (_) {
-                    buttonsObserver = null;
+                if (buttonsResizeObserver) {
+                    try { buttonsResizeObserver.disconnect(); } catch (_) {}
+                    buttonsResizeObserver = null;
+                }
+                lastObservedToolbarWidth = 0;
+                lastObservedToolbarHeight = 0;
+                if (!el) return;
+                if (typeof MutationObserver === 'function') {
+                    try {
+                        buttonsObserver = new MutationObserver(() => {
+                            if (stopped) return;
+                            markDirty('state');
+                        });
+                        buttonsObserver.observe(el, { attributes: true, attributeFilter: ['data-in-tutorial'] });
+                    } catch (_) {
+                        buttonsObserver = null;
+                    }
+                }
+                if (typeof ResizeObserver === 'function') {
+                    const initialW = Number(el.offsetWidth) || (el._nkToolbarSize && Number(el._nkToolbarSize.width)) || 0;
+                    const initialH = Number(el.offsetHeight) || (el._nkToolbarSize && Number(el._nkToolbarSize.height)) || 0;
+                    if (initialW > 0 && initialH > 0) {
+                        lastObservedToolbarWidth = initialW;
+                        lastObservedToolbarHeight = initialH;
+                    }
+                    try {
+                        buttonsResizeObserver = new ResizeObserver((entries) => {
+                            if (stopped) return;
+                            let nextW = Number(el.offsetWidth) || 0;
+                            let nextH = Number(el.offsetHeight) || 0;
+                            if ((!(nextW > 0) || !(nextH > 0)) && Array.isArray(entries) && entries.length > 0) {
+                                const lastEntry = entries[entries.length - 1];
+                                const rect = lastEntry && lastEntry.contentRect;
+                                if (rect) {
+                                    if (!(nextW > 0) && Number.isFinite(rect.width)) nextW = rect.width;
+                                    if (!(nextH > 0) && Number.isFinite(rect.height)) nextH = rect.height;
+                                }
+                            }
+                            if (!(nextW > 0) || !(nextH > 0)) return;
+                            const hadMeasured = lastObservedToolbarWidth > 0 && lastObservedToolbarHeight > 0;
+                            const sizeChanged = !hadMeasured
+                                || Math.abs(nextW - lastObservedToolbarWidth) > PROJECTION_DELTA_MIN_PX
+                                || Math.abs(nextH - lastObservedToolbarHeight) > PROJECTION_DELTA_MIN_PX;
+                            if (!sizeChanged) return;
+                            lastObservedToolbarWidth = nextW;
+                            lastObservedToolbarHeight = nextH;
+                            toolbarSizeStale = false;
+                            el._nkToolbarSize = { width: nextW, height: nextH };
+                            cachedToolbarRect = null;
+                            markDirty('layout');
+                        });
+                        buttonsResizeObserver.observe(el);
+                    } catch (_) {
+                        buttonsResizeObserver = null;
+                    }
                 }
             }
 
@@ -629,9 +679,9 @@
             }
 
             function readTransformSignature(modelRoot, camera, buttonsContainer, fadeContainer) {
-                const pos = modelRoot && modelRoot.position;
-                const quat = modelRoot && modelRoot.quaternion;
-                const scl = modelRoot && modelRoot.scale;
+                const pos = modelRoot.position;
+                const quat = modelRoot.quaternion;
+                const scl = modelRoot.scale;
                 const cPos = camera && camera.position;
                 const cQuat = camera && camera.quaternion;
                 return {
@@ -809,7 +859,7 @@
                 const distToModel = Math.sqrt(dx * dx + dy * dy);
                 const isNearModel = distToModel < HOVER_FADE_THRESHOLD_PX;
 
-                if (isLocked && isNearModel && !isOverUi) {
+                if (isNearModel && !isOverUi) {
                     if (!hasEnteredHoverRange) {
                         hasEnteredHoverRange = true;
                         if (stationaryFadeTimer === null && !stationaryFadeActive) {
@@ -831,7 +881,7 @@
                     hasEnteredHoverRange = false;
                 }
 
-                ctrlFadeActive = isLocked && isCtrlPressed && isNearModel && !isOverUi;
+                ctrlFadeActive = isCtrlPressed && isNearModel && !isOverUi;
                 applyHoverFade();
             }
 
@@ -1077,6 +1127,15 @@
                             if (buttonsContainer._nkToolbarSize && buttonsContainer._nkToolbarSize.width > 0) {
                                 cachedToolbarWidth = buttonsContainer._nkToolbarSize.width;
                             }
+                            if (buttonsContainer.offsetWidth > 0 && buttonsContainer.offsetHeight > 0) {
+                                toolbarSizeStale = false;
+                            }
+                            if (buttonsContainer._nkToolbarSize &&
+                                buttonsContainer._nkToolbarSize.width > 0 &&
+                                buttonsContainer._nkToolbarSize.height > 0) {
+                                lastObservedToolbarWidth = buttonsContainer._nkToolbarSize.width;
+                                lastObservedToolbarHeight = buttonsContainer._nkToolbarSize.height;
+                            }
                         }
                         const scale = cachedScale;
                         const baseToolbarHeight = cachedToolbarHeight || (BASE_BUTTON_SIZE * 4 + BASE_BUTTON_GAP * 3);
@@ -1161,10 +1220,11 @@
                             setStyleIfChanged(buttonsContainer, 'visibility', shouldShowButtons ? 'visible' : 'hidden');
                             setStyleIfChanged(buttonsContainer, 'opacity', shouldShowButtons ? '1' : '0');
                             if (shouldShowButtons && wasButtonsHidden &&
-                                !(buttonsContainer._nkToolbarSize && buttonsContainer._nkToolbarSize.height > 0)) {
-                                // Toolbar just became visible before ever being measured: schedule one
-                                // follow-up layout pass so resolveToolbarHeight / resolveLockIconPosition
-                                // capture the real height once CSS flex layout is available.
+                                (toolbarSizeStale || !(buttonsContainer._nkToolbarSize && buttonsContainer._nkToolbarSize.height > 0))) {
+                                // Toolbar just became visible before ever being measured (or after
+                                // its contents changed while hidden): schedule one follow-up layout
+                                // pass so resolveToolbarHeight / resolveLockIconPosition capture
+                                // the real height once CSS flex layout is available.
                                 remeasureToolbarNextFrame = true;
                                 nextLerpActive = true;
                             }
@@ -1301,6 +1361,11 @@
 
             // Event-driven wake listeners
             const onLayoutEvent = () => markDirty('layout');
+            const onToolbarSizeInvalidated = () => {
+                toolbarSizeStale = true;
+                cachedToolbarRect = null;
+                markDirty('layout');
+            };
             const onOverlayEvent = () => markDirty('overlay');
             const onStateEvent = () => markDirty('all');
             const onPointerStart = () => {
@@ -1356,6 +1421,7 @@
             const passiveCapture = { passive: true, capture: true };
             addTrackedListener(window, 'resize', onLayoutEvent);
             addTrackedListener(window, 'electron-display-changed', onLayoutEvent);
+            addTrackedListener(window, 'neko-community-entry-visibility-changed', onToolbarSizeInvalidated);
             if (window.visualViewport && typeof window.visualViewport.addEventListener === 'function') {
                 addTrackedListener(window.visualViewport, 'resize', onLayoutEvent);
             }
@@ -1455,6 +1521,10 @@
                 if (buttonsObserver) {
                     try { buttonsObserver.disconnect(); } catch (_) {}
                     buttonsObserver = null;
+                }
+                if (buttonsResizeObserver) {
+                    try { buttonsResizeObserver.disconnect(); } catch (_) {}
+                    buttonsResizeObserver = null;
                 }
                 for (let i = 0; i < trackedListeners.length; i++) {
                     const entry = trackedListeners[i];

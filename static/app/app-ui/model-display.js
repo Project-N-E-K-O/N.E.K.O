@@ -405,6 +405,9 @@
             clearTimeout(window._returnFadeTimer);
             window._returnFadeTimer = null;
         }
+        if (typeof I.clearGoodbyePointerBlocks === 'function') {
+            I.clearGoodbyePointerBlocks();
+        }
 
         if (preserveYuiGuidePreparing || preserveYuiGuideAvatarMotion) {
             // 教程准备/探身演出期间只恢复渲染宿主，不启动普通半身淡入；演出负责逐帧揭示。
@@ -725,6 +728,9 @@
         }
         if (window.pngtuberManager) {
             window.pngtuberManager._goodbyeClicked = false;
+        }
+        if (typeof I.clearGoodbyePointerBlocks === 'function') {
+            I.clearGoodbyePointerBlocks();
         }
 
         try {

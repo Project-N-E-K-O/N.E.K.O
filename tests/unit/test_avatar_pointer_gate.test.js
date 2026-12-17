@@ -345,6 +345,17 @@ function createFakeElement(tagName, { id = '', className = '', attrs = {}, onSty
             children.push(child);
             return child;
         },
+        remove() {
+            if (el.parentElement && Array.isArray(el.parentElement.children)) {
+                const idx = el.parentElement.children.indexOf(el);
+                if (idx >= 0) el.parentElement.children.splice(idx, 1);
+                el.parentElement = null;
+            }
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
         getBoundingClientRect() {
             if (typeof rect === 'function') return rect();
             return rect || { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
@@ -707,6 +718,28 @@ function createAnchorHarness({
         onStyleWrite: () => { counts.styleWrites++; }
     });
     buttonsContainer._nkToolbarSize = { width: 70, height: 228 };
+    buttonsContainer.offsetWidth = 70;
+    buttonsContainer.offsetHeight = 228;
+    const resizeObservers = [];
+    class MockResizeObserver {
+        constructor(cb) {
+            this._cb = cb;
+            this.targets = new Set();
+            this.disconnected = false;
+            resizeObservers.push(this);
+        }
+        observe(target) {
+            this.targets.add(target);
+        }
+        disconnect() {
+            this.disconnected = true;
+            this.targets.clear();
+        }
+        trigger(entries) {
+            if (this.disconnected) return;
+            this._cb(entries || []);
+        }
+    }
     const fadeContainer = createFakeElement('div', {
         id: `${prefix}-container`,
         onStyleWrite: () => { counts.styleWrites++; }
@@ -771,11 +804,29 @@ function createAnchorHarness({
         AvatarPopupUI: {
             hasVisibleOverlay: () => state.overlayVisible,
             isRectOverlappedByVisibleOverlay: () => state.lockOverlapped,
-            resolveToolbarHeight: (_el, est) => buttonsContainer._nkToolbarSize.height || est,
+            resolveToolbarHeight: (el, est) => {
+                if (el && el.offsetWidth > 0 && el.offsetHeight > 0) {
+                    el._nkToolbarSize = { width: el.offsetWidth, height: el.offsetHeight };
+                }
+                return (el && el._nkToolbarSize && el._nkToolbarSize.height) || est;
+            },
             getToolbarScale: () => 1,
             resolveToolbarLeft: (_el, box) => box.right + 12,
             getToolbarLockReserve: () => 40,
-            resolveLockIconPosition: () => ({ left: state.bounds.right + 12, top: state.bounds.bottom - 40 })
+            resolveLockIconPosition: () => {
+                if (buttonsContainer.offsetWidth > 0 && buttonsContainer.offsetHeight > 0) {
+                    buttonsContainer._nkToolbarSize = {
+                        width: buttonsContainer.offsetWidth,
+                        height: buttonsContainer.offsetHeight
+                    };
+                }
+                const h = (buttonsContainer._nkToolbarSize && buttonsContainer._nkToolbarSize.height) || 0;
+                const hostTop = Number.parseFloat(buttonsContainer.style.top);
+                if (h > 0 && Number.isFinite(hostTop)) {
+                    return { left: state.bounds.right + 12, top: hostTop + h + 8 };
+                }
+                return { left: state.bounds.right + 12, top: state.bounds.bottom - 40 };
+            }
         },
         getComputedStyle: () => {
             counts.computedStyle++;
@@ -814,6 +865,7 @@ function createAnchorHarness({
         window: windowObj,
         document,
         console,
+        ResizeObserver: MockResizeObserver,
         navigator: { userAgent: 'Mozilla/5.0' },
         performance: { now: () => nowValue },
         setTimeout(fn, delay) {
@@ -933,6 +985,7 @@ function createAnchorHarness({
         state,
         counts,
         pendingTimers,
+        resizeObservers,
         runOneScheduledFrame,
         resetCounts,
         advanceTime,
@@ -1178,4 +1231,624 @@ test('NekoAvatar3DUIAnchor: schedules mouseStaleTimer across pointermove->mousem
     assert.equal(h.runOneScheduledFrame(), 'paced');
     assert.equal(h.counts.lockBcr, 1, 'mobile resize must re-measure lockIcon.getBoundingClientRect()');
     assert.equal(h.controller.getCachedLockRect().left, 320, 'mobile cachedLockRect must reflect mobile rect, not stale desktop left');
+});
+
+test('Live2D yui-guide-preparing gate: guide reveal and Live2D restore both release token even if dataset flag cleared early', () => {
+    const sb = createGateSandbox();
+    const win = sb.window;
+    const gate = win.NekoPointerGate;
+    const live2dUiSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/live2d/live2d-ui-buttons.js'), 'utf8');
+    const helperStart = live2dUiSource.indexOf('function setLive2DControlPointerBlocked(');
+    const helperEnd = live2dUiSource.indexOf('Live2DManager.prototype.setupHTMLLockIcon =', helperStart);
+    const avatarRoundsSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/tutorial/yui-guide/director/avatar-rounds.js'), 'utf8');
+
+    const directorMethods = {};
+    win.__YuiGuideDirector = {
+        extendDirector(methods) {
+            Object.assign(directorMethods, methods);
+        }
+    };
+    const ctx = vm.createContext({
+        window: win,
+        document: sb.document,
+        console: { log() {}, warn() {}, error() {} }
+    });
+    vm.runInContext(
+        `${live2dUiSource.slice(helperStart, helperEnd)}
+        window.__testHide = hideYuiGuideLive2DPreparingButtonStyles;
+        window.__testRestore = restoreYuiGuideLive2DPreparingButtonStyles;`,
+        ctx,
+        { filename: 'live2d-ui-buttons-helpers.js' }
+    );
+    vm.runInContext(avatarRoundsSource, ctx, { filename: 'avatar-rounds.js' });
+
+    // (a) Day 6 guide reveals toolbar before Live2D 300ms cleanup interval runs
+    const toolbar = createFakeElement('div', { id: 'live2d-floating-buttons', className: 'live2d-floating-buttons' });
+    const childBtn = createFakeElement('button', { id: 'live2d-btn-agent', className: 'live2d-floating-btn' });
+    toolbar.appendChild(childBtn);
+    sb.body.appendChild(toolbar);
+    const rules = sb.getRules();
+
+    win.__testHide(toolbar);
+    assert.equal(toolbar.dataset.yuiGuideForcedHidden, 'true');
+    assert.equal(gate.isElementBlocked(toolbar, 'yui-guide-preparing'), true);
+    assert.equal(computePointerEvents(toolbar, rules), 'none', 'preparing block must disable toolbar pointer-events');
+    assert.equal(computePointerEvents(childBtn, rules), 'none', 'preparing block must cascade pointer-events: none to toolbar buttons');
+
+    const director = Object.assign(Object.create(directorMethods), {
+        setAvatarFloatingToolbarVisible() {},
+        getAvatarFloatingBaseTarget: () => toolbar
+    });
+    assert.equal(director.revealAvatarFloatingToolbarForGuideInteraction('day6'), true);
+    assert.equal(toolbar.dataset.yuiGuideForcedHidden, undefined);
+    assert.equal(gate.isElementBlocked(toolbar, 'yui-guide-preparing'), false, 'guide reveal must immediately release yui-guide-preparing');
+    assert.equal(toolbar.hasAttribute('data-neko-pe-blocked'), false);
+    assert.equal(computePointerEvents(toolbar, rules), 'auto', 'revealed toolbar must compute pointer-events: auto');
+    assert.equal(computePointerEvents(childBtn, rules), 'auto', 'revealed toolbar child button must compute pointer-events: auto');
+
+    // Concurrent unrelated token (e.g. goodbye) must remain intact on guide reveal
+    win.__testHide(toolbar);
+    gate.blockElement(toolbar, 'goodbye');
+    director.revealAvatarFloatingToolbarForGuideInteraction('day6');
+    assert.equal(gate.isElementBlocked(toolbar, 'yui-guide-preparing'), false);
+    assert.equal(gate.isElementBlocked(toolbar, 'goodbye'), true);
+    assert.equal(computePointerEvents(childBtn, rules), 'none', 'unrelated goodbye block must still keep child button blocked');
+    gate.unblockElement(toolbar, 'goodbye');
+    assert.equal(computePointerEvents(childBtn, rules), 'auto');
+
+    // (b) Even if an external caller deleted dataset.yuiGuideForcedHidden directly,
+    // restoreYuiGuideLive2DPreparingButtonStyles must still release the lingering token
+    win.__testHide(toolbar);
+    delete toolbar.dataset.yuiGuideForcedHidden;
+    assert.equal(gate.isElementBlocked(toolbar, 'yui-guide-preparing'), true);
+    assert.equal(computePointerEvents(childBtn, rules), 'none');
+    win.__testRestore(toolbar);
+    assert.equal(gate.isElementBlocked(toolbar, 'yui-guide-preparing'), false, 'Live2D restore must release lingering yui-guide-preparing even when dataset flag was already cleared');
+    assert.equal(toolbar.hasAttribute('data-neko-pe-blocked'), false);
+    assert.equal(computePointerEvents(childBtn, rules), 'auto', 'Live2D restore must restore computed pointer-events: auto on toolbar buttons');
+});
+
+test('Goodbye return completion releases vrm-canvas and live2d-canvas goodbye blocks even while fade timers are active', async () => {
+    const sb = createGateSandbox();
+    const win = sb.window;
+    const gate = win.NekoPointerGate;
+    const surfaceSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'), 'utf8');
+
+    const vrmCanvas = createFakeElement('canvas', { id: 'vrm-canvas' });
+    const live2dCanvas = createFakeElement('canvas', { id: 'live2d-canvas' });
+    const vrmContainer = createFakeElement('div', { id: 'vrm-container' });
+    vrmContainer.offsetWidth = 64;
+    vrmContainer.getBoundingClientRect = () => ({ left: 500, top: 300, width: 200, height: 300 });
+    vrmCanvas.style.visibility = 'hidden';
+    live2dCanvas.style.visibility = 'hidden';
+
+    gate.blockElement(vrmCanvas, 'goodbye');
+    gate.blockElement(live2dCanvas, 'goodbye');
+    assert.equal(gate.isElementBlocked(vrmCanvas, 'goodbye'), true);
+    assert.equal(gate.isElementBlocked(live2dCanvas, 'goodbye'), true);
+
+    const elements = new Map([
+        ['vrm-canvas', vrmCanvas],
+        ['live2d-canvas', live2dCanvas],
+        ['vrm-container', vrmContainer]
+    ]);
+    const doc = {
+        body: sb.body,
+        documentElement: sb.html,
+        getElementById: id => elements.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => []
+    };
+    const model = { destroyed: false };
+    const vrmManager = { currentModel: model, config: {}, getCurrentModel: () => model, setLocked() {} };
+    Object.assign(win, {
+        document: doc,
+        appUi: {},
+        __appUiParts: { mod: {}, S: {} },
+        innerWidth: 1280,
+        innerHeight: 720,
+        screenX: 0,
+        screenY: 0,
+        lanlan_config: { model_type: 'vrm', lanlan_name: 'test' },
+        vrmManager,
+        _vrmCanvasFadeInId: 101,
+        _returnFadeTimer: 202,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent: () => true,
+        setTimeout,
+        clearTimeout,
+        t: k => k,
+        showStatusToast() {}
+    });
+    class CustomEvent {
+        constructor(type, options = {}) { this.type = type; this.detail = options.detail; }
+    }
+    const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        CustomEvent,
+        setTimeout,
+        clearTimeout,
+        console: { log() {}, warn() {}, error() {} },
+        getComputedStyle: el => el.style,
+        lanlan_config: win.lanlan_config,
+        isGoodbyeRuntimeActive: () => false
+    });
+    for (const name of ['micButton', 'screenButton', 'textSendButton', 'textInputBox',
+        'screenshotButton', 'resetSessionButton', 'muteButton', 'stopButton']) {
+        ctx[name] = { disabled: false, classList: { remove() {} } };
+    }
+    vm.runInContext(surfaceSource, ctx, { filename: 'surface-floating-controls.js' });
+    const I = win.__appUiParts;
+    I.publishCatLocalActive = () => {};
+    I.restoreGoodbyeResourceSuspend = () => {};
+    I.hideReturnBallContainer = () => {};
+    I.ensureMultiWindowReturnBallDrag = () => {};
+    I.getVisibleIdleReturnBallContainer = () => null;
+    I.isNekoModelCatTransitionActive = () => false;
+    I.ensureModelViewportReadyBeforeShowCurrentModel = async () => ({ ready: true });
+    I.showCurrentModel = async () => true;
+    I.shouldAnimateModelCatTransition = () => true;
+    I.settleReturnedModelBounds = async () => {};
+
+    const start = surfaceSource.indexOf('function restoreReturnBallAfterBlockedModelViewport(event)');
+    const end = surfaceSource.indexOf('// 统一监听各模型类型的回来事件', start);
+    vm.runInContext(
+        `${surfaceSource.slice(start, end)}\nwindow.handleReturnClick = handleReturnClick;`,
+        Object.assign(ctx, { I })
+    );
+
+    await win.handleReturnClick(new CustomEvent('vrm-return-click'));
+    assert.equal(gate.isElementBlocked(vrmCanvas, 'goodbye'), false, 'vrm-canvas goodbye block must clear even while _vrmCanvasFadeInId is active');
+    assert.equal(gate.isElementBlocked(live2dCanvas, 'goodbye'), false, 'live2d-canvas goodbye block must clear even while _returnFadeTimer is active');
+    assert.equal(vrmCanvas.hasAttribute('data-neko-pe-blocked'), false);
+    assert.equal(live2dCanvas.hasAttribute('data-neko-pe-blocked'), false);
+    // Fade-managed visibility must still stay untouched while fade timers are active
+    assert.equal(vrmCanvas.style.visibility, 'hidden');
+    assert.equal(live2dCanvas.style.visibility, 'hidden');
+});
+
+test('Goodbye pointer blocks clear on character-switch event (neko:goodbye-state-cleared), showCurrentModel, showLive2d, and prepareModelReturnContainer', async () => {
+    const sb = createGateSandbox();
+    const win = sb.window;
+    const gate = win.NekoPointerGate;
+    const rules = sb.getRules();
+    const surfaceSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'), 'utf8');
+    const modelDisplaySource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/model-display.js'), 'utf8');
+    const returnTransitionsSource = fs.readFileSync(path.join(PROJECT_ROOT, 'static/app/app-ui/return-transitions.js'), 'utf8');
+
+    const live2dContainer = createFakeElement('div', { id: 'live2d-container' });
+    const live2dCanvas = createFakeElement('canvas', { id: 'live2d-canvas' });
+    live2dContainer.appendChild(live2dCanvas);
+    const vrmContainer = createFakeElement('div', { id: 'vrm-container' });
+    const vrmCanvas = createFakeElement('canvas', { id: 'vrm-canvas' });
+    vrmContainer.appendChild(vrmCanvas);
+    const mmdContainer = createFakeElement('div', { id: 'mmd-container' });
+    const mmdCanvas = createFakeElement('canvas', { id: 'mmd-canvas' });
+    mmdContainer.appendChild(mmdCanvas);
+    const pngtuberContainer = createFakeElement('div', { id: 'pngtuber-container' });
+    pngtuberContainer.style.setProperty('pointer-events', 'none', 'important');
+    const pngtuberImage = createFakeElement('img', { className: 'pngtuber-image' });
+    pngtuberContainer.appendChild(pngtuberImage);
+    pngtuberContainer.querySelector = (sel) => (sel === '.pngtuber-image' ? pngtuberImage : null);
+
+    const vrmPopup = createFakeElement('div', { id: 'vrm-popup-settings', className: 'vrm-popup' });
+    const live2dPopup = createFakeElement('div', { id: 'live2d-popup-settings', className: 'live2d-popup' });
+
+    for (const el of [live2dContainer, vrmContainer, mmdContainer, pngtuberContainer, vrmPopup, live2dPopup]) {
+        sb.body.appendChild(el);
+    }
+    const byId = new Map([
+        ['live2d-container', live2dContainer],
+        ['live2d-canvas', live2dCanvas],
+        ['vrm-container', vrmContainer],
+        ['vrm-canvas', vrmCanvas],
+        ['mmd-container', mmdContainer],
+        ['mmd-canvas', mmdCanvas],
+        ['pngtuber-container', pngtuberContainer],
+        ['vrm-popup-settings', vrmPopup],
+        ['live2d-popup-settings', live2dPopup]
+    ]);
+    const windowListeners = new Map();
+    const doc = {
+        body: sb.body,
+        documentElement: sb.html,
+        getElementById: (id) => byId.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: (sel) => {
+            if (sel === '[id^="vrm-popup-"]') return [vrmPopup];
+            if (sel === '[id^="live2d-popup-"]') return [live2dPopup];
+            return [];
+        }
+    };
+    class CustomEvent {
+        constructor(type, options = {}) { this.type = type; this.detail = options.detail; }
+    }
+    Object.assign(win, {
+        document: doc,
+        appUi: {},
+        __appUiParts: { mod: {}, S: {} },
+        innerWidth: 1280,
+        innerHeight: 720,
+        lanlan_config: { model_type: 'vrm', lanlan_name: 'Alice' },
+        addEventListener(evt, fn) {
+            if (!windowListeners.has(evt)) windowListeners.set(evt, new Set());
+            windowListeners.get(evt).add(fn);
+        },
+        removeEventListener(evt, fn) {
+            if (windowListeners.has(evt)) windowListeners.get(evt).delete(fn);
+        },
+        dispatchEvent(evt) {
+            const set = windowListeners.get(evt.type || evt);
+            if (set) for (const fn of Array.from(set)) fn(evt);
+            return true;
+        },
+        setTimeout,
+        clearTimeout,
+        t: (k) => k,
+        showStatusToast() {}
+    });
+    const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        CustomEvent,
+        setTimeout,
+        clearTimeout,
+        console: { log() {}, warn() {}, error() {} },
+        getComputedStyle: (el) => el.style,
+        lanlan_config: win.lanlan_config,
+        fetch: async () => ({ ok: false })
+    });
+    for (const name of ['micButton', 'screenButton', 'textSendButton', 'textInputBox',
+        'screenshotButton', 'resetSessionButton', 'muteButton', 'stopButton']) {
+        ctx[name] = { disabled: false, classList: { remove() {} } };
+    }
+    vm.runInContext(returnTransitionsSource, ctx, { filename: 'return-transitions.js' });
+    vm.runInContext(modelDisplaySource, ctx, { filename: 'model-display.js' });
+    vm.runInContext(surfaceSource, ctx, { filename: 'surface-floating-controls.js' });
+    const I = win.__appUiParts;
+    I.ensureModelViewportReadyBeforeShowCurrentModel = async () => ({ ready: true });
+    I.ensureActiveModelOverlayControls = () => ({ floatingButtons: null, lockIcon: null });
+    I.consumeModelReturnEnterRect = () => null;
+
+    const blockAllForGoodbye = () => {
+        for (const el of [live2dCanvas, vrmContainer, vrmCanvas, mmdContainer, mmdCanvas, pngtuberContainer, pngtuberImage, vrmPopup, live2dPopup]) {
+            gate.blockElement(el, 'goodbye');
+        }
+    };
+
+    // 1. Character switch dispatches neko:goodbye-state-cleared -> clears all goodbye blocks,
+    // preserves unrelated tokens, and preserves #pngtuber-container passthrough
+    blockAllForGoodbye();
+    gate.blockElement(mmdCanvas, 'custom-lock');
+    // Simulate app-character.js writing normal inline pointerEvents='auto' on character switch:
+    // while 'goodbye' token is still held, CSS [data-neko-pe-blocked="true"] keeps them 'none'.
+    vrmContainer.style.pointerEvents = 'auto';
+    vrmCanvas.style.pointerEvents = 'auto';
+    live2dCanvas.style.pointerEvents = 'auto';
+    assert.equal(computePointerEvents(vrmContainer, rules), 'none');
+    assert.equal(computePointerEvents(vrmCanvas, rules), 'none');
+    assert.equal(computePointerEvents(live2dCanvas, rules), 'none');
+    assert.equal(computePointerEvents(pngtuberImage, rules), 'none');
+
+    win.dispatchEvent(new CustomEvent('neko:goodbye-state-cleared', { detail: { reason: 'character-switch' } }));
+    for (const el of [live2dCanvas, vrmContainer, vrmCanvas, mmdContainer, pngtuberContainer, pngtuberImage, vrmPopup, live2dPopup]) {
+        assert.equal(gate.isElementBlocked(el, 'goodbye'), false, `${el.id || el.className} goodbye token must clear on character switch`);
+    }
+    assert.equal(computePointerEvents(vrmContainer, rules), 'auto');
+    assert.equal(computePointerEvents(vrmCanvas, rules), 'auto');
+    assert.equal(computePointerEvents(live2dCanvas, rules), 'auto');
+    assert.equal(computePointerEvents(pngtuberContainer, rules), 'none', '#pngtuber-container must preserve passthrough pointer-events: none');
+    assert.equal(computePointerEvents(pngtuberImage, rules), 'auto', '.pngtuber-image must become clickable again');
+    assert.equal(gate.isElementBlocked(mmdCanvas, 'goodbye'), false);
+    assert.equal(gate.isElementBlocked(mmdCanvas, 'custom-lock'), true, 'unrelated token must survive goodbye clear');
+    gate.unblockElement(mmdCanvas, 'custom-lock');
+
+    // 2. showCurrentModel clears goodbye blocks right when resetting _goodbyeClicked (even if fetch fails)
+    blockAllForGoodbye();
+    win.vrmManager = { _goodbyeClicked: false, currentModel: null };
+    await I.showCurrentModel();
+    assert.equal(gate.isElementBlocked(vrmContainer, 'goodbye'), false, 'showCurrentModel must clear vrm-container goodbye token');
+    assert.equal(gate.isElementBlocked(vrmCanvas, 'goodbye'), false, 'showCurrentModel must clear vrm-canvas goodbye token');
+    assert.equal(gate.isElementBlocked(live2dCanvas, 'goodbye'), false, 'showCurrentModel must clear live2d-canvas goodbye token');
+
+    // 3. Direct showLive2d clears goodbye blocks even on fast path
+    blockAllForGoodbye();
+    live2dContainer.style.display = 'block';
+    I.showLive2d();
+    assert.equal(gate.isElementBlocked(live2dCanvas, 'goodbye'), false, 'showLive2d must clear live2d-canvas goodbye token');
+
+    // 4. prepareModelReturnContainer({ clearPointerEvents: true }) clears goodbye on both VRM and PNGTuber containers
+    gate.blockElement(vrmContainer, 'goodbye');
+    gate.blockElement(pngtuberContainer, 'goodbye');
+    I.prepareModelReturnContainer(vrmContainer, null, { clearPointerEvents: true });
+    I.prepareModelReturnContainer(pngtuberContainer, null, { clearPointerEvents: true });
+    assert.equal(gate.isElementBlocked(vrmContainer, 'goodbye'), false);
+    assert.equal(gate.isElementBlocked(pngtuberContainer, 'goodbye'), false);
+    assert.equal(computePointerEvents(pngtuberContainer, rules), 'none');
+    assert.equal(computePointerEvents(pngtuberImage, rules), 'auto');
+});
+
+test('NekoAvatar3DUIAnchor: repositions lock icon on neko-community-entry-visibility-changed and ResizeObserver without steady-state polling', () => {
+    const h = createAnchorHarness({ prefix: 'vrm', enableHoverFade: false });
+    h.state.locked = true;
+    h.buttonsContainer.offsetWidth = 70;
+    h.buttonsContainer.offsetHeight = 280;
+    h.buttonsContainer._nkToolbarSize = { width: 70, height: 280 };
+    h.runOneScheduledFrame();
+    assert.equal(h.controller.isFrameScheduled(), false, 'must settle dormant after initial layout');
+
+    const initialLockTop = parseFloat(h.lockIcon.style.top);
+    assert.ok(Number.isFinite(initialLockTop));
+
+    // (a) Visible toolbar shrinks when community entry is hidden from another window
+    h.buttonsContainer.offsetHeight = 220;
+    h.emitWindow('neko-community-entry-visibility-changed', { detail: { hidden: true } });
+    assert.equal(h.controller.isFrameScheduled(), true, 'community entry visibility event must wake layout');
+    let frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
+    const shrunkLockTop = parseFloat(h.lockIcon.style.top);
+    assert.ok(shrunkLockTop < initialLockTop - 20, `lock icon must move up when toolbar shrinks (${initialLockTop} -> ${shrunkLockTop})`);
+    assert.equal(h.controller.isFrameScheduled(), false, 'must return to dormant after reposition settles');
+
+    // (b) ResizeObserver with unchanged dimensions must NOT wake dormant controller
+    assert.ok(h.resizeObservers.length >= 1, 'buttonsContainer must attach ResizeObserver');
+    const ro = h.resizeObservers[h.resizeObservers.length - 1];
+    h.resetCounts();
+    ro.trigger([{ contentRect: { width: 70, height: 220 } }]);
+    assert.equal(h.controller.isFrameScheduled(), false, 'same-size ResizeObserver callback must not wake controller');
+    assert.equal(h.counts.pacedFrames, 0);
+
+    // (c) ResizeObserver with actual height change wakes layout and repositions lock icon
+    h.buttonsContainer.offsetHeight = 160;
+    ro.trigger([{ contentRect: { width: 70, height: 160 } }]);
+    assert.equal(h.controller.isFrameScheduled(), true, 'real toolbar resize must wake layout');
+    frames = 0;
+    while (h.controller.isFrameScheduled() && frames < 100) {
+        h.advanceTime(50);
+        h.runOneScheduledFrame();
+        frames++;
+    }
+    const smallerLockTop = parseFloat(h.lockIcon.style.top);
+    assert.ok(smallerLockTop < shrunkLockTop - 20, `lock icon must track ResizeObserver shrink (${shrunkLockTop} -> ${smallerLockTop})`);
+    assert.equal(h.controller.isFrameScheduled(), false);
+
+    // (d) Event while toolbar is hidden (display:none, offsetHeight=0) keeps cached size intact until shown
+    h.buttonsContainer.offsetWidth = 0;
+    h.buttonsContainer.offsetHeight = 0;
+    h.emitWindow('neko-community-entry-visibility-changed', { detail: { hidden: false } });
+    h.runOneScheduledFrame();
+    assert.equal(h.buttonsContainer._nkToolbarSize.height, 160, 'hidden toolbar invalidation must preserve cached size so locked icon does not jump');
+    h.controller.stop();
+    assert.equal(ro.disconnected, true, 'stop() must disconnect ResizeObserver');
+});
+
+for (const kind of ['vrm', 'mmd']) {
+    test(`VRM/MMD symmetric (${kind}): hidden lock icon ignores stale cachedLockRect while visible lock icon keeps 8px expand tolerance`, () => {
+        const isVrm = kind === 'vrm';
+        const src = fs.readFileSync(
+            path.join(PROJECT_ROOT, isVrm ? 'static/vrm/vrm-ui-buttons.js' : 'static/mmd/mmd-ui-buttons.js'),
+            'utf8'
+        );
+        const lockIcon = createFakeElement('div', { id: `${kind}-lock-icon` });
+        const buttonsContainer = createFakeElement('div', { id: `${kind}-floating-buttons` });
+        const win = {
+            innerWidth: 1280,
+            innerHeight: 720,
+            location: { pathname: '/' },
+            isMobileWidth: () => false,
+            isInTutorial: false,
+            lanlan_config: { model_type: 'live3d', live3d_sub_type: kind },
+            NekoAvatar3DUIAnchor: {
+                createController(cfg) {
+                    const ctrl = {
+                        markDirty() {},
+                        stop() {},
+                        getCachedLockRect: () => ({ left: 100, top: 100, right: 132, bottom: 132 })
+                    };
+                    cfg.manager._uiUpdateLoopId = 1;
+                    cfg.manager._uiAnchorController = ctrl;
+                    return ctrl;
+                }
+            },
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent() {}
+        };
+        win.window = win;
+        const doc = {
+            body: createFakeElement('body'),
+            getElementById: (id) => (id === lockIcon.id ? lockIcon : id === buttonsContainer.id ? buttonsContainer : null),
+            createElement: (tag) => createFakeElement(tag),
+            querySelectorAll: () => [],
+            addEventListener() {},
+            removeEventListener() {}
+        };
+        function Mgr() {
+            this._uiWindowHandlers = [];
+            this._floatingButtons = {};
+            this.currentModel = {};
+            this.isLocked = false;
+            this.interaction = { checkLocked: () => false };
+        }
+        const ctx = vm.createContext({
+            window: win,
+            document: doc,
+            console: { log() {}, warn() {}, error() {} },
+            CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
+            setTimeout: () => 1,
+            clearTimeout() {},
+            requestAnimationFrame: () => 1,
+            [isVrm ? 'VRMManager' : 'MMDManager']: Mgr,
+            AvatarButtonMixin: {
+                apply(proto) {
+                    proto.setupFloatingButtonsBase = function () {
+                        this._floatingButtonsContainer = buttonsContainer;
+                        return buttonsContainer;
+                    };
+                    proto.syncResponsiveButtonVisibility = function () {};
+                    proto.getDefaultButtonConfigs = function () { return []; };
+                    proto.createReturnButton = function () { return createFakeElement('div'); };
+                    proto._addReturnButtonBreathingAnimation = function () {};
+                    proto._syncButtonStatesWithGlobalState = function () {};
+                    proto.closeAllPopups = function () {};
+                }
+            }
+        });
+        vm.runInContext(src, ctx, { filename: `${kind}-ui-buttons.js` });
+
+        const mgr = new Mgr();
+        mgr.setupFloatingButtons();
+        const lockKey = isVrm ? '_vrmLockIcon' : '_mmdLockIcon';
+        const mouseKey = isVrm ? '_vrmMousePos' : '_mmdMousePos';
+        const mouseTsKey = isVrm ? '_vrmMousePosTs' : '_mmdMousePosTs';
+        const centerXKey = isVrm ? '_vrmModelCenterX' : '_mmdModelCenterX';
+        const centerYKey = isVrm ? '_vrmModelCenterY' : '_mmdModelCenterY';
+        const heightKey = isVrm ? '_vrmModelScreenHeight' : '_mmdModelScreenHeight';
+        const shouldShow = isVrm ? mgr._shouldShowVrmLockIcon : mgr._shouldShowMmdLockIcon;
+
+        mgr[lockKey] = lockIcon;
+        mgr[centerXKey] = 900;
+        mgr[centerYKey] = 500;
+        mgr[heightKey] = 120;
+        mgr[mousePosKeyCompat(kind)] = { x: 116, y: 116 };
+        mgr[mouseKey] = { x: 116, y: 116 };
+        mgr[mouseTsKey] = Date.now();
+
+        // Hidden lock icon (display:none / visibility:hidden / opacity:0) must NOT resurrect from stale cachedLockRect
+        lockIcon.style.display = 'none';
+        lockIcon.style.visibility = 'hidden';
+        lockIcon.style.opacity = '0';
+        assert.equal(shouldShow(), false, `${kind}: display:none lock icon must ignore stale cachedLockRect`);
+
+        lockIcon.style.display = 'block';
+        lockIcon.style.visibility = 'hidden';
+        lockIcon.style.opacity = '';
+        assert.equal(shouldShow(), false, `${kind}: visibility:hidden lock icon must ignore stale cachedLockRect`);
+
+        lockIcon.style.visibility = 'visible';
+        lockIcon.style.opacity = '0';
+        assert.equal(shouldShow(), false, `${kind}: opacity:0 lock icon must ignore stale cachedLockRect`);
+
+        // Visible lock icon preserves 8px expanded hover tolerance
+        lockIcon.style.opacity = '';
+        mgr[mouseKey] = { x: 138, y: 116 }; // 6px past right=132 -> within 8px expand
+        assert.equal(shouldShow(), true, `${kind}: visible lock icon must keep 8px expanded hover rect`);
+        mgr[mouseKey] = { x: 145, y: 116 }; // 13px past right=132 -> outside
+        assert.equal(shouldShow(), false, `${kind}: cursor outside 8px expand and far from model must not show lock icon`);
+
+        // Hidden lock icon still wakes when cursor approaches model center
+        lockIcon.style.display = 'none';
+        mgr[mouseKey] = { x: 900, y: 500 };
+        assert.equal(shouldShow(), true, `${kind}: approaching model must still wake hidden lock icon`);
+    });
+}
+
+function mousePosKeyCompat(kind) {
+    return kind === 'vrm' ? '_vrmMousePos' : '_mmdMousePos';
+}
+
+test('Model manager loads avatar-3d-ui-anchor before VRM/MMD buttons and missing anchor suppresses floating-buttons-ready while remaining retryable', () => {
+    // 1. Model manager runtime-loaders manifest ordering
+    const loaderSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'static/js/model_manager/runtime-loaders.js'), 'utf8');
+    const vrmBlock = loaderSrc.slice(loaderSrc.indexOf('const vrmModules = ['), loaderSrc.indexOf('const failedModules', loaderSrc.indexOf('const vrmModules = [')));
+    const mmdBlock = loaderSrc.slice(loaderSrc.indexOf('const mmdModules = ['), loaderSrc.indexOf('const failedModules', loaderSrc.indexOf('const mmdModules = [')));
+    assert.ok(
+        vrmBlock.indexOf('/static/avatar/avatar-3d-ui-anchor.js') !== -1 &&
+        vrmBlock.indexOf('/static/avatar/avatar-3d-ui-anchor.js') < vrmBlock.indexOf('/static/vrm/vrm-ui-buttons.js'),
+        'vrmModules in model_manager/runtime-loaders.js must load avatar-3d-ui-anchor.js before vrm-ui-buttons.js'
+    );
+    assert.ok(
+        mmdBlock.indexOf('/static/avatar/avatar-3d-ui-anchor.js') !== -1 &&
+        mmdBlock.indexOf('/static/avatar/avatar-3d-ui-anchor.js') < mmdBlock.indexOf('/static/mmd/mmd-ui-buttons.js'),
+        'mmdModules in model_manager/runtime-loaders.js must load avatar-3d-ui-anchor.js before mmd-ui-buttons.js'
+    );
+
+    // 2. Both VRM and MMD suppress ready when NekoAvatar3DUIAnchor is missing and emit once retried after anchor loads
+    for (const kind of ['vrm', 'mmd']) {
+        const isVrm = kind === 'vrm';
+        const src = fs.readFileSync(
+            path.join(PROJECT_ROOT, isVrm ? 'static/vrm/vrm-ui-buttons.js' : 'static/mmd/mmd-ui-buttons.js'),
+            'utf8'
+        );
+        const readyCalls = [];
+        const buttonsContainer = createFakeElement('div', { id: `${kind}-floating-buttons` });
+        const win = {
+            innerWidth: 1280,
+            innerHeight: 720,
+            location: { pathname: '/' },
+            isMobileWidth: () => false,
+            lanlan_config: { model_type: 'live3d', live3d_sub_type: kind },
+            AvatarRuntimeHost: {
+                emitFloatingButtonsReady(k, m) { readyCalls.push({ kind: k, manager: m }); }
+            },
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent(evt) { readyCalls.push({ kind: evt.detail && evt.detail.kind, type: evt.type }); }
+        };
+        win.window = win;
+        const doc = {
+            body: createFakeElement('body'),
+            getElementById: (id) => (id === buttonsContainer.id ? buttonsContainer : null),
+            createElement: (tag) => createFakeElement(tag),
+            querySelectorAll: () => [],
+            addEventListener() {},
+            removeEventListener() {}
+        };
+        function Mgr() {
+            this._uiWindowHandlers = [];
+            this._floatingButtons = {};
+            this.currentModel = {};
+        }
+        const ctx = vm.createContext({
+            window: win,
+            document: doc,
+            console: { log() {}, warn() {}, error() {} },
+            CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
+            setTimeout: () => 1,
+            clearTimeout() {},
+            requestAnimationFrame: () => 1,
+            [isVrm ? 'VRMManager' : 'MMDManager']: Mgr,
+            AvatarButtonMixin: {
+                apply(proto) {
+                    proto.setupFloatingButtonsBase = function () {
+                        this._floatingButtonsContainer = buttonsContainer;
+                        return buttonsContainer;
+                    };
+                    proto.syncResponsiveButtonVisibility = function () {};
+                    proto.getDefaultButtonConfigs = function () { return []; };
+                    proto.createReturnButton = function () { return createFakeElement('div'); };
+                    proto._addReturnButtonBreathingAnimation = function () {};
+                    proto._syncButtonStatesWithGlobalState = function () {};
+                    proto.closeAllPopups = function () {};
+                }
+            }
+        });
+        vm.runInContext(src, ctx, { filename: `${kind}-ui-buttons.js` });
+
+        const mgr = new Mgr();
+        assert.equal(mgr._startUIUpdateLoop(), false, `${kind}: _startUIUpdateLoop must return false when anchor missing`);
+        mgr.setupFloatingButtons();
+        assert.equal(readyCalls.length, 0, `${kind}: setupFloatingButtons must NOT emit ready when anchor missing`);
+        assert.equal(mgr._uiUpdateLoopId, undefined, `${kind}: failed start must leave _uiUpdateLoopId unset for retry`);
+
+        // Retry after anchor loads
+        win.NekoAvatar3DUIAnchor = {
+            createController(cfg) {
+                const ctrl = { markDirty() {}, stop() {} };
+                cfg.manager._uiUpdateLoopId = 1;
+                cfg.manager._uiAnchorController = ctrl;
+                return ctrl;
+            }
+        };
+        mgr.setupFloatingButtons();
+        assert.equal(readyCalls.length, 1, `${kind}: retry after anchor loads must emit ready once`);
+        assert.equal(readyCalls[0].kind, kind);
+        assert.equal(mgr._startUIUpdateLoop(), true, `${kind}: already-running _startUIUpdateLoop must return true`);
+    }
 });

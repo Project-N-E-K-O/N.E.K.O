@@ -46,6 +46,57 @@
     };
     const setGoodbyePointerBlocked = I.setGoodbyePointerBlocked;
 
+    I.clearGoodbyePointerBlocks = function clearGoodbyePointerBlocks() {
+        if (typeof document === 'undefined') return;
+        const interactiveIds = [
+            'live2d-canvas',
+            'vrm-container',
+            'vrm-canvas',
+            'mmd-container',
+            'mmd-canvas'
+        ];
+        for (let i = 0; i < interactiveIds.length; i++) {
+            const el = document.getElementById(interactiveIds[i]);
+            if (el) {
+                I.setGoodbyePointerBlocked(el, false, { clearLegacyInlineNone: true });
+            }
+        }
+        const pngtuberContainer = document.getElementById('pngtuber-container');
+        if (pngtuberContainer) {
+            // Preserve #pngtuber-container root passthrough (pointer-events: none !important);
+            // only release the 'goodbye' token so child .pngtuber-image becomes clickable again.
+            I.setGoodbyePointerBlocked(pngtuberContainer, false);
+            const pngtuberImage = typeof pngtuberContainer.querySelector === 'function'
+                ? pngtuberContainer.querySelector('.pngtuber-image')
+                : null;
+            if (pngtuberImage) {
+                I.setGoodbyePointerBlocked(pngtuberImage, false, { clearLegacyInlineNone: true });
+            }
+        }
+        if (typeof document.querySelectorAll === 'function') {
+            const popupSelectors = [
+                '[id^="live2d-popup-"]',
+                '[id^="vrm-popup-"]',
+                '[id^="mmd-popup-"]',
+                '[id^="pngtuber-popup-"]'
+            ];
+            for (let i = 0; i < popupSelectors.length; i++) {
+                const popups = document.querySelectorAll(popupSelectors[i]);
+                if (popups && typeof popups.forEach === 'function') {
+                    popups.forEach((popup) => {
+                        I.setGoodbyePointerBlocked(popup, false, { clearLegacyInlineNone: true });
+                    });
+                }
+            }
+        }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('neko:goodbye-state-cleared', () => {
+            I.clearGoodbyePointerBlocks();
+        });
+    }
+
     I.cancelGoodbyeReturn = function cancelGoodbyeReturn(reason = 'goodbye') {
         const operation = I.nekoCatReturnOperation;
         I.nekoCatReturnOperation = null;
@@ -2329,25 +2380,11 @@
             if (!isCurrentReturn()) return;
 
             // 恢复 VRM canvas 的可见性
-            const vrmContainerReturn = document.getElementById('vrm-container');
-            if (vrmContainerReturn) I.setGoodbyePointerBlocked(vrmContainerReturn, false, { clearLegacyInlineNone: true });
-            const mmdContainerReturn = document.getElementById('mmd-container');
-            if (mmdContainerReturn) I.setGoodbyePointerBlocked(mmdContainerReturn, false, { clearLegacyInlineNone: true });
-            const mmdCanvasReturn = document.getElementById('mmd-canvas');
-            if (mmdCanvasReturn) I.setGoodbyePointerBlocked(mmdCanvasReturn, false, { clearLegacyInlineNone: true });
-            const pngtuberContainerReturn = document.getElementById('pngtuber-container');
-            if (pngtuberContainerReturn) {
-                I.setGoodbyePointerBlocked(pngtuberContainerReturn, false);
-                const pngtuberImageReturn = typeof pngtuberContainerReturn.querySelector === 'function'
-                    ? pngtuberContainerReturn.querySelector('.pngtuber-image')
-                    : null;
-                if (pngtuberImageReturn) I.setGoodbyePointerBlocked(pngtuberImageReturn, false, { clearLegacyInlineNone: true });
-            }
+            I.clearGoodbyePointerBlocks();
 
             const vrmCanvas = document.getElementById('vrm-canvas');
             if (vrmCanvas && !window._vrmCanvasFadeInId) {
                 vrmCanvas.style.removeProperty('visibility');
-                I.setGoodbyePointerBlocked(vrmCanvas, false, { clearLegacyInlineNone: true });
                 vrmCanvas.style.visibility = 'visible';
                 console.log('[App] 已恢复 vrm-canvas 的可见性');
             }
@@ -2356,7 +2393,6 @@
             const live2dCanvas = document.getElementById('live2d-canvas');
             if (live2dCanvas && !window._returnFadeTimer) {
                 live2dCanvas.style.removeProperty('visibility');
-                I.setGoodbyePointerBlocked(live2dCanvas, false, { clearLegacyInlineNone: true });
                 live2dCanvas.style.visibility = 'visible';
                 live2dCanvas.style.pointerEvents = 'auto';
                 console.log('[App] 已恢复 live2d-canvas 的可见性');

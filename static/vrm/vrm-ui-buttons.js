@@ -106,8 +106,13 @@ VRMManager.prototype.setupFloatingButtons = function() {
         if (!this._vrmMousePosTs || (Date.now() - this._vrmMousePosTs > 1500)) return false;
 
         if (this._vrmLockIcon) {
-            const rect = (this._uiAnchorController && this._uiAnchorController.getCachedLockRect())
-                || (this._vrmLockIcon.style.display !== 'none' ? this._vrmLockIcon.getBoundingClientRect() : null);
+            const lockVisible = this._vrmLockIcon.style.display !== 'none'
+                && this._vrmLockIcon.style.visibility !== 'hidden'
+                && this._vrmLockIcon.style.opacity !== '0';
+            const rect = lockVisible
+                ? ((this._uiAnchorController && this._uiAnchorController.getCachedLockRect())
+                    || this._vrmLockIcon.getBoundingClientRect())
+                : null;
             const expandPx = 8;
             const inExpandedRect = !!rect &&
                 mouse.x >= rect.left - expandPx &&
@@ -519,7 +524,7 @@ VRMManager.prototype.setupFloatingButtons = function() {
     window.addEventListener('neko:yui-guide-floating-toolbar-suppression-change', suppressionChangeHandler);
 
     // 启动 UI 更新循环
-    this._startUIUpdateLoop();
+    const uiLoopStarted = this._startUIUpdateLoop();
 
     // 初始化后显示按钮（追踪 timer ID 以便 cleanupFloatingButtons 取消滞后回调）
     if (this._initialLayoutTimerId) {
@@ -572,15 +577,18 @@ VRMManager.prototype.setupFloatingButtons = function() {
     this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
     // 通知外部浮动按钮已就绪（通过 AvatarRuntimeHost 统一派发并保留旧事件别名）
-    if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
-        window.AvatarRuntimeHost.emitFloatingButtonsReady('vrm', this);
-    } else {
-        window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
-            detail: { kind: 'vrm', manager: this }
-        }));
-        window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready', {
-            detail: { kind: 'vrm', manager: this }
-        }));
+    // 锚点启动显式返回 false（例如共享脚本加载失败）时不发布就绪事件，保留重试路径。
+    if (uiLoopStarted !== false) {
+        if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
+            window.AvatarRuntimeHost.emitFloatingButtonsReady('vrm', this);
+        } else {
+            window.dispatchEvent(new CustomEvent('neko:avatar-floating-buttons-ready', {
+                detail: { kind: 'vrm', manager: this }
+            }));
+            window.dispatchEvent(new CustomEvent('live2d-floating-buttons-ready', {
+                detail: { kind: 'vrm', manager: this }
+            }));
+        }
     }
 };
 
@@ -588,7 +596,7 @@ VRMManager.prototype.setupFloatingButtons = function() {
  * VRM UI dirty-flag anchor loop (delegated to shared window.NekoAvatar3DUIAnchor).
  */
 VRMManager.prototype._startUIUpdateLoop = function() {
-    if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) return;
+    if (this._uiUpdateLoopId !== null && this._uiUpdateLoopId !== undefined) return true;
     if (this._uiAnchorController && typeof this._uiAnchorController.stop === 'function') {
         this._uiAnchorController.stop();
     }
@@ -602,10 +610,11 @@ VRMManager.prototype._startUIUpdateLoop = function() {
     };
 
     if (!window.NekoAvatar3DUIAnchor || typeof window.NekoAvatar3DUIAnchor.createController !== 'function') {
-        return;
+        console.warn('[VRM UI] window.NekoAvatar3DUIAnchor unavailable; deferring floating buttons ready signal');
+        return false;
     }
 
-    window.NekoAvatar3DUIAnchor.createController({
+    const controller = window.NekoAvatar3DUIAnchor.createController({
         manager: this,
         prefix: 'vrm',
         containerId: 'vrm-floating-buttons',
@@ -630,6 +639,7 @@ VRMManager.prototype._startUIUpdateLoop = function() {
         onNearModelChange: (near) => { this._vrmUiNearModel = near; },
         enableHoverFade: false
     });
+    return !!controller;
 };
 
 // 为VRM的"请她回来"按钮设置拖动功能

@@ -105,6 +105,14 @@ function restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
         return;
     }
     const forcedHidden = buttonsContainer.dataset.yuiGuideForcedHidden === 'true';
+    const hasPreparingGate = !!(
+        window.NekoPointerGate &&
+        typeof window.NekoPointerGate.isElementBlocked === 'function' &&
+        window.NekoPointerGate.isElementBlocked(buttonsContainer, 'yui-guide-preparing')
+    );
+    if (hasPreparingGate) {
+        setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', false, { clearLegacyInlineNone: true });
+    }
     if (!forcedHidden) {
         return;
     }
@@ -112,7 +120,9 @@ function restoreYuiGuideLive2DPreparingButtonStyles(buttonsContainer) {
     forcedProperties.forEach((property) => {
         buttonsContainer.style.removeProperty(property);
     });
-    setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', false, { clearLegacyInlineNone: true });
+    if (!hasPreparingGate) {
+        setLive2DControlPointerBlocked(buttonsContainer, 'yui-guide-preparing', false, { clearLegacyInlineNone: true });
+    }
     delete buttonsContainer.dataset.yuiGuideForcedHidden;
 }
 

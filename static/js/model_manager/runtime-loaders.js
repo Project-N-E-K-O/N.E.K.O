@@ -25,6 +25,7 @@
             '/static/vrm/vrm-interaction.js',
             '/static/vrm/vrm-cursor-follow.js',
             '/static/vrm/vrm-manager.js',
+            '/static/avatar/avatar-3d-ui-anchor.js',
             '/static/vrm/vrm-ui-buttons.js',
             '/static/vrm/vrm-init.js'
         ];
@@ -86,6 +87,7 @@
             '/static/mmd/mmd-interaction.js',
             '/static/mmd/mmd-cursor-follow.js',
             '/static/mmd/mmd-manager.js',
+            '/static/avatar/avatar-3d-ui-anchor.js',
             '/static/mmd/mmd-ui-buttons.js'
         ];
 
