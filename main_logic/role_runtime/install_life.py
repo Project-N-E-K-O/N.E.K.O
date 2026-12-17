@@ -180,18 +180,34 @@ class Studio:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
-        was_working = self._since is not None
+        was_working = self._working
         self._accrue(until)
         self._working = working
         self._deadline = deadline
         if not working:
             self._visit = None
-        else:
-            self._since = self.desk.clock()
-            if not was_working:
-                self._visit = _Change("visit", self.today(), disposition=self.desk.disposition())
-                self._submit(self._visit)
-            self._arm()
+            return
+        if not was_working:
+            self._request_visit()
+        self._resume_clock()
+
+    def _request_visit(self):
+        self._visit = _Change("visit", self.today(), disposition=self.desk.disposition())
+        self._submit(self._visit)
+
+    def _resume_clock(self):
+        # Mode alone is not a draft. A quick re-entry can continue an already
+        # confirmed selection while its earlier credit is still in the queue.
+        if (not self._working or self._closed or not self.owner.current()
+                or self.work is None or self.work.complete
+                or (self._visit is not None and not self._pending)):
+            return
+        if self._since is None:
+            now = self.desk.clock()
+            if self._deadline is not None and now >= self._deadline:
+                return
+            self._since = now
+        self._arm()
 
     def _can_open(self, change):
         return (change is self._visit and not self._closed and self.owner.current()
@@ -243,6 +259,14 @@ class Studio:
         self._last, self._read_receipt = turn.revision, None
         # A comparison also ends the reference to a single displayed cover.
         self._shown = None
+        if command == "work" and self._working and self._worker is None:
+            # Same-mode input does not cause another transition. Wake a stalled
+            # queue, or explicitly reopen after an error without replaying it.
+            if self._queue:
+                self._start_writer()
+            elif self._outcome == "unavailable" and self.work is None:
+                self._request_visit()
+            return None
         if command in _SHOW:
             # Only the typed dispatcher has checked for mixed media. Ordinary
             # expression readers must never schedule a second, local reply.
@@ -343,7 +367,10 @@ class Studio:
                 outcome = "not_applied"
         elif command in _CHOOSE or command == "visit":
             with _retryable_write(command == "visit"):
-                ledger.visit(change.day, choice=_CHOOSE.get(command), disposition=change.disposition)
+                ledger.visit(
+                    change.day, choice=_CHOOSE.get(command), disposition=change.disposition,
+                    authorized=(lambda: self._can_open(change)) if command == "visit" else None,
+                )
         elif command == "credit":
             if change.credit_for is not None:
                 work_id, selection, previous = change.credit_for
@@ -398,7 +425,6 @@ class Studio:
         if not await install_work.selected("hobbies"):
             # The desk can stay in work mode while its studio is switched off.
             # Discard the open slice, never the progress already on disk.
-            self._since = None
             self._clear("off")
             return
         # The user can leave work or pick a different draft during the settings read.
@@ -457,6 +483,7 @@ class Studio:
                 self._shown = replace(change.turn, text=""), sample
 
     def _clear(self, status):
+        self._since = None
         self._outcome = status
         self.work = self.result = self._skills = self._prefs = self._shown = None
         self._ledger = self._recent = None
@@ -505,7 +532,6 @@ class Studio:
                     if change.command == "visit":
                         # No confirmed draft yet. Restart the clock only after a
                         # successful open, never credit the wait to a later choice.
-                        self._since = None
                         self._clear("pending")
                         if not self._can_open(change):
                             self._queue.popleft()
@@ -519,6 +545,8 @@ class Studio:
                     self._clear("unavailable")
                     _log.warning("Local artwork unavailable")
                 self._queue.popleft()
+                if change is self._visit:
+                    self._visit = None
                 attempt = 0
                 self._pending = max(0, self._pending - change.seconds)
                 if change.receipt is not None and not change.receipt.done():
@@ -531,15 +559,13 @@ class Studio:
             self._worker = None
         # A final credit and a new selection can be in the same queue. The
         # final draft alone determines whether this desk still needs a timer.
-        if self.work and not self.work.complete:
-            if self._since is None and self._working and not self._closed and self.owner.current():
-                now = self.desk.clock()
-                if self._deadline is None or now < self._deadline:
-                    self._since = now
-            self._arm()
-        elif self._timer is not None:
-            self._timer.cancel()
-            self._timer = None
+        if self.work is None or self.work.complete:
+            self._since = None
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+        else:
+            self._resume_clock()
         if refresh and self.work and self.work.goal and self.owner.current():
             install_work.observe_stage(self.owner, "specialist")
 

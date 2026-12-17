@@ -586,6 +586,125 @@ async def test_leaving_work_while_retry_is_reading_settings_drops_the_open(desk,
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["leave", "expire", "focus"])
+async def test_automatic_open_checks_the_intent_inside_the_transaction(desk, monkeypatch, action):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    connect = sqlite3.connect
+    waiting = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def traced(path, **kwargs):
+        db = connect(path, **kwargs)
+        if str(path).endswith("?mode=rw"):
+            def notify(sql):
+                if sql == "BEGIN IMMEDIATE":
+                    loop.call_soon_threadsafe(waiting.set)
+            db.set_trace_callback(notify)
+        return db
+
+    try:
+        _say(owner, "/neko desk")
+        await studio.settle()
+        monkeypatch.setattr(sqlite3, "connect", traced)
+        with closing(connect(ledger.path)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
+            _say(owner, "/neko work")
+            await asyncio.wait_for(waiting.wait(), 2)
+            now[0] += 2
+            if action == "leave":
+                _say(owner, "/neko leisure")
+            else:
+                _say(owner, "/neko focus")
+                await studio.desk._pending
+                if action == "expire":
+                    now[0] += 1501
+        await studio.settle()
+        if action == "focus":
+            assert ledger.read().seconds == studio.pending_seconds() == 0
+            now[0] += 10
+            _say(owner, "/neko leisure")
+            await studio.settle()
+            assert ledger.read().seconds == 10
+        else:
+            assert ledger.read() is None
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_explicit_work_wakes_the_stalled_open_without_duplicate_visits(desk, monkeypatch):
+    open_role, _, now, _ = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+    visits = []
+    visit = HobbyLedger.visit
+
+    def record(self, *args, **kwargs):
+        visits.append(1)
+        return visit(self, *args, **kwargs)
+
+    monkeypatch.setattr(HobbyLedger, "visit", record)
+    monkeypatch.setattr(install_life, "_BUSY_RETRIES", ())
+    try:
+        with _locked_book(ledger, monkeypatch):
+            _say(owner, "/neko work")
+            await asyncio.shield(studio._worker)
+        now[0] += 12
+        _say(owner, "/neko work")
+        _say(owner, "/neko work")
+        assert studio._worker is not None and studio.pending_seconds() == 0
+        await asyncio.shield(studio._worker)
+        assert len(visits) == 1 and studio._since == 12
+        now[0] += 10
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert ledger.read().seconds == 10
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["error", "stale"])
+async def test_work_reopens_after_a_rejected_credit_without_replaying_it(desk, monkeypatch, failure):
+    open_role, _, now, day = desk
+    owner, studio = open_role()
+    ledger = HobbyLedger(*studio.identity)
+
+    def fail(*args, **kwargs):
+        raise OSError("temporary storage error")
+
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        first = studio.work
+        with monkeypatch.context() as fault:
+            if failure == "error":
+                fault.setattr(HobbyLedger, "advance_interval", fail)
+                target = first
+            else:
+                other = "cover" if first.kind == "journal" else "journal"
+                target = ledger.visit(day[0], choice=other)
+            now[0] += 90
+            studio._timer._run()
+            await studio.settle()
+        assert studio.work is None and studio._timer is studio._retry is None
+        now[0] += 60
+        _say(owner, "/neko work")
+        await studio.settle()
+        assert studio.work.id == target.id and studio.work.seconds == 0
+        now[0] += 10
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        assert ledger.read(target.id).seconds == 10
+        if failure == "stale":
+            assert ledger.read(first.id).seconds == 0
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("next_step", ["read", "choose", "handoff", "closed", "reselected", "card"])
 async def test_credit_survives_a_busy_ledger_once_on_the_original_draft(desk, monkeypatch, next_step):
     open_role, _, now, _ = desk
