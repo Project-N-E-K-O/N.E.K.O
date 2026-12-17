@@ -244,7 +244,7 @@
       if (!m) return null;
       if (typeof m.getCaptureDrawable === 'function') {
         var direct = m.getCaptureDrawable();
-        if (isDrawableReady(direct, type)) return direct;
+        return isDrawableReady(direct, type) ? direct : null;
       }
       if (type === 'live2d') {
         return m.pixi_app && m.pixi_app.renderer ? m.pixi_app.renderer.view : null;
@@ -252,6 +252,7 @@
       if (type === 'vrm' || type === 'mmd') {
         return m.renderer ? m.renderer.domElement : null;
       }
+      if (m._reviewedHidden) return null;
       if (isDrawableReady(m.image, 'pngtuber')) return m.image;
       if (isDrawableReady(m.canvasElement, 'pngtuber')) return m.canvasElement;
       return null;

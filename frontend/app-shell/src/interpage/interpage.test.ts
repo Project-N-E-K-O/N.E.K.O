@@ -2791,4 +2791,128 @@ describe('interpage app-shell domain contract', () => {
     expect(unmountCalls).toEqual([{ kind: 'pngtuber', reason: 'switch' }]);
     expect(toasts.length).toBe(2);
   });
+
+  it('Review regressions (#1283 #4 + #1285 #2A/#2B): PNGTuber hot reload guards settle-microtask TOCTOU, async unmountOthers stale, and aborted rollback', async () => {
+    const containers = new Map<string, Record<string, any>>();
+    for (const id of ['live2d-container', 'vrm-container', 'mmd-container', 'pngtuber-container']) {
+      containers.set(id, {
+        id,
+        style: {
+          display: id === 'vrm-container' ? 'block' : 'none',
+          visibility: 'visible',
+          pointerEvents: '',
+          removeProperty() {},
+          setProperty() {},
+        },
+        classList: { add() {}, remove() {}, contains: () => false },
+        querySelector: () => null,
+      });
+    }
+    const env = createInterpageSandbox({
+      pathname: '/',
+      getElementById: (id) => containers.get(id) ?? null,
+    });
+    vm.runInContext(petCode, env.context);
+    env.doc.currentScript = { dataset: { initDomain: 'interpage' } };
+    vm.runInContext(initCode, env.context);
+
+    const toasts: string[] = [];
+    let hostToken = 1;
+    let activeHostKind = 'vrm';
+    let vrmUnmounts = 0;
+    let unmountBehavior: 'sync' | 'stale-async' = 'sync';
+    env.win.showStatusToast = (msg: string) => {
+      toasts.push(String(msg));
+    };
+    env.win.appState = { isSwitchingCatgirl: false, _switchAttemptCounter: 1 };
+    env.win.lanlan_config = {
+      lanlan_name: 'Neko',
+      model_type: 'vrm',
+      live3d_sub_type: '',
+      pngtuber: { idle_image: '/keep.png' },
+    };
+    env.win.vrmModel = '/user_vrm/winner.vrm';
+    env.win.AvatarRuntimeHost = {
+      getSwitchToken: () => hostToken,
+      getActiveKind: () => activeHostKind,
+      unmountOthers() {
+        if (unmountBehavior === 'stale-async') {
+          hostToken += 1;
+          activeHostKind = 'vrm';
+          return Promise.resolve({ stale: true });
+        }
+        vrmUnmounts += 1;
+        return { stale: false };
+      },
+    };
+    env.win.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        model_type: 'pngtuber',
+        model_path: '/stale_png.png',
+        pngtuber: { idle_image: '/stale_png.png' },
+      }),
+    });
+    env.context.fetch = env.win.fetch;
+
+    const api = env.win.appInterpage as {
+      handleModelReload: (name?: string, opts?: Record<string, unknown>) => Promise<unknown>;
+    };
+
+    // (1) Settle-microtask TOCTOU: competing VRM wins after loadPNGTuberAvatar sets mounted=true, stale=false
+    env.win.loadPNGTuberAvatar = async (_cfg: unknown, opts?: Record<string, any>) => {
+      activeHostKind = 'pngtuber';
+      hostToken += 1;
+      if (opts?.resultTarget) {
+        opts.resultTarget.mounted = true;
+        opts.resultTarget.stale = false;
+      }
+      // Competing VRM wins synchronously before caller resumes
+      activeHostKind = 'vrm';
+      hostToken += 1;
+      (env.win.lanlan_config as Record<string, unknown>).model_type = 'vrm';
+      return {};
+    };
+    await api.handleModelReload('Neko');
+    expect(env.win._lastModelReloadResult).toBe(false);
+    expect(vrmUnmounts).toBe(0);
+    expect((env.win.lanlan_config as Record<string, unknown>).model_type).toBe('vrm');
+    expect(env.win.vrmModel).toBe('/user_vrm/winner.vrm');
+    expect((env.win.lanlan_config as Record<string, any>).pngtuber.idle_image).toBe('/keep.png');
+
+    // (2) Async unmountOthers stale must NOT pollute lanlan_config.pngtuber or clear vrmModel
+    unmountBehavior = 'stale-async';
+    env.win.loadPNGTuberAvatar = async (_cfg: unknown, opts?: Record<string, any>) => {
+      activeHostKind = 'pngtuber';
+      hostToken += 1;
+      if (opts?.resultTarget) {
+        opts.resultTarget.mounted = true;
+        opts.resultTarget.stale = false;
+      }
+      return {};
+    };
+    await api.handleModelReload('Neko');
+    expect(env.win._lastModelReloadResult).toBe(false);
+    expect((env.win.lanlan_config as Record<string, any>).pngtuber.idle_image).toBe('/keep.png');
+    expect(env.win.vrmModel).toBe('/user_vrm/winner.vrm');
+
+    // (3) aborted:true restores oldModelType instead of leaving model_type corrupted as 'pngtuber'
+    unmountBehavior = 'sync';
+    activeHostKind = 'live2d';
+    (env.win.lanlan_config as Record<string, unknown>).model_type = 'live2d';
+    (env.win.lanlan_config as Record<string, unknown>).live3d_sub_type = '';
+    env.win.loadPNGTuberAvatar = async (_cfg: unknown, opts?: Record<string, any>) => {
+      if (opts?.resultTarget) {
+        opts.resultTarget.aborted = true;
+        opts.resultTarget.mounted = false;
+        opts.resultTarget.reason = 'model-manager-type-mismatch';
+      }
+      return {};
+    };
+    await api.handleModelReload('Neko');
+    expect(env.win._lastModelReloadResult).toBe(false);
+    expect((env.win.lanlan_config as Record<string, unknown>).model_type).toBe('live2d');
+    expect(toasts).toEqual([]);
+  });
 });

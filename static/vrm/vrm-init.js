@@ -1000,8 +1000,8 @@ window.forceUnlockVRM = function () {
 
 // 手动触发主页VRM模型检查的函数
 window.checkAndLoadVRM = async function () {
-    // 角色卡导出页不自动加载
-    if (window._cardExportPage || window.__nekoPageModelConfigPending) return;
+    // 角色卡导出页、配置启动待定或在途模型热重载期间不自动加载
+    if (window._cardExportPage || window.__nekoPageModelConfigPending || window._modelReloadInFlight) return;
     // 使用共享锁，避免与 initVRMModel 并发
     if (window._isVRMLoading) return;
     window._isVRMLoading = true;
@@ -1025,7 +1025,7 @@ window.checkAndLoadVRM = async function () {
             return;
         }
         const isStillCurrentVrmCheck = () => {
-            if (window._cardExportPage || window.__nekoPageModelConfigPending) return false;
+            if (window._cardExportPage || window.__nekoPageModelConfigPending || window._modelReloadInFlight) return false;
             if (window.appState?.isSwitchingCatgirl) return false;
             if (currentLanlanName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentLanlanName) {
                 return false;
@@ -1088,36 +1088,66 @@ window.checkAndLoadVRM = async function () {
             return;
         }
 
-        // 5. 跨类型兜底清理：优先经 AvatarRuntimeHost 卸载 Live2D / MMD / PNGTuber 等其他形象
+        // 5. 跨类型兜底清理：仅在本地/宿主非 VRM 或存在其他已挂载/可见运行时才经 AvatarRuntimeHost 卸载其他形象，
+        // 避免稳态 visibilitychange 无谓推进 switchToken 或打断其他运行时
         const hostForCheck = window.AvatarRuntimeHost;
-        if (hostForCheck && typeof hostForCheck.unmountOthers === 'function') {
-            const unmountRes = hostForCheck.unmountOthers('vrm', 'switch', {
-                isStale: () => !isStillCurrentVrmCheck(),
-                forceAllOthers: true
-            });
-            const settledUnmount = (unmountRes && typeof unmountRes.then === 'function')
-                ? await unmountRes
-                : unmountRes;
-            if (settledUnmount?.stale || !isStillCurrentVrmCheck() || !window.vrmManager) {
-                return;
+        const localRendererBeforeCleanup = getLocalRenderer();
+        const hostActiveBeforeCleanup = typeof hostForCheck?.getActiveKind === 'function'
+            ? (hostForCheck.getActiveKind() || '')
+            : '';
+        const isOtherContainerVisible = (containerId) => {
+            const el = document.getElementById(containerId);
+            if (!el) return false;
+            if (el.classList && el.classList.contains('hidden')) return false;
+            const display = el.style?.display;
+            return Boolean(display && display !== 'none');
+        };
+        let hasOtherVisibleContainer = false;
+        let hasOtherMountedAdapter = false;
+        ['live2d', 'mmd', 'pngtuber'].forEach((kind) => {
+            const adapter = hostForCheck?.getAdapter?.(kind);
+            if (adapter && typeof adapter.isMounted === 'function') {
+                try {
+                    if (adapter.isMounted()) hasOtherMountedAdapter = true;
+                } catch (_e) { /* ignore */ }
             }
-        } else {
-            // 兼容兜底：无 AvatarRuntimeHost 时隐藏其他容器并清理 Live2D UI
-            ['live2d-container', 'mmd-container', 'pngtuber-container'].forEach((containerId) => {
-                const containerEl = document.getElementById(containerId);
-                if (containerEl) {
-                    containerEl.style.display = 'none';
+            if (isOtherContainerVisible(`${kind}-container`)) {
+                hasOtherVisibleContainer = true;
+            }
+        });
+        const isCrossTypeFallback = localRendererBeforeCleanup !== 'vrm'
+            || (Boolean(hostActiveBeforeCleanup) && hostActiveBeforeCleanup !== 'vrm');
+        const needsCrossTypeCleanup = isCrossTypeFallback || hasOtherMountedAdapter || hasOtherVisibleContainer;
+        if (needsCrossTypeCleanup) {
+            if (hostForCheck && typeof hostForCheck.unmountOthers === 'function') {
+                const unmountRes = hostForCheck.unmountOthers('vrm', 'switch', {
+                    isStale: () => !isStillCurrentVrmCheck(),
+                    forceAllOthers: isCrossTypeFallback || hasOtherVisibleContainer
+                });
+                const settledUnmount = (unmountRes && typeof unmountRes.then === 'function')
+                    ? await unmountRes
+                    : unmountRes;
+                if (settledUnmount?.stale || !isStillCurrentVrmCheck() || !window.vrmManager) {
+                    return;
                 }
-            });
-            if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
-                window.pngtuberManager.hide();
+            } else {
+                // 兼容兜底：无 AvatarRuntimeHost 时隐藏其他容器并清理 Live2D UI
+                ['live2d-container', 'mmd-container', 'pngtuber-container'].forEach((containerId) => {
+                    const containerEl = document.getElementById(containerId);
+                    if (containerEl) {
+                        containerEl.style.display = 'none';
+                    }
+                });
+                if (window.pngtuberManager && typeof window.pngtuberManager.hide === 'function') {
+                    window.pngtuberManager.hide();
+                }
+                cleanupLive2DUIElements();
             }
-            cleanupLive2DUIElements();
         }
 
-        // 显示VRM容器
+        // 显示VRM容器（请安/返回态禁止取消隐藏，与 vrmAdapter.mount prepareOnly 守卫保持一致）
         const vrmContainer = document.getElementById('vrm-container');
-        if (vrmContainer) {
+        if (vrmContainer && !window.vrmManager?._goodbyeClicked && !window.vrmManager?._isInReturnState) {
             vrmContainer.classList.remove('hidden');
             vrmContainer.style.display = 'block';
         }
@@ -1206,15 +1236,27 @@ window.checkAndLoadVRM = async function () {
                     window.lanlan_config.live3d_sub_type = '';
                 }
             }
-            if (checkVrmManager.renderer?.domElement?.style?.display === 'none') {
-                checkVrmManager.renderer.domElement.style.display = 'block';
+            const isVrmInGoodbyeOrReturn = Boolean(
+                checkVrmManager._goodbyeClicked || checkVrmManager._isInReturnState
+            );
+            if (!isVrmInGoodbyeOrReturn) {
+                if (checkVrmManager.renderer?.domElement?.style?.display === 'none') {
+                    checkVrmManager.renderer.domElement.style.display = 'block';
+                }
+                if (!checkVrmManager._animationFrameId
+                    && typeof checkVrmManager.resumeRendering === 'function') {
+                    checkVrmManager.resumeRendering();
+                }
             }
-            if (!checkVrmManager._goodbyeClicked && !checkVrmManager._isInReturnState
-                && !checkVrmManager._animationFrameId
-                && typeof checkVrmManager.resumeRendering === 'function') {
-                checkVrmManager.resumeRendering();
+            const shouldMarkActive = !isVrmInGoodbyeOrReturn && (
+                needsCrossTypeCleanup
+                || needReload
+                || localRendererBeforeCleanup !== 'vrm'
+                || hostActiveBeforeCleanup !== 'vrm'
+            );
+            if (shouldMarkActive) {
+                window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
             }
-            window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
         }
         const lighting = catgirlConfig.lighting;
 
@@ -1251,7 +1293,7 @@ window.checkAndLoadVRM = async function () {
 // 监听器必须放在函数外面！
 const handleVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
-        if (!isModelManagerPage() && !window._cardExportPage && window.checkAndLoadVRM) {
+        if (!isModelManagerPage() && !window._cardExportPage && !window._modelReloadInFlight && window.checkAndLoadVRM) {
             window.checkAndLoadVRM();
         }
     }

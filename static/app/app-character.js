@@ -760,6 +760,17 @@
                 if (typeof _mmdDeferredDispose.setupFloatingButtons === 'function') {
                     _mmdDeferredDispose.setupFloatingButtons();
                 }
+                if (!_mmdDeferredDispose._isDisposed
+                    && !_mmdDeferredDispose._goodbyeClicked
+                    && !_mmdDeferredDispose._isInReturnState) {
+                    const mmdAdapter = getAvatarAdapter('mmd');
+                    if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function'
+                        && mmdAdapter.getManager?.() === _mmdDeferredDispose) {
+                        mmdAdapter.resumeRendering();
+                    } else if (typeof _mmdDeferredDispose.resumeRendering === 'function') {
+                        _mmdDeferredDispose.resumeRendering();
+                    }
+                }
             } catch (recoveryErr) {
                 console.warn('[猫娘切换] MMD UI 恢复出错:', recoveryErr);
             }
@@ -1390,7 +1401,55 @@
                     // isFailedNoRecovery 因 isCurrentAttempt=false 不触发——这里不显式 dispose
                     // 就漏（与连接态正常 commit 后的 connected-replaced 边界 case 同源）。
                     if (_switchOldSocket && S.socket === _switchOldSocket) {
-                        _restoreDeferredVrmUi();
+                        try {
+                            const watchdogRenderer = configuredRenderer(window.lanlan_config);
+                            const watchdogHost = getAvatarHost();
+                            if (watchdogRenderer === 'live2d') {
+                                const l2dAdapter = watchdogHost?.getAdapter?.('live2d');
+                                const l2dMgr = l2dAdapter?.getManager?.() || window.live2dManager || null;
+                                if (l2dAdapter && typeof l2dAdapter.resumeRendering === 'function' && (!l2dMgr || !l2dMgr._goodbyeClicked)) {
+                                    l2dAdapter.resumeRendering();
+                                }
+                                const ticker = l2dMgr?.pixi_app?.ticker;
+                                if (ticker && !ticker.started && typeof ticker.start === 'function' && !l2dMgr._goodbyeClicked) {
+                                    ticker.start();
+                                }
+                            } else if (watchdogRenderer === 'vrm') {
+                                const vrmAdapter = watchdogHost?.getAdapter?.('vrm');
+                                const vrmMgr = vrmAdapter?.getManager?.() || window.vrmManager || null;
+                                if (vrmMgr && !vrmMgr._isDisposed && !vrmMgr._goodbyeClicked && !vrmMgr._isInReturnState
+                                    && !vrmMgr._animationFrameId) {
+                                    if (vrmAdapter && typeof vrmAdapter.resumeRendering === 'function') {
+                                        vrmAdapter.resumeRendering();
+                                    } else if (typeof vrmMgr.resumeRendering === 'function') {
+                                        vrmMgr.resumeRendering();
+                                    } else if (typeof vrmMgr.startAnimation === 'function') {
+                                        vrmMgr.startAnimation();
+                                    }
+                                }
+                            } else if (watchdogRenderer === 'mmd') {
+                                const mmdAdapter = watchdogHost?.getAdapter?.('mmd');
+                                const mmdMgr = mmdAdapter?.getManager?.() || window.mmdManager || null;
+                                if (mmdMgr && !mmdMgr._isDisposed && !mmdMgr._goodbyeClicked && !mmdMgr._isInReturnState) {
+                                    if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function') {
+                                        mmdAdapter.resumeRendering();
+                                    } else if (typeof mmdMgr.resumeRendering === 'function') {
+                                        mmdMgr.resumeRendering();
+                                    }
+                                }
+                            } else if (watchdogRenderer === 'pngtuber') {
+                                const pngAdapter = watchdogHost?.getAdapter?.('pngtuber');
+                                const pngMgr = pngAdapter?.getManager?.() || window.pngtuberManager || null;
+                                if (pngMgr && !pngMgr._isDisposed && !pngMgr._goodbyeClicked && !pngMgr._isInReturnState) {
+                                    if (pngAdapter && typeof pngAdapter.resumeRendering === 'function') {
+                                        pngAdapter.resumeRendering();
+                                    } else if (typeof pngMgr.resumeRendering === 'function') {
+                                        pngMgr.resumeRendering();
+                                    }
+                                }
+                            }
+                        } catch (_e) { /* ignore */ }
+                        _restoreDeferredVrmUi({ skipResume: true });
                         _restoreDeferredMmdUi();
                     } else {
                         _disposeDeferredMmd();
@@ -1939,13 +1998,22 @@
                 if (pngtuberSwitchResult.stale === true) {
                     throw new Error('PNGTuber switch load superseded');
                 }
+                if (pngtuberSwitchResult.aborted === true) {
+                    throw new Error('PNGTuber switch load aborted');
+                }
                 if (pngtuberSwitchResult.mounted === false && pngtuberSwitchResult.reason === 'load-failed') {
                     throw new Error('PNGTuber model load failed');
                 }
-                // 清除 goodbyeClicked 标志，确保新模型可以正常显示（与 VRM/MMD 分支对称）
+                // 清除 goodbyeClicked 标志并恢复渲染（pauseAllAvatarRuntimesForSwitch 会在入口暂停单例 pngtuberManager）
                 const loadedPngMgr = getAvatarManager('pngtuber');
                 if (loadedPngMgr) {
                     loadedPngMgr._goodbyeClicked = false;
+                }
+                const loadedPngAdapter = getAvatarAdapter('pngtuber');
+                if (loadedPngAdapter && typeof loadedPngAdapter.resumeRendering === 'function') {
+                    loadedPngAdapter.resumeRendering();
+                } else if (loadedPngMgr && typeof loadedPngMgr.resumeRendering === 'function') {
+                    loadedPngMgr.resumeRendering();
                 }
                 resetAvatarLockForCharacterSwitch('pngtuber');
                 restoreChatComposerUnlessModelManagerHidden();
@@ -2869,6 +2937,26 @@
                 }, 300);
             }
 
+            // 切换完成 commit 点前：先经 AvatarRuntimeHost 卸载残留非目标运行时并立刻校验 stale，
+            // 保证 switchHasCommitted = true 之后的同步提交区段零 await 原子执行。
+            const mountedType = configuredRenderer(window.lanlan_config);
+            const commitHost = getAvatarHost();
+            if (localModelPage && mountedType && commitHost && typeof commitHost.unmountOthers === 'function') {
+                try {
+                    const unmountRes = commitHost.unmountOthers(mountedType, 'switch', {
+                        forceAllOthers: false,
+                        isStale: () => S._currentSwitchAttemptId !== myAttemptId
+                    });
+                    if (unmountRes && typeof unmountRes.then === 'function') {
+                        await unmountRes;
+                    }
+                } catch (hostUnmountErr) {
+                    if (hostUnmountErr?.isStaleSwitchAttempt) throw hostUnmountErr;
+                    console.warn('[猫娘切换] AvatarRuntimeHost.unmountOthers 失败:', hostUnmountErr);
+                }
+                throwIfStale();
+            }
+
             // 切换完成 commit 点：模型加载完、socket 连上、UI 收尾完成、lanlan_config 已是
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
@@ -2895,7 +2983,6 @@
             if ((prevFailedRecovery && prevFailedRecovery.name === newCatgirl) || (retryId && localModelPage)) {
                 publishModelRecoveryState(newCatgirl, false, switchRevision, 'recovered', retryId);
             }
-            const mountedType = configuredRenderer(window.lanlan_config);
             if (localModelPage && mountedType !== 'vrm') {
                 try { getAvatarManager('vrm')?.retireAfterNonVrmCommit?.(); }
                 catch (error) { console.warn('[猫娘切换] 收尾 VRM 加载失败:', error); }
@@ -2908,34 +2995,18 @@
             } else if (localModelPage && mountedType === 'vrm' && mounted && commitMgr?.currentModel?.url) {
                 window.vrmModel = commitMgr.currentModel.url;
             }
-            // 四端切换统一提交到 AvatarRuntimeHost（单调 switchToken + 卸载残留非目标运行时）
-            const commitHost = getAvatarHost();
-            if (localModelPage && mountedType && commitHost) {
+            // 四端切换统一同步提交到 AvatarRuntimeHost（单调 switchToken）
+            if (localModelPage && mountedType && commitHost && typeof commitHost.markActive === 'function') {
                 const commitModelPath = mountedType === 'mmd' || mountedType === 'vrm'
                     ? (commitMgr?.currentModel?.url || '')
                     : (mountedType === 'live2d'
                         ? (commitMgr?._lastLoadedModelPath || '')
                         : (window.lanlan_config?.pngtuber?.idle_image || ''));
-                if (typeof commitHost.markActive === 'function') {
-                    commitHost.markActive(mountedType, {
-                        source: 'character-switch',
-                        catgirl: newCatgirl,
-                        modelPath: commitModelPath
-                    });
-                }
-                if (typeof commitHost.unmountOthers === 'function') {
-                    try {
-                        const unmountRes = commitHost.unmountOthers(mountedType, 'switch', {
-                            forceAllOthers: false,
-                            isStale: () => S._currentSwitchAttemptId !== myAttemptId
-                        });
-                        if (unmountRes && typeof unmountRes.then === 'function') {
-                            await unmountRes;
-                        }
-                    } catch (hostUnmountErr) {
-                        console.warn('[猫娘切换] AvatarRuntimeHost.unmountOthers 失败:', hostUnmountErr);
-                    }
-                }
+                commitHost.markActive(mountedType, {
+                    source: 'character-switch',
+                    catgirl: newCatgirl,
+                    modelPath: commitModelPath
+                });
             }
             committedRenderer = mounted
                 ? { name: newCatgirl, revision: switchRevision || 0, attemptId: myAttemptId, type: mountedType, objects: weakRendererSet(mounted) }
@@ -3106,6 +3177,26 @@
                                 vrmMgr.resumeRendering();
                             } else if (typeof vrmMgr.startAnimation === 'function') {
                                 vrmMgr.startAnimation();
+                            }
+                        }
+                    } else if (rollbackRenderer === 'mmd') {
+                        const mmdAdapter = rollbackHost?.getAdapter?.('mmd');
+                        const mmdMgr = mmdAdapter?.getManager?.() || window.mmdManager || null;
+                        if (mmdMgr && !mmdMgr._isDisposed && !mmdMgr._goodbyeClicked && !mmdMgr._isInReturnState) {
+                            if (mmdAdapter && typeof mmdAdapter.resumeRendering === 'function') {
+                                mmdAdapter.resumeRendering();
+                            } else if (typeof mmdMgr.resumeRendering === 'function') {
+                                mmdMgr.resumeRendering();
+                            }
+                        }
+                    } else if (rollbackRenderer === 'pngtuber') {
+                        const pngAdapter = rollbackHost?.getAdapter?.('pngtuber');
+                        const pngMgr = pngAdapter?.getManager?.() || window.pngtuberManager || null;
+                        if (pngMgr && !pngMgr._isDisposed && !pngMgr._goodbyeClicked && !pngMgr._isInReturnState) {
+                            if (pngAdapter && typeof pngAdapter.resumeRendering === 'function') {
+                                pngAdapter.resumeRendering();
+                            } else if (typeof pngMgr.resumeRendering === 'function') {
+                                pngMgr.resumeRendering();
                             }
                         }
                     }

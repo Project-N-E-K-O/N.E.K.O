@@ -905,6 +905,57 @@ test('4. visit/parent-bridge.js prioritizes AvatarRuntimeHost.getCaptureDrawable
     hostBridge._tick(true);
     assert.ok(anchorCalls >= 1, 'host placement must query AvatarRuntimeHost.getFloatingAnchor');
     assert.ok(hostBridge._state.place && hostBridge._state.place.width > 0);
+
+    // Verify hidden real PNGTuberManager.getCaptureDrawable() === null does NOT leak m.image fallback.
+    const hiddenPngMgr = {
+        _reviewedHidden: true,
+        image: legacyDecoyCanvas,
+        getCaptureDrawable: () => null,
+    };
+    const { win: hidWin, doc: hidDoc, cleanup: cleanupHid } = createHostVm(
+        [
+            'static/visit/crop-geometry.js',
+            'static/visit/parent-bridge.js',
+        ],
+        {
+            innerWidth: 1280,
+            innerHeight: 720,
+            lanlan_config: { model_type: 'pngtuber' },
+            pngtuberManager: hiddenPngMgr,
+        }
+    );
+    try {
+        const hidFrames = [];
+        const hidBridge = hidWin.NekoVisitParentBridge.createParentBridge({
+            window: hidWin,
+            document: hidDoc,
+            now: () => 5000,
+            setInterval: () => 1,
+            clearInterval() {},
+            setTimeout: () => 1,
+            clearTimeout() {},
+        });
+        hidBridge.onStateChange({ type: 'visit_state_change', action: 'pending', side: 'guest', visit_id: 'bcdefghijklmnopqrstuvw' });
+        const hidFrame = hidBridge._state.frame;
+        assert.ok(hidFrame, 'hidden png guest pending must create transport iframe');
+        hidFrame.contentWindow = {
+            postMessage() {},
+            __nekoVisitFrameSink: {
+                setAuthToken() {},
+                onFrame(src) { hidFrames.push(src); return true; },
+            },
+        };
+        hidBridge._state.ready = true;
+        hidBridge._state.sink = hidFrame.contentWindow.__nekoVisitFrameSink;
+        hidBridge._state.phase = 'active';
+        hidBridge._state.publishing = true;
+        hidBridge._state.rect = null;
+        hidBridge._state.lastCropAt = -Infinity;
+        hidBridge._tick(true);
+        assert.equal(hidFrames.length, 0, 'hidden PNGTuberManager.getCaptureDrawable()===null must not fall back to raw m.image');
+    } finally {
+        cleanupHid();
+    }
     cleanup();
 });
 
@@ -1140,5 +1191,705 @@ test('5. Peripheral consumers route lip-sync, emotion, tutorial lock, UI return-
         soccerHost.dispose();
     } finally {
         cleanupSoc();
+    }
+});
+
+test('6. Review regression (#1283 #1 + #1285 #3): app-character PNGTuber->PNGTuber success, early failure rollback, and aborted guard', async () => {
+    const oldSocket = { readyState: 1, close() { this.readyState = 3; } };
+    const pngState = {
+        _renderingPaused: false,
+        _goodbyeClicked: false,
+        _isDisposed: false,
+        _isInReturnState: false,
+        pauseCalls: 0,
+        resumeCalls: 0,
+        hideCalls: 0,
+        showCalls: 0,
+        pauseRendering() {
+            this.pauseCalls += 1;
+            this._renderingPaused = true;
+        },
+        resumeRendering() {
+            this.resumeCalls += 1;
+            this._renderingPaused = false;
+        },
+        hide() { this.hideCalls += 1; },
+        show() { this.showCalls += 1; },
+        setLocked() {},
+    };
+    let fetchShouldFail = false;
+    let pngLoadMode = 'ok';
+    let simulateNewSocket = true;
+    const toasts = [];
+    const { win, cleanup } = createHostVm(
+        [
+            'static/avatar/avatar-runtime-host.js',
+            'static/app/app-character.js',
+        ],
+        {
+            WebSocket: { OPEN: 1, CLOSING: 2, CLOSED: 3 },
+            appState: {
+                socket: oldSocket,
+                isSwitchingCatgirl: false,
+                _switchAttemptCounter: 0,
+                _currentSwitchAttemptId: null,
+                _pendingCatgirlSwitch: null,
+                isRecording: false,
+                incomingAudioEpoch: 0,
+                incomingAudioBlobQueue: [],
+                pendingAudioChunkMetaQueue: [],
+            },
+            appConst: {},
+            appUtils: { isMobile: () => false },
+            lanlan_config: { lanlan_name: 'PngA', model_type: 'pngtuber', live3d_sub_type: '', pngtuber: { idle_image: '/a.png' } },
+            PNGTuberManager: function StubPNGTuberManager() {},
+            pngtuberManager: pngState,
+            showStatusToast(msg) { toasts.push(String(msg)); },
+            invalidatePendingMusicSearch() {},
+            clearAudioQueue: async () => {},
+            connectWebSocket() {
+                if (simulateNewSocket) {
+                    win.appState.socket = { readyState: 1, close() { this.readyState = 3; } };
+                }
+            },
+            loadPNGTuberAvatar: async (cfg, opts) => {
+                if (pngLoadMode === 'aborted') {
+                    opts.resultTarget.aborted = true;
+                    opts.resultTarget.mounted = false;
+                    opts.resultTarget.reason = 'model-manager-type-mismatch';
+                    return pngState;
+                }
+                // Real PNGTuberManager.load/show does NOT clear _renderingPaused
+                pngState.show();
+                opts.resultTarget.mounted = true;
+                opts.resultTarget.stale = false;
+                return pngState;
+            },
+            fetch: async (url) => {
+                if (String(url).includes('/api/characters')) {
+                    if (fetchShouldFail) return { ok: false, status: 500, json: async () => ({}) };
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            '猫娘': {
+                                PngA: { model_type: 'pngtuber', pngtuber: { idle_image: '/a.png' }, _reserved: { character_uid: 'uid-pa' } },
+                                PngB: { model_type: 'pngtuber', pngtuber: { idle_image: '/b.png' }, _reserved: { character_uid: 'uid-pb' } },
+                                PngC: { model_type: 'pngtuber', pngtuber: { idle_image: '/c.png' }, _reserved: { character_uid: 'uid-pc' } },
+                            },
+                        }),
+                    };
+                }
+                return { ok: true, json: async () => ({ success: true }) };
+            },
+        }
+    );
+    try {
+        const host = win.AvatarRuntimeHost;
+        host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: pngState }).adapter);
+        host.markActive('pngtuber', { source: 'init' });
+
+        // (A) Normal PNGTuber A -> PNGTuber B switch must resume singleton pngtuberManager!
+        const okSwitch = await win.handleCatgirlSwitch('PngB', 'PngA');
+        assert.equal(okSwitch, true, 'PNGTuber A -> B switch must succeed');
+        assert.equal(pngState._renderingPaused, false, 'PNGTuber singleton must NOT stay paused after successful switch');
+        assert.ok(pngState.resumeCalls >= 1, 'PNGTuber success path must invoke resumeRendering()');
+
+        // (B) Early failure rollback on PNGTuber must restore _renderingPaused = false and preserve socket.
+        const sockBeforeFail = win.appState.socket;
+        fetchShouldFail = true;
+        const failSwitch = await win.handleCatgirlSwitch('PngC', 'PngB');
+        fetchShouldFail = false;
+        assert.equal(failSwitch, false, 'early fetch failure must return false');
+        assert.equal(win.appState.socket, sockBeforeFail, 'early failure must keep old socket');
+        assert.equal(pngState._renderingPaused, false, 'PNGTuber early-failure rollback must resume rendering');
+
+        // (C) loadPNGTuberAvatar returning aborted:true must throw and fail instead of falsely committing.
+        pngLoadMode = 'aborted';
+        simulateNewSocket = false;
+        const abortedSwitch = await win.handleCatgirlSwitch('PngC', 'PngB');
+        pngLoadMode = 'ok';
+        assert.equal(abortedSwitch, false, 'aborted PNGTuber switch load must NOT commit');
+        assert.equal(win.lanlan_config.lanlan_name, 'PngB', 'aborted PNGTuber switch must roll back lanlan_name');
+        assert.equal(pngState._renderingPaused, false, 'aborted rollback must leave PNGTuber unpaused');
+    } finally {
+        cleanup();
+    }
+});
+
+test('7. Review regression (#1283 #2): app-character MMD early failure, _mmdDeferredDispose rollback, and watchdog rollback all resume MMD rendering', async () => {
+    const oldSocket = { readyState: 1, close() { this.readyState = 3; } };
+    const mmdState = {
+        _isDisposed: false,
+        _goodbyeClicked: false,
+        _isInReturnState: false,
+        _shouldRender: true,
+        _animationFrameId: 101,
+        currentModel: { mesh: { id: 'mmd-mesh' }, url: '/mmd/a.pmx' },
+        pauseCalls: 0,
+        resumeCalls: 0,
+        setupBtnCalls: 0,
+        disposeCalls: 0,
+        pauseRendering() {
+            this.pauseCalls += 1;
+            this._shouldRender = false;
+            this._animationFrameId = null;
+        },
+        resumeRendering() {
+            this.resumeCalls += 1;
+            this._shouldRender = true;
+            this._animationFrameId = 200 + this.resumeCalls;
+        },
+        setupFloatingButtons() { this.setupBtnCalls += 1; },
+        dispose() { this.disposeCalls += 1; this._isDisposed = true; },
+    };
+    let fetchMode = 'fail';
+    let clearAudioMode = 'ok';
+    let clearAudioResolver = null;
+    let capturedWatchdog = null;
+    const { win, doc, cleanup } = createHostVm(
+        [
+            'static/avatar/avatar-runtime-host.js',
+            'static/app/app-character.js',
+        ],
+        {
+            WebSocket: { OPEN: 1, CLOSING: 2, CLOSED: 3 },
+            appState: {
+                socket: oldSocket,
+                isSwitchingCatgirl: false,
+                _switchAttemptCounter: 0,
+                _currentSwitchAttemptId: null,
+                _pendingCatgirlSwitch: null,
+                isRecording: false,
+                incomingAudioEpoch: 0,
+                incomingAudioBlobQueue: [],
+                pendingAudioChunkMetaQueue: [],
+            },
+            appConst: {},
+            appUtils: { isMobile: () => false },
+            lanlan_config: { lanlan_name: 'MmdA', model_type: 'live3d', live3d_sub_type: 'mmd' },
+            mmdManager: mmdState,
+            showStatusToast() {},
+            invalidatePendingMusicSearch() {},
+            clearAudioQueue: async () => {
+                if (clearAudioMode === 'throw') throw new Error('audio_clear_failed');
+                if (clearAudioMode === 'hang') {
+                    await new Promise((r) => { clearAudioResolver = r; });
+                }
+            },
+            connectWebSocket() {},
+            fetch: async (url) => {
+                if (String(url).includes('/api/characters')) {
+                    if (fetchMode === 'fail') return { ok: false, status: 500, json: async () => ({}) };
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            '猫娘': {
+                                MmdA: { model_type: 'live3d', live3d_sub_type: 'mmd', mmd: '/mmd/a.pmx', _reserved: { character_uid: 'uid-ma' } },
+                                LiveB: { model_type: 'live2d', live2d: '/l2d/b.model3.json', _reserved: { character_uid: 'uid-lb' } },
+                            },
+                        }),
+                    };
+                }
+                return { ok: true, json: async () => ({ success: true }) };
+            },
+        },
+        {
+            setTimeout: (fn, ms, ...args) => {
+                if (ms === 45000) {
+                    capturedWatchdog = fn;
+                    return 999999;
+                }
+                return global.setTimeout(fn, ms, ...args);
+            },
+            clearTimeout: (id) => {
+                if (id !== 999999) global.clearTimeout(id);
+            },
+        }
+    );
+    try {
+        doc.getElementById('mmd-container').style.display = 'block';
+        const host = win.AvatarRuntimeHost;
+        const mmdReg = makeSimpleHostAdapter('mmd', { current: mmdState }, {
+            isMounted: () => Boolean(
+                !mmdState._isDisposed
+                && mmdState.currentModel?.mesh
+                && mmdState._shouldRender !== false
+                && doc.getElementById('mmd-container').style.display !== 'none'
+                && !doc.getElementById('mmd-container').classList.contains('hidden')
+            ),
+        });
+        host.registerAdapter(mmdReg.adapter);
+        host.markActive('mmd', { source: 'init' });
+
+        // (A) Early failure before MMD cleanup
+        assert.equal(mmdReg.adapter.isMounted(), true);
+        const r1 = await win.handleCatgirlSwitch('LiveB', 'MmdA');
+        assert.equal(r1, false);
+        assert.equal(mmdState._shouldRender, true, 'MMD early failure rollback must restore _shouldRender=true');
+        assert.ok(mmdState._animationFrameId != null, 'MMD early failure rollback must restart animation frame');
+        assert.equal(mmdReg.adapter.isMounted(), true, 'mmdAdapter.isMounted() must stay true after early failure rollback');
+
+        // (B) Failure after _mmdDeferredDispose is armed (before connectWebSocket)
+        fetchMode = 'ok';
+        clearAudioMode = 'throw';
+        const r2 = await win.handleCatgirlSwitch('LiveB', 'MmdA');
+        assert.equal(r2, false);
+        assert.equal(mmdState.disposeCalls, 0, '_mmdDeferredDispose must NOT be disposed on rollback');
+        assert.equal(doc.getElementById('mmd-container').classList.contains('hidden'), false);
+        assert.equal(mmdState._shouldRender, true, '_restoreDeferredMmdUi must restore _shouldRender=true');
+        assert.ok(mmdState._animationFrameId != null, '_restoreDeferredMmdUi must restart animation frame');
+        assert.equal(mmdReg.adapter.isMounted(), true, 'mmdAdapter.isMounted() must be true after deferred MMD rollback');
+
+        // (C) Watchdog early rollback (before connectWebSocket) must also resume MMD rendering
+        capturedWatchdog = null;
+        clearAudioMode = 'hang';
+        const hangPromise = win.handleCatgirlSwitch('LiveB', 'MmdA');
+        await new Promise((r) => global.setTimeout(r, 20));
+        assert.equal(typeof capturedWatchdog, 'function', 'watchdog timer must be armed');
+        assert.equal(mmdState._shouldRender, false, 'MMD should be paused while switch is in flight');
+        capturedWatchdog();
+        assert.equal(mmdState._shouldRender, true, 'watchdog early rollback must resume MMD _shouldRender=true');
+        assert.ok(mmdState._animationFrameId != null, 'watchdog early rollback must restart MMD render loop');
+        assert.equal(mmdReg.adapter.isMounted(), true, 'mmdAdapter.isMounted() must be true after watchdog rollback');
+        if (clearAudioResolver) clearAudioResolver();
+        await hangPromise;
+    } finally {
+        cleanup();
+    }
+});
+
+test('8. Review regression (#1283 #3): app-character async unmountOthers hang superseded by watchdog + RoleB cannot overwrite RoleB commit', async () => {
+    const oldSocket = { readyState: 1, close() { this.readyState = 3; } };
+    const commits = [];
+    const scopes = [];
+    const agentResets = [];
+    const toasts = [];
+    let releaseRoleAUnmount = null;
+    let roleAUnmountStarted = null;
+    const roleAUnmountReady = new Promise((r) => { roleAUnmountStarted = r; });
+
+    const pngMgr = {
+        _renderingPaused: false,
+        _goodbyeClicked: false,
+        pauseRendering() { this._renderingPaused = true; },
+        resumeRendering() { this._renderingPaused = false; },
+        hide() {},
+        show() {},
+        setLocked() {},
+    };
+    let capturedWatchdog = null;
+
+    const { win, cleanup } = createHostVm(
+        [
+            'static/avatar/avatar-runtime-host.js',
+            'static/app/app-character.js',
+        ],
+        {
+            WebSocket: { OPEN: 1, CLOSING: 2, CLOSED: 3 },
+            appState: {
+                socket: oldSocket,
+                isSwitchingCatgirl: false,
+                _switchAttemptCounter: 0,
+                _currentSwitchAttemptId: null,
+                _pendingCatgirlSwitch: null,
+                isRecording: false,
+                incomingAudioEpoch: 0,
+                incomingAudioBlobQueue: [],
+                pendingAudioChunkMetaQueue: [],
+            },
+            appConst: {},
+            appUtils: { isMobile: () => false },
+            lanlan_config: { lanlan_name: 'InitRole', model_type: 'live2d', live3d_sub_type: '' },
+            PNGTuberManager: function StubPNGTuberManager() {},
+            pngtuberManager: pngMgr,
+            showStatusToast(msg) { toasts.push(String(msg)); },
+            invalidatePendingMusicSearch() {},
+            clearAudioQueue: async () => {},
+            connectWebSocket() {
+                win.appState.socket = { readyState: 1, close() { this.readyState = 3; } };
+            },
+            appChatAvatarState: {
+                beginCharacterSwitch() {},
+                rollbackCharacterSwitch() {},
+                commitCharacterSwitch(attemptId, info) { commits.push({ attemptId, name: info.name }); },
+            },
+            appChatAvatar: {
+                onCharacterScopeCommitted(name, rev) { scopes.push({ name, rev }); },
+            },
+            resetAgentUiForCharacterSwitch(name) { agentResets.push(name); },
+            loadPNGTuberAvatar: async (_cfg, opts) => {
+                opts.resultTarget.mounted = true;
+                opts.resultTarget.stale = false;
+                return pngMgr;
+            },
+            fetch: async (url) => {
+                if (String(url).includes('/api/characters')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            '猫娘': {
+                                InitRole: { model_type: 'live2d', live2d: '/init.model3.json', _reserved: { character_uid: 'uid-init' } },
+                                RoleA: { model_type: 'pngtuber', pngtuber: { idle_image: '/a.png' }, _reserved: { character_uid: 'uid-a' } },
+                                RoleB: { model_type: 'pngtuber', pngtuber: { idle_image: '/b.png' }, _reserved: { character_uid: 'uid-b' } },
+                            },
+                        }),
+                    };
+                }
+                return { ok: true, json: async () => ({ success: true }) };
+            },
+        },
+        {
+            setTimeout: (fn, ms, ...args) => {
+                if (ms === 45000) {
+                    capturedWatchdog = fn;
+                    return 888888;
+                }
+                return global.setTimeout(fn, ms, ...args);
+            },
+            clearTimeout: (id) => {
+                if (id !== 888888) global.clearTimeout(id);
+            },
+        }
+    );
+    try {
+        const host = win.AvatarRuntimeHost;
+        let hangFirstUnmount = true;
+        host.registerAdapter(makeSimpleHostAdapter('live2d', { current: { removeModel: async () => {} } }, {
+            isMounted: () => true,
+            unmount: () => {
+                if (hangFirstUnmount) {
+                    hangFirstUnmount = false;
+                    roleAUnmountStarted();
+                    return new Promise((r) => { releaseRoleAUnmount = r; });
+                }
+            },
+        }).adapter);
+        host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: pngMgr }).adapter);
+        host.markActive('live2d', { source: 'init' });
+
+        // Start RoleA switch; it will hang on commitHost.unmountOthers BEFORE switchHasCommitted = true
+        const roleAPromise = win.handleCatgirlSwitch('RoleA', 'InitRole');
+        await roleAUnmountReady;
+        assert.equal(commits.length, 0, 'RoleA must NOT commit before async unmountOthers settles');
+
+        // Watchdog fires, releases lock, and RoleB switches and commits cleanly
+        capturedWatchdog();
+        const roleBResult = await win.handleCatgirlSwitch('RoleB', 'RoleA');
+        assert.equal(roleBResult, true, 'RoleB switch must succeed');
+        const commitsAfterB = commits.map((c) => c.name);
+        const scopesAfterB = scopes.map((s) => s.name);
+        const agentResetsAfterB = agentResets.slice();
+        assert.equal(commitsAfterB[commitsAfterB.length - 1], 'RoleB', 'RoleB must be the latest committed character');
+        assert.equal(scopesAfterB[scopesAfterB.length - 1], 'RoleB', 'RoleB must be the latest committed scope');
+        assert.equal(agentResetsAfterB[agentResetsAfterB.length - 1], 'RoleB', 'RoleB must be the latest agent reset');
+
+        // Now RoleA's hung unmountOthers resolves — RoleA MUST detect stale via throwIfStale() and NOT overwrite RoleB!
+        releaseRoleAUnmount();
+        await roleAPromise;
+        assert.deepEqual(commits.map((c) => c.name), commitsAfterB, 'stale RoleA must NOT overwrite RoleB commitCharacterSwitch');
+        assert.deepEqual(scopes.map((s) => s.name), scopesAfterB, 'stale RoleA must NOT overwrite RoleB onCharacterScopeCommitted');
+        assert.deepEqual(agentResets, agentResetsAfterB, 'stale RoleA must NOT overwrite RoleB resetAgentUiForCharacterSwitch');
+        assert.equal(toasts.some((m) => m.includes('已切换到 RoleA')), false, 'stale RoleA must NOT emit stale switched toast');
+    } finally {
+        cleanup();
+    }
+});
+
+test('9. Review regression (#1283 #4 + #1285 #2A/#2B): interpage PNGTuber hot reload prevents unmountOthers pollution, settle-microtask TOCTOU unmount, and aborted model_type corruption', async () => {
+    function createInterpageHarness() {
+        const doc = makeFakeDocument();
+        const bus = createWindowEventBus();
+        const tTimeouts = new Set();
+        const tIntervals = new Set();
+        const toasts = [];
+        const win = {
+            document: doc,
+            location: { pathname: '/', origin: 'http://localhost:48911', search: '', href: 'http://localhost:48911/' },
+            appState: { isSwitchingCatgirl: false, _switchAttemptCounter: 1 },
+            appConst: {},
+            appUtils: { isMobile: () => false },
+            lanlan_config: {
+                lanlan_name: 'Neko',
+                model_type: 'vrm',
+                live3d_sub_type: '',
+                pngtuber: { idle_image: '/existing.png' },
+            },
+            vrmModel: '/user_vrm/winner.vrm',
+            cubism4Model: '/l2d/old.model3.json',
+            mmdModel: '',
+            showStatusToast(msg) { toasts.push(String(msg)); },
+            console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+            setTimeout: (fn, ms, ...args) => {
+                const id = global.setTimeout(() => { tTimeouts.delete(id); fn(...args); }, ms);
+                tTimeouts.add(id);
+                return id;
+            },
+            clearTimeout: (id) => { tTimeouts.delete(id); global.clearTimeout(id); },
+            setInterval: (fn, ms, ...args) => {
+                const id = global.setInterval(fn, ms, ...args);
+                tIntervals.add(id);
+                return id;
+            },
+            clearInterval: (id) => { tIntervals.delete(id); global.clearInterval(id); },
+            addEventListener: bus.addEventListener,
+            removeEventListener: bus.removeEventListener,
+            dispatchEvent: bus.dispatchEvent,
+        };
+        win.window = win;
+        const ctx = vm.createContext({
+            window: win,
+            self: win,
+            document: doc,
+            console: win.console,
+            setTimeout: win.setTimeout,
+            clearTimeout: win.clearTimeout,
+            setInterval: win.setInterval,
+            clearInterval: win.clearInterval,
+            URL,
+            URLSearchParams,
+            fetch: async () => ({
+                ok: true,
+                json: async () => ({
+                    success: true,
+                    model_type: 'pngtuber',
+                    model_path: '/stale_png.png',
+                    pngtuber: { idle_image: '/stale_png.png' },
+                }),
+            }),
+        });
+        vm.runInContext(readRepoFile('static/avatar/avatar-runtime-host.js'), ctx, {
+            filename: path.join(REPO_ROOT, 'static/avatar/avatar-runtime-host.js'),
+        });
+        const rt = {
+            mod: {},
+            S: win.appState,
+            ICEBREAKER_BRIDGE_STORAGE_KEY: 'neko_icebreaker',
+            INTERPAGE_BUS_TOPIC: 'interpage',
+            CROSS_WINDOW_IDLE_ACTIVITY_MIN_INTERVAL_MS: 500,
+            _lastCrossWindowIdleActivityAt: 0,
+            yuiGuideTargetGeometryRegistry: null,
+            yuiGuideBridgeCommandBus: null,
+            nekoBroadcastChannel: null,
+            _isRelayingYuiGuideHandoffSent: false,
+            handleNekoBroadcastMessage: null,
+        };
+        const modExports = runMigratedPartInContext(
+            'static/app/app-interpage/bootstrap-resources-and-model-reload.js',
+            ctx,
+            { repoRoot: REPO_ROOT }
+        );
+        modExports.initBootstrapResourcesAndModelReload(rt);
+        return {
+            win,
+            doc,
+            rt,
+            host: win.AvatarRuntimeHost,
+            toasts,
+            cleanup() {
+                for (const id of tTimeouts) global.clearTimeout(id);
+                for (const id of tIntervals) global.clearInterval(id);
+            },
+        };
+    }
+
+    // (A) #1283 #4: Competing switch advances host switchToken during async unmountOthers -> must NOT pollute lanlan_config.pngtuber or vrmModel!
+    {
+        const h = createInterpageHarness();
+        try {
+            let releaseUnmount = null;
+            const unmountStarted = new Promise((r) => {
+                h.host.registerAdapter(makeSimpleHostAdapter('vrm', { current: {} }, {
+                    isMounted: () => true,
+                    unmount: () => new Promise((resolve) => {
+                        releaseUnmount = resolve;
+                        r();
+                    }),
+                }).adapter);
+            });
+            h.host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: {} }).adapter);
+            h.host.markActive('vrm', { source: 'init' });
+            h.win.loadPNGTuberAvatar = async (_cfg, opts) => {
+                h.host.markActive('pngtuber', { source: 'pngtuber-load' });
+                opts.resultTarget.mounted = true;
+                opts.resultTarget.stale = false;
+                return {};
+            };
+            const reloadPromise = h.rt.handleModelReload('Neko');
+            await unmountStarted;
+            // Competing winner switches to VRM while unmountOthers is pending
+            h.host.markActive('vrm', { source: 'winner-during-unmount' });
+            h.win.lanlan_config.model_type = 'vrm';
+            releaseUnmount();
+            await reloadPromise;
+            assert.equal(h.win._lastModelReloadResult, false, 'stale unmountOthers must return false');
+            assert.equal(h.win.lanlan_config.pngtuber.idle_image, '/existing.png', 'lanlan_config.pngtuber must NOT be polluted before unmountOthers settles');
+            assert.equal(h.win.vrmModel, '/user_vrm/winner.vrm', 'vrmModel must NOT be cleared when unmountOthers becomes stale');
+            assert.equal(h.toasts.length, 0, 'stale unmountOthers must emit 0 toasts');
+        } finally {
+            h.cleanup();
+        }
+    }
+
+    // (B) #1285 #2A: Competing winner calls markActive('vrm') right at loadPNGTuberAvatar settle (TOCTOU) -> must NOT unmount VRM or overwrite vrmModel/model_type!
+    {
+        const h = createInterpageHarness();
+        try {
+            let vrmUnmountCalls = 0;
+            h.host.registerAdapter(makeSimpleHostAdapter('vrm', { current: {} }, {
+                isMounted: () => true,
+                unmount: () => { vrmUnmountCalls += 1; },
+            }).adapter);
+            h.host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: {} }).adapter);
+            h.host.markActive('vrm', { source: 'init' });
+            h.win.loadPNGTuberAvatar = async (_cfg, opts) => {
+                h.host.markActive('pngtuber', { source: 'pngtuber-load' });
+                opts.resultTarget.mounted = true;
+                opts.resultTarget.stale = false;
+                // Simulate synchronous listener on pngtuber-model-loaded switching to VRM before promise resumes caller
+                h.host.markActive('vrm', { source: 'competing-vrm-on-settle' });
+                h.win.lanlan_config.model_type = 'vrm';
+                return {};
+            };
+            await h.rt.handleModelReload('Neko');
+            assert.equal(h.win._lastModelReloadResult, false, 'TOCTOU settle race must abort commit');
+            assert.equal(vrmUnmountCalls, 0, 'competing VRM must NOT be unmounted by stale reloadModel');
+            assert.equal(h.win.lanlan_config.model_type, 'vrm', 'competing VRM model_type must NOT be overwritten to pngtuber');
+            assert.equal(h.win.vrmModel, '/user_vrm/winner.vrm', 'competing VRM vrmModel must NOT be cleared');
+            assert.equal(h.win.lanlan_config.pngtuber.idle_image, '/existing.png', 'lanlan_config.pngtuber must NOT be overwritten');
+        } finally {
+            h.cleanup();
+        }
+    }
+
+    // (C) #1285 #2B: aborted:true rolls back optimistically written model_type to oldModelType (and respects third-party host switch)
+    {
+        const h = createInterpageHarness();
+        try {
+            h.host.registerAdapter(makeSimpleHostAdapter('live2d', { current: {} }).adapter);
+            h.host.registerAdapter(makeSimpleHostAdapter('mmd', { current: {} }).adapter);
+            h.host.registerAdapter(makeSimpleHostAdapter('pngtuber', { current: {} }).adapter);
+            h.host.markActive('live2d', { source: 'init' });
+            h.win.lanlan_config.model_type = 'live2d';
+            h.win.lanlan_config.live3d_sub_type = '';
+            h.win.loadPNGTuberAvatar = async (_cfg, opts) => {
+                opts.resultTarget.aborted = true;
+                opts.resultTarget.mounted = false;
+                opts.resultTarget.reason = 'model-manager-type-mismatch';
+                return {};
+            };
+            await h.rt.handleModelReload('Neko');
+            assert.equal(h.win._lastModelReloadResult, false);
+            assert.equal(h.win.lanlan_config.model_type, 'live2d', 'aborted PNGTuber reload must restore oldModelType');
+            assert.equal(h.toasts.length, 0, 'aborted reload must not emit failure toast');
+        } finally {
+            h.cleanup();
+        }
+    }
+});
+
+test('10. Review regression (#1285 #1A/#1B): checkAndLoadVRM respects goodbye/return state, _modelReloadInFlight, and steady-state visibilitychange', async () => {
+    const vrmRef = {
+        current: {
+            _isInitialized: true,
+            _isDisposed: false,
+            _activeLoadToken: 1,
+            _goodbyeClicked: true,
+            _isInReturnState: false,
+            _animationFrameId: null,
+            scene: {},
+            camera: {},
+            renderer: { domElement: { style: { display: 'none' } } },
+            currentModel: { url: '/user_vrm/server.vrm', vrm: { scene: {} } },
+            resumeCalls: 0,
+            resumeRendering() { this.resumeCalls += 1; },
+            async loadModel(url) {
+                this.currentModel = { url, vrm: { scene: {} } };
+                return this.currentModel;
+            },
+        },
+    };
+    const pngRef = { current: { hideCalls: 0, hide() { this.hideCalls += 1; } } };
+    const { win, doc, cleanup } = createHostVm(
+        [
+            'static/avatar/avatar-runtime-host.js',
+            'static/vrm/vrm-init.js',
+        ],
+        {
+            vrmModuleLoaded: true,
+            appState: { isSwitchingCatgirl: false },
+            lanlan_config: { lanlan_name: 'Alice', model_type: 'live3d', live3d_sub_type: 'vrm' },
+            fetch: async () => ({
+                ok: true,
+                json: async () => ({
+                    '猫娘': {
+                        Alice: {
+                            model_type: 'live3d',
+                            live3d_sub_type: 'vrm',
+                            vrm: '/user_vrm/server.vrm',
+                        },
+                    },
+                }),
+            }),
+        }
+    );
+    try {
+        win.VRM_PATHS.isLoaded = true;
+        win.vrmManager = vrmRef.current;
+        const host = win.AvatarRuntimeHost;
+        const pngReg = makeSimpleHostAdapter('pngtuber', pngRef, { isMounted: () => false });
+        const l2dReg = makeSimpleHostAdapter('live2d', { current: null }, { isMounted: () => false });
+        const mmdReg = makeSimpleHostAdapter('mmd', { current: null }, { isMounted: () => false });
+        host.registerAdapter(pngReg.adapter);
+        host.registerAdapter(l2dReg.adapter);
+        host.registerAdapter(mmdReg.adapter);
+        host.markActive('vrm', { source: 'steady-vrm' });
+
+        // (A) #1A: live3d+vrm in goodbye state -> checkAndLoadVRM must NOT unhide #vrm-container or canvas or resume or bump token!
+        const vrmC = doc.getElementById('vrm-container');
+        vrmC.style.display = 'none';
+        vrmC.classList.add('hidden');
+        doc.getElementById('live2d-container').style.display = 'none';
+        doc.getElementById('mmd-container').style.display = 'none';
+        doc.getElementById('pngtuber-container').style.display = 'none';
+        const tokenBeforeGoodbye = host.getSwitchToken();
+        await win.checkAndLoadVRM();
+        assert.equal(vrmC.style.display, 'none', 'goodbye VRM container must stay display:none');
+        assert.equal(vrmC.classList.contains('hidden'), true, 'goodbye VRM container must keep .hidden');
+        assert.equal(vrmRef.current.renderer.domElement.style.display, 'none', 'goodbye VRM canvas must stay display:none');
+        assert.equal(vrmRef.current.resumeCalls, 0, 'goodbye VRM must NOT resumeRendering');
+        assert.equal(host.getSwitchToken(), tokenBeforeGoodbye, 'goodbye VRM check must NOT bump host switchToken');
+
+        // Also verify _isInReturnState = true
+        vrmRef.current._goodbyeClicked = false;
+        vrmRef.current._isInReturnState = true;
+        await win.checkAndLoadVRM();
+        assert.equal(vrmC.style.display, 'none', 'return-state VRM container must stay display:none');
+        assert.equal(vrmC.classList.contains('hidden'), true, 'return-state VRM container must keep .hidden');
+        assert.equal(vrmRef.current.renderer.domElement.style.display, 'none', 'return-state VRM canvas must stay display:none');
+        assert.equal(vrmRef.current.resumeCalls, 0);
+
+        // (B) #1B steady-state visibilitychange: active VRM with !needReload must NOT call unmountOthers or redundant markActive
+        vrmRef.current._isInReturnState = false;
+        vrmRef.current._animationFrameId = 42;
+        vrmC.classList.remove('hidden');
+        vrmC.style.display = 'block';
+        vrmRef.current.renderer.domElement.style.display = 'block';
+        const tokenBeforeSteady = host.getSwitchToken();
+        const pngUnmountsBeforeSteady = pngReg.calls.unmount.length;
+        await win.checkAndLoadVRM();
+        assert.equal(pngReg.calls.unmount.length, pngUnmountsBeforeSteady, 'steady-state checkAndLoadVRM must NOT unmount PNGTuber');
+        assert.equal(host.getSwitchToken(), tokenBeforeSteady, 'steady-state checkAndLoadVRM must NOT call redundant markActive');
+
+        // (C) #1B _modelReloadInFlight = true: must skip immediately without unmounting PNGTuber
+        win.lanlan_config.model_type = 'pngtuber';
+        win.lanlan_config.live3d_sub_type = '';
+        doc.getElementById('pngtuber-container').style.display = 'block';
+        win._modelReloadInFlight = true;
+        const pngUnmountsBeforeReload = pngReg.calls.unmount.length;
+        await win.checkAndLoadVRM();
+        win._modelReloadInFlight = false;
+        assert.equal(pngReg.calls.unmount.length, pngUnmountsBeforeReload, '_modelReloadInFlight=true must skip checkAndLoadVRM and never unmount PNGTuber');
+    } finally {
+        cleanup();
     }
 });
