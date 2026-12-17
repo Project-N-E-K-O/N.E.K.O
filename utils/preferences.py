@@ -98,6 +98,18 @@ def get_preferences_write_generation() -> int:
         return _preferences_write_generation
 
 
+def preferences_write_generation_current(expected: int) -> bool:
+    """Validate a local preference snapshot without waiting for the store."""
+    # A writer may already have replaced the file but not advanced the counter.
+    # Check it under the same thread lock, without opening the file lock.
+    if not _PREFERENCES_THREAD_LOCK.acquire(blocking=False):
+        return False
+    try:
+        return get_preferences_write_generation() == expected
+    finally:
+        _PREFERENCES_THREAD_LOCK.release()
+
+
 def _get_preferences_read_path() -> str:
     return str(_config_manager.get_config_path('user_preferences.json'))
 

@@ -205,7 +205,7 @@ async def test_messenger_keeps_fallback_and_drops_preempted_draft(manager, monke
         ("image", "screen_text", "plain", "activity"),
     ),
     *product(("unchanged", "saved_off"), ("activity_only", "plain_activity")),
-    *product(("off_after_read", "language_after_read", "language_before_read"), ("plain", "activity_only")),
+    *product(("off_after_read", "language_after_read", "language_before_read", "writing"), ("plain", "activity_only")),
     ("unchanged", "private"),
     ("expired", "plain"),
 ])
@@ -229,12 +229,14 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
     saved = []
     between = switch in ("off_after_read", "language_after_read")
     before = switch in ("saved_off", "language_before_read")
+    writing = switch == "writing"
+    writer = None
     update = {"userLanguage": "ja"} if switch.startswith("language_") else {"proactiveVisionEnabled": False}
     read = preferences.aload_global_conversation_settings
     if tier == "private":
         generation_read = Mock(wraps=preferences.get_preferences_write_generation)
         monkeypatch.setattr(preferences, "get_preferences_write_generation", generation_read)
-    if between or before:
+    if between or before or writing:
         from utils.config_manager import ConfigManager
 
         config = ConfigManager.__new__(ConfigManager)
@@ -252,10 +254,32 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
         monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(config.config_dir / "user_preferences.json"))
         monkeypatch.setattr("utils.module_warmup.request_config_rewarm", Mock())
 
+    if writing:
+        import threading
+
+        loop = asyncio.get_running_loop()
+        published = asyncio.Event()
+        resume = threading.Event()
+        bump = preferences._bump_preferences_write_generation
+
+        def pause_before_bump():
+            # The save worker still owns the store lock but the new file is visible.
+            loop.call_soon_threadsafe(published.set)
+            if not resume.wait(timeout=5):
+                raise TimeoutError("the candidate waited for the writer")
+            bump()
+
+        monkeypatch.setattr(preferences, "_bump_preferences_write_generation", pause_before_bump)
+
     async def current_settings(*, strict):
+        nonlocal writer
         assert strict
-        if between or before:
+        if between or before or writing:
             snapshot = await read(strict=True)
+            if prepared and writing and writer is None:
+                assert snapshot == {} and not request.await_count
+                writer = asyncio.create_task(preferences.asave_global_conversation_settings_versioned(update))
+                await asyncio.wait_for(published.wait(), timeout=5)
             if prepared and between and not saved:
                 # A completed read can still hand the waiting partition an
                 # older value after another local writer has committed.
@@ -339,6 +363,14 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
         )
         stopped = switch not in ("unchanged", "language_before_read") and tier != "private"
         assert prepared
+        if writing:
+            import json
+
+            assert writer is not None and published.is_set() and not writer.done()
+            assert preferences.get_preferences_write_generation() == 0
+            rows = json.loads((config.config_dir / "user_preferences.json").read_bytes())
+            entry = next(row for row in rows if row.get("model_path") == preferences.GLOBAL_CONVERSATION_KEY)
+            assert entry["proactiveVisionEnabled"] is False
         if between or before:
             assert len(saved) == 1 and saved[0].success and saved[0].snapshot.settings == update
         if tier == "private":
@@ -346,6 +378,9 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
             generation_read.assert_not_called()
         assert manager._proactive_vision_revocation_epoch == int(switch in ("off", "off_on"))
         assert request.await_count == reply.call_count == int(not stopped)
+        if writing:
+            # One final read only. The activity tier also checks privacy twice at preparation.
+            assert settings.await_count == (3 if tier == "activity" else 2)
         assert pool.snapshot()["proactive"]["attempts"] == int(not stopped)
         assert pool.diagnostics()["active"] == 0
         fallback.assert_not_awaited()
@@ -360,7 +395,13 @@ async def test_messenger_screen_change_before_partition_request(manager, monkeyp
             release.assert_awaited_once_with(manager, "s")
             assert result.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_PRIVACY
     finally:
-        await host.aclose()
+        try:
+            if writer is not None:
+                resume.set()
+                committed = await asyncio.wait_for(writer, timeout=5)
+                assert committed.success and preferences.get_preferences_write_generation() == 1
+        finally:
+            await host.aclose()
 
 
 @pytest.mark.parametrize("mode", ["disabled", "no_profile"])
