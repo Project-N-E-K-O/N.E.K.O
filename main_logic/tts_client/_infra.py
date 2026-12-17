@@ -775,6 +775,7 @@ async def _non_bistream_tts_main_loop(
             try:
                 await _drain_task
             except (asyncio.CancelledError, Exception):
+                # Drain task was explicitly cancelled during interrupt/teardown.
                 pass
         _drain_task = None
 
@@ -789,6 +790,7 @@ async def _non_bistream_tts_main_loop(
                 try:
                     await task
                 except (asyncio.CancelledError, Exception):
+                    # Synthesis tasks were explicitly cancelled; teardown errors are ignored.
                     pass
 
         _slot_buffers.clear()

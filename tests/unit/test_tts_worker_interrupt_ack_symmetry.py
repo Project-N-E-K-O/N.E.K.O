@@ -406,7 +406,7 @@ def _start_gptsovits_worker(monkeypatch, request_queue, response_queue):
         "resolve_worker_gsv_api_url",
         lambda _cm: "http://127.0.0.1:9881",
     )
-    monkeypatch.setattr(gptsovits_mod, "get_config_manager", lambda: object())
+    monkeypatch.setattr(gptsovits_mod, "get_config_manager", object)
     monkeypatch.setattr(gptsovits_mod.websockets, "connect", fake_connect)
     monkeypatch.setattr(gptsovits_mod, "_record_tts_telemetry", lambda *_a, **_k: None)
     thread = threading.Thread(
