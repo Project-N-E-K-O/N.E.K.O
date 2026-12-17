@@ -41,6 +41,27 @@ def test_disabled_opening_does_not_create_a_role_or_read_work(monkeypatch, pendi
     assert not hasattr(mgr, "_role_runtime")
 
 
+async def _open(mgr, monkeypatch, *, voice, on_resolution=None):
+    resolved = SimpleNamespace(session_id="previous", action="dismiss") if on_resolution else None
+    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_: resolved)
+    monkeypatch.setattr(service, "_should_fetch_activity_snapshot", lambda *_: False)
+    monkeypatch.setattr(service, "is_music_refusal_cooldown_active", lambda _: False)
+    mgr.trigger_voice_proactive_nudge = AsyncMock(return_value=False)
+    if voice:
+        mgr.is_active, mgr.session = True, SimpleNamespace()
+        monkeypatch.setattr(service, "OmniRealtimeClient", SimpleNamespace)
+    return await service.handle_proactive_chat(
+        contracts.ProactiveChatCommand(lanlan_name="Yui", voice_mode=voice),
+        config_manager=SimpleNamespace(), session_manager={"Yui": mgr},
+        character_data=("Local", "Yui", None, None, None, {}, None, None, None),
+        game_route_active_for=lambda _name: False,
+        break_config_manager_provider=SimpleNamespace,
+        run_mini_game_invite_short_circuit=AsyncMock(),
+        push_mini_game_invite_options=AsyncMock(),
+        push_mini_game_invite_resolved=AsyncMock(side_effect=on_resolution),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("voice,working", [(False, True), (True, True), (True, False)])
 async def test_opening_on_original_service_respects_work_without_waiting_for_model(pool, monkeypatch, voice, working):
@@ -49,24 +70,9 @@ async def test_opening_on_original_service_respects_work_without_waiting_for_mod
     if working:
         work = SimpleNamespace(revision=1, read=lambda: {"mode": "work", "initiative": "quiet", "quiet": False})
         owner.attach("work", work)
-    monkeypatch.setattr(service, "_advance_mini_game_invite_entry", lambda *_: None)
-    monkeypatch.setattr(service, "_should_fetch_activity_snapshot", lambda *_: False)
-    monkeypatch.setattr(service, "is_music_refusal_cooldown_active", lambda _: False)
-    mgr.trigger_voice_proactive_nudge = AsyncMock(return_value=False)
-    if voice:
-        mgr.is_active, mgr.session = True, SimpleNamespace()
-        monkeypatch.setattr(service, "OmniRealtimeClient", SimpleNamespace)
     with pool.attempt("B", "deliberation") as ok:
         assert ok
-        result = await service.handle_proactive_chat(
-            contracts.ProactiveChatCommand(lanlan_name="Yui", voice_mode=voice),
-            config_manager=SimpleNamespace(), session_manager={"Yui": mgr},
-            character_data=("Local", "Yui", None, None, None, {}, None, None, None),
-            game_route_active_for=lambda _name: False,
-            break_config_manager_provider=SimpleNamespace,
-            run_mini_game_invite_short_circuit=AsyncMock(),
-            push_mini_game_invite_options=AsyncMock(), push_mini_game_invite_resolved=AsyncMock(),
-        )
+        result = await _open(mgr, monkeypatch, voice=voice)
     if working:
         assert result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_DISABLED
         mgr.trigger_voice_proactive_nudge.assert_not_awaited()
@@ -75,6 +81,52 @@ async def test_opening_on_original_service_respects_work_without_waiting_for_mod
     assert mgr.state.phase.value == "idle"
     assert pool.snapshot()["proactive"]["attempts"] == 0
     await owner.aclose()
+
+
+@pytest.mark.asyncio
+async def test_work_commands_and_interruption_between_entry_and_voice_nudge(pool, monkeypatch):
+    from main_logic.role_runtime import expression, install_work
+
+    mgr = _manager()
+    owner = runtime.get_runtime(mgr)
+    expression.install(owner)
+    install_work.install(owner)
+    desk = owner.component("work")
+
+    def say(text):
+        runtime.interrupt(mgr)
+        expression.begin(owner, text, "text")
+
+    try:
+        say("/neko leisure")
+        old = Opportunity.capture(mgr)
+        assert old.allowed()
+        say("一起工作吧")
+        assert desk.read()["mode"] == "work"
+        for voice in (False, True):
+            result = await _open(mgr, monkeypatch, voice=voice)
+            assert result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_DISABLED
+            mgr.trigger_voice_proactive_nudge.assert_not_awaited()
+
+        say("/neko leisure")
+        assert desk.read()["mode"] == "leisure" and not old.current()
+        revision, turn = desk.revision, owner.input_revision
+
+        # A new ordinary input arrives at the existing await before the nudge.
+        def change_topic(*args, **kwargs):
+            say("不对，换个话题吧")
+
+        result = await _open(mgr, monkeypatch, voice=True, on_resolution=change_topic)
+        assert owner.input_revision == turn + 1 and desk.revision == revision
+        assert result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_DISABLED
+        mgr.trigger_voice_proactive_nudge.assert_not_awaited()
+
+        await _open(mgr, monkeypatch, voice=True)
+        mgr.trigger_voice_proactive_nudge.assert_awaited_once()
+        assert mgr.state.phase.value == "idle"
+        assert pool.snapshot()["proactive"]["attempts"] == 0
+    finally:
+        await owner.aclose()
 
 
 @pytest.mark.asyncio
