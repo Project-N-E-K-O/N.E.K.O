@@ -171,7 +171,9 @@ function lifecycleSurface(t,{name='First',respond,broadcast,browser=false}={}) {
     t.after(()=>dom.window.close());
     const w=dom.window,calls=[],plays=[],opens=[],popups=[],broadcasts=[];
     w.appState={};w.lanlan_config={lanlan_name:name};w.AbortSignal.timeout=()=>undefined;
-    for(const file of ['bootstrap-state-and-geometry.js','geometry-and-messages.js','message-bundle-actions-and-prompts.js']) {
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    runMigratedPartInContext('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', dom.getInternalVMContext()).initBootstrapStateAndGeometry();
+    for(const file of ['geometry-and-messages.js','message-bundle-actions-and-prompts.js']) {
         w.eval(readProduction('static/app/app-react-chat-window/'+file));
     }
     const I=w.__appReactChatWindowParts;I.renderWindow=()=>{};

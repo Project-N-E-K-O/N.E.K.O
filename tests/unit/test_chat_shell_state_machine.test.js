@@ -12,7 +12,7 @@ const { createRequire } = require('node:module');
 
 const ROOT = path.resolve(__dirname, '../..');
 const { JSDOM } = createRequire(path.join(ROOT, 'frontend/react-neko-chat/package.json'))('jsdom');
-const { jsPartPaths } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+const { runJsPartsInNewContext, runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
 
 const PARTS_DIR = path.join(ROOT, 'static/app/app-react-chat-window');
 const CHAT_HTML = fs.readFileSync(path.join(ROOT, 'templates/chat.html'), 'utf8').replace(/\r\n/g, '\n');
@@ -178,9 +178,9 @@ async function createHostPage(t, options = {}) {
   if (adapter) {
     w.eval(ADAPTER_JS);
   }
-  for (const partPath of jsPartPaths(PARTS_DIR)) {
-    w.eval(fs.readFileSync(partPath, 'utf8'));
-  }
+  const vmContext = dom.getInternalVMContext();
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
+  runJsPartsInNewContext(PARTS_DIR, vmContext);
   page.parts.waitForAssistantBubblesFlushed = () => Promise.resolve();
   page.parts.fetchPendingIcebreakerGalgameHandoffOrLatest = () => {
     page.galgameFetches += 1;

@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const test = require('node:test');
-const { runJsPartsInNewContext } = require('./app-part-test-utils.cjs');
+const vm = require('node:vm');
+const { runJsPartsInNewContext, runMigratedPartInContext } = require('./app-part-test-utils.cjs');
 
 function createClassList() {
   return { add() {}, remove() {}, toggle() {}, contains() { return false; } };
@@ -106,7 +107,9 @@ function loadReactChatHost() {
     requestAnimationFrame: window.requestAnimationFrame,
     cancelAnimationFrame: window.cancelAnimationFrame,
   };
-  runJsPartsInNewContext(path.join(__dirname, 'app/app-react-chat-window'), context);
+  const vmContext = vm.createContext(context);
+  runMigratedPartInContext('frontend/app-shell/src/chat-host/index.ts', vmContext).initChatHostCoreDomain();
+  runJsPartsInNewContext(path.join(__dirname, 'app/app-react-chat-window'), vmContext);
   window.reactChatWindowHost.setViewProps({});
   assert.equal(typeof renderProps.onAvatarInteraction, 'function');
   return { host: window.reactChatWindowHost, onAvatarInteraction: renderProps.onAvatarInteraction };

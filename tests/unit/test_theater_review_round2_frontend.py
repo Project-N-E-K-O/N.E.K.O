@@ -527,25 +527,28 @@ function extract(source, startMarker, endMarker) {
 }
 function createHost() {
   const persisted = [];
-  const window = { location: { pathname: '/' } };
+  const localStorage = { setItem: (key, value) => persisted.push([key, value]), getItem: () => null };
+  const window = { location: { pathname: '/' }, localStorage, addEventListener() {} };
   window.window = window;
   const context = vm.createContext({
     window, console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
     setTimeout: () => 1, clearTimeout() {},
     AbortController: class { constructor() { this.signal = {}; } abort() {} },
     fetch: () => new Promise(() => {}),
-    document: { querySelector: () => null, addEventListener() {} },
-    localStorage: { setItem: (key, value) => persisted.push([key, value]), getItem: () => null },
+    document: { querySelector: () => null, addEventListener() {}, documentElement: { setAttribute() {} } },
+    localStorage,
     shouldPersistChatSurfaceModePreference: () => true,
     CHAT_SURFACE_MODE_STORAGE_KEY: 'neko.reactChatWindow.chatSurfaceMode',
   });
+  const { runMigratedPartInContext } = require('./static/app-part-test-utils.cjs');
+  runMigratedPartInContext(
+    'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
+    context,
+  ).initBootstrapStateAndGeometry();
   vm.runInContext(fs.readFileSync('static/app/app-react-chat-window/message-bundle-actions-and-prompts.js', 'utf8'),
     context, { filename: 'message-bundle-actions-and-prompts.js' });
   const I = window.__appReactChatWindowParts;
   context.I = I;
-  // 真实的偏好写入函数（bootstrap），在同一上下文中运行。
-  const bootstrap = fs.readFileSync('static/app/app-react-chat-window/bootstrap-state-and-geometry.js', 'utf8');
-  vm.runInContext(extract(bootstrap, 'I.persistChatSurfaceModePreference = function', '\n    I.readGalgameModePreference'), context);
   I.state = { chatSurfaceMode: 'full', compactChatState: 'default', viewProps: {}, messages: [],
     galgameOptions: [], galgameOptionsLoading: false, _galgameRequestSeq: 0, composerHidden: false,
     goodbyeComposerHidden: false, composerAttachments: [], homeTutorialInteractionLocked: false, homeTutorialInputLocked: false };

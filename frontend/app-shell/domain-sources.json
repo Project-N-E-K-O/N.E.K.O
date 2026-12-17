@@ -49,6 +49,15 @@
         "_recordNekoIdleDragSample",
         "_getNekoIdleDragReleaseVelocity"
       ]
+    },
+    "chat-host-core": {
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": []
     }
   },
   "directories": {
@@ -86,6 +95,25 @@
         "frontend/app-shell/src/ui/surface-floating-controls.ts",
         "frontend/app-shell/src/ui/wrapup-final-guards.ts"
       ]
+    },
+    "static/app/app-react-chat-window": {
+      "domain": "chat-host-core",
+      "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+      "bundles": [
+        "static/dist/app-shell/neko-pet-shell.iife.js",
+        "static/dist/app-shell/neko-chat-shell.iife.js"
+      ],
+      "initScript": "static/dist/app-shell/init.js",
+      "requiresGlobals": [],
+      "sources": [
+        "frontend/app-shell/src/chat-host/yarn-ball.ts",
+        "frontend/app-shell/src/chat-host/bootstrap-01-surface-protocol.ts",
+        "frontend/app-shell/src/chat-host/bootstrap-02-shell-state-machine.ts",
+        "frontend/app-shell/src/chat-host/bootstrap-03-launch-coordinator.ts",
+        "frontend/app-shell/src/chat-host/bootstrap-state-and-geometry.ts",
+        "frontend/app-shell/src/chat-host/standalone-window-adapter.ts",
+        "frontend/app-shell/src/chat-host/game-lease-bridge.ts"
+      ]
     }
   },
   "files": {
@@ -109,6 +137,13 @@
     "static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-edge-peek.ts",
     "static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-gravity.ts",
     "static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-interactions.ts",
-    "static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-top-edge.ts"
+    "static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js": "frontend/app-shell/src/avatar/desktop-window/idle-desktop-window-top-edge.ts",
+    "static/app/app-react-chat-window/yarn-ball.js": "frontend/app-shell/src/chat-host/yarn-ball.ts",
+    "static/app/app-react-chat-window/bootstrap-01-surface-protocol.js": "frontend/app-shell/src/chat-host/bootstrap-01-surface-protocol.ts",
+    "static/app/app-react-chat-window/bootstrap-02-shell-state-machine.js": "frontend/app-shell/src/chat-host/bootstrap-02-shell-state-machine.ts",
+    "static/app/app-react-chat-window/bootstrap-03-launch-coordinator.js": "frontend/app-shell/src/chat-host/bootstrap-03-launch-coordinator.ts",
+    "static/app/app-react-chat-window/bootstrap-state-and-geometry.js": "frontend/app-shell/src/chat-host/bootstrap-state-and-geometry.ts",
+    "static/app/app-react-chat-window/standalone-window-adapter.js": "frontend/app-shell/src/chat-host/standalone-window-adapter.ts",
+    "static/app/app-react-chat-window/game-lease-bridge.js": "frontend/app-shell/src/chat-host/game-lease-bridge.ts"
   }
 }

@@ -1,0 +1,538 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import vm from 'node:vm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { AppShellRegistry } from '@neko/shared-contracts';
+import {
+  VALID_COMPACT_CHAT_STATES,
+  VALID_HOST_KINDS,
+  VALID_MINIMIZED_IMPLEMENTATIONS,
+  VALID_SUPPRESSION_REASONS,
+  isSameWindowHostKind,
+  isValidMinimizedImplementation,
+} from '@neko/shared-contracts/chat-surface-protocol';
+import { APP_SHELL_REGISTRY_GLOBAL, createAppShellRegistry } from '../runtime-registry';
+import {
+  CHAT_HOST_CORE_DOMAIN,
+  CHAT_HOST_CORE_REQUIRED_GLOBALS,
+  CHAT_SURFACE_MODES,
+  CHAT_SURFACE_MODE_SEQUENCE,
+  ELECTRON_COLLAPSED_MAX_SIZE,
+  LAUNCH_SOURCE_PRIORITY,
+  registerChatHostCoreDomain,
+} from './index';
+
+interface BuildModule {
+  buildAllEntries(options?: {
+    watch?: boolean;
+    outDir?: string;
+    logLevel?: string;
+  }): Promise<string[]>;
+}
+
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const APP_SHELL_ROOT = path.resolve(THIS_DIR, '..', '..');
+const REPO_ROOT = path.resolve(APP_SHELL_ROOT, '..', '..');
+const LEGACY_CHAT_HOST_DIR = path.join(REPO_ROOT, 'static', 'app', 'app-react-chat-window');
+const MANIFEST_PATH = path.join(LEGACY_CHAT_HOST_DIR, 'parts-manifest.json');
+
+function createClassList(initial: string[] = []) {
+  const set = new Set<string>(initial);
+  return {
+    add(...names: string[]) {
+      names.forEach((n) => set.add(n));
+    },
+    remove(...names: string[]) {
+      names.forEach((n) => set.delete(n));
+    },
+    toggle(name: string, force?: boolean) {
+      if (force === undefined) {
+        if (set.has(name)) {
+          set.delete(name);
+          return false;
+        }
+        set.add(name);
+        return true;
+      }
+      if (force) {
+        set.add(name);
+        return true;
+      }
+      set.delete(name);
+      return false;
+    },
+    contains(name: string) {
+      return set.has(name);
+    },
+  };
+}
+
+function createMockElement(overrides: Record<string, unknown> = {}) {
+  const attributes = new Map<string, string>();
+  const styleProps = new Map<string, string>();
+  const styleObj: Record<string, unknown> = {
+    setProperty(k: string, v: string) {
+      styleProps.set(k, String(v));
+    },
+    getPropertyValue(k: string) {
+      return styleProps.get(k) || '';
+    },
+    removeProperty(k: string) {
+      styleProps.delete(k);
+    },
+  };
+  return Object.assign(
+    {
+      hidden: false,
+      isConnected: true,
+      classList: createClassList(),
+      style: styleObj,
+      dataset: {} as Record<string, string>,
+      children: [] as unknown[],
+      parentElement: null as unknown,
+      offsetParent: {},
+      clientWidth: 430,
+      clientHeight: 64,
+      scrollWidth: 430,
+      scrollHeight: 64,
+      setAttribute(key: string, value: string) {
+        attributes.set(key, String(value));
+      },
+      getAttribute(key: string) {
+        return attributes.has(key) ? attributes.get(key) ?? null : null;
+      },
+      hasAttribute(key: string) {
+        return attributes.has(key);
+      },
+      removeAttribute(key: string) {
+        attributes.delete(key);
+      },
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 430, height: 64, right: 430, bottom: 64, x: 0, y: 0 };
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      contains() {
+        return false;
+      },
+      appendChild(child: Record<string, unknown>) {
+        (this.children as unknown[]).push(child);
+        child.parentElement = this;
+        return child;
+      },
+      remove() {},
+      focus() {},
+      blur() {},
+    },
+    overrides,
+  );
+}
+
+function createEventTarget() {
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+  return {
+    addEventListener(type: string, handler: (...args: unknown[]) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(handler);
+      listeners.set(type, list);
+    },
+    removeEventListener(type: string, handler: (...args: unknown[]) => void) {
+      const list = listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(handler);
+      if (idx !== -1) list.splice(idx, 1);
+    },
+    dispatchEvent(event: { type: string; detail?: unknown }) {
+      const list = listeners.get(event.type) ?? [];
+      for (const handler of list.slice()) {
+        handler(event);
+      }
+      return true;
+    },
+    listenerCount(type: string) {
+      return (listeners.get(type) ?? []).length;
+    },
+  };
+}
+
+function createChatHostSandbox(options?: {
+  bodyClasses?: string[];
+  isElectronPet?: boolean;
+  initialFontPreset?: string | null;
+}) {
+  const winTarget = createEventTarget();
+  const docTarget = createEventTarget();
+  const storage = new Map<string, string>();
+  if (options?.initialFontPreset) {
+    storage.set('neko.reactChatWindow.fontPreset', options.initialFontPreset);
+  }
+  const localStorage = {
+    getItem: (k: string) => (storage.has(k) ? storage.get(k)! : null),
+    setItem: (k: string, v: string) => {
+      storage.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      storage.delete(k);
+    },
+  };
+
+  const elements: Record<string, ReturnType<typeof createMockElement>> = {
+    'react-chat-window-overlay': createMockElement({ hidden: false }),
+    'react-chat-window-root': createMockElement(),
+    'react-chat-window-shell': createMockElement(),
+  };
+
+  const docElement = createMockElement();
+  const body = createMockElement({ classList: createClassList(options?.bodyClasses ?? []) });
+  const documentObj: Record<string, unknown> = Object.assign({}, docTarget, {
+    readyState: 'loading',
+    hidden: false,
+    visibilityState: 'visible',
+    currentScript: null as unknown,
+    body,
+    documentElement: docElement,
+    getElementById: (id: string) => elements[id] ?? null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createElement: () => createMockElement(),
+    createElementNS: () => createMockElement(),
+  });
+
+  const quietConsole = { debug() {}, info() {}, log() {}, warn() {}, error() {} };
+  const dispatchedCustomEvents: Array<{ type: string; detail?: unknown }> = [];
+  let mountedProps: Record<string, unknown> | null = null;
+
+  class MockCustomEvent {
+    type: string;
+    detail: unknown;
+    constructor(type: string, init?: { detail?: unknown }) {
+      this.type = type;
+      this.detail = init?.detail;
+    }
+  }
+  class MockEvent {
+    type: string;
+    constructor(type: string) {
+      this.type = type;
+    }
+  }
+
+  const winObj: Record<string, unknown> = Object.assign({}, winTarget, {
+    document: documentObj,
+    location: { pathname: '/chat', search: '', hash: '' },
+    innerWidth: 1280,
+    innerHeight: 720,
+    devicePixelRatio: 1,
+    localStorage,
+    console: quietConsole,
+    CustomEvent: MockCustomEvent,
+    Event: MockEvent,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    NekoChatWindow: {
+      mount(_root: unknown, nextProps: Record<string, unknown>) {
+        mountedProps = nextProps;
+      },
+      unmount() {},
+    },
+    dispatchEvent(event: { type: string; detail?: unknown }) {
+      dispatchedCustomEvents.push(event);
+      return winTarget.dispatchEvent(event);
+    },
+  });
+  if (options?.isElectronPet) {
+    winObj.__LANLAN_IS_ELECTRON_PET__ = true;
+  }
+  winObj.window = winObj;
+  winObj.self = winObj;
+
+  const sandbox: Record<string, unknown> = {
+    window: winObj,
+    self: winObj,
+    document: documentObj,
+    navigator: { userAgent: 'vitest' },
+    localStorage,
+    console: quietConsole,
+    CustomEvent: MockCustomEvent,
+    Event: MockEvent,
+    Date,
+    Math,
+    Promise,
+    URL,
+    URLSearchParams,
+    AbortController,
+    fetch: async () => ({ ok: false, json: async () => ({}) }),
+    getComputedStyle: winObj.getComputedStyle,
+    setTimeout: winObj.setTimeout,
+    clearTimeout: winObj.clearTimeout,
+    setInterval: winObj.setInterval,
+    clearInterval: winObj.clearInterval,
+    requestAnimationFrame: winObj.requestAnimationFrame,
+    cancelAnimationFrame: winObj.cancelAnimationFrame,
+  };
+  sandbox.globalThis = sandbox;
+  const context = vm.createContext(sandbox);
+
+  return {
+    context,
+    win: winObj,
+    doc: documentObj,
+    docElement,
+    elements,
+    storage,
+    dispatchedCustomEvents,
+    getMountedProps: () => mountedProps,
+    listenerCount: winTarget.listenerCount,
+  };
+}
+
+describe('chat-host-core domain (Track 1B-C3a)', () => {
+  let tmpOutDir = '';
+  let petBundleCode = '';
+  let chatBundleCode = '';
+  let baseBundleCode = '';
+  let initScriptCode = '';
+
+  beforeAll(async () => {
+    tmpOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neko-chat-host-core-'));
+    const buildScriptUrl = pathToFileURL(path.join(APP_SHELL_ROOT, 'scripts', 'build.mjs')).href;
+    const mod = (await import(buildScriptUrl)) as BuildModule;
+    await mod.buildAllEntries({ outDir: tmpOutDir, logLevel: 'silent' });
+    petBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-pet-shell.iife.js'), 'utf8');
+    chatBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-chat-shell.iife.js'), 'utf8');
+    baseBundleCode = fs.readFileSync(path.join(tmpOutDir, 'neko-avatar-buttons-base.iife.js'), 'utf8');
+    initScriptCode = fs.readFileSync(path.join(tmpOutDir, 'init.js'), 'utf8');
+  }, 60_000);
+
+  afterAll(() => {
+    if (tmpOutDir) {
+      fs.rmSync(tmpOutDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exports exact shared chat-surface-protocol constants and host-kind helpers', () => {
+    expect(Object.isFrozen(VALID_MINIMIZED_IMPLEMENTATIONS)).toBe(true);
+    expect(VALID_MINIMIZED_IMPLEMENTATIONS).toEqual([
+      'same-window-page-ball',
+      'native-wayland-self-ball',
+      'external-ball-x11-dom-carrier',
+      'external-ball-niri-shape-carrier',
+      'external-ball-opacity-carrier',
+      'external-ball-shape-carrier',
+    ]);
+    expect(VALID_HOST_KINDS).toEqual(['pet', 'screen', 'game', 'standalone']);
+    expect(VALID_SUPPRESSION_REASONS).toEqual([
+      'hide-all',
+      'user-closed',
+      'drawing-guess',
+      'auto-show-suppressed',
+      'full-selected',
+      'cat-playground-ball',
+      'storage-gate',
+    ]);
+    expect(VALID_COMPACT_CHAT_STATES).toEqual(['default', 'options', 'input']);
+    expect(isValidMinimizedImplementation('same-window-page-ball')).toBe(true);
+    expect(isValidMinimizedImplementation('unknown-carrier')).toBe(false);
+    expect(isSameWindowHostKind('pet')).toBe(true);
+    expect(isSameWindowHostKind('screen')).toBe(true);
+    expect(isSameWindowHostKind('game')).toBe(true);
+    expect(isSameWindowHostKind('standalone')).toBe(false);
+    expect(isSameWindowHostKind(null)).toBe(false);
+
+    expect(CHAT_HOST_CORE_DOMAIN).toBe('chat-host-core');
+    expect(CHAT_HOST_CORE_REQUIRED_GLOBALS).toEqual([]);
+    expect(CHAT_SURFACE_MODE_SEQUENCE).toEqual(['compact', 'minimized']);
+    expect(CHAT_SURFACE_MODES).toEqual(['full', 'compact', 'minimized']);
+    expect(ELECTRON_COLLAPSED_MAX_SIZE).toBe(90);
+    expect(LAUNCH_SOURCE_PRIORITY).toEqual({
+      auto: 0,
+      interpage: 1,
+      'nekopower-ask': 2,
+      audio: 3,
+      theater: 4,
+      tutorial: 5,
+      user: 6,
+    });
+  });
+
+  it('evaluates pet-shell and chat-shell bundles with ZERO top-level side effects on bare window = {}', () => {
+    for (const [label, bundleCode] of [
+      ['neko-pet-shell.iife.js', petBundleCode],
+      ['neko-chat-shell.iife.js', chatBundleCode],
+    ] as const) {
+      const bareWindow: Record<string, unknown> = {};
+      bareWindow.window = bareWindow;
+      const ctx = vm.createContext({ window: bareWindow, globalThis: bareWindow });
+      vm.runInContext(bundleCode, ctx, { filename: label });
+
+      const keys = Object.keys(bareWindow).filter((k) => k !== 'window').sort();
+      expect(keys, `${label} leaked globals during bare evaluation`).toEqual([APP_SHELL_REGISTRY_GLOBAL]);
+
+      const registry = bareWindow[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+      expect(registry.hasDomain(CHAT_HOST_CORE_DOMAIN)).toBe(true);
+      expect(registry.isDomainInitialized(CHAT_HOST_CORE_DOMAIN)).toBe(false);
+      expect(bareWindow.NekoYarnBall).toBeUndefined();
+      expect(bareWindow.nekoChatSurfaceProtocol).toBeUndefined();
+      expect(bareWindow.__appReactChatWindowParts).toBeUndefined();
+      expect(bareWindow.nekoStandaloneWindowAdapter).toBeUndefined();
+      expect(bareWindow.nekoGameLeaseBridge).toBeUndefined();
+    }
+
+    // Lightweight subpage bundle must NOT include chat-host-core.
+    const baseWindow: Record<string, unknown> = {};
+    baseWindow.window = baseWindow;
+    vm.runInContext(baseBundleCode, vm.createContext({ window: baseWindow, globalThis: baseWindow }), {
+      filename: 'neko-avatar-buttons-base.iife.js',
+    });
+    const baseRegistry = baseWindow[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    expect(baseRegistry.hasDomain(CHAT_HOST_CORE_DOMAIN)).toBe(false);
+  });
+
+  it('initializes chat-host-core idempotently via init.js data-init-domain on both pet-shell and chat-shell', () => {
+    for (const [label, bundleCode] of [
+      ['neko-pet-shell.iife.js', petBundleCode],
+      ['neko-chat-shell.iife.js', chatBundleCode],
+    ] as const) {
+      const env = createChatHostSandbox({ initialFontPreset: 'system' });
+      vm.runInContext(bundleCode, env.context, { filename: label });
+
+      // Simulate `<script src="/static/dist/app-shell/init.js" data-init-domain="chat-host-core"></script>`
+      env.doc.currentScript = {
+        getAttribute: (name: string) => (name === 'data-init-domain' ? CHAT_HOST_CORE_DOMAIN : null),
+      };
+      vm.runInContext(initScriptCode, env.context, { filename: 'init.js' });
+
+      const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+      expect(registry.isDomainInitialized(CHAT_HOST_CORE_DOMAIN)).toBe(true);
+
+      const yarnBall = env.win.NekoYarnBall as Record<string, unknown>;
+      const protocol = env.win.nekoChatSurfaceProtocol as Record<string, unknown>;
+      const adapter = env.win.nekoStandaloneWindowAdapter as Record<string, unknown>;
+      const leaseBridge = env.win.nekoGameLeaseBridge as Record<string, unknown>;
+      const parts = env.win.__appReactChatWindowParts as Record<string, unknown>;
+
+      expect(yarnBall).toBeTruthy();
+      expect(typeof yarnBall.buildTail).toBe('function');
+      expect(typeof yarnBall.smoothPath).toBe('function');
+      expect(protocol).toBeTruthy();
+      expect(typeof protocol.connect).toBe('function');
+      expect(adapter).toBeTruthy();
+      expect(typeof adapter.init).toBe('function');
+      expect(leaseBridge).toBeTruthy();
+      expect(typeof leaseBridge.init).toBe('function');
+      expect(parts).toBeTruthy();
+      expect(parts.shellStateMachine).toBeTruthy();
+      expect(typeof parts.createChatWindowLaunchCoordinator).toBe('function');
+      expect(parts.state).toBeTruthy();
+      expect(parts.standaloneWindowAdapter).toBe(adapter);
+      expect(parts.gameLeaseBridge).toBe(leaseBridge);
+
+      // Re-invoking initDomain('chat-host-core') is strictly idempotent.
+      const beforeFontListeners = env.listenerCount('neko:chat-font-preset-changed');
+      const secondResult = registry.initDomain(CHAT_HOST_CORE_DOMAIN);
+      expect(secondResult).toBe(false);
+      expect(env.win.NekoYarnBall).toBe(yarnBall);
+      expect(env.win.nekoChatSurfaceProtocol).toBe(protocol);
+      expect(env.win.nekoStandaloneWindowAdapter).toBe(adapter);
+      expect(env.win.nekoGameLeaseBridge).toBe(leaseBridge);
+      expect(env.listenerCount('neko:chat-font-preset-changed')).toBe(beforeFontListeners);
+    }
+  });
+
+  it('proves single-domain order independence: chat-host-core before all 12 unmigrated .js slices interoperates cleanly', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
+      version: number;
+      parts: string[];
+    };
+    expect(manifest.version).toBe(1);
+    expect(manifest.parts).toHaveLength(12);
+
+    const env = createChatHostSandbox();
+    vm.runInContext(chatBundleCode, env.context, { filename: 'neko-chat-shell.iife.js' });
+    const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    expect(registry.initDomain(CHAT_HOST_CORE_DOMAIN)).toBe(true);
+
+    // Keep reference to the transition bridge before resize-drag-and-api.js deletes window.__appReactChatWindowParts.
+    const parts = env.win.__appReactChatWindowParts as Record<string, unknown>;
+    const adapterRef = parts.standaloneWindowAdapter;
+    const leaseBridgeRef = parts.gameLeaseBridge;
+    const stateMachineRef = parts.shellStateMachine;
+
+    for (const partName of manifest.parts) {
+      const partPath = path.join(LEGACY_CHAT_HOST_DIR, partName);
+      const code = fs.readFileSync(partPath, 'utf8');
+      vm.runInContext(code, env.context, { filename: partName });
+    }
+
+    // Verify zero overwrite collision on core adapters/state-machine across pos 6-12 and pos 14 (legacy-desktop-shim.js).
+    expect(parts.standaloneWindowAdapter).toBe(adapterRef);
+    expect(parts.gameLeaseBridge).toBe(leaseBridgeRef);
+    expect(parts.shellStateMachine).toBe(stateMachineRef);
+    expect(parts.legacyDesktopShim).toBeTruthy();
+
+    // resize-drag-and-api.js finalized window.reactChatWindowHost and cleaned up the temporary parts global.
+    expect(env.win.__appReactChatWindowParts).toBeUndefined();
+    const host = env.win.reactChatWindowHost as Record<string, unknown>;
+    expect(host).toBeTruthy();
+    expect(typeof host.openWindow).toBe('function');
+    expect(typeof host.closeWindow).toBe('function');
+    expect(typeof host.setChatSurfaceMode).toBe('function');
+    expect(typeof host.setViewProps).toBe('function');
+    expect(typeof host.appendMessage).toBe('function');
+
+    // Exercise live React host render props end-to-end.
+    (host.setViewProps as (p: Record<string, unknown>) => void)({});
+    expect(env.getMountedProps()).toBeTruthy();
+  });
+
+  it('rejects protocolVersion !== 1 snapshots and prevents Electron Pet host from activating standalone-window-adapter', () => {
+    const env = createChatHostSandbox({ isElectronPet: true });
+    vm.runInContext(petBundleCode, env.context, { filename: 'neko-pet-shell.iife.js' });
+    const registry = env.win[APP_SHELL_REGISTRY_GLOBAL] as AppShellRegistry;
+    registry.initDomain(CHAT_HOST_CORE_DOMAIN);
+
+    const protocol = env.win.nekoChatSurfaceProtocol as {
+      ingestSnapshot: (snap: Record<string, unknown>) => { applied: boolean; reason?: string };
+      getStatus: () => { lastSeenSeq: number };
+    };
+    const badResult = protocol.ingestSnapshot({
+      protocolVersion: 2,
+      seq: 10,
+      epoch: 1,
+      hostSession: 's1',
+      visible: true,
+      renderActive: true,
+      surfaceMode: 'compact',
+      minimizedImplementation: 'same-window-page-ball',
+      hostKind: 'pet',
+    });
+    expect(badResult.applied).toBe(false);
+    expect(protocol.getStatus().lastSeenSeq).toBe(-1);
+
+    const adapter = env.win.nekoStandaloneWindowAdapter as { init: () => boolean };
+    expect(adapter.init()).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(env.win, '__nekoChatMinH')).toBe(false);
+  });
+
+  it('registers chat-host-core onto a standalone AppShellRegistry instance without touching globals', () => {
+    const registry = createAppShellRegistry();
+    registerChatHostCoreDomain(registry);
+    expect(registry.hasDomain(CHAT_HOST_CORE_DOMAIN)).toBe(true);
+    expect(registry.isDomainInitialized(CHAT_HOST_CORE_DOMAIN)).toBe(false);
+    expect(registry.listRegisteredDomains()).toEqual([CHAT_HOST_CORE_DOMAIN]);
+  });
+});

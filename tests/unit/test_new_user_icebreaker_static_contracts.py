@@ -1682,7 +1682,6 @@ def test_react_chat_assets_use_react_chat_cache_version():
     react_chat_assets = [
         "/static/react/neko-chat/neko-chat-window.css",
         "/static/react/neko-chat/neko-chat-window.iife.js",
-        "/static/app/app-react-chat-window/bootstrap-state-and-geometry.js",
         "/static/app/app-react-chat-window/geometry-and-messages.js",
         "/static/app/app-react-chat-window/message-bundle-actions-and-prompts.js",
         "/static/app/app-react-chat-window/minimize-and-idle-dock.js",
@@ -1694,6 +1693,12 @@ def test_react_chat_assets_use_react_chat_cache_version():
     for asset in react_chat_assets:
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in index_html
         assert f'{asset}?v={{{{ react_chat_asset_version }}}}' in chat_html
+
+    chat_host_core_init = (
+        '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="chat-host-core"'
+    )
+    assert chat_host_core_init in index_html
+    assert chat_host_core_init in chat_html
 
     assert '_PROJECT_ROOT.glob("static/app/app-interpage/*.js")' not in pages_router
     assert pages_router.count("*_APP_SHELL_ASSET_VERSION_PATHS") == 2

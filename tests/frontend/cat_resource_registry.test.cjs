@@ -363,9 +363,10 @@ test('compact mirror messages carry wide-art metadata from the active registry',
     path.join(PROJECT_ROOT, 'static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js'),
     'utf8',
   );
-  const mirrorSource = fs.readFileSync(
-    path.join(PROJECT_ROOT, 'static/app/app-react-chat-window/bootstrap-state-and-geometry.js'),
-    'utf8',
+  const { readMigratedPartSource } = require(path.join(PROJECT_ROOT, 'static/app-part-test-utils.cjs'));
+  const mirrorSource = readMigratedPartSource(
+    'static/app/app-react-chat-window/bootstrap-state-and-geometry.js',
+    { repoRoot: PROJECT_ROOT },
   );
   assert.match(coreSource, /function _isNekoCatAppearanceWideArtUrl\(slot, assetUrl\)/);
   assert.match(dragSource, /const assetUrl = options\.assetUrl \|\| currentArtUrl \|\| _getNekoIdleReturnAssetUrl\(_NEKO_IDLE_TIER_CAT1\)/);

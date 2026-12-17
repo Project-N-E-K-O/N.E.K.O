@@ -386,8 +386,8 @@ def test_goodbye_composer_hidden_survives_surface_mode_switches():
     assert "function getEffectiveComposerHidden()" in source
     assert "function hasLocalGoodbyeModeSource()" in source
     assert "Standalone chat pages inherit window.isNekoGoodbyeModeActive" in source
-    assert "typeof window.isNekoGoodbyeModeActive === 'function'" in source
-    assert "&& window.isNekoGoodbyeModeActive()" in source
+    assert re.search(r"typeof (?:window|win)\.isNekoGoodbyeModeActive === 'function'", source)
+    assert re.search(r"&& (?:window|win)\.isNekoGoodbyeModeActive\(\)", source)
     assert "function getEffectiveComposerAttachmentsVisible()" in source
     assert "function syncComposerAttachmentsVisibility(previousVisible)" in source
     assert "!state.homeTutorialInputLocked" in effective_composer_hidden_block
@@ -557,7 +557,7 @@ def test_chat_host_initial_surface_mode_prefers_template_override_before_storage
         "function persistChatSurfaceModePreference",
         1,
     )[0]
-    assert "var declaredModeAttr = body" in initial_reader_block
+    assert re.search(r"\b(?:var|const) declaredModeAttr = body", initial_reader_block)
     assert "body.getAttribute('data-initial-chat-surface-mode')" in initial_reader_block
     assert "declaredModeAttr ? normalizeChatSurfaceMode(declaredModeAttr) : ''" in initial_reader_block
     assert "normalizeChatSurfaceMode(body.getAttribute('data-initial-chat-surface-mode'))" not in initial_reader_block
@@ -630,10 +630,27 @@ def test_minimized_restore_uses_previous_real_surface_mode():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
     assert "lastRestorableChatSurfaceMode = 'compact';" in source
-    assert "var CHAT_SURFACE_MODE_SEQUENCE = ['compact', 'minimized'];" in source
-    assert "var COMPACT_CHAT_STATES = ['default', 'options', 'input'];" in source
+    assert "CHAT_SURFACE_MODE_SEQUENCE = ['compact', 'minimized']" in source
+    protocol_source = (
+        Path(__file__).resolve().parents[2]
+        / "frontend"
+        / "shared-contracts"
+        / "chat-surface-protocol.ts"
+    ).read_text(encoding="utf-8")
+    assert (
+        re.search(r"COMPACT_CHAT_STATES(?:\s*:\s*[^=]+)?\s*=\s*\['default', 'options', 'input'\]", source)
+        or (
+            "COMPACT_CHAT_STATES = VALID_COMPACT_CHAT_STATES" in source
+            and "'default'" in protocol_source
+            and "'options'" in protocol_source
+            and "'input'" in protocol_source
+        )
+    )
     assert "compactChatState: 'default'," in source
-    assert "return COMPACT_CHAT_STATES.indexOf(mode) >= 0 ? mode : 'default';" in source
+    assert re.search(
+        r"return (?:\(COMPACT_CHAT_STATES as readonly string\[\]\)|COMPACT_CHAT_STATES)\.indexOf\(mode\) >= 0 \? mode : 'default';",
+        source,
+    )
     assert "state.compactChatState = 'default';" in source
 
     next_mode_block = source.split("function getNextChatSurfaceMode(mode)", 1)[1].split(
@@ -655,7 +672,7 @@ def test_minimized_restore_uses_previous_real_surface_mode():
 
     assert "if (normalized === 'minimized')" in next_mode_block
     assert "lastRestorableChatSurfaceMode" in next_mode_block
-    assert "return coerceChatSurfaceModeForHost(lastRestorableChatSurfaceMode);" in next_mode_block
+    assert re.search(r"return coerceChatSurfaceModeForHost!?\(lastRestorableChatSurfaceMode\);", next_mode_block)
     assert "lastRestorableChatSurfaceMode = normalized;" in set_mode_block
     assert "lastRestorableChatSurfaceMode = previousMode;" in set_mode_block
     assert "shellStateMachine.applyViewPropsSurfaceMode(" in set_view_props_block
@@ -785,12 +802,16 @@ def test_icebreaker_home_template_loads_delivered_daily_guide_scripts():
 def test_idle_cat1_compact_mirror_ignores_pet_window_local_events():
     source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "function shouldIgnoreIdleCat1CompactMirrorState(detail)" in source
-    ignore_block = source.split("function shouldIgnoreIdleCat1CompactMirrorState(detail)", 1)[1].split(
+    assert re.search(r"function shouldIgnoreIdleCat1CompactMirrorState\(detail(?:\s*:\s*[^)]+)?\)", source)
+    ignore_block = re.split(
+        r"function shouldIgnoreIdleCat1CompactMirrorState\(detail(?:\s*:\s*[^)]+)?\)",
+        source,
+        maxsplit=1,
+    )[1].split(
         "function handleIdleCat1CompactMirrorState(event)",
         1,
     )[0]
-    assert "window.__LANLAN_IS_ELECTRON_PET__" in ignore_block
+    assert re.search(r"(?:window|win)\.__LANLAN_IS_ELECTRON_PET__", ignore_block)
     assert "detail.via === 'local'" in ignore_block
     assert "detail.source === 'pet-window'" in ignore_block
 
@@ -913,9 +934,9 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
         1,
     )[0]
 
-    assert "var measuredWidth = rect && rect.width > 0 ? rect.width : 0;" in metrics_block
-    assert "var storedWidth = loadCompactSurfaceStoredWidth();" in metrics_block
-    assert "getCompactSurfaceResizeMaxWidth()" in metrics_block
+    assert re.search(r"\b(?:var|const) measuredWidth = rect && rect\.width > 0 \? rect\.width : 0;", metrics_block)
+    assert re.search(r"\b(?:var|const) storedWidth = loadCompactSurfaceStoredWidth\(\);", metrics_block)
+    assert re.search(r"getCompactSurfaceResizeMaxWidth!?\(\)", metrics_block)
     assert "item !== 'resizeHandle'" in include_block
     assert "function applyCompactSurfaceResizeRequest(detail)" in script
     assert "function isDesktopHomeCompactSurfaceRoute()" in script
@@ -927,7 +948,7 @@ def test_compact_surface_resize_handles_keep_width_in_dom_geometry_contract():
     assert "function handleDesktopCompactLayoutChange(layout)" in script
     assert "if (baseAnchorChanged && !compactSurfaceDesktopResizeActive)" in script
     assert "compactSurfaceResizeSession = null;" in script
-    assert "surfaceScreenRect: surfaceScreenRect" in script
+    assert re.search(r"surfaceScreenRect(?::\s*surfaceScreenRect|,)", script)
     assert "function getCompactSurfaceDesktopWindowX()" in script
     assert "function getCompactSurfaceDesktopScreenRect()" in script
     assert "function getCompactDesktopWorkAreaEdge(workArea, edge)" in script
@@ -1028,8 +1049,8 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER" in script
     assert "COMPACT_SURFACE_RESIZE_MAX_WIDTH" in mobile_width_bounds_block
     assert "viewportWidth - COMPACT_SURFACE_MOBILE_VIEWPORT_GUTTER" in mobile_width_bounds_block
-    assert "isMobileWidth() && storedWidth" in metrics_block
-    assert "getCompactSurfaceMobileWidthBounds().minWidth" in stored_width_block
+    assert re.search(r"isMobileWidth!?\(\) && storedWidth", metrics_block)
+    assert re.search(r"getCompactSurfaceMobileWidthBounds!?\(\)\.minWidth", stored_width_block)
     assert "getCompactSurfaceMobileWidthBounds().minWidth" in resize_clamp_block
     assert "width: var(--compact-surface-width, calc(100vw - 16px)) !important;" in mobile_compact_block
     assert "left: var(--compact-surface-left, 8px) !important;" in mobile_compact_block
@@ -1050,16 +1071,42 @@ def test_compact_position_restores_legacy_top_and_current_bottom():
     if not node_path:
         pytest.skip("Node.js is required")
 
-    source = (APP_REACT_CHAT_WINDOW_PATH.directory / "bootstrap-state-and-geometry.js").read_text(encoding="utf-8")
-    start = source.index("I.loadCompactSurfacePosition = function")
-    end = source.index("function loadCompactSurfaceStoredWidth", start)
+    utils_path = json.dumps(
+        str(Path(__file__).resolve().parents[2] / "static" / "app-part-test-utils.cjs")
+    )
     script = f"""
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const {{ runMigratedPartInContext }} = require({utils_path});
 let position = {{ left: 100, top: 250 }};
-const window = {{ localStorage: {{ getItem: () => JSON.stringify(position) }} }};
-const COMPACT_SURFACE_POSITION_STORAGE_KEY = 'position';
-const I = {{ clampCompactSurfacePosition: (left, top) => ({{ left, top }}) }};
-{source[start:end]}
+const win = {{
+    localStorage: {{ getItem: () => JSON.stringify(position), setItem: () => {{}} }},
+    innerWidth: 1280,
+    innerHeight: 720,
+    addEventListener: () => {{}},
+    removeEventListener: () => {{}},
+    setTimeout,
+    clearTimeout,
+}};
+win.window = win;
+const ctx = vm.createContext({{
+    window: win,
+    document: {{ body: {{ classList: {{ contains: () => false }}, getAttribute: () => '' }} }},
+    localStorage: win.localStorage,
+    console,
+    Math,
+    Number,
+    JSON,
+    Object,
+    Array,
+    Date,
+    setTimeout,
+    clearTimeout,
+}});
+const mod = runMigratedPartInContext('frontend/app-shell/src/chat-host/bootstrap-state-and-geometry.ts', ctx);
+mod.initBootstrapStateAndGeometry();
+const I = win.__appReactChatWindowParts;
+I.clampCompactSurfacePosition = (left, top) => ({{ left, top }});
 const measured = height => ({{ height, heightMeasured: true }});
 // A placeholder height before the composer mounts must not lock the legacy bottom.
 assert.equal(I.loadCompactSurfacePosition({{ height: 64 }}).top, 250);
@@ -2316,15 +2363,15 @@ def test_queued_surface_mode_preserves_compact_transition_options():
 def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_changes():
     script = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
 
-    assert "var compactDesktopSurfaceAnchorSnapshot = '';" in script
-    assert "function serializeCompactSurfaceRectSnapshot(rect)" in script
-    assert "function getCompactDesktopLayoutAnchorSnapshot(layout)" in script
+    assert re.search(r"\b(?:var|let) compactDesktopSurfaceAnchorSnapshot = '';", script)
+    assert re.search(r"function serializeCompactSurfaceRectSnapshot\(rect(?:\s*:\s*[^)]+)?\)", script)
+    assert re.search(r"function getCompactDesktopLayoutAnchorSnapshot\(layout(?:\s*:\s*[^)]+)?\)", script)
     assert "return 'version:' + Math.round(anchorVersion);" in script
-    assert "var screenSnapshot = serializeCompactSurfaceRectSnapshot(layout.surfaceScreenRect);" in script
+    assert re.search(r"\b(?:var|const) screenSnapshot = serializeCompactSurfaceRectSnapshot\(layout\.surfaceScreenRect\);", script)
     assert "if (screenSnapshot) return 'screen:' + screenSnapshot;" in script
 
     handler_block = script.split("function handleDesktopCompactLayoutChange(layout)", 1)[1].split(
-        "function normalizeCompactDesktopWorkArea(raw)",
+        "I.getElectronCompactLayoutOverride",
         1,
     )[0]
     resize_drag_script = (
@@ -2343,10 +2390,10 @@ def test_desktop_compact_layout_change_resets_anchor_only_when_base_surface_chan
         1,
     )[0]
 
-    assert "var nextAnchorSnapshot = getCompactDesktopLayoutAnchorSnapshot(layout);" in handler_block
+    assert re.search(r"\b(?:var|const) nextAnchorSnapshot = getCompactDesktopLayoutAnchorSnapshot\(layout\);", handler_block)
     assert "nextAnchorSnapshot !== compactDesktopSurfaceAnchorSnapshot" in handler_block
     assert "compactDesktopSurfaceAnchorSnapshot = nextAnchorSnapshot;" in handler_block
-    assert "if (baseAnchorChanged && !compactSurfaceDesktopResizeActive)" in handler_block
+    assert re.search(r"if \(baseAnchorChanged && !(?:I\.)?compactSurfaceDesktopResizeActive\)", handler_block)
     assert "compactSurfaceAnchorLocked = false;" in handler_block
     assert "compactSurfaceAnchorSnapshot = '';" in handler_block
     assert "noteCompactSurfaceManualDragRelease" in script

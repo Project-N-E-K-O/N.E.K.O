@@ -1,6 +1,8 @@
 // 网页上收起后的小球（宿主脚本 static/app/app-react-chat-window/minimized-yarn-ball.js）。
 // 小球落在刚点过它、没动过的鼠标底下时，浏览器会补一次移入：气泡不能因此自己弹出来；鼠标真的动了才补上那一下。
-import '../../../static/app/app-react-chat-window/yarn-ball.js';
+import { initYarnBall } from '../../app-shell/src/chat-host/yarn-ball';
+
+initYarnBall();
 
 type Parts = Record<string, unknown> & {
   minimized: boolean;

@@ -14,7 +14,7 @@ def read(path: Path) -> str:
 def test_cat_local_chat_scripts_are_loaded_in_both_chat_hosts():
     for template_name in ("index.html", "chat.html"):
         source = read(ROOT / "templates" / template_name)
-        bootstrap = "app-react-chat-window/bootstrap-state-and-geometry.js"
+        bootstrap = 'data-init-domain="chat-host-core"'
         messages = "app-react-chat-window/geometry-and-messages.js"
         actions = "app-react-chat-window/message-bundle-actions-and-prompts.js"
         dock = "app-react-chat-window/minimize-and-idle-dock.js"
