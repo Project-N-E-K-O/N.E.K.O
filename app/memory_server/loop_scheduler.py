@@ -47,8 +47,10 @@ import asyncio
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from dataclasses import dataclass
 import math
+import threading
 import time
 from typing import Any
+import weakref
 
 from ._shared import logger
 
@@ -244,6 +246,18 @@ def _is_task_live(task: Any) -> bool:
     return not _is_task_loop_closed(task)
 
 
+_PENDING_CROSS_LOOP_CANCELS_LOCK = threading.Lock()
+_PENDING_CROSS_LOOP_CANCELS: weakref.WeakSet[Any] = weakref.WeakSet()
+
+
+def _discard_pending_cross_loop_cancel(task: Any) -> None:
+    with _PENDING_CROSS_LOOP_CANCELS_LOCK:
+        try:
+            _PENDING_CROSS_LOOP_CANCELS.discard(task)
+        except TypeError:
+            pass
+
+
 def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | None = None) -> bool:
     """Cancel ``task`` once without raising on closed or foreign event loops."""
     if not _is_task_live(task):
@@ -262,10 +276,38 @@ def _cancel_task_safely(task: Any, current_loop: asyncio.AbstractEventLoop | Non
     if task_loop is not None and current_loop is not None and task_loop is not current_loop:
         if task_loop.is_closed():
             return False
+        tracked_weakly = False
+        with _PENDING_CROSS_LOOP_CANCELS_LOCK:
+            try:
+                if task in _PENDING_CROSS_LOOP_CANCELS:
+                    return False
+                _PENDING_CROSS_LOOP_CANCELS.add(task)
+                tracked_weakly = True
+            except TypeError:
+                tracked_weakly = False
+
+        def _deliver_cross_loop_cancel() -> None:
+            if tracked_weakly:
+                _discard_pending_cross_loop_cancel(task)
+            if not _is_task_live(task):
+                return
+            if callable(cancelling_fn):
+                try:
+                    if cancelling_fn() > 0:
+                        return
+                except RuntimeError:
+                    return
+            try:
+                cancel_fn()
+            except RuntimeError:
+                return
+
         try:
-            task_loop.call_soon_threadsafe(cancel_fn)
+            task_loop.call_soon_threadsafe(_deliver_cross_loop_cancel)
             return True
         except RuntimeError:
+            if tracked_weakly:
+                _discard_pending_cross_loop_cancel(task)
             return False
     try:
         return bool(cancel_fn())
@@ -578,9 +620,6 @@ class BackgroundLoopScheduler:
         task = self._prune_stale_task(name)
         retiring = self._pop_live_retiring_tasks(name)
         if task is None and not retiring:
-            stats = self._stats.get(name)
-            if stats is not None:
-                stats.running = False
             return False
 
         running_loop = asyncio.get_running_loop()
@@ -801,11 +840,19 @@ class BackgroundLoopScheduler:
             run_generation = self._slot_generations.get(spec.name, 0)
         else:
             run_generation = self._next_slot_generation(spec.name)
+        def _is_generation_current() -> bool:
+            tracked = self._tasks.get(spec.name)
+            return self._slot_generations.get(spec.name) == run_generation and (
+                tracked is None or tracked is current_task
+            )
+
         try:
             if not spec.sleep_first and effective_initial_delay is not None:
                 delay_val = _resolve_delay(effective_initial_delay, "initial_delay")
                 stats.last_delay_seconds = delay_val
                 await sleep_callable(delay_val)
+                if not _is_generation_current():
+                    return
 
             if spec.on_start is not None:
                 spec.on_start()
@@ -829,8 +876,12 @@ class BackgroundLoopScheduler:
                             if next_delay is None
                             else next_delay
                         )
+                    if not _is_generation_current():
+                        return
                     stats.last_delay_seconds = sleep_val
                     await sleep_callable(sleep_val)
+                    if not _is_generation_current():
+                        return
                 first_iteration = False
 
                 _, next_delay = await self._execute_tick(
@@ -841,22 +892,20 @@ class BackgroundLoopScheduler:
                     reraise=False,
                     run_generation=run_generation,
                 )
+                if not _is_generation_current():
+                    return
 
                 if not spec.sleep_first:
                     stats.last_delay_seconds = next_delay
                     await sleep_callable(next_delay)
+                    if not _is_generation_current():
+                        return
         except asyncio.CancelledError:
-            tracked = self._tasks.get(spec.name)
-            if self._slot_generations.get(spec.name) == run_generation and (
-                tracked is None or tracked is current_task
-            ):
+            if _is_generation_current():
                 stats.cancelled = True
             raise
         finally:
-            tracked = self._tasks.get(spec.name)
-            if self._slot_generations.get(spec.name) == run_generation and (
-                tracked is None or tracked is current_task
-            ):
+            if _is_generation_current():
                 stats.running = False
 
     def _require_spec(self, name: str) -> PollingLoopSpec:

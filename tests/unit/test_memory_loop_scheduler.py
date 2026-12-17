@@ -891,7 +891,8 @@ def test_nekobox_sim_loop_attributes_memory_server_loops_through_scheduler():
 
 
 @pytest.mark.asyncio
-async def test_stop_all_and_stop_loop_await_retiring_evicted_tasks():
+@pytest.mark.parametrize("stop_mode", ["stop_all", "stop_loop"])
+async def test_stop_all_and_stop_loop_await_retiring_evicted_tasks(stop_mode: str):
     """Evicted tasks already inside async cancel cleanup must be drained without a second cancel."""
     scheduler = BackgroundLoopScheduler()
     old_started = asyncio.Event()
@@ -925,8 +926,12 @@ async def test_stop_all_and_stop_loop_await_retiring_evicted_tasks():
     # Wait until the evicted task has ACTUALLY entered async cleanup before stop_all().
     await old_in_cleanup.wait()
 
-    stopped = await scheduler.stop_all(timeout=2.0)
-    assert stopped == 2
+    if stop_mode == "stop_all":
+        stopped = await scheduler.stop_all(timeout=2.0)
+        assert stopped == 2
+    else:
+        stopped_one = await scheduler.stop_loop("drain_slot", timeout=2.0)
+        assert stopped_one is True
     assert old_task.done()
     assert new_task.done()
     assert old_cleanup_done is True
@@ -942,14 +947,17 @@ async def test_r3_review_edge_cases_backoff_zero_prune_cancel_reset_standalone_a
     assert policy.compute_delay(1025, default_interval=5.0) == 0.0
     assert BackoffPolicy(base_seconds=None, factor=2.0, max_seconds=None).compute_delay(2000, default_interval=0.0) == 0.0
 
-    # 2. Pruning an already-cancelled done task via get_stats() preserves cancelled=True.
+    # 2. Pruning an already-cancelled done task via get_stats() before track_task's callback runs preserves cancelled=True.
     scheduler = BackgroundLoopScheduler()
     t = asyncio.create_task(asyncio.Event().wait())
+    early_snaps: list[LoopSnapshot | None] = []
+    t.add_done_callback(lambda _fut: early_snaps.append(scheduler.get_stats("cancel_prune")))
     scheduler.track_task("cancel_prune", t)
     t.cancel()
     with pytest.raises(asyncio.CancelledError):
         await t
-    snap = scheduler.get_stats("cancel_prune")
+    assert len(early_snaps) == 1
+    snap = early_snaps[0]
     assert snap is not None and snap.running is False and snap.cancelled is True
 
     # 3. reset_stats() preserves running=True for standalone untracked run_loop().
@@ -1088,3 +1096,94 @@ async def test_evicted_run_loop_tick_cleanup_does_not_clobber_replacement_stats(
     assert final is not None
     assert final.running is False
     assert final.cancelled is False
+
+
+@pytest.mark.asyncio
+async def test_r4_review_standalone_stop_cross_loop_dedupe_and_stale_generation_exit():
+    """Cover stop_loop preserving standalone running, cross-loop cancel deduplication, and stale generation exit."""
+    # 1. stop_loop() with no tracked task returns False without clearing standalone run_loop() running=True.
+    scheduler = BackgroundLoopScheduler()
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def _standalone_tick() -> None:
+        entered.set()
+        await release.wait()
+
+    scheduler.register(PollingLoopSpec(name="standalone_keep", tick=_standalone_tick, interval=10.0))
+    standalone = asyncio.create_task(scheduler.run_loop("standalone_keep"))
+    await entered.wait()
+    assert await scheduler.stop_loop("standalone_keep") is False
+    mid = scheduler.get_stats("standalone_keep")
+    assert mid is not None and mid.running is True
+    standalone.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await standalone
+
+    # 2. Cross-loop repeated stop calls while target loop is paused only deliver one cancel (cancelling() == 1).
+    foreign_loop = asyncio.new_event_loop()
+    cancelling_seen: list[int] = []
+    try:
+        async def _foreign_body() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cur = asyncio.current_task()
+                assert cur is not None
+                cancelling_seen.append(cur.cancelling())
+                raise
+
+        foreign_task = foreign_loop.create_task(_foreign_body())
+        # Step once so _foreign_body enters await Event().wait(), then leave foreign_loop paused.
+        foreign_loop.run_until_complete(asyncio.sleep(0))
+        scheduler.track_task("foreign_dedupe", foreign_task)
+        assert await scheduler.stop_loop("foreign_dedupe", timeout=0.1) is True
+        assert await scheduler.stop_loop("foreign_dedupe", timeout=0.1) is True
+        with pytest.raises(asyncio.CancelledError):
+            foreign_loop.run_until_complete(foreign_task)
+        assert cancelling_seen == [1]
+    finally:
+        foreign_loop.close()
+
+    # 3. Stale generation whose tick converts CancelledError to a normal Exception exits immediately
+    #    without overwriting shared last_delay_seconds or dispatching another tick.
+    evict_entered = asyncio.Event()
+    tick_calls = 0
+
+    async def _swallow_cancel_tick() -> None:
+        nonlocal tick_calls
+        tick_calls += 1
+        if tick_calls == 1:
+            evict_entered.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise RuntimeError("converted cancel")
+
+    async def _normal_sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="stale_exit_slot",
+            tick=_swallow_cancel_tick,
+            interval=7.5,
+            sleep_first=False,
+            sleep_fn=_normal_sleep,
+        )
+    )
+    old_task = asyncio.create_task(scheduler.run_loop("stale_exit_slot"))
+    scheduler.track_task("stale_exit_slot", old_task)
+    await evict_entered.wait()
+
+    replacement = asyncio.create_task(asyncio.sleep(0.005))
+    scheduler.track_task("stale_exit_slot", replacement)
+    await replacement
+    await asyncio.wait_for(old_task, timeout=2.0)
+
+    assert tick_calls == 1
+    stale_snap = scheduler.get_stats("stale_exit_slot")
+    assert stale_snap is not None
+    assert stale_snap.last_delay_seconds is None
+    assert stale_snap.ticks_failed == 0
