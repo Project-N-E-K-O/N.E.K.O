@@ -414,7 +414,9 @@ def test_goodbye_return_and_survey_skip_buttons_still_match() -> None:
     assert 'id="returnSessionButton"' not in _read("templates/index.html")
     assert 'id="returnSessionButton"' not in _read("templates/chat.html")
     assert '#survey-modal-overlay button[type="button"]' in _read("static/app/app-readonly-lock.js")
-    survey = _read("static/app/app-ui/bootstrap-goodbye-and-toasts.js")
+    from tests.static_app_parts import read_path_or_parts
+
+    survey = read_path_or_parts(ROOT / "static/app/app-ui/bootstrap-goodbye-and-toasts.js")
     assert "skipBtn.type = 'button';" in survey
     assert "submitBtn.type = 'submit';" in survey, "only the skip button may be type=button"
 

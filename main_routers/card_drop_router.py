@@ -22,7 +22,7 @@ import secrets
 import threading
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -47,13 +47,19 @@ _SOCIAL_SESSION_LOCK_SUFFIX = ".lock"
 _SOCIAL_SESSION_LOCK_STALE_SEC = 30.0
 _SOCIAL_SESSION_LOCK_TIMEOUT_SEC = 2.0
 _SOCIAL_SESSION_LOCK_POLL_SEC = 0.02
+_SOCIAL_SESSION_REFRESH_LOCK_SUFFIX = ".refresh.lock"
+_SOCIAL_SESSION_REFRESH_LOCK_STALE_SEC = 35.0
+_SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC = 35.0
+_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC = 0.05
+_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC = 0.1
+_SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC = 10.0
 _SOCIAL_SESSION_SCHEMA_VERSION = 2
 _BIND_OWNERSHIP_CONFLICT = "client_already_bound_to_other_user"
 _PLATFORM_TOKEN_SYNC_FORBIDDEN = "platform_token_native_sync_forbidden"
 _SYNC_TICKET_TTL_SEC = 5 * 60
 _SYNC_TICKET_MAX_ACTIVE = 16
-_NATIVE_DELEGATE_TTL_SEC = 10 * 60
-_NATIVE_DELEGATE_MAX_ACTIVE = 8
+_NATIVE_DELEGATE_TTL_SEC = 4 * 60 * 60
+_NATIVE_DELEGATE_MAX_ACTIVE = 32
 _NATIVE_DELEGATE_SCOPES = frozenset(
     {"facts:read"}
 )
@@ -62,7 +68,7 @@ _FACT_QUERY_MAX_EXCLUSION_LENGTH = 128
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _SUPPORTED_AUTH_SOURCES = frozenset({"legacy", "oauth"})
 _native_sync_tickets: dict[str, dict] = {}
-# digest -> {expires_at, scopes, local_user_id, audience, session_fingerprint}
+# digest -> {expires_at, scopes, local_user_id, audience, session_fingerprint, account_fingerprint}
 _native_delegates: dict[str, dict] = {}
 # /sync-ticket issues on the event-loop thread, while social-session-init consumes via asyncio.to_thread on
 # a worker thread (_clear_auth may also clear delegates in a thread); both threads iterate and
@@ -241,11 +247,53 @@ def _desktop_session_fingerprint(snapshot: dict | None) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _delegate_account_fingerprint(snapshot: dict | None) -> str:
+    """Bind a delegate to the signed-in login epoch, record source, and community origin across token refreshes.
+
+    Requires a non-empty ``login_epoch``; epochless snapshots (such as legacy
+    0.9.1 files or external writes without an epoch) return ``""`` so
+    ``_scoped_native_auth`` falls back to the exact token-bound
+    ``session_fingerprint``.
+    """
+    if not isinstance(snapshot, dict):
+        return ""
+    local_user_id = _normalize_local_user_id(snapshot.get("local_user_id"))
+    auth_source = _normalize_auth_source(snapshot.get("auth_source"))
+    access_token = str(snapshot.get("access_token") or "").strip()
+    base_url = str(snapshot.get("base_url") or "").strip().rstrip("/")
+    login_epoch = str(snapshot.get("login_epoch") or "").strip()
+    record_source = str(snapshot.get("session_record_source") or "").strip()
+    if (
+        not local_user_id
+        or not auth_source
+        or not access_token
+        or not base_url
+        or not login_epoch
+    ):
+        return ""
+    payload = {
+        "auth_source": auth_source,
+        "base_url": base_url,
+        "local_user_id": local_user_id,
+        "login_epoch": login_epoch,
+    }
+    if record_source:
+        payload["session_record_source"] = record_source
+    serialized = json.dumps(
+        payload,
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 def _issue_native_delegate(
     *,
     local_user_id: str,
     audience: str,
     session_fingerprint: str,
+    account_fingerprint: str = "",
     scopes: frozenset[str] | None = None,
 ) -> str:
     now = time.monotonic()
@@ -266,6 +314,7 @@ def _issue_native_delegate(
             "local_user_id": _normalize_local_user_id(local_user_id),
             "audience": (audience or "").strip().rstrip("/"),
             "session_fingerprint": str(session_fingerprint or ""),
+            "account_fingerprint": str(account_fingerprint or ""),
         }
     return ticket
 
@@ -608,13 +657,34 @@ def _load_auth() -> dict | None:
     return _read_json_dict(_auth_path())
 
 
+class _LoadedSocialSession(dict):
+    """Dict returned by ``_load_social_session()`` carrying its source label without a second read."""
+
+    __slots__ = ("_session_record_source",)
+
+    def __init__(self, data: dict, source: str):
+        super().__init__(data)
+        self._session_record_source = source
+
+
 def _load_social_session() -> dict | None:
     """Load the authoritative Electron session, with the legacy path as fallback."""
+    primary_path = _social_session_path()
     for path in _social_session_paths():
         data = _read_json_dict(path)
         if data and isinstance(data.get("token"), str) and data["token"].strip():
-            return data
+            source = (
+                "primary_social"
+                if primary_path is not None and path == primary_path
+                else "legacy_social"
+            )
+            return _LoadedSocialSession(data, source)
     return None
+
+
+def _primary_social_session_invalidated() -> bool:
+    primary = _read_json_dict(_social_session_path())
+    return isinstance(primary, dict) and primary.get("session_invalidated") is True
 
 
 def _normalize_local_user_id(value: object) -> str:
@@ -635,9 +705,11 @@ def _desktop_session_snapshot() -> dict | None:
     """Normalize the desktop session while preferring Electron's refreshed token."""
     social = _load_social_session()
     if social is not None:
+        social_token = str(social.get("token") or "").strip()
+        record_source = getattr(social, "_session_record_source", "primary_social")
         return {
             "base_url": str(social.get("baseUrl") or _social_base_url()).strip().rstrip("/"),
-            "access_token": str(social.get("token") or "").strip(),
+            "access_token": social_token,
             "refresh_token": (
                 str(social.get("refresh_token") or "").strip() or None
             ),
@@ -645,6 +717,8 @@ def _desktop_session_snapshot() -> dict | None:
             "auth_source": _normalize_auth_source(social.get("auth_source")),
             "auth_public_url": str(social.get("auth_public_url") or "").strip().rstrip("/"),
             "client_id": str(social.get("client_id") or "").strip(),
+            "login_epoch": str(social.get("login_epoch") or "").strip(),
+            "session_record_source": record_source,
         }
 
     auth = _load_auth()
@@ -663,6 +737,8 @@ def _desktop_session_snapshot() -> dict | None:
         "auth_source": _normalize_auth_source(auth.get("auth_source")),
         "auth_public_url": str(auth.get("auth_public_url") or "").strip().rstrip("/"),
         "client_id": str(auth.get("client_id") or "").strip(),
+        "login_epoch": str(auth.get("login_epoch") or "").strip(),
+        "session_record_source": "auth_mirror",
     }
 
 
@@ -683,6 +759,226 @@ def _write_private_json(path: Path, data: dict) -> None:
                 tmp.unlink()
         except OSError:
             pass
+
+
+def _read_file_lock_token(lock_path: Path) -> str | None:
+    try:
+        current = json.loads(lock_path.read_text(encoding="utf-8"))
+        if isinstance(current, dict):
+            token = current.get("token")
+            if isinstance(token, str) and token:
+                return token
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _write_all_fd(fd: int, payload: bytes) -> None:
+    view = memoryview(payload)
+    total = 0
+    while total < len(payload):
+        written = os.write(fd, view[total:])
+        if written <= 0:
+            raise OSError("short write to lockfile")
+        total += written
+
+
+def _try_acquire_file_lock(
+    lock_path: Path, token: str, stale_sec: float
+) -> bool:
+    """Atomically create a lockfile once.
+
+    When reclaiming a stale lockfile, confirms the file is still stale after
+    reading its token and re-reads the token immediately before ``unlink()`` so
+    a peer's freshly created lock is not removed on an outdated ``stat()``.
+    """
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(2):
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except PermissionError:
+            # On Windows, opening an existing lockfile held by a peer raises
+            # PermissionError rather than FileExistsError; treat it as contention
+            # only while the lockfile exists so an unwritable directory fails fast.
+            if lock_path.exists():
+                return False
+            raise
+        except FileExistsError:
+            try:
+                if (time.time() - lock_path.stat().st_mtime) <= stale_sec:
+                    return False
+                observed_token = _read_file_lock_token(lock_path)
+                if (time.time() - lock_path.stat().st_mtime) <= stale_sec:
+                    return False
+                if observed_token is not None:
+                    if _read_file_lock_token(lock_path) != observed_token:
+                        return False
+                else:
+                    if _read_file_lock_token(lock_path) is not None:
+                        return False
+                    if (time.time() - lock_path.stat().st_mtime) <= stale_sec:
+                        return False
+                lock_path.unlink(missing_ok=True)
+                continue
+            except FileNotFoundError:
+                continue
+            except PermissionError:
+                return False
+        payload = json.dumps({"token": token, "created_at": time.time()}).encode("utf-8")
+        try:
+            _write_all_fd(fd, payload)
+        except OSError:
+            try:
+                os.close(fd)
+            finally:
+                lock_path.unlink(missing_ok=True)
+            raise
+        else:
+            os.close(fd)
+            return True
+    return False
+
+
+def _lock_owned_by(lock_path: Path, token: str) -> bool:
+    return _read_file_lock_token(lock_path) == token
+
+
+def _touch_file_lock_if_owned(lock_path: Path, token: str) -> bool:
+    if not _lock_owned_by(lock_path, token):
+        return False
+    try:
+        os.utime(lock_path, None)
+        return True
+    except OSError:
+        return False
+
+
+def _release_file_lock(lock_path: Path, token: str) -> None:
+    try:
+        if _lock_owned_by(lock_path, token):
+            lock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+@asynccontextmanager
+async def _social_session_refresh_lock(path: Path):
+    """Serialize cross-process OAuth refresh grants with the Electron main process.
+
+    Uses ``<social_session_path>.refresh.lock`` (distinct from ``.lock`` so
+    login/logout CAS writes are never blocked while a token request is in flight).
+    Pure Node.js/Electron has no built-in OS advisory lock without native
+    dependencies, so both sides share this hardened lockfile protocol:
+    - Live locks never expire: Python runs a 10s ownership-checked heartbeat
+      with a 25s total refresh timeout (< 35s stale TTL), and NEKO-PC caps
+      refresh requests at 10s (< 35s stale TTL).
+    - Stale-lock reclamation re-checks the lock token immediately before
+      ``unlink()``, and every acquire waits ``_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC``
+      before verifying ownership (matching NEKO-PC's ``confirmReclaimedRefreshLock``).
+    - Known residual TOCTOU window: only during crash-stale recovery, if a
+      process pauses for longer than ``_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC``
+      strictly between its final pre-unlink token read and ``unlink()``, it
+      could displace a replacement lock; ``neko-auth-platform``'s 30s
+      ``rotation_grace_period`` acts as defense-in-depth against token-reuse
+      revocation.
+    """
+    lock_path = Path(f"{path}{_SOCIAL_SESSION_REFRESH_LOCK_SUFFIX}")
+    token = f"{os.getpid()}:{secrets.token_hex(16)}"
+    deadline = time.monotonic() + _SOCIAL_SESSION_REFRESH_LOCK_TIMEOUT_SEC
+    while True:
+        loop = asyncio.get_running_loop()
+        acquire_future = loop.run_in_executor(
+            None,
+            _try_acquire_file_lock,
+            lock_path,
+            token,
+            _SOCIAL_SESSION_REFRESH_LOCK_STALE_SEC,
+        )
+        cancelled = False
+        while not acquire_future.done():
+            try:
+                await asyncio.shield(acquire_future)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:
+                if cancelled:
+                    break
+                raise
+        if cancelled:
+            worker_acquired = False
+            if not acquire_future.cancelled():
+                try:
+                    worker_acquired = bool(acquire_future.result())
+                except Exception:
+                    worker_acquired = False
+            if worker_acquired:
+                _release_file_lock(lock_path, token)
+            raise asyncio.CancelledError
+        acquired = bool(acquire_future.result())
+        if acquired:
+            if _SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC > 0:
+                try:
+                    await asyncio.sleep(_SOCIAL_SESSION_REFRESH_LOCK_VERIFY_SEC)
+                    still_owned = await asyncio.to_thread(_lock_owned_by, lock_path, token)
+                except asyncio.CancelledError:
+                    _release_file_lock(lock_path, token)
+                    raise
+                if not still_owned:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("social session refresh lock is busy")
+                    await asyncio.sleep(_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC)
+                    continue
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError("social session refresh lock is busy")
+        await asyncio.sleep(_SOCIAL_SESSION_REFRESH_LOCK_POLL_SEC)
+
+    async def _heartbeat() -> None:
+        while True:
+            await asyncio.sleep(_SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC)
+            try:
+                owned = await asyncio.to_thread(
+                    _touch_file_lock_if_owned, lock_path, token
+                )
+            except OSError:
+                continue
+            if not owned:
+                return
+
+    heartbeat_task = (
+        asyncio.create_task(_heartbeat())
+        if _SOCIAL_SESSION_REFRESH_LOCK_HEARTBEAT_SEC > 0
+        else None
+    )
+    try:
+        yield
+    finally:
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
+        release_future = asyncio.get_running_loop().run_in_executor(
+            None,
+            _release_file_lock,
+            lock_path,
+            token,
+        )
+        release_cancelled = False
+        while not release_future.done():
+            try:
+                await asyncio.shield(release_future)
+                break
+            except asyncio.CancelledError:
+                release_cancelled = True
+            except Exception:
+                if release_cancelled:
+                    break
+                raise
+        if release_cancelled:
+            if not release_future.cancelled():
+                release_future.exception()
+            raise asyncio.CancelledError
 
 
 @contextmanager
@@ -1037,6 +1333,7 @@ def _save_social_session_unlocked(
     auth_source: str,
     auth_public_url: str | None = None,
     client_id: str | None = None,
+    login_epoch: str | None = None,
 ) -> bool:
     """Write social session without acquiring lock; caller must hold it."""
     normalized_user_id = _normalize_local_user_id(local_user_id)
@@ -1059,6 +1356,9 @@ def _save_social_session_unlocked(
     oauth_client = (client_id or "").strip()
     if oauth_client:
         data["client_id"] = oauth_client
+    epoch = (login_epoch or "").strip()
+    if epoch:
+        data["login_epoch"] = epoch
     try:
         _write_private_json(path, data)
     except OSError as exc:
@@ -1076,6 +1376,7 @@ def _save_social_session(
     auth_source: str,
     auth_public_url: str | None = None,
     client_id: str | None = None,
+    login_epoch: str | None = None,
 ) -> bool:
     p = _social_session_path()
     if not p:
@@ -1091,6 +1392,7 @@ def _save_social_session(
                 auth_source=auth_source,
                 auth_public_url=auth_public_url,
                 client_id=client_id,
+                login_epoch=login_epoch,
             )
     except (OSError, TimeoutError) as exc:
         logger.warning("card_drop: save social session failed: %s", exc)
@@ -1108,20 +1410,23 @@ def _persist_session_credentials(
     auth_source: str,
 ) -> bool:
     """Persist both desktop credential files; return whether either was written."""
-    auth_saved = _save_auth(auth_payload)
+    login_epoch = str(auth_payload.get("login_epoch") or "").strip() or secrets.token_hex(16)
+    auth_record = {**auth_payload, "login_epoch": login_epoch}
+    auth_saved = _save_auth(auth_record)
     social_saved = _save_social_session(
         base,
         access,
         refresh,
         local_user_id=local_user_id,
         auth_source=auth_source,
+        login_epoch=login_epoch,
     )
     if not (auth_saved and social_saved):
         bind["local_save_failed"] = True
         # If auth was written before the Electron session failed, persist the
         # partial-success marker there as well so auth-status can surface it.
         if auth_saved:
-            _save_auth(auth_payload)
+            _save_auth({**auth_payload, "login_epoch": login_epoch})
     if auth_saved or social_saved:
         # Any credential publication can represent an account switch or token
         # rotation. Existing browser delegates must be reissued for that session.
@@ -1182,8 +1487,13 @@ def _persist_session_identity_metadata(
                 ) != (expected_access, expected_refresh):
                     return False
                 if not _save_social_session_unlocked(
-                    paths[0], expected_base, expected_access, expected_refresh or None,
-                    local_user_id=normalized_user_id, auth_source=normalized_source,
+                    paths[0],
+                    expected_base,
+                    expected_access,
+                    expected_refresh or None,
+                    local_user_id=normalized_user_id,
+                    auth_source=normalized_source,
+                    login_epoch=str(auth.get("login_epoch") or ""),
                 ):
                     return False
 
@@ -1863,6 +2173,7 @@ async def native_delegate_endpoint(request: Request):
         local_user_id=str(local_user_id),
         audience=audience,
         session_fingerprint=session_fingerprint,
+        account_fingerprint=_delegate_account_fingerprint(snapshot),
     )
     return JSONResponse(
         {
@@ -1931,6 +2242,7 @@ async def native_delegate_handoff_endpoint(
         local_user_id=str(local_user_id),
         audience=audience,
         session_fingerprint=session_fingerprint,
+        account_fingerprint=_delegate_account_fingerprint(snapshot),
     )
     return RedirectResponse(
         f"{dest}#native_delegate={quote(delegate, safe='')}",
@@ -2421,14 +2733,33 @@ async def _scoped_native_auth(
     if not bound_user or not expected_user or expected_user != bound_user:
         return _BrowserAuth("mismatch")
     snapshot = await asyncio.to_thread(_desktop_session_snapshot)
+    if (
+        isinstance(snapshot, dict)
+        and snapshot.get("session_record_source") == "auth_mirror"
+        and await asyncio.to_thread(_primary_social_session_invalidated)
+    ):
+        _discard_native_delegate(supplied)
+        return _BrowserAuth("mismatch")
     current_user = _normalize_local_user_id((snapshot or {}).get("local_user_id"))
     current_fingerprint = _desktop_session_fingerprint(snapshot)
+    bound_account_fingerprint = str(entry.get("account_fingerprint") or "")
     bound_fingerprint = str(entry.get("session_fingerprint") or "")
+    if bound_account_fingerprint:
+        current_account_fingerprint = _delegate_account_fingerprint(snapshot)
+        fingerprint_matches = bool(current_account_fingerprint) and secrets.compare_digest(
+            current_account_fingerprint,
+            bound_account_fingerprint,
+        )
+    else:
+        fingerprint_matches = bool(bound_fingerprint) and secrets.compare_digest(
+            current_fingerprint,
+            bound_fingerprint,
+        )
     if (
         not current_user
         or not current_fingerprint
         or current_user != bound_user
-        or not secrets.compare_digest(current_fingerprint, bound_fingerprint)
+        or not fingerprint_matches
     ):
         _discard_native_delegate(supplied)
         return _BrowserAuth("mismatch")

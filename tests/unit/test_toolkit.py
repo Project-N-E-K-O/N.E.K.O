@@ -1117,9 +1117,12 @@ def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
 
 
 def test_the_page_no_longer_plays_songs_named_in_text():
-    chat = (REPO_ROOT / "static" / "app" / "app-chat.js").read_text(encoding="utf-8")
+    music_dispatch = (REPO_ROOT / "static" / "app" / "app-music-dispatch.js").read_text(encoding="utf-8")
+    adapter = (REPO_ROOT / "static" / "app" / "app-chat-adapter.js").read_text(encoding="utf-8")
     ws = (REPO_ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
-    assert "processMusicCommands" not in chat and "processMusicCommands" not in ws
+    assert "processMusicCommands" not in music_dispatch
+    assert "processMusicCommands" not in adapter
+    assert "processMusicCommands" not in ws
     assert "response.action === 'music'" not in ws
     assert "response.type === 'music_command'" in ws
     # Stray tags are still taken out of what is shown.

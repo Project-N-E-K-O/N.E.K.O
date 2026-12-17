@@ -26,7 +26,7 @@
 
             if (reactChatHost && typeof reactChatHost.openWindow === 'function') {
                 try {
-                    reactChatHost.openWindow();
+                    reactChatHost.openWindow({ source: 'tutorial' });
                 } catch (error) {
                     console.warn('[YuiGuide] 打开聊天窗失败:', error);
                 }

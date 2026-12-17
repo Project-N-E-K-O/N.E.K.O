@@ -34,6 +34,8 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from enum import Enum
 import re
+import sys
+import threading
 from typing import Any, TypeVar
 
 from fastapi import HTTPException, routing as fastapi_routing
@@ -46,6 +48,15 @@ from .task_registry import (
     spawn_detached_task_with_context,
     track_detached_background_task,
 )
+
+
+def _get_time_indexed_memory_type() -> type | None:
+    """Resolve TimeIndexedMemory lazily without forcing module imports at gate import time."""
+    mod = sys.modules.get("memory.timeindex")
+    if mod is None:
+        return None
+    cls = getattr(mod, "TimeIndexedMemory", None)
+    return cls if isinstance(cls, type) else None
 
 
 class CharacterLifecyclePhase(str, Enum):
@@ -333,6 +344,7 @@ class CharacterLifecycleGate:
         active_requests_binding: SlotBinding | None = None,
         request_events_binding: SlotBinding | None = None,
         deferred_time_managers_binding: SlotBinding | None = None,
+        deferred_time_managers_lock_binding: SlotBinding | None = None,
         admitted_context_binding: SlotBinding | None = None,
         drain_timeout_binding: SlotBinding | None = None,
         background_tasks_binding: SlotBinding | None = None,
@@ -350,6 +362,7 @@ class CharacterLifecycleGate:
         self._active_requests_binding = active_requests_binding
         self._request_events_binding = request_events_binding
         self._deferred_time_managers_binding = deferred_time_managers_binding
+        self._deferred_time_managers_lock_binding = deferred_time_managers_lock_binding
         self._admitted_context_binding = admitted_context_binding
         self._drain_timeout_binding = drain_timeout_binding
         self._background_tasks_binding = background_tasks_binding
@@ -381,6 +394,7 @@ class CharacterLifecycleGate:
         self._owned_active_requests: dict[str, int] = {}
         self._owned_request_events: dict[str, asyncio.Event] = {}
         self._owned_deferred_time_managers: list[Any] = []
+        self._owned_deferred_time_managers_lock = threading.Lock()
         self._owned_admitted_context: ContextVar[frozenset[str]] = ContextVar(
             "standalone_lifecycle_gate_admitted_context",
             default=frozenset(),
@@ -412,6 +426,9 @@ class CharacterLifecycleGate:
             ),
             deferred_time_managers_binding=SlotBinding(
                 runtime_module, "_deferred_time_managers",
+            ),
+            deferred_time_managers_lock_binding=SlotBinding(
+                runtime_module, "_deferred_time_managers_lock",
             ),
             admitted_context_binding=SlotBinding(
                 runtime_module, "_admitted_character_context",
@@ -688,6 +705,11 @@ class CharacterLifecycleGate:
             return self._deferred_time_managers_binding.get()
         return self._owned_deferred_time_managers
 
+    def _deferred_time_managers_lock(self) -> threading.Lock:
+        if self._deferred_time_managers_lock_binding is not None:
+            return self._deferred_time_managers_lock_binding.get()
+        return self._owned_deferred_time_managers_lock
+
     def _admitted_context(self) -> ContextVar[frozenset[str]]:
         if self._admitted_context_binding is not None:
             return self._admitted_context_binding.get()
@@ -911,27 +933,107 @@ class CharacterLifecycleGate:
         )
 
     # ── Deferred TimeIndexedMemory bookkeeping & engine disposal ─────────
+    # Pure-memory lock order DAG (never held across await or SQLite I/O):
+    #   TimeIndexedMemory._get_engine_lock
+    #     -> _deferred_time_managers_lock
+    #     -> TimeIndexedMemory._state_guard
+
+    def retrack_deferred_time_manager(self, manager: Any) -> None:
+        """Re-register an evicted non-current TimeIndexedMemory when an open begins or completes."""
+        with self._deferred_time_managers_lock():
+            if manager is self._current_time_manager():
+                return
+            deferred = self._deferred_time_managers()
+            if any(existing is manager for existing in deferred):
+                return
+            deferred.append(manager)
+
+    def _ensure_time_manager_retrack_hook(self, manager: Any) -> None:
+        """Attach the late-open retracking callback onto a real TimeIndexedMemory if unset."""
+        time_mgr_type = _get_time_indexed_memory_type()
+        if (
+            time_mgr_type is not None
+            and isinstance(manager, time_mgr_type)
+            and getattr(manager, "_on_engine_opened", None) is None
+        ):
+            manager.set_on_engine_opened(self.retrack_deferred_time_manager)
+
+    @staticmethod
+    def _is_deferred_time_manager_empty(manager: Any) -> bool:
+        """Return True only when a deferred manager explicitly reports zero active engines.
+
+        Strict ``is False`` avoids evicting unconfigured ``MagicMock`` stand-ins
+        or custom stubs that do not implement ``has_active_engines()``.
+        """
+        checker = getattr(manager, "has_active_engines", None)
+        if not callable(checker):
+            return False
+        return checker() is False
+
+    def _prune_empty_deferred_time_managers_unlocked(self) -> int:
+        """Evict empty deferred TimeIndexedMemory generations in place.
+
+        Caller must hold ``self._deferred_time_managers_lock()``. Reads the
+        deferred list dynamically via ``SlotBinding`` and mutates it in place so
+        facade aliases and test list references stay synchronized.
+        """
+        deferred = self._deferred_time_managers()
+        if not deferred:
+            return 0
+        current = self._current_time_manager()
+        kept: list[Any] = []
+        for manager in deferred:
+            self._ensure_time_manager_retrack_hook(manager)
+            if manager is current or not self._is_deferred_time_manager_empty(manager):
+                kept.append(manager)
+        evicted = len(deferred) - len(kept)
+        if evicted:
+            deferred[:] = kept
+            logger.debug(
+                "[MemoryServer] 已回收 %d 个空的旧代次 TimeIndexedMemory 实例（剩余 %d 个）",
+                evicted,
+                len(kept),
+            )
+        return evicted
+
+    def prune_empty_deferred_time_managers(self) -> int:
+        """Thread-safe entry point to evict empty deferred TimeIndexedMemory generations."""
+        with self._deferred_time_managers_lock():
+            return self._prune_empty_deferred_time_managers_unlocked()
 
     def defer_time_manager_cleanup(self, manager: Any) -> None:
-        """Retain an old TimeIndexedMemory generation until process shutdown."""
+        """Retain an old TimeIndexedMemory generation until pruned or process shutdown."""
         if manager is None:
             return
-        deferred = self._deferred_time_managers()
-        if any(existing is manager for existing in deferred):
-            return
-        deferred.append(manager)
-        logger.info("[MemoryServer] 旧的 TimeIndexedMemory 已加入延迟清理队列")
+        added = False
+        with self._deferred_time_managers_lock():
+            self._ensure_time_manager_retrack_hook(manager)
+            deferred = self._deferred_time_managers()
+            if not any(existing is manager for existing in deferred):
+                deferred.append(manager)
+                added = True
+        if added:
+            logger.info("[MemoryServer] 旧的 TimeIndexedMemory 已加入延迟清理队列")
 
     def dispose_character_engines_across_generations(
         self,
         lanlan_name: str,
     ) -> tuple[int, int]:
-        """Dispose one character's SQLite engines across current and deferred managers."""
+        """Dispose one character's SQLite engines across current and deferred managers.
+
+        Captures the generation snapshot under ``_deferred_time_managers_lock``
+        before any synchronous disposal I/O, and evicts empty deferred
+        generations in place afterward (re-tracking automatically if an
+        in-flight holder later opens an engine on an evicted generation).
+        """
         managers: list[Any] = []
         seen: set[int] = set()
-        current = self._current_time_manager()
-        deferred = self._deferred_time_managers()
-        for manager in (current, *deferred):
+        with self._deferred_time_managers_lock():
+            current = self._current_time_manager()
+            deferred_snapshot = tuple(self._deferred_time_managers())
+            for manager in deferred_snapshot:
+                self._ensure_time_manager_retrack_hook(manager)
+        for manager in (current, *deferred_snapshot):
             if manager is None or id(manager) in seen:
                 continue
             seen.add(id(manager))
@@ -939,12 +1041,15 @@ class CharacterLifecycleGate:
 
         released_count = 0
         errors: list[tuple[int, Exception]] = []
-        for index, manager in enumerate(managers):
-            try:
-                if manager.dispose_engine(lanlan_name, retain_on_failure=True):
-                    released_count += 1
-            except Exception as exc:
-                errors.append((index, exc))
+        try:
+            for index, manager in enumerate(managers):
+                try:
+                    if manager.dispose_engine(lanlan_name, retain_on_failure=True):
+                        released_count += 1
+                except Exception as exc:
+                    errors.append((index, exc))
+        finally:
+            self.prune_empty_deferred_time_managers()
 
         if errors:
             summary = ", ".join(
@@ -956,3 +1061,18 @@ class CharacterLifecycleGate:
             ) from errors[0][1]
 
         return len(managers), released_count
+
+    def drain_time_managers_for_shutdown(self) -> list[Any]:
+        """Prune empty deferred generations, drain the queue, and include current time_manager."""
+        managers_to_cleanup: list[Any] = []
+        with self._deferred_time_managers_lock():
+            self._prune_empty_deferred_time_managers_unlocked()
+            deferred = self._deferred_time_managers()
+            managers_to_cleanup.extend(deferred)
+            deferred[:] = []
+            current = self._current_time_manager()
+            if current is not None and all(
+                existing is not current for existing in managers_to_cleanup
+            ):
+                managers_to_cleanup.append(current)
+        return managers_to_cleanup

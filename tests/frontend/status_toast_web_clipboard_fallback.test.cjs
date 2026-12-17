@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const sourcePath = path.resolve(__dirname, '../../static/app/app-ui/bootstrap-goodbye-and-toasts.js');
-const source = fs.readFileSync(sourcePath, 'utf8');
+const repoRoot = path.resolve(__dirname, '../..');
+const { runMigratedPartInContext } = require(path.join(repoRoot, 'static/app-part-test-utils.cjs'));
 
 function classList() {
   const values = new Set();
@@ -86,14 +86,13 @@ function createHarness(navigatorClipboard) {
   };
   const window = {
     appUi: {},
-    __appUiParts: {},
     appState: { dom: { statusToast }, _statusToastPriority: 0 },
     appConst: {},
     t(_key, options) { return options && options.defaultValue ? options.defaultValue : ''; },
     addEventListener() {},
     dispatchEvent() {},
   };
-  vm.runInNewContext(source, {
+  const ctx = vm.createContext({
     window,
     document,
     navigator: navigatorClipboard ? { clipboard: navigatorClipboard } : {},
@@ -114,7 +113,10 @@ function createHarness(navigatorClipboard) {
     CustomEvent: class CustomEvent {
       constructor(type, init) { this.type = type; this.detail = init && init.detail; }
     },
-  }, { filename: sourcePath });
+  });
+  const mod = runMigratedPartInContext('static/app/app-ui/bootstrap-goodbye-and-toasts.js', ctx, { repoRoot });
+  const rt = mod.createUiRuntime();
+  mod.initBootstrapGoodbyeAndToasts(rt);
   return {
     window,
     statusToast,

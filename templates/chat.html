@@ -17,6 +17,8 @@
     <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
     <!-- 会话控制单一状态源（与 index.html 同序加载，独立运行） -->
     <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
+    <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
+    <script src="/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 与 index.html 相同的基础 CSS/JS -->
     <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
     <script src="/static/common_dialogs.js?v={{ static_asset_version }}"></script>
@@ -491,19 +493,15 @@
 
     <!-- app 模块（与 index.html 完全相同的加载顺序）-->
     <script src="/static/app/desktop-capture-provider.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
     <script src="/static/subtitle/subtitle-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-prompt-shared.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-state.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-cat-mind.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/bootstrap-goodbye-and-toasts.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/model-display.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-transitions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-window-drag.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/surface-floating-controls.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/wrapup-final-guards.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="ui"></script>
     <script src="/static/app/app-chat-text-utils.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-music-dispatch.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-image.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-state.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-editor.js?v={{ static_asset_version }}"></script>
@@ -530,13 +528,7 @@
     <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/composer-voice-sync.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/cross-window-broadcast-and-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-message-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-overlay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-targets.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/listeners-and-api.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
     <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-nekopower-ask.js?v={{ static_asset_version }}"></script>
@@ -563,7 +555,7 @@
          mutation 共用 window.nekoLocalMutationSecurity 拿 X-CSRF-Token；必须
          在 app-react-chat-window 之前加载，与 index.html 同序。 -->
     <script src="/static/game/system/game-audio-system.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="cat-resource-registry"></script>
     <!-- 毛线球的线头曲线：聊天条（React）和收起后的小球共用一份 -->
     <script src="/static/app/app-react-chat-window/yarn-ball.js?v={{ react_chat_asset_version }}"></script>
     <script src="/static/react/neko-chat/neko-chat-window.iife.js?v={{ react_chat_asset_version }}"></script>

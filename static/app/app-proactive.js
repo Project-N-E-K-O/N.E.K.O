@@ -119,18 +119,46 @@
     let _chatInputSlowdownUntil = 0;
     const _homeTutorialSuppressionSources = new Set();
 
-    function isProactiveVisionEnabledNow() {
-        // 跨窗口时 leader 可能还没收到 storage 事件；以 localStorage 的最新保存值兜底。
+    function readSettingsStoreBoolean(key) {
+        const store = window.NekoSettingsStore;
+        if (!store || typeof store.get !== 'function') return null;
         try {
-            const raw = localStorage.getItem('project_neko_settings');
-            if (raw) {
-                const settings = JSON.parse(raw);
-                if (settings && typeof settings.proactiveVisionEnabled === 'boolean') {
-                    return settings.proactiveVisionEnabled;
-                }
-            }
-        } catch (_) { }
+            const value = store.get(key);
+            return typeof value === 'boolean' ? value : null;
+        } catch (_) {
+            return null;
+        }
+    }
 
+    function isProactiveVisionEnabledNow() {
+        // 优先走 appSettings 的写令牌撤权判定（同区未达 storage 事件仍 fail-closed，
+        // 且隔离分区如 /chat_full 不会被陈旧 localStorage 拷贝误伤）。
+        const settingsApi = window.appSettings;
+        if (settingsApi && typeof settingsApi.sharedSwitchRevokedElsewhere === 'function') {
+            try {
+                if (settingsApi.sharedSwitchRevokedElsewhere('proactiveVisionEnabled')) {
+                    return false;
+                }
+            } catch (_) { }
+        }
+
+        const storeVal = readSettingsStoreBoolean('proactiveVisionEnabled');
+        if (storeVal === false) return false;
+
+        if (!settingsApi || typeof settingsApi.sharedSwitchRevokedElsewhere !== 'function') {
+            // 独立单测或未加载 appSettings 时，以 localStorage 的最新保存值兜底。
+            try {
+                const raw = localStorage.getItem('project_neko_settings');
+                if (raw) {
+                    const settings = JSON.parse(raw);
+                    if (settings && typeof settings.proactiveVisionEnabled === 'boolean') {
+                        return settings.proactiveVisionEnabled;
+                    }
+                }
+            } catch (_) { }
+        }
+
+        if (storeVal !== null) return storeVal;
         if (typeof window.proactiveVisionEnabled !== 'undefined') {
             return !!window.proactiveVisionEnabled;
         }
@@ -154,6 +182,13 @@
 
     function isSwitchOnNow(key) {
         if (!S[key]) return false;
+        if (readSettingsStoreBoolean(key) === false) return false;
+        var settingsApi = window.appSettings;
+        if (settingsApi && typeof settingsApi.sharedSwitchRevokedElsewhere === 'function') {
+            try {
+                return !settingsApi.sharedSwitchRevokedElsewhere(key);
+            } catch (_) { }
+        }
         try {
             var raw = localStorage.getItem('project_neko_settings');
             if (raw) {
@@ -173,6 +208,7 @@
     // turns it off. Without appSettings, falls back to isSwitchOnNow.
     function isTriggerSwitchOnNow(key) {
         if (!S[key]) return false;
+        if (readSettingsStoreBoolean(key) === false) return false;
         var settingsApi = window.appSettings;
         if (settingsApi && typeof settingsApi.sharedSwitchRevokedElsewhere === 'function') {
             try {

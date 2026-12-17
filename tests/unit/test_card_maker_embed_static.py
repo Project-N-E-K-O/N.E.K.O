@@ -197,4 +197,4 @@ def test_template_versioned_static_assets_are_tracked() -> None:
     assert ROOT / "static/js/card_maker_embed_bootstrap.js" in referenced_paths
     assert ROOT / "static/js/card_maker_embed_layout.js" in referenced_paths
     assert referenced_paths <= tracked_paths
-    assert ROOT / "static/app/app-chat.js" in tracked_paths
+    assert ROOT / "static/app/app-music-dispatch.js" in tracked_paths

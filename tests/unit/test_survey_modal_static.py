@@ -3,6 +3,9 @@ from pathlib import Path
 import pytest
 
 
+from tests.static_app_parts import read_path_or_parts
+
+
 pytestmark = pytest.mark.unit
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -10,9 +13,9 @@ SURVEY_UI_PATH = PROJECT_ROOT / "static/app/app-ui/bootstrap-goodbye-and-toasts.
 
 
 def _survey_modal_source() -> str:
-    source = SURVEY_UI_PATH.read_text(encoding="utf-8")
-    return source.split("function showSurveyModal(survey) {", 1)[1].split(
-        "I.mod.showSurveyModal = showSurveyModal;", 1
+    source = read_path_or_parts(SURVEY_UI_PATH)
+    return source.split("function showSurveyModal(survey", 1)[1].split(
+        "rt.mod.showSurveyModal = showSurveyModal;", 1
     )[0]
 
 

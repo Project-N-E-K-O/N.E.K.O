@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_stdin
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import read_js_parts, read_path_or_parts
 
 from tests.unit.avatar_ui_buttons_source import read_avatar_ui_buttons_source
 
@@ -189,14 +189,13 @@ if (!document.getElementById('live2d-lock-icon')) {{
 
 
 def test_model_display_rebuilds_a_missing_lock_icon_when_the_toolbar_survives():
-    source = MODEL_DISPLAY_PATH.read_text(encoding="utf-8")
+    source = read_path_or_parts(MODEL_DISPLAY_PATH)
     for prefix in ("live2d", "vrm", "mmd", "pngtuber"):
-        assert f"I.ensureActiveModelOverlayControls('{prefix}')" in source
+        assert f"rt.ensureActiveModelOverlayControls('{prefix}')" in source
 
     script = f"""
-const fs = require('node:fs');
-const vm = require('node:vm');
-const source = fs.readFileSync({json.dumps(str(MODEL_DISPLAY_PATH))}, 'utf8');
+const path = require('node:path');
+const {{ runMigratedPartInContext }} = require({json.dumps(str(PROJECT_ROOT / "static" / "app-part-test-utils.cjs"))});
 const elements = new Map([
   ['live2d-floating-buttons', {{ id: 'live2d-floating-buttons' }}],
   ['vrm-floating-buttons', {{ id: 'vrm-floating-buttons' }}],
@@ -207,9 +206,9 @@ const calls = {{ live2dToolbar: 0, live2dLock: 0, vrm: 0, mmd: 0, pngToolbar: 0,
 const document = {{
   getElementById(id) {{ return elements.get(id) || null; }},
 }};
+const rt = {{ mod: {{}} }};
 const window = {{
   appUi: {{}},
-  __appUiParts: {{ mod: {{}} }},
   live2dManager: {{
     getCurrentModel() {{ return {{ destroyed: false }}; }},
     setupFloatingButtons() {{ calls.live2dToolbar += 1; }},
@@ -243,16 +242,17 @@ const window = {{
 }};
 window.window = window;
 window.document = document;
-vm.runInNewContext(source, {{ window, document, console, Object, String }});
+const mod = runMigratedPartInContext('static/app/app-ui/model-display.js', {{ window, document, console, Object, String }}, {{ repoRoot: {json.dumps(str(PROJECT_ROOT))} }});
+mod.initModelDisplay(rt);
 
 for (const prefix of ['live2d', 'vrm', 'mmd', 'pngtuber']) {{
-  const controls = window.__appUiParts.ensureActiveModelOverlayControls(prefix);
+  const controls = rt.ensureActiveModelOverlayControls(prefix);
   if (!controls.floatingButtons || !controls.lockIcon) {{
     throw new Error(prefix + ' overlay controls were not repaired');
   }}
 }}
 for (const prefix of ['live2d', 'vrm', 'mmd', 'pngtuber']) {{
-  const controls = window.__appUiParts.ensureActiveModelOverlayControls(prefix);
+  const controls = rt.ensureActiveModelOverlayControls(prefix);
   if (!controls.floatingButtons || !controls.lockIcon) {{
     throw new Error(prefix + ' repaired overlay controls were not retained');
   }}
@@ -272,19 +272,23 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     renderer_contracts = [
         (
             "static/live2d/live2d-ui-buttons.js",
-            "lockIcon.style.pointerEvents = nextPointerEvents;",
+            "setLive2DControlPointerBlocked(lockIcon, 'overlap', isPointerOverlapped, { clearLegacyInlineNone: true });",
+        ),
+        (
+            "static/avatar/avatar-3d-ui-anchor.js",
+            "setLockPointerBlocked(lockIcon, 'overlap', cachedLockOverlapped, { clearLegacyInlineNone: true });",
         ),
         (
             "static/vrm/vrm-ui-buttons.js",
-            "lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';",
+            "window.NekoAvatar3DUIAnchor.createController({",
         ),
         (
             "static/mmd/mmd-ui-buttons.js",
-            "lockIcon.style.pointerEvents = isLockOverlapped ? 'none' : 'auto';",
+            "window.NekoAvatar3DUIAnchor.createController({",
         ),
         (
             "static/pngtuber-core.js",
-            "lockIcon.style.pointerEvents = isOverlapped ? 'none' : 'auto';",
+            "this._setLockIconPointerBlocked(lockIcon, 'overlap', isOverlapped, { clearLegacyInlineNone: true });",
         ),
     ]
 
@@ -293,8 +297,7 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
         assert pointer_guard in source
 
     live2d_source = (PROJECT_ROOT / renderer_contracts[0][0]).read_text(encoding="utf-8")
-    assert "const nextPointerEvents = isPointerOverlapped ? 'none' : 'auto';" in live2d_source
-    assert "this._lockIconLastPointerEvents = undefined;" in live2d_source
+    assert "this._lockIconLastOverlapBlocked = undefined;" in live2d_source
     assert live2d_source.index("const isPointerOverlapped =") < live2d_source.index(
         "if (!this._lockIconLastOverlapScanAt"
     )
@@ -306,24 +309,32 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     assert '`[id^="${ownerPrefix}-popup-"]`' in popup_common_source
     assert '`[data-neko-sidepanel-owner^="${ownerPrefix}-popup-"]`' in popup_common_source
 
+    anchor_source = (
+        PROJECT_ROOT / "static/avatar/avatar-3d-ui-anchor.js"
+    ).read_text(encoding="utf-8")
+    layout_start = anchor_source.index("const visibleCount = getVisibleButtonCount();")
+    mobile_branch = anchor_source.index("if (sig.isMobile) {", layout_start)
+    common_visibility_guard = anchor_source.index(
+        "const isLockVisible = !manager._isInReturnState", mobile_branch
+    )
+    shared_guard = anchor_source.index(
+        "cachedLockOverlapped = computeLockOverlapped(activeLockRect);",
+        common_visibility_guard,
+    )
+    assert common_visibility_guard > anchor_source.index("} else {", mobile_branch)
+    assert shared_guard < anchor_source.index(
+        "setStyleIfChanged(buttonsContainer, 'transform', `scale(${scale})`);",
+        shared_guard,
+    )
+    assert "popupUi.isRectOverlappedByVisibleOverlay(lockRect, prefix)" in anchor_source
+    assert '`[id^="${prefix}-popup-"], [data-neko-sidepanel-owner^="${prefix}-popup-"]`' in anchor_source
+
     for renderer, prefix in (("vrm", "vrm"), ("mmd", "mmd")):
         source = (
             PROJECT_ROOT / f"static/{renderer}/{renderer}-ui-buttons.js"
         ).read_text(encoding="utf-8")
-        layout_start = source.index("const visibleCount = getVisibleButtonCount();")
-        mobile_branch = source.index("if (isMobile) {", layout_start)
-        common_visibility_guard = source.index(
-            "const isLockVisible = !this._isInReturnState", mobile_branch
-        )
-        shared_guard = source.index(
-            f"popupUi.isRectOverlappedByVisibleOverlay(lockRect, '{prefix}')",
-            common_visibility_guard,
-        )
-        assert common_visibility_guard > source.index("} else {", mobile_branch)
-        assert shared_guard < source.index(
-            "buttonsContainer.style.transform = `scale(${scale})`;", shared_guard
-        )
-        assert f'[data-neko-sidepanel-owner^="{prefix}-popup-"]' in source
+        assert f"prefix: '{prefix}'" in source
+        assert "window.NekoAvatar3DUIAnchor.createController({" in source
 
     pngtuber_source = (PROJECT_ROOT / "static/pngtuber-core.js").read_text(
         encoding="utf-8"
@@ -346,7 +357,7 @@ def test_model_lock_icons_ignore_pointer_input_while_avatar_overlays_overlap():
     assert "if (panel._visibilitySettledTimer)" in popup_source
     interval_control = popup_source[popup_source.index("function createIntervalControl") :]
     interval_collapse = interval_control[interval_control.index("container._collapse = () => {") :]
-    assert interval_collapse.index("container.style.pointerEvents = 'none';") < (
+    assert interval_collapse.index("setAvatarPopupPointerBlocked(container, 'sidepanel-hidden', true);") < (
         interval_collapse.index("container.style.opacity = '0';")
     )
 
@@ -410,7 +421,7 @@ def test_interpage_restore_keeps_floating_button_containers_in_flex_layout():
         "interpage floating button restore block",
     )
 
-    assert "var isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in restore_block
+    assert "const isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in restore_block
     assert "el.style.display = isFloatingButtons ? 'flex' : restoreDisplay;" in restore_block
     assert "el.style.display = restoreDisplay;" not in restore_block
 
@@ -419,12 +430,12 @@ def test_interpage_hide_records_css_fallback_floating_button_display_as_flex():
     source = read_js_parts(APP_INTERPAGE_PATH)
     hide_block = _source_slice_between(
         source,
-        "document.querySelectorAll(\n                '#live2d-floating-buttons",
+        "document.querySelectorAll<HTMLElement>(\n                '#live2d-floating-buttons",
         "el.style.display = 'none';",
         "interpage floating button hide snapshot block",
     )
 
-    assert "var isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in hide_block
+    assert "const isFloatingButtons = !!(el.id && /-floating-buttons$/.test(el.id));" in hide_block
     assert "isFloatingButtons && !el.style.display && computedDisplay === 'none'" in hide_block
     assert "? 'flex'" in hide_block
 

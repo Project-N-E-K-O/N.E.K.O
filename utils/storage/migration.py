@@ -241,6 +241,20 @@ def _is_migrated_runtime_entry(name: str) -> bool:
     return name in MIGRATED_RUNTIME_ENTRY_NAMES or _PLUGIN_SCOPED_LOCK_NAME.fullmatch(name) is not None
 
 
+# A rollback build must understand what a newer writer may already have
+# published, without taking ownership of new copies or retained-root cleanup.
+_RECOVERY_ONLY_RUNTIME_ENTRY_NAMES = ("companion/hobbies",)
+
+
+def _recovery_entries() -> tuple[str, ...]:
+    """Fixed names recognized while recovering, including older catch-up leftovers."""
+    return tuple(dict.fromkeys((*MIGRATED_RUNTIME_ENTRY_NAMES, *_RECOVERY_ONLY_RUNTIME_ENTRY_NAMES)))
+
+
+def _is_recoverable_runtime_entry(name: str) -> bool:
+    return _is_migrated_runtime_entry(name) or name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES
+
+
 def _is_host_state_entry(name: str) -> bool:
     return name == _PLUGIN_HOST_STATE_ENTRY or (
         name.startswith("plugin_host_state.")
@@ -749,8 +763,14 @@ def _holds_only_own_publish_reservation(
     return target_stat.st_size == 0 and is_own_reservation
 
 
-def _move_entry_keeping_mode(source: Path, destination: Path) -> None:
-    """``os.replace`` an entry to another parent directory, keeping its mode.
+def _move_entry_keeping_mode(
+    source: Path,
+    destination: Path,
+    *,
+    overwrite: bool = True,
+    reserved: Callable[[os.stat_result], None] | None = None,
+) -> None:
+    """Move an entry to another parent directory, keeping its mode.
 
     On POSIX, moving a directory to a different parent needs write access to
     the directory itself (to update ``..``). A read-only directory -- one a
@@ -763,7 +783,10 @@ def _move_entry_keeping_mode(source: Path, destination: Path) -> None:
     if borrowed:
         os.chmod(source, mode | stat.S_IWUSR)
     try:
-        os.replace(source, destination)
+        if overwrite:
+            os.replace(source, destination)
+        else:
+            _publish_without_overwrite(source, destination, reserved=reserved)
     except BaseException:
         if borrowed:
             with suppress(OSError):
@@ -1294,14 +1317,15 @@ def rewrite_migrated_config_paths(*, source_root: Path, target_root: Path, confi
     )
 
 
-def copy_evidence_entries(copied_entries: Any) -> dict[str, dict[str, Any]]:
+def copy_evidence_entries(copied_entries: Any, *, recovery: bool = False) -> dict[str, dict[str, Any]]:
     """The per-entry copy evidence a checkpoint's ``copied_entries`` carries."""
     if not isinstance(copied_entries, dict):
         return {}
+    known = _is_recoverable_runtime_entry if recovery else _is_migrated_runtime_entry
     return {
         str(entry_name): proof
         for entry_name, proof in copied_entries.items()
-        if _is_migrated_runtime_entry(str(entry_name)) and isinstance(proof, dict)
+        if known(str(entry_name)) and isinstance(proof, dict)
     }
 
 
@@ -1330,6 +1354,21 @@ def _remove_transaction(transaction_root: Path) -> None:
         transaction_root.parent.rmdir()
 
 
+def _require_recovery_directory(path: Path) -> None:
+    # Recovery may create absent parents but must not guess about inaccessible ones.
+    if not _path_is_absent(path) and classify_entry_no_follow(path) != "dir":
+        raise StorageMigrationError(
+            "migration_rollback_required",
+            f"迁移事务目录不是普通目录（可能是链接或 junction），已原样保留等待人工处理: {path}",
+        )
+
+
+def _require_recovery_parents(entry_name: str, *roots: Path) -> None:
+    for root in roots:
+        for parent in _entry_parents(root, entry_name):
+            _require_recovery_directory(parent)
+
+
 def _ensure_transaction_dirs_not_linked(transaction_root: Path) -> None:
     """Refuse a transaction whose own directories were replaced by links.
 
@@ -1343,11 +1382,177 @@ def _ensure_transaction_dirs_not_linked(transaction_root: Path) -> None:
         transaction_root / "backup",
         transaction_root / "trash",
     ):
-        if os.path.lexists(path) and classify_entry_no_follow(path) != "dir":
+        _require_recovery_directory(path)
+
+
+def _hobby_directory_info(path: Path) -> os.stat_result:
+    _require_recovery_directory(path)
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise OSError("Cannot identify the work directory")
+    return info
+
+
+def _hobby_identity(info: os.stat_result) -> dict[str, int]:
+    return {"dev": info.st_dev, "ino": info.st_ino}
+
+
+def _same_hobby_directory(info: os.stat_result, receipt: Any) -> bool:
+    return (
+        isinstance(receipt, dict)
+        and bool(info.st_ino)
+        and (info.st_dev, info.st_ino) == (receipt.get("dev"), receipt.get("ino"))
+    )
+
+
+def _move_hobby_directory(
+    source: Path,
+    destination: Path,
+    *,
+    checkpoint: Callable[..., None],
+    slot: str,
+    token: str = "",
+    **updates: Any,
+) -> None:
+    """Only a returned rename can establish a new directory number.
+
+    An interrupted rename must be resolved from its original identity.
+    A reported failure before any move leaves nothing to resolve on restart.
+    """
+    info = _hobby_directory_info(source)
+    before = _hobby_identity(info)
+    borrowed = not info.st_mode & stat.S_IWUSR
+    retaining = slot in ("stage", "trash")
+    pending = retaining or (slot == "withdraw" and borrowed)
+    if pending:
+        receipt = {**before, "slot": slot, "token": token}
+        if borrowed:
+            receipt["mode"] = stat.S_IMODE(info.st_mode)
+        checkpoint(retaining_hobby=receipt, **updates)
+
+    def record_reservation(directory: os.stat_result) -> None:
+        # The fallback mkdir belongs to this restore, not the earlier publish.
+        checkpoint(restoring_hobby={**before, "reservation": _hobby_identity(directory)})
+
+    try:
+        _move_entry_keeping_mode(
+            source, destination, overwrite=slot == "withdraw",
+            reserved=record_reservation if slot == "restore" else None,
+        )
+    except OSError as exc:
+        if slot == "restore" and isinstance(exc, FileExistsError):
             raise StorageMigrationError(
-                "migration_rollback_required",
-                f"迁移事务目录不是普通目录（可能是链接或 junction），已原样保留等待人工处理: {path}",
-            )
+                "migration_publish_conflict",
+                "恢复期间出现新的作品目录，已保留新目录、原目标备份和迁移事务。",
+            ) from exc
+        if pending and (isinstance(exc, FileExistsError) or _path_is_absent(destination)):
+            # This call failed before moving anything. Do not leave a pending
+            # receipt needing an inode on a volume which reports zero.
+            current = _hobby_directory_info(source)
+            if stat.S_IMODE(current.st_mode) == stat.S_IMODE(info.st_mode):
+                checkpoint(retaining_hobby={})
+        raise
+    if not _path_is_absent(source):
+        raise OSError("Work directory still present after rename")
+    after = _hobby_identity(_hobby_directory_info(destination))
+    if slot == "restore" and before != after:
+        checkpoint(restoring_hobby=after)
+    elif slot == "withdraw" and pending:
+        checkpoint(retaining_hobby={})
+
+
+def _keep_hobby_copy(
+    *,
+    payload: dict[str, Any],
+    transaction_root: Path,
+    target_root: Path,
+    checkpoint: Callable[..., None],
+    slot: str | None = None,
+) -> None:
+    """Reconcile a stopped rename, or retain one work directory outside cleanup.
+
+    The checkpoint records the directory identity before rename. It never
+    grants ownership of an existing destination merely because its name fits.
+    """
+    entry = "companion/hobbies"
+    parent = target_root / "companion"
+
+    def confirm(path: Path) -> None:
+        kept = list(payload.get("retained_hobby_paths") or [])
+        checkpoint(retaining_hobby={}, retained_hobby_paths=list(dict.fromkeys([*kept, str(path)])))
+
+    try:
+        pending = payload.get("retaining_hobby")
+        if slot is None:
+            if not pending:
+                return
+            slot = pending["slot"]
+            if slot == "withdraw":
+                _require_recovery_parents(entry, target_root, transaction_root / "trash")
+                previous = target_root / entry
+                destination = transaction_root / "trash" / entry
+            else:
+                token = pending["token"]
+                if slot not in ("stage", "trash") or not re.fullmatch("[0-9a-f]{12}", token):
+                    raise ValueError("Invalid pending work retention")
+                _require_recovery_parents(entry, transaction_root / slot, target_root)
+                previous = transaction_root / slot / entry
+                destination = parent / f"hobbies.neko-kept-{token}"
+
+            def matches_pending(path: Path) -> bool:
+                info = _hobby_directory_info(path)
+                if not _same_hobby_directory(info, pending):
+                    return False
+                # An interruption can land on either side of the rename.
+                # Undo only this move's temporary owner-write bit.
+                mode = pending.get("mode")
+                if (
+                    isinstance(mode, int)
+                    and not mode & stat.S_IWUSR
+                    and stat.S_IMODE(info.st_mode) == (mode | stat.S_IWUSR)
+                ):
+                    os.chmod(path, mode)
+                return True
+
+            still_at_source = not _path_is_absent(previous) and matches_pending(previous)
+            if not still_at_source and not matches_pending(destination):
+                raise OSError("Cannot identify the retained work directory")
+            if still_at_source or slot == "withdraw":
+                checkpoint(retaining_hobby={})
+            else:
+                confirm(destination)
+            return
+
+        original = transaction_root / slot / entry
+        _require_recovery_parents(entry, transaction_root / slot, target_root)
+        _require_recovery_directory(original)
+        if slot == "stage" and payload.get("publishing_entry") != entry and not any(original.iterdir()):
+            return
+        ensure_entry_parents(target_root, entry)
+        # Once all targets are restored, removing the stage must not make a
+        # later recovery infer that the interrupted publish had succeeded.
+        updates = {}
+        if slot == "stage" and payload.get("publishing_entry") == entry:
+            updates = {"publishing_entry": "", "publishing_target_existed": False, "publish_reservation": {}}
+        for _ in range(3):
+            token = uuid.uuid4().hex[:12]
+            destination = parent / f"hobbies.neko-kept-{token}"
+            if not _path_is_absent(destination):
+                continue
+            try:
+                _move_hobby_directory(
+                    original, destination, checkpoint=checkpoint, slot=slot, token=token, **updates,
+                )
+            except FileExistsError:
+                continue
+            confirm(destination)
+            return
+        raise FileExistsError("No available work retention destination")
+    except (OSError, StorageMigrationError, KeyError, ValueError, TypeError) as exc:
+        raise StorageMigrationError(
+            "migration_hobby_keep_failed",
+            "未能确认作品已另存，已保留迁移事务，请核对后重试。",
+        ) from exc
 
 
 def _rollback_interrupted_publish(
@@ -1355,15 +1560,15 @@ def _rollback_interrupted_publish(
     payload: dict[str, Any],
     target_root: Path,
     transaction_root: Path,
-    mark_restoring: Callable[[str], None] | None = None,
+    checkpoint: Callable[..., None],
 ) -> None:
     """Restore the exact pre-publish target state recorded by the checkpoint.
 
     Whatever the target holds is moved whole into the transaction's trash --
     one rename, so the target is never left half removed -- right after it
-    was checked, and the trash goes with the transaction.
+    was checked. Work copies are kept separately before transaction cleanup.
 
-    ``mark_restoring`` records an entry in the checkpoint after the target
+    The checkpoint records an entry after the target
     went to the trash and before its backup is moved back. A backup only
     disappears through that move, so on a later run a marked entry without a
     backup is already restored, while an unmarked one has really lost its
@@ -1374,38 +1579,71 @@ def _rollback_interrupted_publish(
     backup_root = transaction_root / "backup"
     trash_root = transaction_root / "trash"
 
-    def _move_into_trash(entry_name: str, target_entry: Path) -> None:
+    def retain(slot: str | None = None) -> None:
+        _keep_hobby_copy(
+            payload=payload, transaction_root=transaction_root, target_root=target_root,
+            checkpoint=checkpoint, slot=slot,
+        )
+
+    retain()  # Finish reporting a rename interrupted before its receipt.
+
+    def _require_original(entry_name: str) -> None:
+        # A recovered work may be the last complete copy if sync changed
+        # the source after the initial inventory. Recheck just this entry.
+        if entry_name not in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+            return
+        source = str(payload.get("source_root") or "").strip()
+        if not source or not _source_matches_checkpoint(
+            payload, normalize_runtime_root(source), entry_name,
+            require_manifest=True,
+        ):
+            raise StorageMigrationError(
+                "migration_rollback_required",
+                f"无法确认原始副本，已保留迁移事务，恢复原件后重试: {entry_name}",
+            )
+
+    def _move_into_trash(entry_name: str, target_entry: Path, target_proof: str | None) -> None:
         if not os.path.lexists(target_entry):
             return
+        _require_original(entry_name)
         trash_entry = trash_root / entry_name
         trash_root.mkdir(exist_ok=True)
         ensure_entry_parents(trash_root, entry_name)
-        # Left by an earlier attempt that stopped right after this move, with
-        # an identical copy put back at the target since: nothing to keep.
-        _remove_existing_path(trash_entry)
-        # Same filesystem: the transaction lives inside the target root.
-        _move_entry_keeping_mode(target_entry, trash_entry)
+        if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+            if not _path_is_absent(trash_entry):
+                retain("trash")
+            if target_proof is not None and _target_entry_proof(target_entry) != target_proof:
+                raise StorageMigrationError(
+                    "migration_publish_conflict",
+                    f"迁移目标在回滚前又被改动，已保留目标、备份与事务目录: {entry_name}",
+                )
+            _move_hobby_directory(target_entry, trash_entry, checkpoint=checkpoint, slot="withdraw")
+        else:
+            # Earlier attempts may have left the same non-work copy here.
+            _remove_existing_path(trash_entry)
+            _move_entry_keeping_mode(target_entry, trash_entry)
+
     restoring_entries = {
         str(entry) for entry in payload.get("restoring_entries") or []
     }
     published_entries = [
         str(entry)
         for entry in payload.get("published_entries") or []
-        if _is_migrated_runtime_entry(str(entry))
+        if _is_recoverable_runtime_entry(str(entry))
     ]
     publishing_entry = str(payload.get("publishing_entry") or "").strip()
-    if not _is_migrated_runtime_entry(publishing_entry):
+    if not _is_recoverable_runtime_entry(publishing_entry):
         publishing_entry = ""
     original_entries = {
         str(entry)
         for entry in payload.get("original_target_entries") or []
-        if _is_migrated_runtime_entry(str(entry))
+        if _is_recoverable_runtime_entry(str(entry))
     }
     raw_modes = payload.get("original_target_modes")
     original_modes = {
         str(entry): mode
         for entry, mode in (raw_modes.items() if isinstance(raw_modes, dict) else [])
-        if _is_migrated_runtime_entry(str(entry)) and isinstance(mode, int)
+        if _is_recoverable_runtime_entry(str(entry)) and isinstance(mode, int)
     }
 
     def _restore_original_mode(entry_name: str, target_entry: Path) -> None:
@@ -1415,10 +1653,15 @@ def _rollback_interrupted_publish(
 
     published_manifests = {
         entry_name: proof.get("target_manifest")
-        for entry_name, proof in copy_evidence_entries(payload.get("copied_entries")).items()
+        for entry_name, proof in copy_evidence_entries(payload.get("copied_entries"), recovery=True).items()
     }
     raw_staged_targets = payload.get("staged_target_manifests")
     staged_target_manifests = raw_staged_targets if isinstance(raw_staged_targets, dict) else {}
+
+    def _published_manifest(name: str) -> dict[str, Any] | None:
+        manifest = published_manifests.get(name) if name in published_entries else None
+        return manifest if isinstance(manifest, dict) else staged_target_manifests.get(name)
+
     raw_reservation = payload.get("publish_reservation")
     reservation = raw_reservation if isinstance(raw_reservation, dict) else {}
     candidates = list(
@@ -1428,16 +1671,32 @@ def _rollback_interrupted_publish(
             if entry_name
         )
     )
+    # Validate the whole rollback set before touching even its first entry.
+    stage_root = transaction_root / "stage"
+    for entry_name in candidates:
+        _require_recovery_parents(entry_name, target_root, backup_root, stage_root, trash_root)
+
     for entry_name in reversed(candidates):
         target_entry = target_root / entry_name
         backup_entry = backup_root / entry_name
         was_published = entry_name in published_entries
+        restoring_work = entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES and entry_name in restoring_entries
+        if restoring_work:
+            # The retained copy and the original target are different
+            # directories. Do not accept a replacement at either old name.
+            original = backup_entry if not _path_is_absent(backup_entry) else target_entry
+            receipt = payload.get("restoring_hobby")
+            if not _same_hobby_directory(_hobby_directory_info(original), receipt):
+                raise StorageMigrationError(
+                    "migration_publish_conflict",
+                    f"无法确认恢复中的原目标目录，已保留事务，请人工核对: {entry_name}",
+                )
         target_existed = entry_name in original_entries
         if entry_name == publishing_entry and not was_published:
             target_existed = bool(payload.get("publishing_target_existed"))
         # The staged copy still being there means the final move never
         # happened, so what sits at the target now is not that copy.
-        staged_entry = transaction_root / "stage" / entry_name
+        staged_entry = stage_root / entry_name
 
         def foreign_at_target() -> bool:
             # Evaluated only where it decides something: an original target
@@ -1457,11 +1716,8 @@ def _rollback_interrupted_publish(
         # failed or the process stopped right after the move): the staged
         # copy is gone, and the target must still be exactly that copy.
         moved_unrecorded = entry_name == publishing_entry and not was_published and not os.path.lexists(staged_entry)
-        expected_manifest = (
-            published_manifests.get(entry_name) if was_published else staged_target_manifests.get(entry_name)
-        )
-        if was_published and not isinstance(expected_manifest, dict):
-            expected_manifest = staged_target_manifests.get(entry_name)
+        expected_manifest = _published_manifest(entry_name)
+        target_proof = None
         if (
             (was_published or moved_unrecorded)
             # Once marked as restoring, the target is the restored original or
@@ -1474,6 +1730,8 @@ def _rollback_interrupted_publish(
                     "migration_rollback_required",
                     f"迁移事务缺少已发布目标清单，拒绝回滚: {entry_name}",
                 )
+            if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+                target_proof = _target_entry_proof(target_entry)
             if _snapshot_path(target_entry) != expected_manifest:
                 # Written since it was published (a sync client while the app
                 # was down): rolling back would delete those writes. Keep the
@@ -1484,7 +1742,9 @@ def _rollback_interrupted_publish(
                 )
 
         if target_existed and os.path.lexists(backup_entry):
-            if foreign_at_target():
+            # The stage can still exist after switching from publish to
+            # restore. Only the restore receipt can own a reservation then.
+            if not restoring_work and foreign_at_target():
                 # The original is in the backup and something new took its
                 # place -- the conflict the publish step records, reached
                 # here when recording it failed or the process stopped.
@@ -1499,17 +1759,31 @@ def _rollback_interrupted_publish(
                 os.unlink(backup_entry)
                 _restore_original_mode(entry_name, target_entry)
                 continue
-            if entry_name in restoring_entries and os.path.lexists(target_entry):
-                # Ours went to the trash before the mark and the backup is
-                # still here: this was put at the target since.
-                raise StorageMigrationError(
-                    "migration_publish_conflict",
-                    f"迁移目标在回滚期间被重新创建，原目标仍在事务备份中，等待人工处理: {entry_name}",
-                )
-            _move_into_trash(entry_name, target_entry)
-            if mark_restoring is not None and entry_name not in restoring_entries:
-                mark_restoring(entry_name)
+            if entry_name in restoring_entries:
+                # A retry must not move a newcomer into trash. Only release
+                # this restore's recorded, still-empty fallback reservation.
+                saved = payload.get("restoring_hobby") if restoring_work else None
+                reserved = saved.get("reservation") if isinstance(saved, dict) else None
+                if not _path_is_absent(target_entry):
+                    if not (
+                        reserved and classify_entry_no_follow(target_entry) == "dir"
+                        and _same_hobby_directory(target_entry.lstat(), reserved)
+                        and not any(target_entry.iterdir())
+                    ):
+                        raise StorageMigrationError(
+                            "migration_publish_conflict",
+                            f"迁移目标在回滚期间被重新创建，原目标仍在事务备份中，等待人工处理: {entry_name}",
+                        )
+                    target_entry.rmdir()
+                if reserved:
+                    checkpoint(restoring_hobby={"dev": saved["dev"], "ino": saved["ino"]})
+            else:
+                _move_into_trash(entry_name, target_entry, target_proof)
                 restoring_entries.add(entry_name)
+                receipt = None
+                if entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+                    receipt = _hobby_identity(_hobby_directory_info(backup_entry))
+                checkpoint(restoring_entries=sorted(restoring_entries), restoring_hobby=receipt)
             ensure_entry_parents(target_root, entry_name)
             if classify_entry_no_follow(backup_entry) == "file":
                 # A file put at the target since the trash move (the mark is a
@@ -1522,6 +1796,8 @@ def _rollback_interrupted_publish(
                         "migration_publish_conflict",
                         f"迁移目标在回滚期间被重新创建，原目标仍在事务备份中，等待人工处理: {entry_name}",
                     ) from exc
+            elif entry_name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+                _move_hobby_directory(backup_entry, target_entry, checkpoint=checkpoint, slot="restore")
             else:
                 _move_entry_keeping_mode(backup_entry, target_entry)
             _restore_original_mode(entry_name, target_entry)
@@ -1550,8 +1826,17 @@ def _rollback_interrupted_publish(
             # and something was written there since: leave it, as a publish
             # that fails on a newcomer does.
             continue
-        _move_into_trash(entry_name, target_entry)
+        _move_into_trash(entry_name, target_entry, target_proof)
 
+    # A scan cannot prove no more writes will arrive. Move the directories
+    # themselves out of recursive cleanup, including partial staged copies.
+    for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+        _require_recovery_parents(name, stage_root, trash_root)
+        if not _path_is_absent(trash_root / name):
+            _require_original(name)
+            retain("trash")
+        if not _path_is_absent(stage_root / name):
+            retain("stage")
     _remove_transaction(transaction_root)
 
 
@@ -1575,7 +1860,7 @@ def _rollback_publish_or_require_recovery(
     payload: dict[str, Any],
     target_root: Path,
     transaction_root: Path,
-    mark_restoring: Callable[[str], None] | None = None,
+    checkpoint: Callable[..., None],
 ) -> None:
     """Roll back, turning any failure into the retryable rollback state.
 
@@ -1591,10 +1876,10 @@ def _rollback_publish_or_require_recovery(
             payload=payload,
             target_root=target_root,
             transaction_root=transaction_root,
-            mark_restoring=mark_restoring,
+            checkpoint=checkpoint,
         )
     except StorageMigrationError as exc:
-        if exc.error_code in {"migration_rollback_required", "migration_publish_conflict"}:
+        if exc.error_code in {"migration_rollback_required", "migration_publish_conflict", "migration_hobby_keep_failed"}:
             raise
         raise StorageMigrationError(
             "migration_rollback_required",
@@ -1689,14 +1974,20 @@ def _remove_completed_transaction_leftover(payload: dict[str, Any] | None) -> No
             # a file before the process stopped. That goes back first; if it
             # cannot, the transaction stays.
             trash_root = transaction_root / "trash"
-            for entry_name in MIGRATED_RUNTIME_ENTRY_NAMES:
-                if _has_linked_parent(trash_root, entry_name):
-                    logger.warning("Kept a transaction with a linked trash directory: %s", trash_root)
-                    return
+            target_root = normalize_runtime_root(raw_target_root)
+            rescues = []
+            for entry_name in _recovery_entries():
+                _require_recovery_parents(entry_name, trash_root)
                 trashed = trash_root / entry_name
-                if not os.path.lexists(trashed) or not _tree_has_user_file(trashed):
+                if _path_is_absent(trashed):
                     continue
-                target_root = normalize_runtime_root(raw_target_root)
+                _require_recovery_directory(trashed)
+                if not _tree_has_user_file(trashed):
+                    continue
+                _require_recovery_parents(entry_name, target_root)
+                rescues.append((entry_name, trashed))
+            for entry_name, trashed in rescues:
+                _require_recovery_directory(trashed)
                 ensure_entry_parents(target_root, entry_name)
                 if not _rescue_from_trash(trashed, target_root / entry_name):
                     logger.warning("Kept a transaction holding user data: %s", trashed)
@@ -1704,6 +1995,34 @@ def _remove_completed_transaction_leftover(payload: dict[str, Any] | None) -> No
         _remove_transaction(transaction_root)
     except Exception as exc:
         logger.warning("Failed to remove leftover storage migration transaction: %s", exc)
+
+
+def _source_matches_checkpoint(
+    payload: dict[str, Any], source_root: Path, name: str, *,
+    require_manifest: bool = False,
+) -> bool:
+    _require_recovery_parents(name, source_root)
+    entry = source_root / name
+    if not os.path.lexists(entry):
+        return False
+    copied = payload.get("copied_entries")
+    proof = copied.get(name) if isinstance(copied, dict) else None
+    expected = proof.get("source_manifest") if isinstance(proof, dict) else None
+    if not isinstance(expected, dict):
+        staged = payload.get("staged_source_manifests")
+        expected = staged.get(name) if isinstance(staged, dict) else None
+    if not isinstance(expected, dict):
+        return not require_manifest  # Preserve legacy existence-only preflight.
+    try:
+        # A sync can change an already hashed file while another is being
+        # read. At disposal only, bind that one read to a stable inventory.
+        before = _metadata_fingerprint(entry) if require_manifest else None
+        actual = _snapshot_path(entry)
+        if before is not None and _metadata_fingerprint(entry) != before:
+            return False
+    except (StorageMigrationError, OSError):
+        return False
+    return actual == expected
 
 
 def _transaction_entries_diverged_from_source(
@@ -1718,22 +2037,21 @@ def _transaction_entries_diverged_from_source(
     once staged, so this is a comparison, not a guess."""
     entries = [str(entry) for entry in payload.get("published_entries") or []]
     entries.append(str(payload.get("publishing_entry") or ""))
-    recorded: dict[str, Any] = {}
-    staged_records = payload.get("staged_source_manifests")
-    if isinstance(staged_records, dict):
-        recorded.update({str(name): manifest for name, manifest in staged_records.items() if isinstance(manifest, dict)})
     # Staged entries are recorded once staged; the listing adds the one whose
     # record may not have landed yet.
-    entries.extend(recorded)
+    staged_records = payload.get("staged_source_manifests")
+    if isinstance(staged_records, dict):
+        entries.extend(str(name) for name, manifest in staged_records.items() if isinstance(manifest, dict))
     stage_root = transaction_root / "stage"
     if os.path.lexists(stage_root):
         try:
             listed = {child.name for child in stage_root.iterdir()}
             entries.extend(listed)
-            for entry_name in MIGRATED_RUNTIME_ENTRY_NAMES:
-                if "/" in entry_name and entry_name.split("/")[0] in listed and not _path_is_absent(
-                    stage_root / entry_name
-                ):
+            for entry_name in _recovery_entries():
+                if "/" not in entry_name or entry_name.split("/")[0] not in listed:
+                    continue
+                _require_recovery_parents(entry_name, stage_root)
+                if not _path_is_absent(stage_root / entry_name):
                     entries.append(entry_name)
         except OSError as exc:
             # Cannot tell what the stage holds; it may be the only copy left.
@@ -1741,29 +2059,10 @@ def _transaction_entries_diverged_from_source(
                 "migration_stage_unreadable",
                 f"迁移事务的暂存目录无法读取，迁移未完成，已保留目标与事务目录，可以读取后会继续处理: {stage_root}",
             ) from exc
-    for entry_name, proof in copy_evidence_entries(payload.get("copied_entries")).items():
-        if isinstance(proof.get("source_manifest"), dict):
-            recorded[entry_name] = proof["source_manifest"]
-    diverged: list[str] = []
-    for entry_name in dict.fromkeys(entries):
-        if not _is_migrated_runtime_entry(entry_name):
-            continue
-        source_entry = source_root / entry_name
-        if not os.path.lexists(source_entry):
-            diverged.append(entry_name)
-            continue
-        expected = recorded.get(entry_name)
-        if expected is None:
-            continue
-        try:
-            changed = _snapshot_path(source_entry) != expected
-        except (StorageMigrationError, OSError):
-            # Unreadable right now (a Windows sharing violation, say) is no
-            # proof the source is intact: keep everything and retry later.
-            changed = True
-        if changed:
-            diverged.append(entry_name)
-    return diverged
+    return [
+        name for name in dict.fromkeys(entries)
+        if _is_recoverable_runtime_entry(name) and not _source_matches_checkpoint(payload, source_root, name)
+    ]
 
 
 def _ensure_transaction_parent(transaction_root: Path) -> None:
@@ -2118,12 +2417,24 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
     return False
 
 
+def _has_recovery_only_content(root: Path) -> bool:
+    for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+        if _is_migrated_runtime_entry(name):
+            continue
+        if _has_linked_parent(root, name) or (
+            _entry_exists(root / name) and root_has_migrated_entry_content(root, (name,))
+        ):
+            return True
+    return False
+
+
 def root_has_user_content(root: Path, *, config_manager) -> bool:
-    """Whether ``root`` already holds runtime data a migration would replace."""
-    return _root_has_user_content(root, config_manager=config_manager)
+    """Whether the target has data that needs confirmation before migration."""
+    return _root_has_reusable_content(root, config_manager=config_manager) or _has_recovery_only_content(root)
 
 
-def _root_has_user_content(root: Path, *, config_manager) -> bool:
+def _root_has_reusable_content(root: Path, *, config_manager) -> bool:
+    """Only data this build handles can make a target authoritative."""
     try:
         from utils.cloudsave_runtime import LEGACY_RUNTIME_DIR_NAMES, runtime_root_has_user_content
 
@@ -3182,6 +3493,7 @@ def run_pending_storage_migration(
             "migration_rollback_required": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             "migration_source_missing": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             "migration_stage_unreadable": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
+            "migration_hobby_keep_failed": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             "migration_publish_conflict": STORAGE_MIGRATION_STATUS_ROLLBACK_REQUIRED,
             # Keep COMMITTING so the next start decides again from the policy.
             "migration_commit_ambiguous": STORAGE_MIGRATION_STATUS_COMMITTING,
@@ -3206,15 +3518,11 @@ def run_pending_storage_migration(
             "error_message": error_message,
         }
 
-    def _mark_restoring(entry_name: str) -> None:
-        nonlocal payload
-        restoring = [str(entry) for entry in payload.get("restoring_entries") or []]
-        payload = _persist_migration_payload(
-            config_manager,
-            payload,
-            anchor_root=normalized_anchor_root,
-            restoring_entries=list(dict.fromkeys([*restoring, entry_name])),
-        )
+    def _record_rollback(**updates: Any) -> None:
+        # Recovery and the outer retry handler share the same durable state.
+        payload.update(_persist_migration_payload(
+            config_manager, payload, anchor_root=normalized_anchor_root, **updates,
+        ))
 
     def _finish_success(
         *,
@@ -3239,7 +3547,7 @@ def run_pending_storage_migration(
                     payload=payload,
                     target_root=target_root,
                     transaction_root=transaction_root,
-                    mark_restoring=_mark_restoring,
+                    checkpoint=_record_rollback,
                 )
                 raise StorageMigrationError(
                     "policy_commit_failed",
@@ -3497,7 +3805,7 @@ def run_pending_storage_migration(
                 payload=payload,
                 target_root=target_root,
                 transaction_root=transaction_root,
-                mark_restoring=_mark_restoring,
+                checkpoint=_record_rollback,
             )
             payload = _persist_migration_payload(
                 config_manager,
@@ -3511,6 +3819,7 @@ def run_pending_storage_migration(
                 publishing_entry="",
                 publishing_target_existed=False,
                 restoring_entries=[],
+                restoring_hobby={} if "restoring_hobby" in payload else None,
                 error_code="",
                 error_message="",
             )
@@ -3542,21 +3851,40 @@ def run_pending_storage_migration(
             error_message="",
         )
 
-        target_has_user_content = _root_has_user_content(target_root, config_manager=config_manager)
+        # Never switch roots while leaving the only copy of newer data behind.
+        # This point follows a complete rollback. Conflicts, uncertain commits
+        # and missing sources retain their original recovery paths above.
+        # A sync may have removed the last work from the source after it
+        # was checked. Keep the original root selected on a reader-only build.
+        work_upgrade_required = (
+            "migration_requires_newer_version",
+            "当前版本无法迁移作品。请选回原始目录，更新到支持作品迁移的版本后再发起迁移。",
+        )
+        if _has_recovery_only_content(source_root) or (
+            payload.get("retained_hobby_paths") and not _is_migrated_runtime_entry("companion/hobbies")
+        ):
+            return _finish_failure(*work_upgrade_required)
+
+        target_has_reusable_content = _root_has_reusable_content(target_root, config_manager=config_manager)
         use_existing_target = (
             not resuming_v1_copy
-            and target_has_user_content
+            and target_has_reusable_content
             and selection_source in {"legacy", POLICY_SELECTION_SOURCE_RECOVERED}
         )
-        confirmed_existing_target_content = resuming_v1_copy or bool(
-            payload.get("confirmed_existing_target_content")
-        )
 
-        if target_has_user_content and not use_existing_target and not confirmed_existing_target_content:
-            raise StorageMigrationError(
-                "target_confirmation_required",
-                "目标路径已经包含现有数据，需要先确认覆盖目标中的同名运行时数据目录。",
-            )
+        def _require_target_confirmation() -> None:
+            # A v1 partial copy can account for ordinary target data only.
+            # Works can arrive during staging and require explicit confirmation.
+            if not payload.get("confirmed_existing_target_content") and (
+                (target_has_reusable_content and not use_existing_target and not resuming_v1_copy)
+                or _has_recovery_only_content(target_root)
+            ):
+                raise StorageMigrationError(
+                    "target_confirmation_required",
+                    "目标路径已经包含现有数据，需要先确认覆盖目标中的同名运行时数据目录。",
+                )
+
+        _require_target_confirmation()
 
         # Scheduling and copying are separate processes. Check ownership and
         # unfinished transactions again after shutdown, just before any copy.
@@ -3957,6 +4285,12 @@ def run_pending_storage_migration(
                         "沿用的目标 config 在迁移期间被修改，已停止迁移。",
                     )
 
+            # A sync may have restored works which this build cannot stage.
+            # The caller rolls back any entries already published.
+            if _has_recovery_only_content(source_root):
+                raise StorageMigrationError(*work_upgrade_required)
+            _require_target_confirmation()
+
         _require_sources_unchanged()
 
         # Identical entries become copy evidence, so cleanup may delete their
@@ -3995,7 +4329,7 @@ def run_pending_storage_migration(
         # meantime, and a failure from VERIFYING on keeps the transaction for
         # recovery, so published entries and their backup would be stranded.
         # The dot-named transaction directory does not count as content.
-        if use_existing_target and not _root_has_user_content(
+        if use_existing_target and not _root_has_reusable_content(
             target_root, config_manager=config_manager
         ):
             raise StorageMigrationError(
@@ -4196,7 +4530,7 @@ def run_pending_storage_migration(
                 payload=payload,
                 target_root=target_root,
                 transaction_root=transaction_root,
-                mark_restoring=_mark_restoring,
+                checkpoint=_record_rollback,
             )
             raise
 
@@ -4207,13 +4541,19 @@ def run_pending_storage_migration(
             selection_source=selection_source,
         )
     except StorageMigrationError as exc:
-        if exc.error_code not in {"migration_source_missing", "migration_stage_unreadable"}:
+        if exc.error_code not in {
+            "migration_rollback_required",
+            "migration_source_missing",
+            "migration_stage_unreadable",
+            "migration_hobby_keep_failed",
+        }:
             _cleanup_unpublished_transaction()
         if exc.error_code in {
             "migration_rollback_required",
             "migration_commit_ambiguous",
             "migration_source_missing",
             "migration_stage_unreadable",
+            "migration_hobby_keep_failed",
             "migration_publish_conflict",
         }:
             return _finish_retryable(exc.error_code, exc.message)

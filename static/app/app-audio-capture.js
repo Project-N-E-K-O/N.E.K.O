@@ -2569,22 +2569,17 @@
         S.isRecording = false;
         window.isRecording = false;
         refreshMicLease();
-        window.currentGeminiMessage = null;
 
         // 重置语音模式用户转录合并追踪
         S.lastVoiceUserMessage = null;
         S.lastVoiceUserMessageTime = 0;
 
-        // 清理 AI 回复相关的队列和缓冲区
-        window._realisticGeminiQueue = [];
-        window._realisticGeminiBuffer = '';
-        window._geminiTurnFullText = '';
-        window._geminiTurnEndSealed = false;
-        window._pendingMusicCommand = '';
-        window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-        window.currentTurnGeminiBubbles = [];
-        window._isProcessingRealisticQueue = false;
-        window._realisticProcessingOwner = null;
+        // 清理 AI 回复相关的队列和缓冲区（统一走 AssistantTurnPipeline）
+        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.resetForRecordingStop === 'function') {
+            window.AssistantTurnPipeline.resetForRecordingStop();
+        } else if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.reset === 'function') {
+            window.AssistantTurnPipeline.reset('recording-stop');
+        }
 
         // 停止静音检测
         stopSilenceDetection();

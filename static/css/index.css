@@ -623,8 +623,28 @@ body.neko-game-active [id$="-lock-icon"] {
    于是锁掉回继承的 none、永久点不动（直到一次 goodbye→return 重新设上 auto）。
    这条兜底把锁的静止态钉成可点；拖拽屏蔽（body.neko-model-dragging …!important）、
    游戏态隐藏、教程 preparing 隐藏（均用 !important none）仍能正常压住它。 */
-[id$="-lock-icon"] {
+[id$="-lock-icon"],
+.live2d-trigger-btn,
+.vrm-trigger-btn,
+.mmd-trigger-btn,
+.pngtuber-trigger-btn,
+.live2d-popup,
+.vrm-popup,
+.mmd-popup,
+.pngtuber-popup,
+[data-neko-sidepanel],
+[data-neko-interactive="true"] {
     pointer-events: auto;
+}
+
+/* Unified declarative pointer-events gate (window.NekoPointerGate).
+   Interactive avatar controls opt in via static `pointer-events: auto` above
+   while `html, body { pointer-events: none; }` preserves desktop click-through.
+   Any blocking source adds its token via `NekoPointerGate.blockElement(el, reason)`,
+   which sets `data-neko-pe-blocked="true"` until all blocking tokens clear. */
+[data-neko-pe-blocked="true"],
+[data-neko-pe-blocked="true"] * {
+    pointer-events: none !important;
 }
 
 /* Goodbye 后的 return 入口 Phase 2 改为 CAT1 占位表现，但继续复用原有

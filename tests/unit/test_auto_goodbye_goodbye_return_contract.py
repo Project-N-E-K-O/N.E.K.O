@@ -26,7 +26,7 @@ def test_auto_goodbye_reuses_existing_goodbye_base_chain():
     assert "action: 'start_session'" not in auto_source
     assert "sessionControl.resetSession({" in ui_source
     assert "resetSessionButton.click()" not in ui_source
-    assert "function playModelGoodbyeExit(container, rect)" in ui_source
+    assert "function playModelGoodbyeExit(container" in ui_source
     assert "playModelGoodbyeExit(live2dContainerForGoodbye, savedGoodbyeRect)" in ui_source
     assert "playModelGoodbyeExit(mmdContainer, savedGoodbyeRect)" in ui_source
     assert "playModelGoodbyeExit(vrmContainer, savedGoodbyeRect)" in ui_source
@@ -57,7 +57,7 @@ def test_return_ball_keeps_handle_return_click_semantics():
 
     handle_return_block = _between(
         ui_source,
-        "const handleReturnClick = async (event) => {",
+        "const handleReturnClick = async (event",
         "window.addEventListener('live2d-return-click', handleReturnClick);",
     )
     assert "start_session" not in handle_return_block
@@ -82,7 +82,7 @@ def test_return_clears_all_model_lock_state_instead_of_replaying_a_snapshot():
     ui_source = _read(APP_UI_PATH)
     handle_return_block = _between(
         ui_source,
-        "const handleReturnClick = async (event) => {",
+        "const handleReturnClick = async (event",
         "window.addEventListener('live2d-return-click', handleReturnClick);",
     )
 

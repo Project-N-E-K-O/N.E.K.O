@@ -595,6 +595,7 @@ class TimeIndexedMemory:
         recent_history_manager,
         *,
         engine_admission_check: Callable[[str], bool] | None = None,
+        on_engine_opened: Callable[["TimeIndexedMemory"], None] | None = None,
     ):
         self.engines = {}  # Store {lanlan_name: engine}
         self.db_paths = {} # Store {lanlan_name: db_path}
@@ -603,6 +604,12 @@ class TimeIndexedMemory:
         # One reentrant lock per character serializes engine initialization and release. See _get_engine_lock.
         self._engine_locks: dict[str, threading.RLock] = {}
         self._engine_locks_guard = threading.Lock()
+        # Pure-memory lock synchronizing cross-thread reads/writes of engines,
+        # db_paths, _undisposed_pools, _inflight_engine_opens, and
+        # _on_engine_opened (never held across SQLite I/O or external callbacks).
+        self._state_guard = threading.Lock()
+        self._inflight_engine_opens: int = 0
+        self._on_engine_opened = on_engine_opened
         # {lanlan_name: {connection_string}}: pools whose dispose failed and still hold file handles.
         # Track by connection string rather than deriving from current db_path: rebuilding after path drift overwrites db_path,
         # making the failed pool's key impossible to recover afterward.
@@ -683,6 +690,31 @@ class TimeIndexedMemory:
         with guard:
             return self._engine_locks.setdefault(lanlan_name, threading.RLock())
 
+    def _get_state_guard(self) -> threading.Lock:
+        """Return the pure-memory lock guarding engine bookkeeping (safe for __new__)."""
+        guard = getattr(self, "_state_guard", None)
+        if guard is None:
+            with _ENGINE_LOCK_BOOTSTRAP:
+                guard = getattr(self, "_state_guard", None)
+                if guard is None:
+                    guard = self._state_guard = threading.Lock()
+        return guard
+
+    def set_on_engine_opened(
+        self,
+        callback: Callable[["TimeIndexedMemory"], None] | None,
+    ) -> None:
+        """Attach or replace the callback invoked when an engine open starts or finishes."""
+        with self._get_state_guard():
+            self._on_engine_opened = callback
+
+    def _notify_engine_opening(self) -> None:
+        """Invoke the optional engine-open retracking hook outside _state_guard."""
+        with self._get_state_guard():
+            callback = getattr(self, "_on_engine_opened", None)
+        if callback is not None:
+            callback(self)
+
     def _ensure_engine_exists(
         self,
         lanlan_name: str,
@@ -718,136 +750,161 @@ class TimeIndexedMemory:
         strict: bool = False,
     ) -> bool:
         """Ensure the given character's database engine is initialized, meow~"""
-        if (
-            self._engine_admission_check is not None
-            and not self._engine_admission_check(lanlan_name)
-        ):
-            logger.debug(
-                "[TimeIndexedMemory] 角色 %s 正在删除或改名，拒绝数据库引擎初始化",
-                lanlan_name,
-            )
-            raise CharacterEngineAdmissionError(
-                f"character engine admission is fenced: {lanlan_name}"
-            )
-        if not readonly:
-            self._assert_timeindex_writable(lanlan_name)
-        if lanlan_name in self.engines and lanlan_name in self.db_paths:
-            cached_engine = self.engines[lanlan_name]
-            cached_db_path = str(self.db_paths[lanlan_name])
-            cached_readonly = bool(self._engine_readonly_flags.get(lanlan_name, False))
-
-            # Path-drift defense: rare but possible: storage_policy rewrites selected_root during /reload;
-            # the new instance has reloaded but an async path still holds the old instance,
-            # or a test monkeypatches memory_dir.
-            # If cached db_path differs from the target derived from current memory_dir,
-            # the old SQLAlchemy engine keeps writing to the old file; the frontend sees a database that never
-            # updates (/process's except Exception also swallows SQL errors).
-            # Detect drift and dispose so the creation branch below rebuilds using expected.
-            expected_db_path = db_path
-            if expected_db_path is None:
-                try:
-                    expected_db_path = self._resolve_expected_db_path(lanlan_name, readonly=readonly)
-                except Exception as exc:
-                    logger.debug("[TimeIndexedMemory] 解析 expected db_path 失败，跳过 drift 检查: %s", exc)
-                    expected_db_path = None
-            if expected_db_path and not self._db_paths_equivalent(expected_db_path, cached_db_path):
-                logger.warning(
-                    "[TimeIndexedMemory] 角色 %s 的 db_path 漂移，dispose 重建：cached=%s expected=%s",
-                    lanlan_name, cached_db_path, expected_db_path,
-                )
-                self.dispose_engine(lanlan_name)
-                db_path = expected_db_path
-                # Fall through to the 'create engine' branch below.
-            elif not readonly and cached_readonly and lanlan_name not in self._writable_bootstrapped:
-                logger.debug("[TimeIndexedMemory] 角色 %s 当前为只读引擎，切换为可写引擎后再执行迁移", lanlan_name)
-                self.dispose_engine(lanlan_name)
-                if not db_path:
-                    db_path = cached_db_path
-            else:
-                if readonly or lanlan_name in self._writable_bootstrapped:
-                    return True
-                try:
-                    normalized_db_path, connection_string = self._build_sqlite_connection_string(
-                        str(self.db_paths[lanlan_name]),
-                        readonly=False,
-                    )
-                    self._ensure_tables_exist_with(cached_engine, connection_string, lanlan_name)
-                    self._check_and_migrate_schema(cached_engine, lanlan_name)
-                    self.db_paths[lanlan_name] = normalized_db_path
-                    self._writable_bootstrapped.add(lanlan_name)
-                    self._engine_readonly_flags[lanlan_name] = False
-                    return True
-                except Exception as exc:
-                    logger.exception(f"补跑角色数据库可写初始化失败: {lanlan_name}")
-                    if strict and is_structural_index_error(exc):
-                        raise
-                    return False
-
-        engine = None
-        connection_string = None
+        state_guard = self._get_state_guard()
+        with state_guard:
+            self._inflight_engine_opens = getattr(self, "_inflight_engine_opens", 0) + 1
         try:
-            if not db_path:
-                db_path = self._resolve_expected_db_path(lanlan_name, readonly=readonly)
-                if not db_path:
-                    logger.error(f"[TimeIndexedMemory] 角色 '{lanlan_name}' 无法解析 db_path")
-                    return False
-
-            normalized_db_path, connection_string = self._build_sqlite_connection_string(
-                db_path,
-                readonly=readonly,
-            )
-            if readonly and not os.path.isfile(normalized_db_path):
-                return False
-            engine = create_engine(connection_string)
-            if not readonly:
-                # Complete all initialization/migrations before registering in self.engines,
-                # so a failed engine is not marked 'initialized' and excluded from later repair.
-                self._ensure_tables_exist_with(engine, connection_string, lanlan_name)
-                self._check_and_migrate_schema(engine, lanlan_name)
-                self._writable_bootstrapped.add(lanlan_name)
-            else:
-                self._writable_bootstrapped.discard(lanlan_name)
-            self.db_paths[lanlan_name] = normalized_db_path
-            self.engines[lanlan_name] = engine
-            self._engine_readonly_flags[lanlan_name] = readonly
-            return True
-        except Exception as exc:
-            try:
-                if engine is not None:
-                    engine.dispose()
-            except Exception as cleanup_exc:
+            # Dekker publish-before-admission barrier: retrack this generation
+            # under the runtime's deferred-manager lock BEFORE checking
+            # admission or writability, while holding _get_engine_lock.
+            # Any concurrent release_character() either snapshots this
+            # generation (and blocks on _get_engine_lock until open completes
+            # so it can dispose the handle) or has already fenced admission
+            # before this check runs.
+            self._notify_engine_opening()
+            if (
+                self._engine_admission_check is not None
+                and not self._engine_admission_check(lanlan_name)
+            ):
                 logger.debug(
-                    "[TimeIndexedMemory] 初始化失败后的 engine.dispose 清理失败: %s",
-                    cleanup_exc,
-                )
-            try:
-                existing_engine = self.engines.get(lanlan_name)
-                if existing_engine is engine:
-                    self.engines.pop(lanlan_name, None)
-                    self.db_paths.pop(lanlan_name, None)
-                    self._engine_readonly_flags.pop(lanlan_name, None)
-                    self._writable_bootstrapped.discard(lanlan_name)
-            except Exception as cleanup_exc:
-                logger.debug(
-                    "[TimeIndexedMemory] 初始化失败后的缓存回收清理失败(%s): %s",
+                    "[TimeIndexedMemory] 角色 %s 正在删除或改名，拒绝数据库引擎初始化",
                     lanlan_name,
-                    cleanup_exc,
                 )
-            if connection_string:
-                cached_engine = SQLChatMessageHistory._engine_cache.pop(connection_string, None)
-                if cached_engine is not None and cached_engine is not engine:
+                raise CharacterEngineAdmissionError(
+                    f"character engine admission is fenced: {lanlan_name}"
+                )
+            if not readonly:
+                self._assert_timeindex_writable(lanlan_name)
+            with state_guard:
+                has_cached = lanlan_name in self.engines and lanlan_name in self.db_paths
+                cached_engine = self.engines.get(lanlan_name) if has_cached else None
+                cached_db_path = str(self.db_paths[lanlan_name]) if has_cached else ""
+                cached_readonly = bool(self._engine_readonly_flags.get(lanlan_name, False))
+                cached_bootstrapped = lanlan_name in self._writable_bootstrapped
+            if has_cached:
+                # Path-drift defense: rare but possible: storage_policy rewrites selected_root during /reload;
+                # the new instance has reloaded but an async path still holds the old instance,
+                # or a test monkeypatches memory_dir.
+                # If cached db_path differs from the target derived from current memory_dir,
+                # the old SQLAlchemy engine keeps writing to the old file; the frontend sees a database that never
+                # updates (/process's except Exception also swallows SQL errors).
+                # Detect drift and dispose so the creation branch below rebuilds using expected.
+                expected_db_path = db_path
+                if expected_db_path is None:
                     try:
-                        cached_engine.dispose()
-                    except Exception as cleanup_exc:
-                        logger.debug(
-                            "[TimeIndexedMemory] 初始化失败后的 SQLChatMessageHistory 引擎清理失败(%s): %s",
-                            lanlan_name,
-                            cleanup_exc,
+                        expected_db_path = self._resolve_expected_db_path(lanlan_name, readonly=readonly)
+                    except Exception as exc:
+                        logger.debug("[TimeIndexedMemory] 解析 expected db_path 失败，跳过 drift 检查: %s", exc)
+                        expected_db_path = None
+                if expected_db_path and not self._db_paths_equivalent(expected_db_path, cached_db_path):
+                    logger.warning(
+                        "[TimeIndexedMemory] 角色 %s 的 db_path 漂移，dispose 重建：cached=%s expected=%s",
+                        lanlan_name, cached_db_path, expected_db_path,
+                    )
+                    self.dispose_engine(lanlan_name)
+                    db_path = expected_db_path
+                    # Fall through to the 'create engine' branch below.
+                elif not readonly and cached_readonly and not cached_bootstrapped:
+                    logger.debug("[TimeIndexedMemory] 角色 %s 当前为只读引擎，切换为可写引擎后再执行迁移", lanlan_name)
+                    self.dispose_engine(lanlan_name)
+                    if not db_path:
+                        db_path = cached_db_path
+                else:
+                    if readonly or cached_bootstrapped:
+                        return True
+                    try:
+                        normalized_db_path, connection_string = self._build_sqlite_connection_string(
+                            cached_db_path,
+                            readonly=False,
                         )
-            logger.exception(f"初始化角色数据库引擎失败: {lanlan_name}")
-            if strict and is_structural_index_error(exc):
-                raise
-            return False
+                        self._ensure_tables_exist_with(cached_engine, connection_string, lanlan_name)
+                        self._check_and_migrate_schema(cached_engine, lanlan_name)
+                        with state_guard:
+                            self.db_paths[lanlan_name] = normalized_db_path
+                            self._writable_bootstrapped.add(lanlan_name)
+                            self._engine_readonly_flags[lanlan_name] = False
+                        self._notify_engine_opening()
+                        return True
+                    except Exception as exc:
+                        logger.exception(f"补跑角色数据库可写初始化失败: {lanlan_name}")
+                        if strict and is_structural_index_error(exc):
+                            raise
+                        return False
+
+            engine = None
+            connection_string = None
+            try:
+                if not db_path:
+                    db_path = self._resolve_expected_db_path(lanlan_name, readonly=readonly)
+                    if not db_path:
+                        logger.error(f"[TimeIndexedMemory] 角色 '{lanlan_name}' 无法解析 db_path")
+                        return False
+
+                normalized_db_path, connection_string = self._build_sqlite_connection_string(
+                    db_path,
+                    readonly=readonly,
+                )
+                if readonly and not os.path.isfile(normalized_db_path):
+                    return False
+                engine = create_engine(connection_string)
+                if not readonly:
+                    # Complete all initialization/migrations before registering in self.engines,
+                    # so a failed engine is not marked 'initialized' and excluded from later repair.
+                    self._ensure_tables_exist_with(engine, connection_string, lanlan_name)
+                    self._check_and_migrate_schema(engine, lanlan_name)
+                with state_guard:
+                    if not readonly:
+                        self._writable_bootstrapped.add(lanlan_name)
+                    else:
+                        self._writable_bootstrapped.discard(lanlan_name)
+                    self.db_paths[lanlan_name] = normalized_db_path
+                    self.engines[lanlan_name] = engine
+                    self._engine_readonly_flags[lanlan_name] = readonly
+                self._notify_engine_opening()
+                return True
+            except Exception as exc:
+                try:
+                    if engine is not None:
+                        engine.dispose()
+                except Exception as cleanup_exc:
+                    logger.debug(
+                        "[TimeIndexedMemory] 初始化失败后的 engine.dispose 清理失败: %s",
+                        cleanup_exc,
+                    )
+                try:
+                    with state_guard:
+                        existing_engine = self.engines.get(lanlan_name)
+                        if existing_engine is engine:
+                            self.engines.pop(lanlan_name, None)
+                            self.db_paths.pop(lanlan_name, None)
+                            self._engine_readonly_flags.pop(lanlan_name, None)
+                            self._writable_bootstrapped.discard(lanlan_name)
+                except Exception as cleanup_exc:
+                    logger.debug(
+                        "[TimeIndexedMemory] 初始化失败后的缓存回收清理失败(%s): %s",
+                        lanlan_name,
+                        cleanup_exc,
+                    )
+                if connection_string:
+                    cached_engine = SQLChatMessageHistory._engine_cache.pop(connection_string, None)
+                    if cached_engine is not None and cached_engine is not engine:
+                        try:
+                            cached_engine.dispose()
+                        except Exception as cleanup_exc:
+                            logger.debug(
+                                "[TimeIndexedMemory] 初始化失败后的 SQLChatMessageHistory 引擎清理失败(%s): %s",
+                                lanlan_name,
+                                cleanup_exc,
+                            )
+                logger.exception(f"初始化角色数据库引擎失败: {lanlan_name}")
+                if strict and is_structural_index_error(exc):
+                    raise
+                return False
+        finally:
+            with state_guard:
+                self._inflight_engine_opens = max(
+                    0, getattr(self, "_inflight_engine_opens", 1) - 1
+                )
 
     async def _aensure_engine_exists(self, lanlan_name: str, db_path: str | None = None) -> bool:
         """Async version: offload the blocking engine creation to the thread pool.
@@ -893,15 +950,17 @@ class TimeIndexedMemory:
         rebuild branch, so a transient disposal failure must not pin this
         character to the same failing branch forever.
         """
-        db_path = self.db_paths.get(lanlan_name)
-        engine = self.engines.get(lanlan_name)
+        state_guard = self._get_state_guard()
+        with state_guard:
+            db_path = self.db_paths.get(lanlan_name)
+            engine = self.engines.get(lanlan_name)
+            # Connection strings to process: the two derived from current db_path plus previously recorded failures.
+            connection_strings: set[str] = set(
+                self._undisposed_pools.get(lanlan_name, ())
+            )
         released = engine is not None
         errors: list[Exception] = []
         engine_disposed = engine is None
-        # Connection strings to process: the two derived from current db_path plus previously recorded failures.
-        connection_strings: set[str] = set(
-            self._undisposed_pools.get(lanlan_name, ())
-        )
         if db_path:
             normalized_db_path, readonly_connection_string = self._build_sqlite_connection_string(
                 str(db_path),
@@ -913,7 +972,8 @@ class TimeIndexedMemory:
 
         def _remember_undisposed(keys: set[str]) -> None:
             if keys:
-                self._undisposed_pools.setdefault(lanlan_name, set()).update(keys)
+                with state_guard:
+                    self._undisposed_pools.setdefault(lanlan_name, set()).update(keys)
 
         if engine:
             try:
@@ -930,7 +990,10 @@ class TimeIndexedMemory:
             # loses the pool permanently; retries cannot find it and its handle remains held until process exit.
             cached_engine = SQLChatMessageHistory._engine_cache.get(connection_string)
             if cached_engine is None:
-                self._undisposed_pools.get(lanlan_name, set()).discard(connection_string)
+                with state_guard:
+                    pools = self._undisposed_pools.get(lanlan_name)
+                    if pools is not None:
+                        pools.discard(connection_string)
                 continue
             released = True
             if cached_engine is engine:
@@ -944,22 +1007,69 @@ class TimeIndexedMemory:
                     _remember_undisposed({connection_string})
                     continue
             SQLChatMessageHistory._engine_cache.pop(connection_string, None)
-            self._undisposed_pools.get(lanlan_name, set()).discard(connection_string)
-        if not self._undisposed_pools.get(lanlan_name):
-            self._undisposed_pools.pop(lanlan_name, None)
-        if not (errors and retain_on_failure):
-            self.db_paths.pop(lanlan_name, None)
-            self.engines.pop(lanlan_name, None)
-            self._engine_readonly_flags.pop(lanlan_name, None)
-            self._writable_bootstrapped.discard(lanlan_name)
+            with state_guard:
+                pools = self._undisposed_pools.get(lanlan_name)
+                if pools is not None:
+                    pools.discard(connection_string)
+        with state_guard:
+            if not self._undisposed_pools.get(lanlan_name):
+                self._undisposed_pools.pop(lanlan_name, None)
+            if not (errors and retain_on_failure):
+                self.db_paths.pop(lanlan_name, None)
+                self.engines.pop(lanlan_name, None)
+                self._engine_readonly_flags.pop(lanlan_name, None)
+                self._writable_bootstrapped.discard(lanlan_name)
         if errors:
             raise errors[0]
         return released
 
     def cleanup(self):
-        """Clean up all engine resources, meow~"""
-        for name in list(self.engines.keys()):
-            self.dispose_engine(name)
+        """Clean up all tracked engine resources, including db_paths and undisposed pools."""
+        with self._get_state_guard():
+            names: set[str] = set()
+            for mapping in (
+                getattr(self, "engines", None),
+                getattr(self, "db_paths", None),
+                getattr(self, "_undisposed_pools", None),
+            ):
+                if mapping:
+                    names.update(mapping.keys())
+        first_error: Exception | None = None
+        for name in sorted(names):
+            try:
+                self.dispose_engine(name)
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+                logger.warning(
+                    "[TimeIndexedMemory] cleanup 释放角色 %s 引擎失败（继续清理其余角色）: %s",
+                    name,
+                    exc,
+                )
+        if first_error is not None:
+            raise first_error
+
+    def has_active_engines(self) -> bool:
+        """Return whether this generation holds, tracks, or is opening any SQLite engine.
+
+        Reads ``_inflight_engine_opens``, ``engines``, ``db_paths``, and
+        ``_undisposed_pools`` under ``_state_guard`` so concurrent worker
+        threads creating or disposing engines cannot race iteration or trigger
+        premature eviction mid-open.
+        """
+        with self._get_state_guard():
+            if getattr(self, "_inflight_engine_opens", 0) > 0:
+                return True
+            engines = getattr(self, "engines", None)
+            if engines:
+                return True
+            db_paths = getattr(self, "db_paths", None)
+            if db_paths:
+                return True
+            undisposed = getattr(self, "_undisposed_pools", None)
+            if undisposed:
+                return any(bool(pools) for pools in undisposed.values())
+            return False
 
     def _ensure_tables_exist_with(self, engine, connection_string: str, lanlan_name: str) -> None:
         """

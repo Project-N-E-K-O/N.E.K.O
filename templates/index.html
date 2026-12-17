@@ -41,6 +41,8 @@
     <script src="/static/app/app-terminal-control.js?v={{ static_asset_version }}"></script>
     <!-- 会话控制单一状态源（管理语音/屏幕共享/静音/重置/返回状态与显式动作） -->
     <script src="/static/app/session-control-store.js?v={{ static_asset_version }}"></script>
+    <!-- 应用壳层域注册（零顶层副作用，各域在原槽位经 init.js 显式激活） -->
+    <script src="/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}"></script>
     <!-- 帧率总闸（仅 Electron Pet 窗口生效）：量显示器刷新率，决定 Live2D/VRM/MMD 在
          配置帧率低于刷新率时改用定时器驱动而非 rAF 跳帧。只在本页加载；其它页面不加载
          即保持原行为。详见 static/frame-pacing.js。 -->
@@ -296,6 +298,8 @@
     <script src="/static/libs/pixi.min.js?v={{ static_asset_version }}"></script>
     <script src="/static/libs/index.min.js?v={{ static_asset_version }}"></script>
     <script src="/static/libs/ogg-opus-decoder.min.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-runtime-host.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-3d-ui-anchor.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-core.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-emotion.js?v={{ static_asset_version }}"></script>
     <script src="/static/live2d/live2d-model.js?v={{ static_asset_version }}"></script>
@@ -316,19 +320,16 @@
     <script src="/static/avatar/avatar-ui-menu-power.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-menu-hotkeys.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/cat-resource-registry.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/collision-deformation.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-home-extras"></script>
     <script src="/static/avatar/avatar-ui-buttons/core.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-assets-and-question.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-playground.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-actions-and-audio.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/edge-peek-controller.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-drag-and-subactions.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-journey-and-presentation.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/idle-cat-mind-observations.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-setup.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-buttons.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/cat-edge-lift.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/cat-art-input.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-return.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-ui-buttons/methods-state-and-cleanup.js?v={{ static_asset_version }}"></script>
     <script src="/static/app-social-ui.js?v={{ static_asset_version }}"></script>
@@ -394,18 +395,10 @@
     <script src="/static/app/app-cat-mind-debug.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-desktop-window-sensing.js?v={{ static_asset_version }}"></script>
     <!-- Apply shared physics before evaluating optional edge presentations. -->
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/bootstrap-goodbye-and-toasts.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/model-display.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-transitions.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/return-window-drag.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/surface-floating-controls.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-ui/wrapup-final-guards.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="avatar-ui-buttons-desktop-window"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="ui"></script>
     <script src="/static/app/app-chat-text-utils.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-chat.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-music-dispatch.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-image.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-state.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-chat-avatar-editor.js?v={{ static_asset_version }}"></script>
@@ -434,13 +427,7 @@
     <script src="/static/tutorial/core/timeline-engine.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/core/visual-runtime.js?v={{ static_asset_version }}"></script>
     <script src="/static/tutorial/yui-guide/common.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/bootstrap-resources-and-model-reload.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/composer-voice-sync.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/cross-window-broadcast-and-bridge.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-message-relay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-overlay.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/guide-targets.js?v={{ static_asset_version }}"></script>
-    <script src="/static/app/app-interpage/listeners-and-api.js?v={{ static_asset_version }}"></script>
+    <script src="/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"></script>
     <script src="/static/app/app-proactive.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-settings.js?v={{ static_asset_version }}"></script>
     <script src="/static/avatar/avatar-reaction-bubble.js?v={{ static_asset_version }}"></script>

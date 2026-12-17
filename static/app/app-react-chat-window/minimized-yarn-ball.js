@@ -442,6 +442,7 @@
         };
         header.addEventListener('pointerdown', function (e) {
             if (!webBallActive() || (e.pointerType === 'mouse' && e.button !== 0)) return;
+            if (typeof I.isHostDragActive === 'function' && I.isHostDragActive()) return;
             st.pressed = true;
             wake();
         });

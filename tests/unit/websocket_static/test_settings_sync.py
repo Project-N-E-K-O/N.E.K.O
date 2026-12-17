@@ -405,9 +405,12 @@ def test_cross_window_asr_flip_marks_hydration_and_asr_dirty():
     # receiving window.
     settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
 
     # Flip detection: own-property guard plus strict inequality against S,
     # computed BEFORE applySharedRuntimeSettings mutates S.
@@ -614,7 +617,10 @@ def test_concurrent_asr_toggles_are_totally_ordered_not_swapped():
     # Refusing authority alone is not enough: applySharedRuntimeSettings copies
     # independentAsrEnabled unconditionally, so the losing write must also be
     # dropped from the apply set.
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
     assert "!asrOutranksLocalChoice" in listener_block.split("asrValueIsStale", 1)[1]

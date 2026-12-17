@@ -18,7 +18,23 @@
     var VIEW_SHIFT_EVENT = 'neko:same-window-chat-view-shift';
 
     function isSameWindow() {
-        return typeof I.isSameWindowChatHost === 'function' && I.isSameWindowChatHost();
+        if (typeof I.isSameWindowChatHost === 'function') return !!I.isSameWindowChatHost();
+        if (I.surfaceProtocol && typeof I.surfaceProtocol.isSameWindowHost === 'function') {
+            return !!I.surfaceProtocol.isSameWindowHost();
+        }
+        return false;
+    }
+
+    function readZoomFactor(detail) {
+        var explicit = detail && Number(detail.zoomFactor);
+        if (Number.isFinite(explicit) && explicit > 0) return Math.max(0.25, Math.min(5, explicit));
+        var geo = typeof I.getSurfaceGeometry === 'function'
+            ? I.getSurfaceGeometry()
+            : (I.surfaceProtocol && typeof I.surfaceProtocol.getGeometry === 'function'
+                ? I.surfaceProtocol.getGeometry()
+                : null);
+        var z = geo && Number(geo.zoomFactor);
+        return Number.isFinite(z) && z > 0 ? Math.max(0.25, Math.min(5, z)) : 1;
     }
 
     function shiftInlinePosition(el, dx, dy) {
@@ -47,6 +63,7 @@
         if (!isSameWindow()) return;
         var detail = event && event.detail;
         if (!detail) return;
-        I.applySameWindowViewShift(Number(detail.dx), Number(detail.dy));
+        var zoomFactor = readZoomFactor(detail);
+        I.applySameWindowViewShift(Number(detail.dx) / zoomFactor, Number(detail.dy) / zoomFactor);
     });
 })();

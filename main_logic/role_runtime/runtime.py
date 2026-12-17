@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import suppress
 from typing import TypeVar
 from weakref import ref
@@ -70,9 +71,17 @@ class SessionScope:
 
     def current(
         self, owner: RoleRuntime, revision: int, reload_generation: int, *, allow_start: bool = False,
+        voice_tool: Callable[[], bool] | None = None,
     ) -> bool:
         if (self._session is self._EXPIRED or not owner.current()
-                or owner.input_revision != revision or owner.reload_generation != reload_generation):
+                or owner.reload_generation != reload_generation):
+            return False
+        # Only a read-only query with a separately verified transport owner can
+        # outlive a transcript. An intervening unscoped input is never undone.
+        if voice_tool is not None:
+            if owner._last_unscoped_input > revision or voice_tool() is not True:
+                return False
+        elif owner.input_revision != revision:
             return False
 
         active = getattr(owner.manager, "session", None)
@@ -99,6 +108,7 @@ class RoleRuntime:
         self.kernel = SessionKernel(uid)
         self.root = self.kernel.create("expression", permissions=_ROOT, priority=100, max_bytes=8192)
         self._input_revision = 0
+        self._last_unscoped_input = 0
         self._components: dict[str, object] = {}
         self._closing: asyncio.Task | None = None
 
@@ -221,11 +231,13 @@ def get_runtime(manager) -> RoleRuntime | None:
         raise
     return owner
 
-def interrupt(manager) -> None:
+def interrupt(manager, *, scoped_transcript: bool = False) -> None:
     """Cancel stale role work without allocating a runtime or waiting for cleanup."""
     owner = getattr(manager, "_role_runtime", None)
     if isinstance(owner, RoleRuntime) and owner.current():
         owner._input_revision += 1
+        if not scoped_transcript:
+            owner._last_unscoped_input = owner._input_revision
         owner._notify("interrupt")
 
 

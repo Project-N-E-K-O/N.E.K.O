@@ -100,9 +100,12 @@ def test_cross_window_adopted_values_roll_the_dirty_baseline():
     # user intent with no clock race at all.
     settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
 
     apply_index = listener_block.index("const changed = applySharedRuntimeSettings(incoming);")
     roll_index = listener_block.index("_settingsBaseline[key] = S[key];")
@@ -126,9 +129,12 @@ def test_equal_write_ids_are_broken_by_explicit_asr_intent():
     # makes both delivery orders converge on the user's choice.
     settings_source = APP_SETTINGS_PATH.read_text(encoding="utf-8")
 
+    assert "window.addEventListener('storage', _handleIncomingSharedSettingsEvent);" in settings_source
     listener_block = settings_source.split(
-        "window.addEventListener('storage', function (event) {", 1
-    )[1].split("});", 1)[0]
+        "function _handleIncomingSharedSettingsEvent(event) {", 1
+    )[1].split(
+        "\n    window.addEventListener('storage', _handleIncomingSharedSettingsEvent);", 1
+    )[0]
 
     assert (
         "|| (meta.writeId === _lastAppliedSharedWriteId && asrMarkedExplicit)"

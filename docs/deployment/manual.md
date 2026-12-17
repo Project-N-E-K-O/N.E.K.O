@@ -42,6 +42,8 @@ uv run python -m app.main_server
 uv run python -m app.agent_server
 ```
 
+When run from source, the standalone main server warns about missing or empty frontend entry files and continues. Run the indicated build script in the repository root. Set `NEKO_SKIP_FRONTEND_BUNDLE_CHECK=1` to suppress the warning.
+
 The main UI can load with memory and main, but Agent, hosted-plugin, browser/computer-use, and related capabilities require agent/tool. Split mode does not reproduce launcher fallback ports or coordinated lifecycle behavior.
 
 When launching services manually in split mode, export the same `NEKO_INSTANCE_ID` across all three terminals (or set `NEKO_AUTOSTART_CSRF_TOKEN`). Otherwise each process derives its own random `AUTOSTART_CSRF_TOKEN`, causing internal forwarding from `agent_server` and plugin `console_proxy` to `main_server` to fail with `403` / `502`.

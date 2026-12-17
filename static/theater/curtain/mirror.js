@@ -69,7 +69,7 @@
       o.style.display = '';            // the shell hides it in the pet window at startup
       bind(h);
       try { h.setViewProps(props); } catch (e) { }   // theater projection first: compact is then not saved as a preference
-      try { h.openWindow(); } catch (e) { }
+      try { h.openWindow({ source: 'theater' }); } catch (e) { }
     }
     lastProps = props;
     try { h.setViewProps(props); } catch (e) { }

@@ -1132,7 +1132,7 @@
             return waitForChatHost(30000).then(function (host) {
                 chatHost = host;
                 if (typeof host.openWindow === 'function') {
-                    host.openWindow();
+                    host.openWindow({ source: 'tutorial' });
                 }
                 return host.appendMessage(message);
             }).then(function (result) {

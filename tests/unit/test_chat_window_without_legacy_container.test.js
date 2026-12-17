@@ -1003,19 +1003,15 @@ test('zero-#sidebar/zero-#chat-container runtime runs app.js (#status), app-chat
     filename: 'static/app/app-terminal-control.js',
     timeout: 5000,
   });
-  for (const part of [
-    'bootstrap-goodbye-and-toasts.js',
-    'model-display.js',
-    'return-transitions.js',
-    'return-window-drag.js',
-    'surface-floating-controls.js',
-    'wrapup-final-guards.js',
-  ]) {
-    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-ui', part), 'utf8'), uiCtx, {
-      filename: `static/app/app-ui/${part}`,
-      timeout: 5000,
-    });
-  }
+  const { runMigratedPartInContext } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  const uiBootstrapMod = runMigratedPartInContext('static/app/app-ui/bootstrap-goodbye-and-toasts.js', uiCtx, { repoRoot: ROOT });
+  const uiRt = uiBootstrapMod.createUiRuntime();
+  uiBootstrapMod.initBootstrapGoodbyeAndToasts(uiRt);
+  runMigratedPartInContext('static/app/app-ui/model-display.js', uiCtx, { repoRoot: ROOT }).initModelDisplay(uiRt);
+  runMigratedPartInContext('static/app/app-ui/return-transitions.js', uiCtx, { repoRoot: ROOT }).initReturnTransitions(uiRt);
+  runMigratedPartInContext('static/app/app-ui/return-window-drag.js', uiCtx, { repoRoot: ROOT }).initReturnWindowDrag(uiRt);
+  runMigratedPartInContext('static/app/app-ui/surface-floating-controls.js', uiCtx, { repoRoot: ROOT }).initSurfaceFloatingControls(uiRt);
+  runMigratedPartInContext('static/app/app-ui/wrapup-final-guards.js', uiCtx, { repoRoot: ROOT }).initWrapupFinalGuards(uiRt);
 
   // Final UI guards keep hoisted #status hidden and observed even without #sidebar/#sidebarbox.
   assert.doesNotThrow(() => uiWin.appUi.initFinalUiGuards());
@@ -1078,8 +1074,11 @@ test('static guard: all WEB-PR-2a production files prohibit reintroducing #sideb
     'static/app/app-ui/surface-floating-controls.js',
   ];
 
+  const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
   for (const rel of fullFileTargets) {
-    const src = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    const src = rel.startsWith('static/app/app-ui/')
+      ? readMigratedPartSource(rel, { repoRoot: ROOT })
+      : fs.readFileSync(path.join(ROOT, rel), 'utf8');
     for (const pattern of forbiddenPatterns) {
       const match = src.match(pattern);
       assert.equal(

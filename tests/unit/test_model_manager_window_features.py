@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from tests.node_harness import run_node_script
+from tests.static_app_parts import read_path_or_parts
 
 
 def run_model_manager_node(script: str) -> None:
@@ -760,9 +761,9 @@ def test_yui_model_manager_handoff_opens_fullscreen():
 
 def test_model_manager_hides_main_model_only_while_fully_covered():
     model_manager_source = read_model_manager_source()
-    interpage_source = Path(
-        "static/app/app-interpage/bootstrap-resources-and-model-reload.js"
-    ).read_text(encoding="utf-8")
+    interpage_source = read_path_or_parts(
+        Path("static/app/app-interpage/bootstrap-resources-and-model-reload.js")
+    )
     overlap_start = interpage_source.index("function refreshModelManagerWindowOverlap()")
     overlap_end = interpage_source.index(
         "function scheduleModelManagerWindowOverlapRefresh()", overlap_start
@@ -825,6 +826,8 @@ def test_model_manager_hides_main_model_only_while_fully_covered():
     assert "setModelManagerOverlapModelHidden(false);" in overlap_body
     assert "I.handleHideMainUI(" not in overlap_body
     assert "I.handleShowMainUI(" not in overlap_body
+    assert "handleHideMainUI(" not in overlap_body
+    assert "handleShowMainUI(" not in overlap_body
     assert "#live2d-container" in overlap_style_body
     assert "#pngtuber-container" in overlap_style_body
     assert "#react-chat-window-overlay" not in overlap_style_body
@@ -834,14 +837,14 @@ def test_model_manager_hides_main_model_only_while_fully_covered():
     assert "scheduleModelManagerWindowOverlapRefresh()" in interpage_source
     assert (
         "if (_isModelHostPage()) {\n"
-        "        I.yuiGuideInterpageResources.setInterval("
+        "        rt.yuiGuideInterpageResources.setInterval("
         "refreshModelManagerWindowOverlap, 500);\n"
         "    }"
     ) in interpage_source
     assert "function invalidateModelManagerOverlapBounds()" in interpage_source
     assert "invalidateModelManagerOverlapBounds();" in reload_success_body
-    assert "mainUIHideOwners = Object.create(null)" in interpage_source
-    assert "delete mainUIHideOwners[getMainUIHideOwner(options)]" in interpage_source
+    assert "const mainUIHideOwners: Record<string, boolean> = Object.create(null);" in interpage_source
+    assert "delete mainUIHideOwners[getMainUIHideOwner(normalizedOptions)]" in interpage_source
     assert overlap_body.index("if (!visibleModelManagerStates.length)") < overlap_body.index(
         "getModelManagerActiveModelScreenRect()"
     )

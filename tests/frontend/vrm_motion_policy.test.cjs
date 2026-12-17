@@ -120,13 +120,13 @@ movementAssets.forEach(function (name) {
 assert.equal(allVrmFiles.filter(function (name) { return name.endsWith('.vrma.gz'); }).length, 75 + movementAssets.length);
 assert.equal(allVrmFiles.some(function (name) { return name.endsWith('.vrma'); }), false);
 
+const { readMigratedPartSource } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 const websocketSource = fs.readFileSync(path.join(root, 'static/app/app-websocket.js'), 'utf8');
 const buttonsSource = fs.readFileSync(path.join(root, 'static/app/app-buttons.js'), 'utf8');
 const bridgeSource = fs.readFileSync(path.join(motionRoot, 'bridge.js'), 'utf8');
-const relaySource = fs.readFileSync(
-    path.join(root, 'static/app/app-interpage/guide-message-relay.js'),
-    'utf8'
-);
+const relaySource = readMigratedPartSource('static/app/app-interpage/guide-message-relay.js', {
+    repoRoot: root
+});
 const runtimeSource = fs.readFileSync(path.join(motionRoot, 'runtime.js'), 'utf8');
 assert.equal(websocketSource.includes('_nekoMotionPendingUserText'), false);
 assert.equal(buttonsSource.includes('_nekoMotionPendingUserText'), false);

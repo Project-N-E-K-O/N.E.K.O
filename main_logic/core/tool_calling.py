@@ -326,11 +326,17 @@ class ToolCallingMixin:
 
         use_runtime = role_runtime_enabled()
         invoke_plugin = None
+        invoke_query = None
         if use_runtime:
-            from main_logic.role_runtime.plugin_call import capture
-
             initial_tool = self.tool_registry.get(call.name)
-            invoke_plugin = capture(self, turn_session, call)
+            if call.name == QUERY_TOOL_NAME and self._held_by_builtin(self.tool_registry, call.name):
+                from main_logic.role_runtime.execution import capture_query
+
+                invoke_query = capture_query(self, turn_session, call)
+            else:
+                from main_logic.role_runtime.plugin_call import capture
+
+                invoke_plugin = capture(self, turn_session, call)
         # A captured plugin only acts on admission. Other tools still count
         # at turn close, but keep their own removable mark while the holder
         # may change. A rejected call must not undo another tool's action.
@@ -481,6 +487,8 @@ class ToolCallingMixin:
                         return False
 
                 invoking_session.screen_capture_still_valid = screen_capture_still_valid
+        if invoke_query is not None:
+            return await invoke_query()
         if invoke_plugin is not None:
             if not turn_open():
                 from main_logic.role_runtime.plugin_call import unavailable

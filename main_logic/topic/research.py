@@ -11,8 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from main_logic.research.session import Brief, Budget, Executor, ResearchSession, fit_material
+from main_logic.research.session import Brief, Budget, Executor, ResearchBusy, ResearchSession, fit_material
 from main_logic.research.store import ResearchStore
+from main_logic.role_runtime import resources
 from main_logic.role_runtime.partitions import Partition
 from main_logic.role_runtime.runtime import RoleRuntime
 from main_logic.topic.materials import Fetcher, enrich_topic_materials_online
@@ -29,7 +30,7 @@ class ResearchBinding:
     local_media: Mapping[str, Fetcher] | None = None
 
 
-ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout"]
+ResearchStatus = Literal["cached", "researched", "missing_executor", "fallback", "interrupted", "timeout", "busy"]
 Resolver = Callable[[str], ResearchBinding | None]
 _resolve: Resolver | None = None
 
@@ -81,19 +82,34 @@ class TopicResearch:
         if self._store is not None:
             await asyncio.to_thread(self._clear, name)
 
-    async def prepare(
-        self, name: str, material: dict, lang: str, *,
-        current: Callable[[], bool], fallback: Callable[[dict], Awaitable[None]],
-    ) -> ResearchStatus | None:
-        """Report the actual source without adding internal fields to the candidate."""
+    def _binding(self, name: str) -> ResearchBinding | None:
         resolve = self._resolve or _resolve
         if resolve is None:
             return None
         try:
-            binding = resolve(name)
+            return resolve(name)
         except Exception as exc:
             _LOG.debug("Local topic research unavailable (%s)", type(exc).__name__)
             return None
+
+    def report_state(self, name: str, role_id: str | None) -> Literal["ready", "unavailable", "replaced"]:
+        """Only a live binding can establish that a different role took over."""
+        if role_id is None:  # Ordinary topics have no research binding.
+            return "ready"
+        binding = self._binding(name)
+        if binding is None or not binding.owner.current():
+            return "unavailable"
+        return "ready" if binding.owner.kernel.role_id == role_id else "replaced"
+
+    def owns_report(self, name: str, role_id: str | None) -> bool:
+        return self.report_state(name, role_id) == "ready"
+
+    async def prepare(
+        self, name: str, material: dict, lang: str, *,
+        current: Callable[[], bool], fallback: Callable[[dict], Awaitable[None]],
+    ) -> ResearchStatus | None:
+        """Bind a prepared report to its role until delivery is confirmed."""
+        binding = self._binding(name)
         if binding is None:
             return None
         if binding.execute is None and self._store is None:
@@ -120,15 +136,31 @@ class TopicResearch:
         def live():
             return unchanged() and owner.current()
 
+        loop = asyncio.get_running_loop()
+
         try:
-            async with asyncio.timeout(binding.budget.total):
+            async with asyncio.timeout(binding.budget.total) as budget_timeout:
+                def deadline_reached() -> bool:
+                    when = budget_timeout.when()
+                    return budget_timeout.expired() or (when is not None and loop.time() >= when)
+
                 try:
-                    status, result = await self._run(binding, name, brief, live, unchanged)
+                    status, result = await self._run(
+                        binding, name, brief, live, unchanged,
+                        deadline_reached=deadline_reached,
+                    )
+                except ResearchBusy:
+                    status, result = "busy", None
                 except Exception as exc:
                     _LOG.debug("Local topic research incomplete (%s)", type(exc).__name__)
                     status, result = "fallback", None
                 if not live() or status == "interrupted":
                     return "interrupted"
+                if deadline_reached():
+                    return "timeout"
+                if status == "busy":
+                    # Preserve the floor. A fallback would bypass the shared slot.
+                    return status
                 if result is None:
                     if binding.execute is None:
                         return "missing_executor"
@@ -137,12 +169,19 @@ class TopicResearch:
                     await fallback(result)
                     if not live():
                         return "interrupted"
+                    if deadline_reached():
+                        return "timeout"
                 material.update(result)
+                if status in ("cached", "researched"):
+                    material["_research_role_id"] = owner.kernel.role_id
                 return status
         except TimeoutError:
-            return "timeout"
+            return "interrupted" if not live() else "timeout"
 
-    async def _run(self, binding, name, brief, live, unchanged):
+    async def _run(
+        self, binding, name, brief, live, unchanged, *,
+        deadline_reached: Callable[[], bool] = lambda: False,
+    ):
         owner = binding.owner
         role_id = owner.kernel.role_id
         store = None if None in self._uncleared or name in self._uncleared else self._store
@@ -156,15 +195,21 @@ class TopicResearch:
                     saved = None
                 if saved is not None or not active():
                     return saved, True
-            if binding.execute is None:
+            if binding.execute is None or deadline_reached():
                 return None, False
-            finding = await ResearchSession(binding.budget).run(brief, binding.execute)
+            session = ResearchSession(
+                binding.budget,
+                attempt=lambda: resources.inference_budget.attempt(role_id, "research"),
+            )
+            finding = await session.run(brief, binding.execute)
             return finding, False
 
         with _PARTITION.work(owner, preemptible=True) as branch:
             result = await _PARTITION.wait_read(owner, branch, collect, current=live)
             if result is None or not live():
                 return "interrupted", None  # Never revive this attempt with the fallback.
+            if deadline_reached():
+                return "timeout", None
             finding, cached = result
             if finding is None:
                 return "fallback", None
@@ -183,6 +228,8 @@ class TopicResearch:
                         links.append(row)
             if not live():
                 return "interrupted", None
+            if deadline_reached():
+                return "timeout", None
             fit_material(material, _PARTITION.max_bytes)
             version = owner.kernel.publish(
                 branch, material, ttl=_PARTITION.ttl, expected_revision=0

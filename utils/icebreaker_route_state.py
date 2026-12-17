@@ -14,9 +14,15 @@ from __future__ import annotations
 import asyncio
 from collections.abc import MutableMapping
 import time
-from typing import Dict
+from typing import Any, Dict
 
-from utils.takeover_lease import get_takeover_lease_registry
+from utils.takeover_lease import (
+    ICEBREAKER_IDLE_TTL_SECONDS,
+    _validate_optional_ttl_seconds,
+    get_takeover_lease_registry,
+)
+
+_DEFAULT_TTL: Any = object()
 
 
 _icebreaker_route_states: MutableMapping[str, dict] = (
@@ -43,43 +49,79 @@ def _public_icebreaker_route_state(state: dict | None) -> dict:
     return {k: v for k, v in state.items() if not str(k).startswith("_")}
 
 
-def _get_active_icebreaker_route_state(lanlan_name: str) -> dict | None:
-    state = _icebreaker_route_states.get(_icebreaker_state_key(lanlan_name))
-    return state if state and state.get("icebreaker_active") else None
+def _get_active_icebreaker_route_state(
+    lanlan_name: str,
+    *,
+    now: float | None = None,
+) -> dict | None:
+    return get_takeover_lease_registry().get_icebreaker_state(lanlan_name, now=now)
 
 
-def is_icebreaker_route_active(lanlan_name: str) -> bool:
-    return _get_active_icebreaker_route_state(lanlan_name) is not None
+def is_icebreaker_route_active(lanlan_name: str, *, now: float | None = None) -> bool:
+    return _get_active_icebreaker_route_state(lanlan_name, now=now) is not None
 
 
-def get_active_icebreaker_route_session_id(lanlan_name: str) -> str:
-    state = _get_active_icebreaker_route_state(lanlan_name)
+def get_active_icebreaker_route_session_id(
+    lanlan_name: str,
+    *,
+    now: float | None = None,
+) -> str:
+    state = _get_active_icebreaker_route_state(lanlan_name, now=now)
     return str(state.get("session_id") or "") if state else ""
 
 
-def activate_icebreaker_route(lanlan_name: str, session_id: str) -> dict:
-    now = time.time()
-    state = {
+def activate_icebreaker_route(
+    lanlan_name: str,
+    session_id: str,
+    *,
+    ttl_seconds: float | None = _DEFAULT_TTL,
+    now: float | None = None,
+) -> dict:
+    """Activate an icebreaker route backed by a ``TakeoverKind.ICEBREAKER`` lease.
+
+    Defaults to ``ICEBREAKER_IDLE_TTL_SECONDS`` based on monotonic
+    ``last_activity`` tracking so abandoned tabs self-heal; callers may pass
+    explicit ``ttl_seconds=None`` (unbounded) or a custom finite non-negative
+    duration when needed.
+    """
+    resolved_ttl: float | None = ICEBREAKER_IDLE_TTL_SECONDS
+    has_explicit_ttl = ttl_seconds is not _DEFAULT_TTL
+    if has_explicit_ttl:
+        resolved_ttl = _validate_optional_ttl_seconds(ttl_seconds, allow_none=True)
+
+    wall_now = time.time()
+    mono_now = time.monotonic() if now is None else float(now)
+    key = _icebreaker_state_key(lanlan_name)
+    state: dict[str, Any] = {
         "icebreaker_active": True,
-        "lanlan_name": _icebreaker_state_key(lanlan_name),
+        "lanlan_name": key,
         "session_id": str(session_id or "default"),
-        "started_at": now,
-        "last_activity": now,
+        "started_at": wall_now,
+        "last_activity": wall_now,
         "source": "new_user_icebreaker",
+        "_last_activity_monotonic": mono_now,
     }
-    _icebreaker_route_states[_icebreaker_state_key(lanlan_name)] = state
+    if has_explicit_ttl:
+        state["_idle_ttl_seconds"] = resolved_ttl
+    get_takeover_lease_registry()._set_icebreaker_state(key, state, now=mono_now)
     return state
 
 
-def touch_icebreaker_route(state: dict | None) -> None:
-    if state:
-        state["last_activity"] = time.time()
-        lanlan_name = state.get("lanlan_name")
-        if lanlan_name:
-            get_takeover_lease_registry().touch_icebreaker_lease(
-                str(lanlan_name),
-                state=state,
-            )
+def touch_icebreaker_route(state: dict | None, *, now: float | None = None) -> bool:
+    """Refresh ``last_activity`` and the bound ``ICEBREAKER`` lease TTL."""
+    if not state:
+        return False
+    lanlan_name = state.get("lanlan_name")
+    if lanlan_name:
+        refreshed = get_takeover_lease_registry().touch_icebreaker_lease(
+            str(lanlan_name),
+            state=state,
+            now=now,
+        )
+        if not refreshed:
+            return False
+    state["last_activity"] = time.time()
+    return True
 
 
 def finalize_icebreaker_route(lanlan_name: str, session_id: str = "", reason: str = "") -> dict | None:

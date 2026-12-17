@@ -580,15 +580,25 @@ var userLanguageMutationSeq = 0;
  */
 function commitUserLanguage(lang, options) {
     userLanguageMutationSeq += 1;
+    var shouldPersist = !options || options.persist !== false;
     var next = applySharedSubtitleSettings({
         userLanguage: normalizeLanguageCode(lang)
     }, {
         source: options && options.source ? options.source : 'subtitle-language',
-        persist: !options || options.persist !== false
+        persist: shouldPersist
     });
     userLanguage = next.userLanguage;
     if (options && options.saveSettings === false) {
         return userLanguage;
+    }
+    if (shouldPersist) {
+        if (window.appState && typeof window.appState === 'object') {
+            window.appState.userLanguage = userLanguage;
+        }
+        if (typeof window.appSettings !== 'undefined'
+            && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+            window.appSettings.markUserDirtySettingsKeys(['userLanguage']);
+        }
     }
     if (typeof window.appSettings !== 'undefined' && window.appSettings.saveSettings) {
         window.appSettings.saveSettings();
@@ -1439,12 +1449,24 @@ window.subtitleBridge = {
     setSubtitleEnabled: function(enabled, options) {
         var requestOptions = options || {};
         subtitleEnabled = !!enabled;
+        var shouldPersist = requestOptions.persist !== false;
+        var source = requestOptions.source || 'subtitle-bridge-set-enabled';
         applySharedSubtitleSettings({
             subtitleEnabled: subtitleEnabled
         }, {
-            persist: requestOptions.persist !== false,
-            source: requestOptions.source || 'subtitle-bridge-set-enabled'
+            persist: shouldPersist,
+            source: source
         });
+        if (shouldPersist) {
+            if (window.appState && typeof window.appState === 'object') {
+                window.appState.subtitleEnabled = subtitleEnabled;
+            }
+            if (requestOptions.saveSettings !== false
+                && typeof window.appSettings !== 'undefined'
+                && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+                window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled']);
+            }
+        }
 
         if (subtitleEnabled) {
             showSubtitleWithoutOriginalAndRestartCurrentTurn();
@@ -1453,7 +1475,7 @@ window.subtitleBridge = {
             hideSubtitle();
         }
         syncSettingsPanel();
-        syncSubtitleRenderState(requestOptions.source || 'subtitle-bridge-set-enabled');
+        syncSubtitleRenderState(source);
     },
     /** 完整切换：翻转开关 + 执行运行时副作用（隐藏/补显字幕，并在开启时翻译当前文本） */
     toggle: function() {
@@ -1463,6 +1485,13 @@ window.subtitleBridge = {
         }, {
             source: 'subtitle-bridge-toggle'
         });
+        if (window.appState && typeof window.appState === 'object') {
+            window.appState.subtitleEnabled = subtitleEnabled;
+        }
+        if (typeof window.appSettings !== 'undefined'
+            && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
+            window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled'], { force: true });
+        }
         if (typeof window.appSettings !== 'undefined' && window.appSettings.saveSettings) {
             window.appSettings.saveSettings();
         }

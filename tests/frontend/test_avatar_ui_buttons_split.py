@@ -7,6 +7,8 @@ import pytest
 from PIL import Image, ImageChops
 from playwright.sync_api import Page, expect
 
+from tests.static_app_parts import add_js_parts, add_migrated_domain_bundle
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 AVATAR_UI_BUTTONS_DIR = PROJECT_ROOT / "static" / "avatar" / "avatar-ui-buttons"
@@ -53,8 +55,10 @@ def _non_background_bbox(page: Page, background: tuple[int, int, int]) -> tuple[
     return box
 
 
-AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
+LEGACY_AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/index.html",
+)
+SUBPAGE_AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
     PROJECT_ROOT / "templates/card_maker.html",
     PROJECT_ROOT / "templates/character_card_manager.html",
     PROJECT_ROOT / "templates/drawing_guess.html",
@@ -64,7 +68,7 @@ AVATAR_UI_BUTTON_TEMPLATE_PATHS = (
 )
 
 
-@pytest.mark.parametrize("template_path", AVATAR_UI_BUTTON_TEMPLATE_PATHS)
+@pytest.mark.parametrize("template_path", LEGACY_AVATAR_UI_BUTTON_TEMPLATE_PATHS)
 def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
     template = template_path.read_text(encoding="utf-8")
     script_positions = [
@@ -74,35 +78,51 @@ def test_avatar_button_parts_load_in_dependency_order(template_path: Path):
     assert script_positions == sorted(script_positions)
 
 
-@pytest.mark.parametrize("viewport", VIEWPORTS)
-@pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
-def test_avatar_button_parts_smoke_each_backend_and_layout(
+@pytest.mark.parametrize("template_path", SUBPAGE_AVATAR_UI_BUTTON_TEMPLATE_PATHS)
+def test_subpage_avatar_buttons_base_bundle_loads_before_domain_init(template_path: Path):
+    template = template_path.read_text(encoding="utf-8")
+    for part_name in AVATAR_UI_BUTTON_PART_NAMES:
+        assert f"/static/avatar/avatar-ui-buttons/{part_name}" not in template
+    bundle_pos = template.index("/static/dist/app-shell/neko-avatar-buttons-base.iife.js")
+    init_pos = template.index('data-init-domain="avatar-ui-buttons-base"')
+    assert bundle_pos < init_pos
+    assert "/static/dist/app-shell/neko-pet-shell.iife.js" not in template
+
+
+def _run_avatar_buttons_smoke_click_and_layout(
     page: Page,
     viewport: dict[str, int],
     prefix: str,
     manager_name: str,
     backend_script: Path,
-):
+    *,
+    loader: str,
+) -> None:
+    """Exercise toolbar layout, scaled icon geometry, and return-button clicks."""
     page.set_viewport_size(viewport)
     page.set_content("<main id='smoke-root'></main>")
     page.evaluate(
         """
-        () => {
-            window.APP_VERSION = 'split-smoke';
+        (version) => {
+            window.APP_VERSION = version;
             window.t = (key) => key;
             window.__NEKO_MULTI_WINDOW__ = true;
         }
-        """
+        """,
+        "base-bundle-smoke" if loader == "bundle" else "split-smoke",
     )
     page.add_script_tag(content=f"class {manager_name} {{}}; window.{manager_name} = {manager_name};")
 
-    part_paths = tuple(AVATAR_UI_BUTTONS_DIR / name for name in AVATAR_UI_BUTTON_PART_NAMES)
-    assert all(path.is_file() for path in part_paths)
-    for part_path in part_paths:
-        page.add_script_tag(path=str(part_path))
+    if loader == "bundle":
+        add_migrated_domain_bundle(page, "avatar-ui-buttons-base")
+    else:
+        part_paths = tuple(AVATAR_UI_BUTTONS_DIR / name for name in AVATAR_UI_BUTTON_PART_NAMES)
+        assert all(path.is_file() for path in part_paths)
+        for part_path in part_paths:
+            page.add_script_tag(path=str(part_path))
     page.add_script_tag(path=str(backend_script))
 
-    page.evaluate(
+    setup_result = page.evaluate(
         """
         ({ prefix, managerName }) => {
             const Manager = window[managerName];
@@ -127,10 +147,23 @@ def test_avatar_button_parts_smoke_each_backend_and_layout(
             window.addEventListener(`${prefix}-return-click`, () => {
                 window.__avatarReturnClicks += 1;
             });
+            return {
+                hasRegistry: Boolean(window.NekoCatResourceRegistry),
+                hasMixin: typeof AvatarButtonMixin !== 'undefined' && Boolean(AvatarButtonMixin),
+                hasWinMixin: Boolean(window.AvatarButtonMixin),
+                toolbarId: toolbar.id,
+                returnId: returnContainer.id,
+            };
         }
         """,
         {"prefix": prefix, "managerName": manager_name},
     )
+    assert setup_result["hasRegistry"] is True
+    assert setup_result["hasMixin"] is True
+    if loader == "bundle":
+        assert setup_result["hasWinMixin"] is True
+    assert setup_result["toolbarId"] == f"{prefix}-floating-buttons"
+    assert setup_result["returnId"] == f"{prefix}-return-button-container"
 
     toolbar = page.locator(f"#{prefix}-floating-buttons")
     main_button = page.locator(f"#{prefix}-btn-mic")
@@ -183,6 +216,44 @@ def test_avatar_button_parts_smoke_each_backend_and_layout(
         prefix,
     )
     expect(toolbar).to_be_hidden()
+
+
+@pytest.mark.parametrize("viewport", VIEWPORTS)
+@pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
+def test_avatar_buttons_base_bundle_smoke_each_backend(
+    page: Page,
+    viewport: dict[str, int],
+    prefix: str,
+    manager_name: str,
+    backend_script: Path,
+):
+    _run_avatar_buttons_smoke_click_and_layout(
+        page,
+        viewport,
+        prefix,
+        manager_name,
+        backend_script,
+        loader="bundle",
+    )
+
+
+@pytest.mark.parametrize("viewport", VIEWPORTS)
+@pytest.mark.parametrize("prefix,manager_name,backend_script", BACKENDS)
+def test_avatar_button_parts_smoke_each_backend_and_layout(
+    page: Page,
+    viewport: dict[str, int],
+    prefix: str,
+    manager_name: str,
+    backend_script: Path,
+):
+    _run_avatar_buttons_smoke_click_and_layout(
+        page,
+        viewport,
+        prefix,
+        manager_name,
+        backend_script,
+        loader="legacy",
+    )
 
 
 def test_non_square_visual_actions_keep_return_surfaces_pixel_anchor(page: Page):
@@ -1118,12 +1189,7 @@ def playground_gesture_page(playground_lifecycle_page: Page):
         });
         window.addEventListener('neko:idle-return-ball-state', event => desktopBridgeFacts.push(event.detail));
         window.appInterpage = {nekoBroadcastChannel: {postMessage: fact => desktopChannelFacts.push(fact)}};
-        window.__appUiParts = {
-            normalizeNekoGoodbyeIdleAppearance: value => value === 'ball' ? 'ball' : 'cat',
-            getVisibleIdleReturnBallContainer: () => container,
-            NEKO_GOODBYE_IDLE_APPEARANCE_BALL: 'ball',
-            NEKO_GOODBYE_IDLE_APPEARANCE_ATTR: 'data-neko-goodbye-idle-appearance'
-        };
+        window.appState = window.appState || { dom: {} };
         container.setAttribute('data-neko-return-visible', 'true');
     }""")
     page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-auto-goodbye.js"))
@@ -1135,7 +1201,7 @@ def playground_gesture_page(playground_lifecycle_page: Page):
             nekoAutoGoodbye.setVisualTier(tier, {source: 'gesture-test'});
         };
     }""")
-    page.add_script_tag(path=str(PROJECT_ROOT / "static/app/app-ui/return-transitions.js"))
+    add_js_parts(page, PROJECT_ROOT / "static/app/app-ui")
     yield page
     assert errors == []
 
@@ -1150,7 +1216,7 @@ def _point_at_return_cat(page: Page) -> tuple[float, float]:
 
 def test_window_top_cat_can_retry_drag_after_a_cancelled_press(playground_lifecycle_page: Page):
     page = playground_lifecycle_page
-    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "edge-peek-controller.js"))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""() => {
         window.edgePeekLockEnabled = true;
         container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
@@ -1813,7 +1879,7 @@ def test_hiss_keeps_visible_feet_and_hit_area_on_idle_baseline(playground_lifecy
             _reclampActiveNekoIdleCat1PlaygroundBodies();
         }""")
         page.wait_for_function("catBody.grounded && session.frame === 0")
-    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "cat-art-input.js"))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""() => {
         container.setAttribute('data-neko-return-visible', 'true');
         container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');
@@ -1866,7 +1932,7 @@ def test_cat_pixel_hit_area_tracks_reaction_and_hiss(playground_lifecycle_page: 
         route.fulfill(path=str(asset), content_type="application/octet-stream")
 
     page.route("https://neko.test/static/assets/cat-resources/**/*.webp*", serve_webp)
-    page.add_script_tag(path=str(AVATAR_UI_BUTTONS_DIR / "cat-art-input.js"))
+    add_migrated_domain_bundle(page, "avatar-ui-buttons-home-extras")
     page.evaluate("""() => {
         container.setAttribute('data-neko-return-visible', 'true');
         container.setAttribute('data-neko-goodbye-idle-appearance', 'cat');

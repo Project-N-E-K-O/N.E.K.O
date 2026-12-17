@@ -71,9 +71,9 @@ def test_character_switch_clears_goodbye_state_only_after_commit():
 def test_app_ui_exposes_shared_return_ball_hide_helper():
     source = read_js_parts(APP_UI_PATH)
 
-    assert "function hideReturnBallContainer(container, reason = 'return-ball-hide')" in source
+    assert "function hideReturnBallContainer(container" in source
     assert "scheduleIdleReturnBallDesktopBridge(reason || 'return-ball-hide', container)" in source
-    assert "window.hideNekoReturnBallContainer = hideReturnBallContainer" in source
+    assert "window.hideNekoReturnBallContainer = rt.hideReturnBallContainer" in source
     assert "window.hideAllNekoReturnBallContainers = function(reason = 'return-ball-hide')" in source
     assert "ensureMultiWindowReturnBallDrag(null)" in source
 
@@ -100,7 +100,8 @@ def test_character_switch_does_not_restore_full_container_pointer_events():
 
     assert "live2dContainer2.style.setProperty('pointer-events', 'none', 'important');" in interpage_source
     assert "live2dCanvas2.style.pointerEvents = 'auto';" in interpage_source
-    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto');" in app_ui_source
+    assert "live2dCanvas.style.setProperty('pointer-events', 'auto', 'important');" not in app_ui_source
 
 
 def test_character_model_switch_repeated_paths_keep_only_model_entities_interactive():

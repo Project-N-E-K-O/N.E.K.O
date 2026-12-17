@@ -62,6 +62,11 @@ import uuid
 from typing import Any
 from ..shared_state import get_session_manager
 from utils.game_route_state import _game_route_states, _route_state_key
+from utils.takeover_lease import (
+    TakeoverKind,
+    TakeoverLease,
+    get_takeover_lease_registry,
+)
 
 
 _GAME_ROUTE_ACTIVATION_LOG_LIMIT = 32
@@ -71,6 +76,24 @@ _TAKEOVER_CALLBACK_INBOX_KEY = "_takeover_callback_inbox"
 # Route-state slot for the SessionManager.acquire_takeover token; every exit
 # path releases exactly this token (a stale token releases nothing).
 _TAKEOVER_TOKEN_KEY = "_takeover_token"
+# Route-state slot for the explicit TakeoverKind.GAME TakeoverLease handle.
+_TAKEOVER_LEASE_KEY = "_takeover_lease"
+
+
+def _release_game_route_lease(state: dict) -> bool:
+    """Release the TakeoverLease bound to ``state`` if it still owns the character slot."""
+    lease = state.pop(_TAKEOVER_LEASE_KEY, None)
+    if isinstance(lease, TakeoverLease):
+        return lease.release()
+    lanlan_name = str(state.get("lanlan_name") or "")
+    if not lanlan_name:
+        return False
+    existing = get_takeover_lease_registry().get_exclusive_lease(
+        lanlan_name, kind=TakeoverKind.GAME
+    )
+    if existing is not None and existing.payload.get("state") is state:
+        return existing.release()
+    return False
 
 
 def _clear_route_activity_flags(state: dict) -> None:
@@ -79,6 +102,9 @@ def _clear_route_activity_flags(state: dict) -> None:
     state["game_external_voice_route_active"] = False
     state["game_external_text_route_active"] = False
     state["heartbeat_enabled"] = False
+    lease = state.get(_TAKEOVER_LEASE_KEY)
+    if isinstance(lease, TakeoverLease):
+        lease.enter_draining()
 
 
 def _close_takeover_callback_inbox(state: dict, mgr=None, *, handoff: bool = True) -> None:
@@ -118,11 +144,20 @@ def _release_route_takeover(state: dict, mgr=None) -> bool:
     must be left alone too.
     """
     takeover_token = state.get(_TAKEOVER_TOKEN_KEY)
-    released = mgr.release_takeover(takeover_token) if mgr is not None else False
-    # Drop the token only after the release call returned (without a manager
-    # there is nothing to release it on): if the release raised, the token
-    # stays on the state so a later sweep can still release it.
-    state.pop(_TAKEOVER_TOKEN_KEY, None)
+    if mgr is not None:
+        released = mgr.release_takeover(takeover_token)
+        # Drop the token only after the release call returned: if the release
+        # raised, the token stays on the state so a later sweep can still release it.
+        state.pop(_TAKEOVER_TOKEN_KEY, None)
+        _release_game_route_lease(state)
+    else:
+        released = False
+        # Release the lease before dropping the token so any lease on_release hook
+        # still sees the token as current and unmutes the bound SessionManager.
+        try:
+            _release_game_route_lease(state)
+        finally:
+            state.pop(_TAKEOVER_TOKEN_KEY, None)
     takeover_owner = getattr(mgr, "takeover_owner", None)
     handoff = released or not callable(takeover_owner) or takeover_owner() is None
     _close_takeover_callback_inbox(state, mgr, handoff=handoff)
@@ -373,9 +408,24 @@ def _activate_game_route(
     session_id: str,
     lanlan_name: str,
     last_full_dialogue_count: int | None = None,
+    *,
+    allow_same_kind_supersede: bool = True,
 ) -> dict:
     state = _build_route_state(game_type, session_id, lanlan_name, last_full_dialogue_count)
-    _game_route_states[_route_state_key(lanlan_name, game_type)] = state
+    lease = get_takeover_lease_registry().acquire(
+        lanlan_name,
+        TakeoverKind.GAME,
+        owner_id=str(session_id or game_type or ""),
+        allow_same_kind_supersede=allow_same_kind_supersede,
+        payload={"state": state},
+    )
+    state[_TAKEOVER_LEASE_KEY] = lease
+    try:
+        _game_route_states[_route_state_key(lanlan_name, game_type)] = state
+    except BaseException:
+        state.pop(_TAKEOVER_LEASE_KEY, None)
+        lease.release()
+        raise
     logger.info(
         "🎮 游戏路由已激活: game=%s session=%s lanlan=%s before=%s active=%s",
         game_type,

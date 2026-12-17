@@ -37,8 +37,9 @@ test('mirror inputs carry the session of the box shown, and the runtime drops ot
     let chan = null;
     class Chan { constructor() { chan = this; } postMessage(m) { sent.push(JSON.parse(JSON.stringify(m))); } }
     const handlers = {};
+    const openWindowCalls = [];
     const host = {
-        setViewProps() {}, openWindow() {}, closeWindow() {},
+        setViewProps() {}, openWindow(opts) { openWindowCalls.push(opts); }, closeWindow() {},
         setOnTheaterSubmit(fn) { handlers.submit = fn; },
         setOnTheaterSuggestedInputSelect(fn) { handlers.choice = fn; },
         setOnTheaterEnd(fn) { handlers.end = fn; },
@@ -53,6 +54,7 @@ test('mirror inputs carry the session of the box shown, and the runtime drops ot
         createElement: () => ({}), head: { appendChild() {} } };
     vm.runInContext(mirrorSource, vm.createContext(Object.assign(window, { document })));
     chan.onmessage({ data: { t: 'props', sessionId: 'x', props: { theaterPresentation: { active: true } } } });
+    assert.deepEqual(JSON.parse(JSON.stringify(openWindowCalls)), [{ source: 'theater' }]);
     handlers.submit('hello');
     handlers.choice('go left');
     assert.deepEqual(sent.filter((m) => m.t === 'submit' || m.t === 'choice').map((m) => m.sessionId), ['x', 'x']);

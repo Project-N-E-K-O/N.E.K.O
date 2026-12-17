@@ -6,6 +6,7 @@ const vm = require('node:vm');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 function classList() {
   const names = new Set();
   return { add: (...values) => values.forEach(value => names.add(value)),
@@ -163,7 +164,11 @@ function runtime(tier = 'cat1', { playground = true, catOnly = false } = {}) {
   Object.assign(state, { active: playground, released: !playground, container, button,
     phase: 'settled', frame: 0, catOnly, yarnEnabled: !catOnly,
     bodies: new Map([['cat', body], ...(!catOnly ? [['yarn', yarn]] : [])]) });
-  vm.runInContext(fs.readFileSync(path.join(avatar, 'idle-desktop-window-gravity.js'), 'utf8'), context, { filename: 'idle-desktop-window-gravity.js' });
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowGravity();
   window.dispatchEvent({ type: 'neko:idle-cat1-playground-state', detail: { active: playground } });
   const demotions = [];
   window.nekoAutoGoodbye = { demoteVisualTierToCat1(reason) {

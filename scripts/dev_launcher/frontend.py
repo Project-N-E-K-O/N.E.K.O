@@ -15,6 +15,16 @@ from collections import deque
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from launcher_core.frontend_bundles import (
+    BundleIssue,
+    BundleValidationReport,
+    bundle_names_for_projects,
+    bundle_output_mtimes,
+    bundle_outputs_missing,
+    find_unrefreshed_stale_bundles,
+    format_bundle_issues,
+    validate_frontend_bundles,
+)
 from scripts.maintain_local import BUILD_OUTPUTS
 
 from .config import DEFAULT_UV_SYNC_TIMEOUT_SECONDS, LauncherConfig
@@ -44,8 +54,15 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
     for path in paths:
         if path.startswith("frontend/"):
             return True
-        if path == "static/plugin-ui-sdk/display.js":
-            # plugin-manager's hosted UI kit embeds this external source via ?raw.
+        if path in {
+            "static/plugin-ui-sdk/display.js",
+            "static/css/neko-ui.css",
+            "static/neko-ui.js",
+        }:
+            # plugin-manager's Vite config embeds these external static sources at build time.
+            return True
+        if path.startswith("static/assets/ui/"):
+            # plugin-manager bundles @neko-ui-assets from static/assets/ui/.
             return True
         if path.endswith(".png") and path.startswith(
             ("static/assets/tutorial/highlight/", "static/assets/tutorial/ghost-cursor/")
@@ -65,14 +82,24 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
 
 
 def frontend_outputs_missing(repo: Path) -> bool:
-    """True when one of ``maintain_local.BUILD_OUTPUTS`` is absent or empty."""
-    for relative in BUILD_OUTPUTS:
-        path = repo / relative
-        if not path.exists():
-            return True
-        if path.is_dir() and not any(path.iterdir()):
-            return True
-    return False
+    """True when any required frontend dist artifact is missing or empty."""
+    return bundle_outputs_missing(repo)
+
+
+def synthetic_missing_outputs_report(repo: Path) -> BundleValidationReport:
+    """Fallback report when ``frontend_outputs_missing`` signalled missing dist without file detail."""
+    return BundleValidationReport(
+        root=repo,
+        issues=(
+            BundleIssue(
+                bundle="frontend",
+                code="missing_output",
+                summary="One or more required frontend dist outputs are missing or empty",
+            ),
+        ),
+        checked_bundles=(),
+        skipped=False,
+    )
 
 
 def sync_dependencies(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> bool:
@@ -145,6 +172,7 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
         bus.write(f"（模拟）将执行 {script.name}")
         return True
     bus.write(f"前端源码有变化，执行 {script.name} …")
+    before_output_mtimes = bundle_output_mtimes(repo)
     command = [str(script)] if sys.platform != "win32" else ["cmd", "/c", str(script)]
     process_options = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
@@ -160,13 +188,40 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
         exit_code = process.wait(timeout=config.frontend.build_timeout_seconds)
     except subprocess.TimeoutExpired:
         _kill_build_tree(process, bus)
-        bus.write("前端构建超时，继续用现有产物启动")
+        bus.write("前端构建超时，将校验现有前端产物状态")
         return False
     except BaseException:
         _kill_build_tree(process, bus)
         raise
     if exit_code != 0:
-        bus.write(f"前端构建失败（exit {exit_code}），继续用现有产物启动")
+        bus.write(f"前端构建失败（exit {exit_code}），将校验现有前端产物状态")
+        return False
+    # Verify required dist outputs and template/manifest contracts across every
+    # bundle (without Vite dev-server exemption) before declaring a full build
+    # complete and clearing pending build flags.
+    validation = validate_frontend_bundles(
+        repo,
+        check_missing=True,
+        check_freshness=False,
+        check_templates=True,
+    )
+    unrefreshed_issues, freshness_warnings = find_unrefreshed_stale_bundles(
+        repo,
+        before_output_mtimes=before_output_mtimes,
+    )
+    for warning in freshness_warnings:
+        bus.write(f"提示：{warning}")
+    combined_issues = (*validation.issues, *unrefreshed_issues)
+    if combined_issues:
+        combined_report = BundleValidationReport(
+            root=validation.root,
+            issues=combined_issues,
+            checked_bundles=validation.checked_bundles,
+            skipped=False,
+        )
+        bus.write("前端构建脚本已退出，但产物校验未通过：")
+        for line in format_bundle_issues(combined_report):
+            bus.write(f"  - {line}")
         return False
     bus.write("前端构建完成")
     return True
@@ -239,6 +294,14 @@ def dev_server_projects(repo: Path, names: Sequence[str]) -> tuple[str, ...]:
             continue
         projects.append(directory.relative_to(repo).as_posix())
     return tuple(projects)
+
+
+def excluded_dev_bundles(config: LauncherConfig) -> tuple[str, ...]:
+    """Bundle names currently served live by Vite dev servers in ``dev`` mode."""
+    if config.frontend.mode != "dev":
+        return ()
+    served = dev_server_projects(config.repo.path, config.frontend.dev_servers)
+    return bundle_names_for_projects(served)
 
 
 def static_frontend_changed(paths: Sequence[str], dev_projects: Sequence[str]) -> bool:

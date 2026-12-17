@@ -1,4 +1,5 @@
 from pathlib import Path
+from tests.static_app_parts import read_path_or_parts
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -7,7 +8,7 @@ INTERPAGE = ROOT / "static" / "app" / "app-interpage"
 
 
 def read(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+    return read_path_or_parts(path)
 
 
 def test_cat_local_chat_scripts_are_loaded_in_both_chat_hosts():

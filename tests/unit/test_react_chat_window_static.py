@@ -5,7 +5,7 @@ import shutil
 import pytest
 from pathlib import Path
 from tests.node_harness import run_node_script
-from tests.static_app_parts import read_js_parts
+from tests.static_app_parts import domain_source_paths, read_js_parts, read_path_or_parts
 
 
 class JavaScriptParts:
@@ -473,27 +473,20 @@ def test_chat_templates_version_react_chat_bundle_from_react_assets():
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in chat_template
     assert 'neko-chat-window.css?v={{ react_chat_asset_version }}' in index_template
     assert 'neko-chat-window.iife.js?v={{ react_chat_asset_version }}' in index_template
-    interpage_parts = (
-        'bootstrap-resources-and-model-reload.js',
-        'composer-voice-sync.js',
-        'cross-window-broadcast-and-bridge.js',
-        'guide-message-relay.js',
-        'guide-overlay.js',
-        'guide-targets.js',
-        'listeners-and-api.js',
-    )
-    for part_name in interpage_parts:
-        versioned_path = f'app-interpage/{part_name}?v={{{{ static_asset_version }}}}'
-        assert versioned_path in chat_template
-        assert versioned_path in index_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}' in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in index_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in chat_template
+    assert '/static/app/app-interpage/' not in index_template
+    assert '/static/app/app-interpage/' not in chat_template
 
 
 def test_static_app_part_filenames_are_semantic_not_numbered():
     app_root = Path(__file__).resolve().parents[2] / "static" / "app"
 
     for directory_name in ("app-react-chat-window", "app-ui", "app-interpage"):
-        part_names = [path.name for path in sorted((app_root / directory_name).glob("*.js"))]
-        assert part_names, f"no JavaScript parts found under {directory_name}"
+        part_names = [path.name for path in domain_source_paths(app_root / directory_name)]
+        assert part_names, f"no source parts found under {directory_name}"
         assert all(not re.match(r"^\d", name) for name in part_names), part_names
 
 
@@ -1418,13 +1411,13 @@ def test_compact_geometry_snapshot_separates_base_surface_from_extra_islands():
 def test_externalized_chat_input_spotlight_uses_pc_overlay_rounded_rect_radius():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    rect_block = script.split("function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)", 1)[1].split(
+    rect_block = script.split("function updateYuiGuideChatSpotlight(", 1)[1].split(
         "function applyYuiGuideChatSpotlight",
         1,
     )[0]
 
     assert (
-        "var radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, "
+        "const radius = kind === 'window' ? 26 : Math.min(34, Math.max(18, "
         "Math.round((sourceRect.height + padding * 2) / 2)));"
     ) in rect_block
 
@@ -1432,25 +1425,25 @@ def test_externalized_chat_input_spotlight_uses_pc_overlay_rounded_rect_radius()
 def test_externalized_chat_input_spotlight_uses_global_overlay_only():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    update_block = script.split("function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)", 1)[1].split(
-        "function applyYuiGuideChatSpotlight(kind, options)",
+    update_block = script.split("function updateYuiGuideChatSpotlight(", 1)[1].split(
+        "function applyYuiGuideChatSpotlight(",
         1,
     )[0]
 
-    assert "var pcOverlayAvailable = isYuiGuidePcOverlayAvailable();" in update_block
+    assert "const pcOverlayAvailable = rt.isYuiGuidePcOverlayAvailable();" in update_block
     assert "if (pcOverlayAvailable) {" in update_block
-    assert "var pcWindowMetrics = pcOverlayAvailable && typeof getYuiGuideWindowMetrics === 'function'" in update_block
-    assert "getYuiGuideChatSpotlightSourceRect(kind, yuiGuideChatSpotlightVariant, rect, pcWindowMetrics)" in update_block
+    assert "const pcWindowMetrics = pcOverlayAvailable && typeof rt.getYuiGuideWindowMetrics === 'function'" in update_block
+    assert "getYuiGuideChatSpotlightSourceRect(kind, rt.yuiGuideChatSpotlightVariant, rect, pcWindowMetrics)" in update_block
     assert "metrics.waylandWorkAreaCarrier === true" in script
     assert "metrics.niriWaylandRuntime !== true" in script
-    assert "var sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
-    assert "toYuiGuideScreenRect({" in update_block
-    assert "}, kind, yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
+    assert "const sourceRect = sourceRectInfo ? sourceRectInfo.rect : rect;" in update_block
+    assert "rt.toYuiGuideScreenRect({" in update_block
+    assert "}, kind, rt.yuiGuideChatSpotlightVariant, pcWindowMetrics)" in update_block
     assert "kind !== 'input' && isYuiGuidePcOverlayAvailable()" not in update_block
     assert "hideYuiGuideChatSpotlightElement" not in script
     assert "hideYuiGuideChatSpotlightElements" not in script
     assert "is-plain-capsule" not in update_block
-    assert "getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
+    assert "rt.getYuiGuideChatSpotlightElement(!pcOverlayAvailable)" in update_block
     assert "renderYuiGuideChatSpotlight(" not in update_block
     assert "function renderYuiGuideChatSpotlight" not in script
 
@@ -1458,7 +1451,7 @@ def test_externalized_chat_input_spotlight_uses_global_overlay_only():
 def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_do_not():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    bypass_block = script.split("function shouldBypassYuiGuideMessageDedup(action, message)", 1)[1].split(
+    bypass_block = script.split("function shouldBypassYuiGuideMessageDedup(", 1)[1].split(
         "function isMainUIHiddenByModelManager()",
         1,
     )[0]
@@ -1473,8 +1466,8 @@ def test_yui_guide_state_messages_bypass_cross_channel_dedup_but_cursor_deltas_d
     assert "action === 'yui_guide_rotate_compact_tool_wheel'" in bypass_block
     assert "action === 'yui_guide_set_chat_spotlight'" in bypass_block
     assert "action === 'yui_guide_set_chat_buttons_disabled'" in bypass_block
-    assert "!shouldBypassYuiGuideMessageDedup(message.action, message)" in script
-    assert "!shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
+    assert "!rt.shouldBypassYuiGuideMessageDedup(message.action, message)" in script
+    assert "!rt.shouldBypassYuiGuideMessageDedup(event.data.action, event.data)" in script
     assert "case 'yui_guide_set_chat_cursor':" in script
     assert "case 'yui_guide_drag_chat_cursor':" in script
     assert "case 'yui_guide_arc_chat_cursor':" not in script
@@ -1491,63 +1484,62 @@ def test_yui_guide_external_compact_history_open_is_bridged_to_react_host():
     assert "compactHistoryOpenRequest" in react_host
     assert "setCompactHistoryOpen: setCompactHistoryOpen" in react_host
     assert "case 'yui_guide_set_compact_history_open'" in interpage
-    assert "function applyYuiGuideCompactHistoryOpen(open, reason)" in interpage
+    assert "function applyYuiGuideCompactHistoryOpen(" in interpage
     assert "host.setCompactHistoryOpen(open === true, reason || 'external-yui-guide');" in interpage
 
 
 def test_yui_guide_compact_chat_fixed_layout_is_bridged_to_standalone_chat_body():
     interpage = APP_INTERPAGE_PATH.read_text(encoding="utf-8")
 
-    relayed_block = interpage.split("function handleYuiGuideRelayedMessage(message)", 1)[1].split(
+    relayed_block = interpage.split("function handleYuiGuideRelayedMessage(", 1)[1].split(
         "function ensureYuiGuideStandaloneInteractionShield",
         1,
     )[0]
-    broadcast_block = interpage.split("handleNekoBroadcastMessage = async function (event)", 1)[1].split(
+    broadcast_block = interpage.split("rt.handleNekoBroadcastMessage = async function (event", 1)[1].split(
         "console.log('[BroadcastChannel] 初始化失败",
         1,
     )[0]
-    scoped_block = interpage.split("function isYuiGuideLifecycleScopedAction(action)", 1)[1].split(
+    scoped_block = interpage.split("function isYuiGuideLifecycleScopedAction(", 1)[1].split(
         "function resetYuiGuidePcOverlayRunForRetry()",
         1,
     )[0]
-    cleanup_block = interpage.split("function clearYuiGuidePcOverlayBridgeState(reason", 1)[1].split(
+    cleanup_block = interpage.split("function clearYuiGuidePcOverlayBridgeState(", 1)[1].split(
         "function cleanupAppInterpageTransientResources()",
         1,
     )[0]
 
-    assert "function applyYuiGuideCompactChatFixedLayout(fixed)" in interpage
+    assert "function applyYuiGuideCompactChatFixedLayout(" in interpage
     assert "document.body.classList.toggle('yui-guide-compact-chat-fixed', fixed === true);" in interpage
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in relayed_block
-    assert "applyYuiGuideCompactChatFixedLayout(message.fixed === true);" in relayed_block
+    assert "rt.applyYuiGuideCompactChatFixedLayout(message.fixed === true);" in relayed_block
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in broadcast_block
     assert "applyYuiGuideCompactChatFixedLayout(event.data.fixed === true);" in broadcast_block
     assert "case 'yui_guide_set_compact_chat_fixed_layout':" in scoped_block
     # prepare captures this tutorial's capsule restoration snapshot and must reject late old-run messages too.
     assert "case 'yui_guide_prepare_compact_chat':" in scoped_block
-    assert "applyYuiGuideCompactChatFixedLayout(false);" in cleanup_block
+    assert "rt.applyYuiGuideCompactChatFixedLayout(false);" in cleanup_block
 
 
 def test_interpage_defers_broadcast_binding_until_all_parts_are_loaded():
     root = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
-    relay_part = (root / "guide-message-relay.js").read_text(encoding="utf-8")
-    final_part = (root / "listeners-and-api.js").read_text(encoding="utf-8")
+    relay_part = read_path_or_parts(root / "guide-message-relay.js")
+    final_part = read_path_or_parts(root / "listeners-and-api.js")
 
-    assert "I.handleNekoBroadcastMessage = async function (event)" in relay_part
-    assert "I.nekoBroadcastChannel.onmessage =" not in relay_part
-    assert "I.nekoBroadcastChannel.onmessage = I.handleNekoBroadcastMessage;" in final_part
+    assert "rt.handleNekoBroadcastMessage = async function (event" in relay_part
+    assert "rt.nekoBroadcastChannel.onmessage =" not in relay_part
+    assert "rt.nekoBroadcastChannel.onmessage = rt.handleNekoBroadcastMessage;" in final_part
 
 
 def test_interpage_defers_tutorial_relay_listeners_until_all_parts_are_loaded():
     root = Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage"
-    bridge_part = (root / "cross-window-broadcast-and-bridge.js").read_text(encoding="utf-8")
-    final_part = (root / "listeners-and-api.js").read_text(encoding="utf-8")
+    bridge_part = read_path_or_parts(root / "cross-window-broadcast-and-bridge.js")
+    final_part = read_path_or_parts(root / "listeners-and-api.js")
 
-    assert "I.handleYuiGuideRelayedCustomEvent = function" in bridge_part
-    assert "I.handleYuiGuideRelayedWindowMessage = function" in bridge_part
-    assert bridge_part.count("I.handleYuiGuideRelayedCustomEvent") == 1
-    assert bridge_part.count("I.handleYuiGuideRelayedWindowMessage") == 1
-    assert "I.handleYuiGuideRelayedCustomEvent" in final_part
-    assert "I.handleYuiGuideRelayedWindowMessage" in final_part
+    assert "rt.handleYuiGuideRelayedCustomEvent = handleYuiGuideRelayedCustomEvent;" in bridge_part
+    assert "rt.handleYuiGuideRelayedWindowMessage = handleYuiGuideRelayedWindowMessage;" in bridge_part
+    assert "addEventListener(window, 'neko:tutorial-overlay-relay'" not in bridge_part
+    assert "rt.handleYuiGuideRelayedCustomEvent" in final_part
+    assert "rt.handleYuiGuideRelayedWindowMessage" in final_part
 
 
 def test_new_user_icebreaker_choice_prompt_dispatches_host_event():
@@ -1879,12 +1871,12 @@ def test_externalized_tutorial_chat_ready_replays_input_lock():
     interpage = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
     assert "yui_guide_set_chat_input_locked: true" in bridge_bus
-    relay_handler_block = interpage.split("function handleYuiGuideRelayedMessage(message)", 1)[1].split(
+    relay_handler_block = interpage.split("function handleYuiGuideRelayedMessage(", 1)[1].split(
         "function handleYuiGuideRelayedCustomEvent",
         1,
     )[0]
     assert "case 'yui_guide_set_chat_input_locked':" in relay_handler_block
-    assert "applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_handler_block
+    assert "rt.applyYuiGuideChatInputLocked(message.locked === true, message.reason || '')" in relay_handler_block
     assert "case 'yui_guide_set_chat_input_locked':" in interpage
     assert "applyYuiGuideChatInputLocked(event.data.locked === true, event.data.reason || '')" in interpage
     ready_block = takeover.split("onExternalChatReady()", 1)[1].split(
@@ -1925,33 +1917,28 @@ def test_interpage_bundle_uses_static_asset_version_on_home_and_chat():
     index_template = INDEX_TEMPLATE_PATH.read_text(encoding="utf-8")
     chat_template = CHAT_TEMPLATE_PATH.read_text(encoding="utf-8")
 
-    for part_name in (
-        'bootstrap-resources-and-model-reload.js',
-        'composer-voice-sync.js',
-        'cross-window-broadcast-and-bridge.js',
-        'guide-message-relay.js',
-        'guide-overlay.js',
-        'guide-targets.js',
-        'listeners-and-api.js',
-    ):
-        static_path = f'/static/app/app-interpage/{part_name}?v={{{{ static_asset_version }}}}'
-        react_path = f'/static/app/app-interpage/{part_name}?v={{{{ react_chat_asset_version }}}}'
-        assert static_path in index_template
-        assert static_path in chat_template
-        assert react_path not in index_template
-        assert react_path not in chat_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ static_asset_version }}' in index_template
+    assert '/static/dist/app-shell/neko-pet-shell.iife.js?v={{ react_chat_asset_version }}' not in index_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ static_asset_version }}' in chat_template
+    assert '/static/dist/app-shell/neko-chat-shell.iife.js?v={{ react_chat_asset_version }}' not in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in index_template
+    assert '/static/dist/app-shell/init.js?v={{ static_asset_version }}" data-init-domain="interpage"' in chat_template
+    assert '/static/dist/app-shell/init.js?v={{ react_chat_asset_version }}' not in index_template
+    assert '/static/dist/app-shell/init.js?v={{ react_chat_asset_version }}' not in chat_template
+    assert '/static/app/app-interpage/' not in index_template
+    assert '/static/app/app-interpage/' not in chat_template
 
 
 def test_externalized_chat_input_spotlight_retries_after_message_layout():
     script = read_js_parts(Path(__file__).resolve().parents[2] / "static" / "app" / "app-interpage")
 
-    retry_block = script.split("function scheduleYuiGuideChatInputSpotlightRetry(kind, pcOverlayRunId)", 1)[1].split(
-        "function updateYuiGuideChatSpotlight(kind, pcOverlayRunId)",
+    retry_block = script.split("function scheduleYuiGuideChatInputSpotlightRetry(", 1)[1].split(
+        "function updateYuiGuideChatSpotlight(",
         1,
     )[0]
 
     assert "if (!isYuiGuideChatInputSpotlightKind(retryKind))" in retry_block
-    assert "if (yuiGuideChatSpotlightKind === retryKind)" in retry_block
+    assert "if (rt.yuiGuideChatSpotlightKind === retryKind)" in retry_block
     assert "updateYuiGuideChatSpotlight(retryKind, retryRunId);" in retry_block
     assert "scheduleYuiGuideChatInputSpotlightRetry(normalizedKind, pcOverlayRunId);" in script
 

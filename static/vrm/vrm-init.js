@@ -763,6 +763,16 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         if (retryIfPathChanged()) return;
         if (failed) throw loadError;
         window.appCharacter?.confirmRestoredRenderer?.(startupName, 'vrm', startupManager.currentModel?.vrm);
+        const hostForVrm = window.AvatarRuntimeHost;
+        const hostSwitchedAwayFromVrm = Boolean(
+            hostForVrm
+            && typeof hostForVrm.getLatestRequestedKind === 'function'
+            && hostForVrm.getLatestRequestedKind()
+            && hostForVrm.getLatestRequestedKind() !== 'vrm'
+        );
+        if (!hostSwitchedAwayFromVrm && startupManager && !startupManager._isDisposed && startupManager.currentModel?.vrm) {
+            hostForVrm?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-init' });
+        }
 
         // 启动主页面待机动作轮换（loadModel 已播放第一个，这里只调度后续切换）
         _startVrmIdleRotation(window.lanlan_config?.vrmIdleAnimations);
@@ -802,6 +812,12 @@ window.initVRMModel = initVRMModel;
 let _vrmIdleTimer = null;
 let _vrmIdleLastUrl = null;
 let _vrmIdleLoopCleanup = null;
+let _vrmIdleRotationGeneration = 0;
+let _vrmIdleActiveUrls = null;
+let _vrmIdleActiveManager = null;
+let _vrmIdleActiveModel = null;
+let _pausedVrmIdleRotation = null;
+let _pendingCommitVrmSnapshot = null;
 
 function _clearVrmIdleSchedule() {
     if (_vrmIdleTimer) {
@@ -816,6 +832,8 @@ function _clearVrmIdleSchedule() {
 
 function _startVrmIdleRotation(urls) {
     _stopVrmIdleRotation();
+    const generation = _vrmIdleRotationGeneration;
+    const isRotationCurrent = () => generation === _vrmIdleRotationGeneration;
     // The semantic motion state machine owns VRMA transitions on the main 3D
     // surface. Keep the currently loaded idle, but never schedule another idle
     // clip behind the state machine's back.
@@ -824,6 +842,10 @@ function _startVrmIdleRotation(urls) {
         return;
     }
     if (!Array.isArray(urls) || urls.length < 2) return;
+    _pausedVrmIdleRotation = null;
+    _vrmIdleActiveUrls = urls.slice();
+    _vrmIdleActiveManager = window.vrmManager || null;
+    _vrmIdleActiveModel = window.vrmManager?.currentModel || null;
 
     function pickRandom() {
         const candidates = urls.filter(u => u !== _vrmIdleLastUrl);
@@ -831,6 +853,7 @@ function _startVrmIdleRotation(urls) {
     }
 
     async function switchToNext() {
+        if (!isRotationCurrent()) return;
         _clearVrmIdleSchedule();
 
         // Jukebox 舞蹈播放中：不打断，续期定时器等舞蹈结束后再轮换
@@ -840,7 +863,7 @@ function _startVrmIdleRotation(urls) {
         }
 
         const mgr = window.vrmManager;
-        if (!mgr || !mgr.currentModel || !mgr.animation) return;
+        if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.animation) return;
 
         try {
             const url = pickRandom();
@@ -851,6 +874,7 @@ function _startVrmIdleRotation(urls) {
                     immediate: true,
                     isIdle: true
                 });
+                if (!isRotationCurrent() || window.vrmManager !== mgr || mgr._isDisposed || !mgr.currentModel) return;
                 if (played !== true) return;
                 _vrmIdleLastUrl = url;
                 console.debug('[VRM IdleRotation] 切换待机动作:', url.split('/').pop());
@@ -859,6 +883,7 @@ function _startVrmIdleRotation(urls) {
                 const mixer = mgr.animation?.vrmaMixer;
                 if (mixer) {
                     const handler = () => {
+                        if (!isRotationCurrent()) return;
                         console.debug('[VRM IdleRotation] 动画循环完成，切换下一个');
                         switchToNext();
                     };
@@ -869,13 +894,16 @@ function _startVrmIdleRotation(urls) {
         } catch (e) {
             console.warn('[VRM IdleRotation] 切换失败:', e);
         }
+        if (!isRotationCurrent()) return;
         scheduleFallback();
     }
 
     /** 设置回退定时器 */
     function scheduleFallback() {
+        if (!isRotationCurrent()) return;
         if (_vrmIdleTimer) clearTimeout(_vrmIdleTimer);
         _vrmIdleTimer = setTimeout(() => {
+            if (!isRotationCurrent()) return;
             console.debug('[VRM IdleRotation] 回退定时器触发，强制切换');
             switchToNext();
         }, 20000);
@@ -888,6 +916,7 @@ function _startVrmIdleRotation(urls) {
     const mixer = window.vrmManager?.animation?.vrmaMixer;
     if (mixer) {
         const handler = () => {
+            if (!isRotationCurrent()) return;
             console.debug('[VRM IdleRotation] 初始动画循环完成，切换下一个');
             switchToNext();
         };
@@ -897,13 +926,65 @@ function _startVrmIdleRotation(urls) {
 }
 
 function _stopVrmIdleRotation() {
+    _vrmIdleRotationGeneration += 1;
     _clearVrmIdleSchedule();
     _vrmIdleLastUrl = null;
+    _vrmIdleActiveUrls = null;
+    _vrmIdleActiveManager = null;
+    _vrmIdleActiveModel = null;
+}
+
+function _snapshotVrmIdleRotationForPendingCommit(mgr) {
+    if (!mgr || mgr._isDisposed || !mgr.currentModel) {
+        _pausedVrmIdleRotation = null;
+        return;
+    }
+    if (Array.isArray(_vrmIdleActiveUrls)
+        && _vrmIdleActiveUrls.length >= 2
+        && _vrmIdleActiveManager === mgr
+        && _vrmIdleActiveModel === mgr.currentModel) {
+        _pausedVrmIdleRotation = {
+            manager: mgr,
+            model: mgr.currentModel,
+            urls: _vrmIdleActiveUrls.slice(),
+            lastUrl: _vrmIdleLastUrl
+        };
+    } else if (_pausedVrmIdleRotation
+        && (_pausedVrmIdleRotation.manager !== mgr || _pausedVrmIdleRotation.model !== mgr.currentModel)) {
+        _pausedVrmIdleRotation = null;
+    }
+}
+
+function _restorePausedVrmIdleRotation(targetMgr) {
+    const mgr = targetMgr || window.vrmManager;
+    if (_pendingCommitVrmSnapshot && (!mgr || _pendingCommitVrmSnapshot.manager === mgr)) {
+        _pendingCommitVrmSnapshot = null;
+    }
+    const saved = _pausedVrmIdleRotation;
+    if (!saved) return false;
+    if (!mgr || mgr._isDisposed || window.vrmManager !== mgr
+        || mgr !== saved.manager || !mgr.currentModel || mgr.currentModel !== saved.model) {
+        _pausedVrmIdleRotation = null;
+        return false;
+    }
+    _pausedVrmIdleRotation = null;
+    if (window.__nekoMotionOwnsVrmPlayback === true) {
+        return false;
+    }
+    if (!Array.isArray(saved.urls) || saved.urls.length < 2) {
+        return false;
+    }
+    _startVrmIdleRotation(saved.urls);
+    if (saved.lastUrl) {
+        _vrmIdleLastUrl = saved.lastUrl;
+    }
+    return true;
 }
 
 // 暴露给外部（如 app-interpage 切模型时停止旧轮换��
 window._stopVrmIdleRotation = _stopVrmIdleRotation;
 window._startVrmIdleRotation = _startVrmIdleRotation;
+window._restorePausedVrmIdleRotation = _restorePausedVrmIdleRotation;
 
 // 添加强制解锁函数
 window.forceUnlockVRM = function () {
@@ -924,6 +1005,13 @@ window.checkAndLoadVRM = async function () {
     // 使用共享锁，避免与 initVRMModel 并发
     if (window._isVRMLoading) return;
     window._isVRMLoading = true;
+    const getLocalRenderer = () => {
+        const currentType = String(window.lanlan_config?.model_type || '').trim().toLowerCase();
+        const currentSub = String(window.lanlan_config?.live3d_sub_type || '').trim().toLowerCase();
+        return currentType === 'live3d' ? (currentSub || 'vrm') : currentType;
+    };
+    const initialHostToken = window.AvatarRuntimeHost?.getSwitchToken?.() ?? null;
+    const initialLocalRenderer = getLocalRenderer();
     try {
         // 确保配置已同步 (防止直接调用此函数时配置还没加载) 
         if (!window.VRM_PATHS.isLoaded) {
@@ -936,6 +1024,25 @@ window.checkAndLoadVRM = async function () {
             console.debug('[VRM Check] 未找到当前角色名称，跳过检查');
             return;
         }
+        const isStillCurrentVrmCheck = () => {
+            if (window._cardExportPage || window.__nekoPageModelConfigPending) return false;
+            if (window.appState?.isSwitchingCatgirl) return false;
+            if (currentLanlanName && window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== currentLanlanName) {
+                return false;
+            }
+            // 允许跨类型兜底（本地仍为 live2d/mmd/pngtuber、服务端已切到 vrm），
+            // 仅在异步检查期间本地渲染类型发生变化且变为非 vrm 时判为过期。
+            const currentRenderer = getLocalRenderer();
+            if (currentRenderer && currentRenderer !== 'vrm' && currentRenderer !== initialLocalRenderer) {
+                return false;
+            }
+            const host = window.AvatarRuntimeHost;
+            if (host && initialHostToken !== null && typeof host.getSwitchToken === 'function'
+                && host.getSwitchToken() !== initialHostToken) {
+                return false;
+            }
+            return true;
+        };
 
         // 2. 获取角色配置
         const charResponse = await fetch('/api/characters');
@@ -964,6 +1071,9 @@ window.checkAndLoadVRM = async function () {
             console.debug('[VRM Check] VRM 路径为空，跳过检查');
             return;
         }
+        if (!isStillCurrentVrmCheck()) {
+            return;
+        }
 
         // 4. 显示VRM容器，智能视觉切换
         const vrmContainer = document.getElementById('vrm-container');
@@ -990,10 +1100,14 @@ window.checkAndLoadVRM = async function () {
         const modelUrl = /^\/(?:user_vrm|static\/vrm|workshop)\//.test(convertedPath)
             ? convertedPath.split('/').map(encodeURIComponent).join('/') : convertedPath;
 
+        const checkVrmManager = window.vrmManager;
         // 7. 初始化Three.js场景，传入光照配置（如果存在）
-        if (!window.vrmManager._isInitialized || !window.vrmManager.scene || !window.vrmManager.camera || !window.vrmManager.renderer) {
+        if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
             const lightingConfig = catgirlConfig.lighting || null;
-            await window.vrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+            await checkVrmManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
+            if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed) {
+                return;
+            }
         }
 
         // 8. 检查是否需要重新加载模型（使用规范化比较，避免路径前缀差异导致不必要的重载）
@@ -1042,11 +1156,21 @@ window.checkAndLoadVRM = async function () {
             }
         }
 
+        let checkLoadToken = null;
         if (needReload) {
-            await window.vrmManager.loadModel(modelUrl);
+            const loadingPromise = window.vrmManager.loadModel(modelUrl);
+            checkLoadToken = window.vrmManager?._activeLoadToken;
+            await loadingPromise;
         }
 
         // 直接使用刚刚拉取的 catgirlConfig 中的 lighting
+        if (!isStillCurrentVrmCheck() || window.vrmManager !== checkVrmManager || checkVrmManager._isDisposed
+            || (needReload && checkLoadToken != null && checkVrmManager._activeLoadToken !== checkLoadToken)) {
+            return;
+        }
+        if (checkVrmManager.currentModel?.vrm) {
+            window.AvatarRuntimeHost?.markActive?.('vrm', { modelPath: modelUrl, source: 'vrm-check' });
+        }
         const lighting = catgirlConfig.lighting;
 
         // 应用打光配置
@@ -1093,4 +1217,407 @@ document.addEventListener('visibilitychange', handleVisibilityChange);
 window.cleanupVRMInit = function () {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
 };
+
+function createVRMAvatarAdapter() {
+    const getManager = () => window.vrmManager || null;
+    const hideContainer = () => {
+        const container = document.getElementById('vrm-container');
+        if (container) {
+            container.style.display = 'none';
+            container.classList.add('hidden');
+        }
+    };
+    const showContainer = () => {
+        const container = document.getElementById('vrm-container');
+        if (container) {
+            container.classList.remove('hidden');
+            container.style.display = 'block';
+        }
+    };
+    const removeResidualVrmUi = () => {
+        if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+        document.querySelectorAll('#vrm-floating-buttons, #vrm-lock-icon, #vrm-return-button-container')
+            .forEach((el) => {
+                if (typeof window._removeNekoFloatingButtonsElement === 'function') {
+                    window._removeNekoFloatingButtonsElement(el);
+                } else {
+                    el.remove();
+                }
+            });
+    };
+    const restoreFloatingButtonsIfNeeded = (mgr) => {
+        if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return;
+        if (typeof mgr.setupFloatingButtons !== 'function') return;
+        if (document.getElementById('vrm-floating-buttons')) return;
+        mgr.setupFloatingButtons();
+    };
+    const hasRequiredVRMModules = () => {
+        const existingMgr = getManager();
+        if (
+            existingMgr
+            && !existingMgr._isDisposed
+            && (existingMgr._isInitialized || existingMgr.core || window.vrmModuleLoaded === true || typeof window.VRMCore === 'function')
+        ) {
+            return true;
+        }
+        return Boolean(
+            typeof window.VRMManager === 'function'
+            && (window.vrmModuleLoaded === true || typeof window.VRMCore === 'function')
+        );
+    };
+    const waitForVRMModules = (timeoutMs = 10000) => {
+        if (hasRequiredVRMModules()) {
+            return Promise.resolve(true);
+        }
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = (ok) => {
+                if (settled) return;
+                settled = true;
+                window.removeEventListener('vrm-modules-ready', onReady);
+                window.removeEventListener('vrm-modules-failed', onFailed);
+                clearTimeout(timer);
+                resolve(ok);
+            };
+            const onReady = () => finish(true);
+            const onFailed = () => finish(false);
+            const timer = setTimeout(() => finish(false), timeoutMs);
+            window.addEventListener('vrm-modules-ready', onReady, { once: true });
+            window.addEventListener('vrm-modules-failed', onFailed, { once: true });
+        });
+    };
+
+    return {
+        kind: 'vrm',
+        containerId: 'vrm-container',
+        prefix: 'vrm',
+        getManager,
+        get _idleTickMode() {
+            const mgr = getManager();
+            return Boolean(mgr && mgr._idleTickMode);
+        },
+        get _idleTickFps() {
+            const mgr = getManager();
+            return mgr ? (mgr._idleTickFps ?? null) : null;
+        },
+        _enterIdleTickMode(fps) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._enterIdleTickMode === 'function') {
+                return mgr._enterIdleTickMode(fps);
+            }
+        },
+        _exitIdleTickMode(restartRaf) {
+            const mgr = getManager();
+            if (mgr && typeof mgr._exitIdleTickMode === 'function') {
+                return mgr._exitIdleTickMode(restartRaf);
+            }
+        },
+        _hasRenderActivity() {
+            const mgr = getManager();
+            return Boolean(mgr && typeof mgr._hasRenderActivity === 'function' && mgr._hasRenderActivity());
+        },
+        boostInteractiveFPS(durationMs) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.boostInteractiveFPS === 'function') {
+                return mgr.boostInteractiveFPS(durationMs);
+            }
+            if (typeof mgr._boostInteractiveFPS === 'function') {
+                return mgr._boostInteractiveFPS(durationMs);
+            }
+        },
+        isMounted() {
+            const mgr = getManager();
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) {
+                return false;
+            }
+            const container = document.getElementById('vrm-container');
+            if (container && (container.style?.display === 'none' || container.classList?.contains('hidden'))) {
+                return false;
+            }
+            return true;
+        },
+        mount(spec = {}, guard = null) {
+            if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                return { stale: true };
+            }
+            if (spec && spec.prepareOnly === true) {
+                const existingMgr = getManager();
+                if (existingMgr && (existingMgr._goodbyeClicked || existingMgr._isInReturnState)) {
+                    return { prepared: true, manager: existingMgr, skippedGoodbye: true };
+                }
+                showContainer();
+                if (existingMgr && !existingMgr._isDisposed && existingMgr.currentModel?.vrm) {
+                    const requestedPath = spec.modelPath
+                        ? encodeLocalVRMAssetPath(window.convertVRMModelPath ? window.convertVRMModelPath(spec.modelPath) : spec.modelPath)
+                        : '';
+                    const currentUrl = existingMgr.currentModel.url || '';
+                    const sameModel = !requestedPath || !currentUrl || requestedPath === currentUrl;
+                    if (sameModel) {
+                        if (typeof existingMgr.resumeRendering === 'function') {
+                            existingMgr.resumeRendering();
+                        }
+                        _restorePausedVrmIdleRotation(existingMgr);
+                        restoreFloatingButtonsIfNeeded(existingMgr);
+                    } else {
+                        _pendingCommitVrmSnapshot = null;
+                        _pausedVrmIdleRotation = null;
+                    }
+                } else {
+                    _pendingCommitVrmSnapshot = null;
+                }
+                return { prepared: true, manager: existingMgr };
+            }
+            _pendingCommitVrmSnapshot = null;
+            _pausedVrmIdleRotation = null;
+            showContainer();
+            return (async () => {
+                const ready = await waitForVRMModules(spec.moduleTimeoutMs || 10000);
+                if (guard && typeof guard.isStale === 'function' && guard.isStale()) {
+                    return { stale: true };
+                }
+                if (!ready || !hasRequiredVRMModules()) {
+                    return { aborted: true, reason: 'vrm-modules-unavailable' };
+                }
+                if (!window.vrmManager || window.vrmManager._isDisposed) {
+                    window.vrmManager = new window.VRMManager();
+                }
+                const mgr = window.vrmManager;
+                const initialLoadToken = mgr._activeLoadToken ?? 0;
+                const isLoadSuperseded = (expectedToken = null) => Boolean(
+                    (guard && typeof guard.isStale === 'function' && guard.isStale())
+                    || window.vrmManager !== mgr
+                    || mgr._isDisposed
+                    || (expectedToken !== undefined && expectedToken !== null && (mgr._activeLoadToken ?? 0) !== expectedToken)
+                );
+                if (!mgr._isInitialized || !mgr.scene || !mgr.camera || !mgr.renderer) {
+                    if (typeof mgr.initThreeJS === 'function') {
+                        try {
+                            await mgr.initThreeJS('vrm-canvas', 'vrm-container', spec.lighting || window.lanlan_config?.lighting || null);
+                        } catch (err) {
+                            if (isLoadSuperseded(initialLoadToken)) {
+                                return { stale: true };
+                            }
+                            throw err;
+                        }
+                    }
+                }
+                if (isLoadSuperseded(initialLoadToken)) {
+                    return { stale: true };
+                }
+                const rawPath = spec.modelPath || configuredVRMAssetPath();
+                if (rawPath && typeof mgr.loadModel === 'function') {
+                    const converted = window.convertVRMModelPath ? window.convertVRMModelPath(rawPath) : rawPath;
+                    const modelUrl = encodeLocalVRMAssetPath(converted);
+                    let mountLoadToken = null;
+                    let loadedResult;
+                    try {
+                        const loadPromise = mgr.loadModel(modelUrl, spec.loadOptions || {});
+                        mountLoadToken = mgr._activeLoadToken;
+                        loadedResult = await loadPromise;
+                    } catch (err) {
+                        if (isLoadSuperseded(mountLoadToken)) {
+                            return { stale: true };
+                        }
+                        throw err;
+                    }
+                    if (isLoadSuperseded(mountLoadToken)) {
+                        return { stale: true };
+                    }
+                    if (loadedResult === null) {
+                        return {
+                            mounted: false,
+                            manager: mgr,
+                            model: null
+                        };
+                    }
+                }
+                if (!mgr._isDisposed && mgr.currentModel?.vrm) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    }
+                    restoreFloatingButtonsIfNeeded(mgr);
+                }
+                return {
+                    mounted: Boolean(!mgr._isDisposed && mgr.currentModel && mgr.currentModel.vrm),
+                    manager: mgr,
+                    model: mgr.currentModel
+                };
+            })();
+        },
+        unmount(reason = 'switch', ctx = null) {
+            const mgr = getManager();
+            if (reason === 'switch-pending-commit') {
+                _snapshotVrmIdleRotationForPendingCommit(mgr);
+            } else {
+                _pausedVrmIdleRotation = null;
+                _pendingCommitVrmSnapshot = null;
+            }
+            _stopVrmIdleRotation();
+            hideContainer();
+            if (mgr) {
+                if (reason === 'dispose') {
+                    const finalizeDispose = (fromAsync) => {
+                        if (window.vrmManager === mgr) {
+                            window.vrmManager = null;
+                        }
+                        const superseded = Boolean(
+                            fromAsync && (
+                                (window.vrmManager && window.vrmManager !== mgr)
+                                || (ctx && typeof ctx.isStale === 'function' && ctx.isStale())
+                            )
+                        );
+                        if (!superseded) {
+                            removeResidualVrmUi();
+                        }
+                    };
+                    if (typeof mgr.dispose === 'function') {
+                        let disposeRes;
+                        try {
+                            disposeRes = mgr.dispose();
+                        } catch (err) {
+                            finalizeDispose(false);
+                            throw err;
+                        }
+                        if (typeof disposeRes?.then === 'function') {
+                            return disposeRes.then(
+                                (val) => {
+                                    finalizeDispose(true);
+                                    return val;
+                                },
+                                (err) => {
+                                    finalizeDispose(true);
+                                    throw err;
+                                }
+                            );
+                        }
+                    }
+                    finalizeDispose(false);
+                    return;
+                } else if (reason === 'switch-pending-commit') {
+                    // 切换尚未提交时保留当前 VRM 模型实例，确保目标形象加载失败后可完整回滚；
+                    // 目标提交成功后由 retirePendingCommit() 或 app-character.js 的 retireAfterNonVrmCommit() 销毁旧模型。
+                    mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                    _pendingCommitVrmSnapshot = (!mgr._isDisposed && mgr.currentModel?.vrm)
+                        ? { manager: mgr, model: mgr.currentModel, token: mgr._activeLoadToken }
+                        : null;
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
+                    if (typeof mgr.cleanupUI === 'function') {
+                        mgr.cleanupUI();
+                    }
+                } else {
+                    if (typeof mgr.retireAfterNonVrmCommit === 'function') {
+                        mgr.retireAfterNonVrmCommit();
+                    } else {
+                        mgr._activeLoadToken = (mgr._activeLoadToken || 0) + 1;
+                    }
+                    if (typeof mgr.pauseRendering === 'function') {
+                        mgr.pauseRendering();
+                    }
+                    if (typeof mgr.cleanupUI === 'function') {
+                        mgr.cleanupUI();
+                    }
+                }
+            }
+            removeResidualVrmUi();
+        },
+        hasPendingCommit() {
+            const snap = _pendingCommitVrmSnapshot;
+            if (!snap) return false;
+            if (window.appState?.isSwitchingCatgirl) return false;
+            const mgr = getManager();
+            if (!mgr || mgr._isDisposed || mgr !== snap.manager
+                || !mgr.currentModel || mgr.currentModel !== snap.model
+                || mgr._activeLoadToken !== snap.token) {
+                return false;
+            }
+            if (this.isMounted()) {
+                return false;
+            }
+            return true;
+        },
+        retirePendingCommit() {
+            const snap = _pendingCommitVrmSnapshot;
+            if (!snap) return false;
+            if (window.appState?.isSwitchingCatgirl) return false;
+            const mgr = getManager();
+            if (!mgr || mgr._isDisposed || mgr !== snap.manager
+                || !mgr.currentModel || mgr.currentModel !== snap.model
+                || mgr._activeLoadToken !== snap.token) {
+                _pendingCommitVrmSnapshot = null;
+                return false;
+            }
+            if (this.isMounted()) {
+                _pendingCommitVrmSnapshot = null;
+                return false;
+            }
+            _pendingCommitVrmSnapshot = null;
+            _pausedVrmIdleRotation = null;
+            if (typeof mgr.retireAfterNonVrmCommit === 'function') {
+                mgr.retireAfterNonVrmCommit();
+                return true;
+            }
+            return false;
+        },
+        pauseRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.pauseRendering === 'function') {
+                mgr.pauseRendering();
+            }
+        },
+        resumeRendering() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.resumeRendering === 'function') {
+                mgr.resumeRendering();
+            }
+            _restorePausedVrmIdleRotation(mgr);
+        },
+        cleanupUI() {
+            const mgr = getManager();
+            if (mgr && typeof mgr.cleanupUI === 'function') {
+                mgr.cleanupUI();
+            } else {
+                removeResidualVrmUi();
+            }
+        },
+        setLocked(locked) {
+            const mgr = getManager();
+            if (!mgr) return;
+            if (typeof mgr.setLocked === 'function') {
+                mgr.setLocked(Boolean(locked));
+            } else if (mgr.core && typeof mgr.core.setLocked === 'function') {
+                mgr.core.setLocked(Boolean(locked));
+            } else if (mgr.interaction && typeof mgr.interaction.setLocked === 'function') {
+                mgr.interaction.setLocked(Boolean(locked));
+            } else {
+                mgr.isLocked = Boolean(locked);
+            }
+        },
+        isLocked() {
+            const mgr = getManager();
+            if (!mgr) return false;
+            if (mgr.interaction && typeof mgr.interaction.checkLocked === 'function') {
+                return Boolean(mgr.interaction.checkLocked());
+            }
+            return Boolean(mgr.isLocked);
+        },
+        getCaptureDrawable() {
+            const mgr = getManager();
+            return mgr && typeof mgr.getCaptureDrawable === 'function' ? mgr.getCaptureDrawable() : null;
+        },
+        getFloatingAnchor() {
+            const mgr = getManager();
+            if (!mgr) return null;
+            if (typeof mgr.getFloatingAnchor === 'function') return mgr.getFloatingAnchor();
+            if (typeof mgr.getModelScreenBounds === 'function') return mgr.getModelScreenBounds();
+            return null;
+        }
+    };
+}
+
+if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.registerAdapter === 'function') {
+    window.AvatarRuntimeHost.registerAdapter(createVRMAvatarAdapter());
+}
 // VRM 系统初始化完成

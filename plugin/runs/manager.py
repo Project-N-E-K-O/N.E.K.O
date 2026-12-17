@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import os
 import sys
 import threading
 import time
 import uuid
+import weakref
 from typing import Any, Dict, List, Literal, Optional, Protocol, Tuple
 
 from pydantic import BaseModel, Field
@@ -25,6 +27,13 @@ _TIMEOUT_UNSET = object()
 _TIMEOUT_ERROR_CODES = frozenset({"TIMEOUT", "DEADLINE_EXCEEDED", "OPERATION_TIMEOUT"})
 _RUN_GUARD_TIMEOUT_GRACE_SECONDS = 5.0
 _DEFAULT_PLUGIN_STATE = state
+_DEFAULT_TRIGGER_PLUGIN = trigger_plugin
+_BOUND_HOST_EXPIRED = object()
+_BOUND_HOST_PENDING_DISPATCH = object()
+
+
+class _RunCanceledBeforeDispatchError(Exception):
+    """Internal sentinel raised by ``on_host_resolved`` to abort dispatch for a canceled run."""
 
 
 ExportType = Literal["text", "json", "url", "binary_url", "binary"]
@@ -265,6 +274,7 @@ class InMemoryRunStore:
             return r.model_copy(deep=True) if r is not None else None
 
     def update(self, run_id: str, **patch: Any) -> Optional[RunRecord]:
+        terminal_reached = False
         with self._lock:
             r = self._runs.get(run_id)
             if r is None:
@@ -284,7 +294,11 @@ class InMemoryRunStore:
             data["updated_at"] = float(time.time())
             nr = RunRecord.model_validate(data)
             self._runs[run_id] = nr
-            return nr.model_copy(deep=True)
+            terminal_reached = nr.status in _TERMINAL_STATUSES
+            result = nr.model_copy(deep=True)
+        if terminal_reached:
+            unbind_run_execution_host(run_id)
+        return result
 
     def list_runs(self) -> List[RunRecord]:
         with self._lock:
@@ -298,43 +312,52 @@ class InMemoryRunStore:
         return out
 
     def commit_terminal(self, run_id: str, *, status: RunStatus, error: Optional[RunError], result_refs: List[str]) -> Optional[RunRecord]:
+        already_terminal = False
+        evicted: List[str] = []
         with self._lock:
             r = self._runs.get(run_id)
             if r is None:
                 return None
             if r.status in ("succeeded", "failed", "canceled", "timeout"):
-                return r.model_copy(deep=True)
-            now = float(time.time())
-            data = r.model_dump()
+                already_terminal = True
+                result = r.model_copy(deep=True)
+            else:
+                now = float(time.time())
+                data = r.model_dump()
 
-            if status == "succeeded":
-                try:
-                    pv = data.get("progress")
-                    if pv is None or float(pv) < 1.0:
+                if status == "succeeded":
+                    try:
+                        pv = data.get("progress")
+                        if pv is None or float(pv) < 1.0:
+                            data["progress"] = 1.0
+                    except Exception:
                         data["progress"] = 1.0
-                except Exception:
-                    data["progress"] = 1.0
-                if not (isinstance(data.get("stage"), str) and str(data.get("stage") or "").strip()):
-                    data["stage"] = "done"
-                if not (isinstance(data.get("message"), str) and str(data.get("message") or "").strip()):
-                    data["message"] = "done"
+                    if not (isinstance(data.get("stage"), str) and str(data.get("stage") or "").strip()):
+                        data["stage"] = "done"
+                    if not (isinstance(data.get("message"), str) and str(data.get("message") or "").strip()):
+                        data["message"] = "done"
 
-            data.update(
-                {
-                    "status": status,
-                    "finished_at": now,
-                    "updated_at": now,
-                    "error": error.model_dump() if isinstance(error, RunError) else None,
-                    "result_refs": list(result_refs or []),
-                }
-            )
-            nr = RunRecord.model_validate(data)
-            self._runs[run_id] = nr
-            self._completed_order.append(run_id)
-            evicted = self._evict_completed_locked()
-            result = nr.model_copy(deep=True)
+                data.update(
+                    {
+                        "status": status,
+                        "finished_at": now,
+                        "updated_at": now,
+                        "error": error.model_dump() if isinstance(error, RunError) else None,
+                        "result_refs": list(result_refs or []),
+                    }
+                )
+                nr = RunRecord.model_validate(data)
+                self._runs[run_id] = nr
+                self._completed_order.append(run_id)
+                evicted = self._evict_completed_locked()
+                result = nr.model_copy(deep=True)
+
+        unbind_run_execution_host(run_id)
+        if already_terminal:
+            return result
 
         for rid in evicted:
+            unbind_run_execution_host(rid)
             try:
                 _export_store.remove_for_run(rid)
             except Exception:
@@ -380,6 +403,116 @@ _runs_emit_lock = threading.Lock()
 _runs_last_emit_at: Dict[str, float] = {}
 _runs_emit_min_interval_s: float = 0.2
 
+# Out-of-band execution-time host bindings for cancel delivery (kept outside
+# Pydantic RunRecord so live host objects never enter serialized state).
+_run_execution_hosts_lock = threading.Lock()
+_RUN_EXECUTION_HOSTS: Dict[str, Tuple[bool, Any]] = {}
+
+
+def _reset_run_execution_hosts_after_fork() -> None:
+    """Reinitialize run-host binding lock and side-table in a forked child."""
+    global _run_execution_hosts_lock, _RUN_EXECUTION_HOSTS
+    _run_execution_hosts_lock = threading.Lock()
+    _RUN_EXECUTION_HOSTS = {}
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_run_execution_hosts_after_fork)
+
+
+def bind_run_execution_host(run_id: str, host: Any) -> None:
+    """Bind ``run_id`` to its execution-time host instance for direct cancel delivery.
+
+    Stores a ``weakref.ref`` when ``host`` supports weak references so active
+    run bookkeeping never blocks host GC; falls back to a direct reference only
+    for non-weakrefable test doubles and clears the slot on terminal commit,
+    eviction, shutdown, store reset, or explicit unbind. Passing ``host=None``
+    removes any existing binding for ``run_id``.
+    """
+    rid = str(run_id or "").strip()
+    if not rid:
+        return
+    if host is None:
+        unbind_run_execution_host(rid)
+        return
+    try:
+        entry: Tuple[bool, Any] = (True, weakref.ref(host))
+    except TypeError:
+        entry = (False, host)
+    with _run_execution_hosts_lock:
+        _RUN_EXECUTION_HOSTS[rid] = entry
+
+
+def unbind_run_execution_host(run_id: str) -> None:
+    """Remove any execution-time host binding recorded for ``run_id``."""
+    rid = str(run_id or "").strip()
+    if not rid:
+        return
+    with _run_execution_hosts_lock:
+        _RUN_EXECUTION_HOSTS.pop(rid, None)
+
+
+def clear_run_execution_hosts() -> None:
+    """Clear all recorded execution-time run-to-host bindings."""
+    with _run_execution_hosts_lock:
+        _RUN_EXECUTION_HOSTS.clear()
+
+
+def _mark_run_dispatch_pending(run_id: str) -> None:
+    """Mark ``run_id`` as host-callback-managed and currently awaiting host dispatch.
+
+    While a run executed through the default ``trigger_plugin`` is waiting on
+    initial standby wake or ``HostFreezingError`` re-wake, no host is actively
+    executing it. Recording this sentinel lets ``_propagate_cancel_to_plugin``
+    and ``_deferred_cancel`` skip global ``plugin_hosts`` snapshot fallbacks
+    (preventing spurious ``CANCEL_RUN`` delivery to a freezing old host or a
+    newly woken replacement host after pre-dispatch abort) while preserving the
+    snapshot fallback path for legacy / unmanaged callers.
+    """
+    rid = str(run_id or "").strip()
+    if not rid:
+        return
+    with _run_execution_hosts_lock:
+        _RUN_EXECUTION_HOSTS[rid] = (False, _BOUND_HOST_PENDING_DISPATCH)
+
+
+def _get_bound_run_execution_host(
+    run_id: str,
+    *,
+    _expired_sentinel: Any = None,
+    _pending_sentinel: Any = None,
+) -> Optional[Any]:
+    """Return the live execution host bound to ``run_id``, or ``None`` if unbound.
+
+    When a weak-referenced host has already been garbage-collected, replaces the
+    dead weakref with an expired tombstone and returns ``_expired_sentinel`` so
+    repeated cancellation calls keep distinguishing an already-gone execution
+    host from an unbound run without falling back to a newer replacement host in
+    ``plugin_hosts``. When ``run_id`` is managed by ``on_host_resolved`` and
+    currently awaiting host dispatch (pre-dispatch or wake window), returns
+    ``_pending_sentinel``. Both sentinels are cleared when the run terminates or
+    unbinds.
+    """
+    rid = str(run_id or "").strip()
+    if not rid:
+        return None
+    with _run_execution_hosts_lock:
+        entry = _RUN_EXECUTION_HOSTS.get(rid)
+        if entry is None:
+            return None
+        is_weak, target = entry
+        if not is_weak:
+            if target is _BOUND_HOST_EXPIRED:
+                return _expired_sentinel
+            if target is _BOUND_HOST_PENDING_DISPATCH:
+                return _pending_sentinel
+            return target
+        host = target()
+        if host is None:
+            _RUN_EXECUTION_HOSTS[rid] = (False, _BOUND_HOST_EXPIRED)
+            return _expired_sentinel
+        return host
+
 
 def _publish_bus_record(*, store: str, record: Dict[str, Any]) -> None:
     try:
@@ -391,6 +524,7 @@ def _publish_bus_record(*, store: str, record: Dict[str, Any]) -> None:
 def set_run_store(store: RunStore) -> None:
     global _run_store
     _run_store = store
+    clear_run_execution_hosts()
 
 
 def set_export_store(store: ExportStore) -> None:
@@ -634,6 +768,7 @@ def cancel_run(run_id: str, *, reason: Optional[str]) -> Optional[RunRecord]:
         if task and not task.done():
             task.cancel()
         updated = _run_store.commit_terminal(rid, status="canceled", error=RunError(code="CANCELED", message="canceled"), result_refs=[])
+        unbind_run_execution_host(rid)
         if updated is not None:
             _emit_runs("change", updated)
         return updated
@@ -722,11 +857,33 @@ _DEFERRED_CANCEL_RETRY_DELAY: float = 0.05
 
 
 def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
-    """Best-effort: send CANCEL_RUN IPC to the plugin's child process without blocking the loop."""
+    """Best-effort: send CANCEL_RUN IPC to the plugin's child process without blocking the loop.
+
+    Prefers the execution-time host bound to ``run_id`` via
+    ``bind_run_execution_host`` so cancellation targets the exact host instance
+    executing this run without consulting global ``plugin_hosts`` snapshot
+    caches or contending on RWLocks. Falls back to the non-blocking snapshot +
+    ``_deferred_cancel`` path only when no execution host is bound yet (e.g.
+    pre-dispatch or legacy tests mocking snapshot getters).
+    """
     try:
         loop = asyncio.get_running_loop()
-        active_state = _current_state()
-        host, resolved = _lookup_host_for_cancel_nowait(plugin_id, active_state)
+        bound_host = _get_bound_run_execution_host(
+            run_id,
+            _expired_sentinel=_BOUND_HOST_EXPIRED,
+            _pending_sentinel=_BOUND_HOST_PENDING_DISPATCH,
+        )
+        if (
+            bound_host is _BOUND_HOST_EXPIRED
+            or bound_host is _BOUND_HOST_PENDING_DISPATCH
+        ):
+            return
+        if bound_host is not None:
+            host: Any = bound_host
+            resolved = True
+        else:
+            active_state = _current_state()
+            host, resolved = _lookup_host_for_cancel_nowait(plugin_id, active_state)
         if resolved:
             if host is None:
                 return
@@ -745,7 +902,25 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
             task = loop.create_task(_send_cancel(), name=f"cancel_run:{run_id}")
         else:
             async def _deferred_cancel(target_state: Any = active_state) -> None:
+                async def _try_bound_host() -> bool:
+                    late_bound = _get_bound_run_execution_host(
+                        run_id,
+                        _expired_sentinel=_BOUND_HOST_EXPIRED,
+                        _pending_sentinel=_BOUND_HOST_PENDING_DISPATCH,
+                    )
+                    if (
+                        late_bound is _BOUND_HOST_EXPIRED
+                        or late_bound is _BOUND_HOST_PENDING_DISPATCH
+                    ):
+                        return True
+                    if late_bound is not None:
+                        await late_bound.cancel_run(run_id)
+                        return True
+                    return False
+
                 try:
+                    if await _try_bound_host():
+                        return
                     state_dict = getattr(target_state, "__dict__", {})
                     cached_with_freshness = getattr(
                         target_state,
@@ -761,6 +936,8 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
                             target_state.get_plugin_hosts_snapshot_cached,
                             timeout=_DEFERRED_CANCEL_LOCK_TIMEOUT,
                         )
+                        if await _try_bound_host():
+                            return
                         deferred_host = (
                             hosts_snapshot.get(plugin_id)
                             if isinstance(hosts_snapshot, dict)
@@ -773,10 +950,14 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
                     attempts = max(1, int(_DEFERRED_CANCEL_MAX_ATTEMPTS))
                     last_stale_host: Any = None
                     for attempt in range(attempts):
+                        if await _try_bound_host():
+                            return
                         hosts_snapshot, is_fresh = await asyncio.to_thread(
                             cached_with_freshness,
                             timeout=_DEFERRED_CANCEL_LOCK_TIMEOUT,
                         )
+                        if await _try_bound_host():
+                            return
                         deferred_host = (
                             hosts_snapshot.get(plugin_id)
                             if isinstance(hosts_snapshot, dict)
@@ -790,6 +971,8 @@ def _propagate_cancel_to_plugin(plugin_id: str, run_id: str) -> None:
                         if attempt + 1 < attempts:
                             await asyncio.sleep(_DEFERRED_CANCEL_RETRY_DELAY)
 
+                    if await _try_bound_host():
+                        return
                     if last_stale_host is not None:
                         logger.warning(
                             "Timed out acquiring fresh plugin_hosts snapshot after {} attempts "
@@ -830,6 +1013,7 @@ async def shutdown_runs(*, timeout: float = 5.0) -> None:
     """
     tasks = dict(_active_run_tasks)
     if not tasks:
+        clear_run_execution_hosts()
         return
     logger.info("Shutting down {} active run task(s)", len(tasks))
     for t in tasks.values():
@@ -841,6 +1025,7 @@ async def shutdown_runs(*, timeout: float = 5.0) -> None:
             t.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
     _active_run_tasks.clear()
+    clear_run_execution_hosts()
 
 
 async def _execute_run(
@@ -856,10 +1041,20 @@ async def _execute_run(
 
     Extracted from ``create_run`` so it can be tested and reused independently.
     """
-    started = _run_store.update(run_id, status="running", started_at=float(time.time()))
-    if started is None or started.status != "running":
-        return
-    _emit_runs("change", started)
+    managed_host_binding = trigger_plugin is _DEFAULT_TRIGGER_PLUGIN
+    if managed_host_binding:
+        _mark_run_dispatch_pending(run_id)
+    try:
+        started = _run_store.update(run_id, status="running", started_at=float(time.time()))
+        if started is None or started.status != "running":
+            if managed_host_binding:
+                unbind_run_execution_host(run_id)
+            return
+        _emit_runs("change", started)
+    except BaseException:
+        if managed_host_binding:
+            unbind_run_execution_host(run_id)
+        raise
 
     if started.cancel_requested:
         term = _run_store.commit_terminal(
@@ -868,6 +1063,7 @@ async def _execute_run(
             error=RunError(code="CANCELED", message="canceled"),
             result_refs=[],
         )
+        unbind_run_execution_host(run_id)
         if term is not None:
             _emit_runs("change", term)
         return
@@ -887,14 +1083,44 @@ async def _execute_run(
         except Exception:
             logger.debug("Failed to inject run_id into _ctx for run {}", run_id, exc_info=True)
 
+        def _on_host_resolved(resolved_host: Any) -> None:
+            if resolved_host is None:
+                _mark_run_dispatch_pending(run_id)
+                return
+            latest = _run_store.get(run_id)
+            if latest is not None and (
+                latest.cancel_requested or latest.status in _TERMINAL_STATUSES
+            ):
+                _mark_run_dispatch_pending(run_id)
+                raise _RunCanceledBeforeDispatchError(latest.cancel_reason or "canceled")
+            bind_run_execution_host(run_id, resolved_host)
+            latest_after = _run_store.get(run_id)
+            if latest_after is not None and (
+                latest_after.cancel_requested or latest_after.status in _TERMINAL_STATUSES
+            ):
+                _mark_run_dispatch_pending(run_id)
+                raise _RunCanceledBeforeDispatchError(
+                    latest_after.cancel_reason or "canceled"
+                )
+
         with delivery_link(CallLink(Origin.of("run", run_id))):
-            resp = await trigger_plugin(
-                plugin_id=plugin_id,
-                entry_id=entry_id,
-                args=trigger_args,
-                task_id=task_id,
-                client_host=client_host,
-            )
+            if managed_host_binding:
+                resp = await trigger_plugin(
+                    plugin_id=plugin_id,
+                    entry_id=entry_id,
+                    args=trigger_args,
+                    task_id=task_id,
+                    client_host=client_host,
+                    on_host_resolved=_on_host_resolved,
+                )
+            else:
+                resp = await trigger_plugin(
+                    plugin_id=plugin_id,
+                    entry_id=entry_id,
+                    args=trigger_args,
+                    task_id=task_id,
+                    client_host=client_host,
+                )
 
         # Extract the inner plugin_response from the TriggerResult.
         # The wrapper contains metadata (plugin_id, args, etc.) that is
@@ -968,8 +1194,26 @@ async def _execute_run(
                     error=run_err,
                     result_refs=[export_item_id],
                 )
+        unbind_run_execution_host(run_id)
         if term is not None:
             _emit_runs("change", term)
+    except _RunCanceledBeforeDispatchError as cancel_exc:
+        latest = _run_store.get(run_id)
+        if latest is None or latest.status not in _TERMINAL_STATUSES:
+            cancel_msg = (
+                latest.cancel_reason
+                if (latest is not None and latest.cancel_reason)
+                else (str(cancel_exc) or "canceled")
+            )
+            term = _run_store.commit_terminal(
+                run_id,
+                status="canceled",
+                error=RunError(code="CANCELED", message=cancel_msg),
+                result_refs=[],
+            )
+            if term is not None:
+                _emit_runs("change", term)
+        unbind_run_execution_host(run_id)
     except Exception as e:
         latest = _run_store.get(run_id)
         if latest is not None and latest.cancel_requested:
@@ -986,6 +1230,7 @@ async def _execute_run(
                 error=RunError(code="INTERNAL", message=str(e)),
                 result_refs=[],
             )
+        unbind_run_execution_host(run_id)
         if term is not None:
             _emit_runs("change", term)
 
@@ -1121,6 +1366,8 @@ async def _execute_run_guarded(
         )
         if term is not None:
             _emit_runs("change", term)
+    finally:
+        unbind_run_execution_host(run_id)
 
 
 def _normalize_timeout_value(value: object) -> float | None | object:
@@ -1232,7 +1479,12 @@ async def create_run(req: RunCreateRequest, *, client_host: Optional[str]) -> Ru
         name=f"run:{run_id}",
     )
     _active_run_tasks[run_id] = task
-    task.add_done_callback(lambda t, rid=run_id: _active_run_tasks.pop(rid, None))
+
+    def _on_run_task_done(_t: asyncio.Task, rid: str = run_id) -> None:
+        _active_run_tasks.pop(rid, None)
+        unbind_run_execution_host(rid)
+
+    task.add_done_callback(_on_run_task_done)
     return RunCreateResponse(
         run_id=run_id,
         status="queued",

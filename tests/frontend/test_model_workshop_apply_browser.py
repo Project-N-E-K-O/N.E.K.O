@@ -159,14 +159,19 @@ def full_manager_app(owner, monkeypatch, tmp_path, request):
             1,
         )
         html = html.replace('<div id="mmd-container" class="hidden">', '<div id="mmd-container" style="display: none;">', 1)
-        bootstrap = ('<script src="/static/app/app-state.js"></script>'
+        bootstrap = ('<script src="/static/app/cross-window-bus.js"></script>'
+                     '<script src="/static/app/app-state.js"></script>'
+                     '<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>'
                      '<script src="/static/js/index.js"></script>'
-                     '<script>window.showStatusToast=()=>{};window.startPageConfigLoad();</script>')
+                     '<script>window.showStatusToast=()=>{};window.YuiGuideCommon=window.YuiGuideCommon||{};window.startPageConfigLoad();</script>')
         html = html.replace('<head>', '<head>' + bootstrap, 1)
         index = (ROOT / 'templates/index.html').read_text(encoding='utf-8')
-        sources = re.findall(r'/static/app/app-interpage/[^?" ]+\.js', index)
-        scripts = '<script src="/static/common-ui-hud.js"></script>'
-        scripts += ''.join('<script src="' + path + '"></script>' for path in sources)
+        assert '/static/dist/app-shell/neko-pet-shell.iife.js' in index
+        assert 'data-init-domain="interpage"' in index
+        scripts = (
+            '<script src="/static/common-ui-hud.js"></script>'
+            '<script src="/static/dist/app-shell/init.js" data-init-domain="interpage"></script>'
+        )
         from fastapi.responses import HTMLResponse
         return HTMLResponse(html.replace('</body>', scripts + '</body>'))
 

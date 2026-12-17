@@ -1049,6 +1049,7 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         err_event_id,
                         error_msg,
                         item_id=err_item_id,
+                        error_code=err_obj.get("code"),
                     )
 
                     # Fatal classification inspects semantic fields only, never echoed event_id (see
@@ -1157,6 +1158,15 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             del self._recent_response_terminal_ids[:-_RECENT_RESPONSE_TERMINAL_LIMIT]
                     tracked = self._current_response_id
                     tracked_text = None if tracked is None else str(tracked)
+                    # An interrupted reply keeps its ID until response.done. Its
+                    # buffered tool arguments must not acquire the new input's owner.
+                    if (
+                        self._interrupted and self._announces_responses
+                        and event_response_id is not None and event_response_id == tracked_text
+                        and event_type in {"response.function_call_arguments.delta", "response.function_call_arguments.done"}
+                    ):
+                        self._inflight_tool_args.pop(event.get("call_id") or "", None)
+                        continue
                     # With a reused ID, a duplicate terminal can look identical
                     # to the successor's terminal. Let a matching ID finish.
                     if (
@@ -1467,24 +1477,22 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                             event
                         )
                     )
+                    unique_voice = self._response_arbiter.identifies_voice_response(
+                        event, server_vad=self._has_server_vad
+                    )
                     expose_response = self._response_arbiter.notify_response_created(event)
                     self._response_created_total += 1
                     self._last_response_created_time = time.time()
-                    if not expose_response:
-                        # A delayed announcement for a content-started owner is
-                        # consumed without beginning host lifecycle twice, but
-                        # still proves that this connection announces.
-                        if confirms_started_owner:
-                            self._announces_responses = True
+                    if not expose_response and not confirms_started_owner:
                         continue
                     self._announces_responses = True
-                    self._begin_response_lifecycle(
-                        _response_id_text(
-                            (event.get("response") or {}).get("id")
-                            if isinstance(event.get("response"), dict)
-                            else None
-                        )
-                    )
+                    response = event.get("response")
+                    response_id = _response_id_text(response.get("id") if isinstance(response, dict) else None)
+                    # Content can start a continuation before its announcement.
+                    # Confirm that owner without starting a second host lifecycle.
+                    if expose_response:
+                        self._begin_response_lifecycle(response_id)
+                    self._confirm_voice_response(response_id, unique_voice=unique_voice)
                 elif event_type == "response.output_item.added":
                     self._current_item_id = event.get("item", {}).get("id")
                 elif event_type == "input_audio_buffer.committed":
@@ -1503,10 +1511,18 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         and started_item_id not in self._raw_speech_started_scoped_item_ids
                     ):
                         self._cancelled_voice_started_item_id = started_item_id
+                    # Match the raw scoped-item ledger, which treats falsey IDs as absent.
+                    if event.get("item_id") and started_item_id not in self._raw_speech_started_scoped_item_ids:
+                        self._identified_voice_scope = self._tool_scope_generation
+                        if not self._has_server_vad:
+                            self._pending_voice_origin = (None, self._tool_scope_generation)
                     self._note_raw_speech_started_scope(event.get("item_id"))
                     self._speech_started_total += 1
                     logger.info("Speech detected")
-                    self._response_arbiter.notify_server_vad_started()
+                    if self._has_server_vad:
+                        self._response_arbiter.notify_server_vad_started()
+                    else:
+                        self._response_arbiter.note_implicit_voice_start()
                     self._bind_input_route_identity_to_item(event.get("item_id"))
                     self._audio_in_buffer = True
                     # Reset silence timers.
@@ -1536,6 +1552,13 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     self._response_arbiter.notify_server_vad_response_pending(
                         arm_timeout=False
                     )
+                    if self._response_arbiter.server_vad_response_pending:
+                        self._pending_voice_origin = None
+                        if (
+                            self._identified_voice_scope is not None
+                            and event.get("item_id") == self._voice_handoff_server_item_id
+                        ):
+                            self._pending_voice_origin = (None, self._identified_voice_scope)
                     # The user's turn starts HERE on a server-VAD provider, not
                     # at response.created: on_new_message assigns the new
                     # speech id and fires USER_INPUT, and the provider's
@@ -1577,10 +1600,18 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                     transcript = event.get("transcript", "")
                     transcript_accepted = True
                     if self.on_input_transcript or self.on_input_transcript_with_route:
-                        transcript_accepted = await self._deliver_input_transcript(
-                            transcript,
-                            item_id=event.get("item_id"),
-                        )
+                        # A known speech start has already advanced tool ownership.
+                        # This includes an older, identified transcript arriving late.
+                        # The id-less compatibility marker alone is not evidence.
+                        if already_scoped and event.get("item_id"):
+                            self._scoped_transcript_task = asyncio.current_task()
+                        try:
+                            transcript_accepted = await self._deliver_input_transcript(
+                                transcript,
+                                item_id=event.get("item_id"),
+                            )
+                        finally:
+                            self._scoped_transcript_task = None
                         if await retire_if_replaced():
                             return
                     if (

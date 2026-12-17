@@ -512,7 +512,7 @@ def test_externalized_chat_clear_preserves_pc_cursor_without_stale_cache():
         1,
     )[0]
     cursor_clear_block = app_interpage_source.split(
-        "function applyYuiGuideChatCursor(kind, options) {",
+        "function applyYuiGuideChatCursor(",
         1,
     )[1].split(
         "        if (isYuiGuidePcCursorOnlyMode()) {",
@@ -527,7 +527,7 @@ def test_externalized_chat_clear_preserves_pc_cursor_without_stale_cache():
     )
     assert "preservePcOverlayCursor: shouldPreservePcOverlayCursor" in clear_target_block
     assert "else if (isYuiGuidePcCursorOnlyMode()) {" in cursor_clear_block
-    assert "yuiGuidePcOverlayCursor = null;" in cursor_clear_block
+    assert "rt.yuiGuidePcOverlayCursor = null;" in cursor_clear_block
 
 
 def test_day1_intro_activation_copy_matches_auto_advance_behavior():
@@ -639,7 +639,7 @@ def test_return_control_scene_highlights_compact_input_while_final_line_plays():
 
 def test_standalone_chat_spotlight_input_prefers_compact_capsule():
     source = _read_interpage()
-    target_block = source.split("function getYuiGuideChatSpotlightTarget(kind)", 1)[1].split(
+    target_block = source.split("function getYuiGuideChatSpotlightTarget(", 1)[1].split(
         "function clearYuiGuideChatSpotlightTracking",
         1,
     )[0]

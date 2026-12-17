@@ -793,7 +793,9 @@
         }
         window.isRecording = false;
         window.isMicStarting = false;
-        window.currentGeminiMessage = null;
+        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.clearActiveBubble === 'function') {
+            window.AssistantTurnPipeline.clearActiveBubble();
+        }
         S.lastVoiceUserMessage = null;
         S.lastVoiceUserMessageTime = 0;
 
@@ -1683,13 +1685,15 @@
         }
 
         if (appendedToReact) {
-            window.currentTurnGeminiBubbles = [{
-                dataset: { reactChatMessageId: messageId },
-                parentNode: null,
-                isConnected: true,
-                textContent: '[' + timeStr + '] \u{1F380} ' + cleanText,
-                nodeType: 1
-            }];
+            if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnBubbles === 'function') {
+                window.AssistantTurnPipeline.setTurnBubbles([{
+                    dataset: { reactChatMessageId: messageId, reactChatMessageStatus: 'failed' },
+                    parentNode: null,
+                    isConnected: true,
+                    textContent: '[' + timeStr + '] \u{1F380} ' + cleanText,
+                    nodeType: 1
+                }]);
+            }
             return true;
         }
 
@@ -1970,6 +1974,7 @@
         if (requestId && window._lastSubmittedRequestId === requestId) {
             window._lastSubmittedText = '';
             window._lastSubmittedRequestId = '';
+            notifyStickerTurnState();
         }
     }
 
@@ -2000,43 +2005,19 @@
                 source: 'turn_end_flush'
             });
         }
-        if (typeof window.setReactMessageStatus === 'function' && window.currentGeminiMessage) {
-            window.setReactMessageStatus(window.currentGeminiMessage, 'assistant', 'sent');
-        }
-        window._geminiTurnEndSealed = true;
-        window._pendingMusicCommand = '';
-        if (window._structuredGeminiStreaming) {
-            window._realisticGeminiBuffer = '';
-            window._structuredGeminiStreaming = false;
-            flushPendingPartialPolicyStatus(false);
-            return;
-        }
-        var rest = typeof window._realisticGeminiBuffer === 'string'
-            ? window._realisticGeminiBuffer.replace(/\[play_music:[^\]]*(\]|$)/g, '')
-            : '';
-        rest = rest.replace(/\[play_music:[^\]]*(\]|$)/g, '');
-        window._realisticGeminiBuffer = '';
-        var trimmed = rest.replace(/^\s+/, '').replace(/\s+$/, '');
-        if (trimmed) {
-            window._realisticGeminiQueue = window._realisticGeminiQueue || [];
-            window._realisticGeminiQueue.push({
-                text: trimmed,
-                turnId: endingTurnId || null
-            });
-            if (typeof window.processRealisticQueue === 'function') {
-                window.processRealisticQueue(window._realisticGeminiVersion || 0);
-            }
+        var pipeline = window.AssistantTurnPipeline;
+        if (pipeline && typeof pipeline.flushAndSealTurnEnd === 'function') {
+            pipeline.flushAndSealTurnEnd(endingTurnId || null);
         }
         flushPendingPartialPolicyStatus(false);
     }
 
     function hasPendingRealisticOutputBacklog() {
-        if (window._isProcessingRealisticQueue) return true;
-        if (Array.isArray(window._realisticGeminiQueue) && window._realisticGeminiQueue.length > 0) {
-            return true;
+        var pipeline = window.AssistantTurnPipeline;
+        if (pipeline && typeof pipeline.hasPendingOutputBacklog === 'function') {
+            return !!pipeline.hasPendingOutputBacklog();
         }
-        return typeof window._realisticGeminiBuffer === 'string'
-            && window._realisticGeminiBuffer.trim().length > 0;
+        return false;
     }
 
     function normalizePartialPolicyRequestId(requestId) {
@@ -2074,7 +2055,10 @@
             S._pendingPartialPolicyNotice = null;
             return false;
         }
-        var currentVersion = window._realisticGeminiVersion || 0;
+        var pipeline = window.AssistantTurnPipeline;
+        var currentVersion = (pipeline && typeof pipeline.getVersion === 'function')
+            ? pipeline.getVersion()
+            : 0;
         if (currentVersion !== pending.version && !forceOnVersionMismatch) {
             clearPendingPartialPolicyStatus();
             return false;
@@ -2094,7 +2078,10 @@
             appendAssistantStatusMessage(text);
             return;
         }
-        var version = window._realisticGeminiVersion || 0;
+        var pipeline = window.AssistantTurnPipeline;
+        var version = (pipeline && typeof pipeline.getVersion === 'function')
+            ? pipeline.getVersion()
+            : 0;
         var ownerRequestId = normalizePartialPolicyRequestId(requestId)
             || normalizePartialPolicyRequestId(S.assistantTurnRequestId)
             || '';
@@ -2103,7 +2090,11 @@
             if (!pending || pending.version !== version) {
                 return;
             }
-            if ((window._realisticGeminiVersion || 0) !== version) {
+            var livePipeline = window.AssistantTurnPipeline;
+            var liveVersion = (livePipeline && typeof livePipeline.getVersion === 'function')
+                ? livePipeline.getVersion()
+                : 0;
+            if (liveVersion !== version) {
                 clearPendingPartialPolicyStatus();
                 return;
             }
@@ -2205,14 +2196,21 @@
             S.messageReactionTarget = null;
         }
 
-        var bufferedFullText = typeof window._geminiTurnFullText === 'string'
-            ? window._geminiTurnFullText
+        var pipeline = window.AssistantTurnPipeline;
+        var turnSnap = (pipeline && typeof pipeline.getSnapshot === 'function')
+            ? pipeline.getSnapshot()
+            : null;
+        var activeBubble = (pipeline && typeof pipeline.getActiveBubble === 'function')
+            ? pipeline.getActiveBubble()
+            : null;
+        var bufferedFullText = (turnSnap && typeof turnSnap.fullText === 'string')
+            ? turnSnap.fullText
             : '';
-        var fallbackFromBubble = (window.currentGeminiMessage &&
-            window.currentGeminiMessage.nodeType === Node.ELEMENT_NODE &&
-            window.currentGeminiMessage.isConnected &&
-            typeof window.currentGeminiMessage.textContent === 'string')
-            ? window.currentGeminiMessage.textContent.replace(/^\[\d{2}:\d{2}:\d{2}\] \u{1F380} /, '')
+        var fallbackFromBubble = (activeBubble &&
+            activeBubble.nodeType === Node.ELEMENT_NODE &&
+            activeBubble.isConnected &&
+            typeof activeBubble.textContent === 'string')
+            ? activeBubble.textContent.replace(/^\[\d{2}:\d{2}:\d{2}\] \u{1F380} /, '')
             : '';
 
         var fullText = (bufferedFullText && bufferedFullText.trim()) ? bufferedFullText : fallbackFromBubble;
@@ -2221,11 +2219,11 @@
         // Playback is requested only through the toolkit tool (music_command).
         fullText = fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
 
-        var isSpokenSplit = window._geminiTurnSpokenSplit === true;
+        var isSpokenSplit = !!(turnSnap && turnSnap.spokenSplit === true);
         var rawSpokenText = typeof window.getGeminiTurnSpokenText === 'function'
             ? window.getGeminiTurnSpokenText()
-            : (typeof window._geminiTurnSpokenText === 'string'
-                ? window._geminiTurnSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
+            : ((turnSnap && typeof turnSnap.spokenText === 'string')
+                ? turnSnap.spokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
                 : '');
         var spokenText = typeof rawSpokenText === 'string'
             ? rawSpokenText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
@@ -2287,7 +2285,7 @@
         // Frontend subtitle finalization: subtitle.js 内部根据开关决定是否
         // 真正发请求；不需要的语言会保留流式累积的原文，不会清空字幕。
         // 结构化 turn 收尾为 [markdown] 占位，跳过翻译链路。
-        if (window._turnIsStructured && !(isSpokenSplit && subtitleText)) {
+        if (turnSnap && turnSnap.isStructured && !(isSpokenSplit && subtitleText)) {
             if (typeof window.finalizeSubtitleAsStructured === 'function') {
                 try { window.finalizeSubtitleAsStructured(); } catch (_) {}
             }
@@ -2316,7 +2314,9 @@
 
     function ensureAssistantTurnStarted(source, serverTurnId, responseMeta, requestId) {
         if (S.assistantTurnId) {
-            window._nekoAssistantTurnId = S.assistantTurnId;
+            if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
+                window.AssistantTurnPipeline.setTurnId(S.assistantTurnId);
+            }
             clearPendingAssistantTurnStart();
             logAssistantLifecycle('ensureAssistantTurnStarted:reuse_existing', {
                 source: source || 'visible_gemini_bubble',
@@ -2334,7 +2334,9 @@
         S.assistantTurnId = allocateAssistantTurnId(
             serverTurnId === undefined ? S.assistantPendingTurnServerId : serverTurnId
         );
-        window._nekoAssistantTurnId = S.assistantTurnId;
+        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
+            window.AssistantTurnPipeline.setTurnId(S.assistantTurnId);
+        }
         S.assistantTurnStartedAt = Date.now();
         S.messageReactionTarget = typeof window.captureMessageReactionTarget === 'function'
             && !(responseMeta && (responseMeta.passthrough
@@ -2395,10 +2397,15 @@
 
     function applyUserActivityCancel(interruptedSpeechId, source) {
         clearPendingUserActivityCancel();
+        if (S.socket && S.isSwitchingCatgirl) {
+            S.socket._nekoDroppedTurnTerminal = true;
+        }
         emitAssistantSpeechCancel(source || 'user_activity');
         S.assistantTurnId = null;
         S.activeAudioSpeechGenerationId = null;
-        window._nekoAssistantTurnId = null;
+        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
+            window.AssistantTurnPipeline.setTurnId(null);
+        }
         clearPendingAssistantTurnStart();
         notifyStickerTurnState();
         S.interruptedSpeechId = interruptedSpeechId || null;
@@ -2474,15 +2481,35 @@
 
     function clearAssistantLifecycleOnDisconnect(source) {
         clearPendingUserActivityCancel();
+        var rawDisconnectedTurnId = S.assistantTurnId
+            || S.assistantPendingTurnServerId
+            || S.assistantSpeechActiveTurnId;
+        var disconnectedTurnId = rawDisconnectedTurnId ? String(rawDisconnectedTurnId).trim() : '';
+        if (source !== 'session_ended_by_server' && window.AssistantTurnPipeline) {
+            if (typeof window.AssistantTurnPipeline.flushAndSettleOnDisconnect === 'function') {
+                // Flush already-received sentences & trailing buffer to chat history
+                // before stopping any sleeping realistic queue worker on socket_close,
+                // without latching suppressAssistantStreamUntilNextSession.
+                window.AssistantTurnPipeline.flushAndSettleOnDisconnect(source || 'socket_close');
+            } else if (typeof window.AssistantTurnPipeline.stopOutputOnSessionEnd === 'function') {
+                window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'socket_close');
+            }
+        }
         emitAssistantSpeechCancel(source || 'socket_close');
         try {
             window.dispatchEvent(new CustomEvent('neko:websocket-disconnected', {
-                detail: { source: source || 'socket_close' }
+                detail: {
+                    source: source || 'socket_close',
+                    turnId: disconnectedTurnId || null
+                }
             }));
         } catch (_) {}
         S.assistantSpeechActiveTurnId = null;
         S.assistantTurnId = null;
-        window._nekoAssistantTurnId = null;
+        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
+            window.AssistantTurnPipeline.setTurnId(null);
+        }
+        window.realisticGeminiCurrentTurnId = null;
         S.assistantTurnRequestId = null;
         S.assistantTurnCompletedId = null;
         S.assistantTurnSettledId = null;
@@ -2505,41 +2532,9 @@
 
     function stopAssistantTextOutputOnSessionEnd(source) {
         S.suppressAssistantStreamUntilNextSession = true;
-        window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-        window._realisticGeminiQueue = [];
-        window._realisticGeminiBuffer = '';
-        window._geminiTurnFullText = '';
-        window._geminiTurnSpokenText = '';
-        window._geminiTurnSpokenSplit = false;
-        window._pendingMusicCommand = '';
-        window._structuredGeminiStreaming = false;
-        window._isProcessingRealisticQueue = false;
-        window._realisticProcessingOwner = null;
-        window._geminiTurnEndSealed = true;
-
-        var currentBubbles = Array.isArray(window.currentTurnGeminiBubbles)
-            ? window.currentTurnGeminiBubbles.slice()
-            : [];
-        if (currentBubbles.length === 0 && window.currentGeminiMessage) {
-            currentBubbles = [window.currentGeminiMessage];
+        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.stopOutputOnSessionEnd === 'function') {
+            window.AssistantTurnPipeline.stopOutputOnSessionEnd(source || 'session_end');
         }
-        var currentBubbleIds = [];
-        currentBubbles.forEach(function (bubble) {
-            if (bubble && bubble.dataset && bubble.dataset.reactChatMessageId) {
-                currentBubbleIds.push(bubble.dataset.reactChatMessageId);
-            }
-            if (typeof window.setReactMessageStatus === 'function') {
-                try {
-                    window.setReactMessageStatus(bubble, 'assistant', 'sent');
-                } catch (_) {}
-            }
-        });
-        if (currentBubbleIds.length > 0 && typeof window._clearPendingHostMessagesByIds === 'function') {
-            window._clearPendingHostMessagesByIds(currentBubbleIds);
-        }
-
-        window.currentGeminiMessage = null;
-        window.currentTurnGeminiBubbles = [];
         window.realisticGeminiCurrentTurnId = null;
         S.assistantTurnRequestId = null;
         clearPendingPartialPolicyStatus();
@@ -3422,8 +3417,9 @@
         if (S.socket && S.socket.readyState === WebSocket.OPEN && S.socket.url === wsUrl) {
             return;
         }
-        window._geminiTurnSpokenText = '';
-        window._geminiTurnSpokenSplit = false;
+        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.clearSpokenState === 'function') {
+            window.AssistantTurnPipeline.clearSpokenState();
+        }
         // A queued proactive/plugin dispatch belongs to the connection and
         // character that created it. Invalidate both asynchronous playback
         // stages before replacing that scope.
@@ -3716,6 +3712,36 @@
                         { switchRevision: preParsedResponse.switch_revision }
                     );
                 } else {
+                    // Record dropped turn-termination frames on a temporarily retired socket
+                    // so character-switch rollback never resurrects an active turn whose
+                    // server completion/cancellation arrived while S.socket was null.
+                    if (preParsedResponse && _thisSocket) {
+                        var droppedType = preParsedResponse.type;
+                        if ((droppedType === 'system'
+                                && (preParsedResponse.data === 'turn end'
+                                    || preParsedResponse.data === 'turn end agent_callback'))
+                                || (droppedType === 'response_discarded' && !preParsedResponse.will_retry)
+                                || droppedType === 'session_ended_by_server'
+                                || droppedType === 'user_activity') {
+                            _thisSocket._nekoDroppedTurnTerminal = true;
+                        } else if (droppedType === 'game_window_state_change'
+                                && preParsedResponse.session_id
+                                && preParsedResponse.game_type) {
+                            var droppedGameSid = String(preParsedResponse.session_id).trim();
+                            if (droppedGameSid) {
+                                if (preParsedResponse.action === 'closed') {
+                                    if (!_thisSocket._nekoDroppedClosedGameSessionIds
+                                            || typeof _thisSocket._nekoDroppedClosedGameSessionIds !== 'object') {
+                                        _thisSocket._nekoDroppedClosedGameSessionIds = Object.create(null);
+                                    }
+                                    _thisSocket._nekoDroppedClosedGameSessionIds[droppedGameSid] = true;
+                                } else if (preParsedResponse.action === 'opened'
+                                        && _thisSocket._nekoDroppedClosedGameSessionIds) {
+                                    delete _thisSocket._nekoDroppedClosedGameSessionIds[droppedGameSid];
+                                }
+                            }
+                        }
+                    }
                     console.log('[WS] stale onmessage skipped (socket already replaced)');
                 }
                 return;
@@ -3958,7 +3984,10 @@
                     // path B 尤其关键：avatar-reaction-bubble 的 handleTurnEnd 在
                     // text-only 段会 schedule fallback hide 定时器，没新 turn-start
                     // 取消的话 seg2 typing 期间表情气泡会被隐掉。
-                    var sealedContinuation = !isNewMessage && !!window._geminiTurnEndSealed;
+                    var turnPipelineSnap = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getSnapshot === 'function')
+                        ? window.AssistantTurnPipeline.getSnapshot()
+                        : null;
+                    var sealedContinuation = !isNewMessage && !!(turnPipelineSnap && turnPipelineSnap.endSealed);
                     if (isNewMessage) {
                         // voice chat 中，AI 新消息到来时若上一条人类消息为纯空白则替换为 ...
                         // 仅 isNewMessage 走这条 voice-msg fix，sealed continuation
@@ -3973,7 +4002,9 @@
                     var assistantResponseRequestId = resolveAssistantRequestId(response.request_id, assistantResponseMeta);
                     if (isNewMessage || sealedContinuation) {
                         S.assistantTurnId = null;
-                        window._nekoAssistantTurnId = null;
+                        if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.setTurnId === 'function') {
+                            window.AssistantTurnPipeline.setTurnId(null);
+                        }
                         S.assistantTurnRequestId = assistantResponseRequestId || null;
                         S.assistantPendingTurnServerId = normalizeAssistantTurnId(response.turn_id);
                         S.assistantTurnAwaitingBubble = true;
@@ -4056,18 +4087,33 @@
                         return;
                     }
                     if (!response.will_retry) {
+                        var pipelineTurnId = (window.AssistantTurnPipeline
+                            && typeof window.AssistantTurnPipeline.getSnapshot === 'function')
+                            ? (window.AssistantTurnPipeline.getSnapshot().turnId || null)
+                            : null;
+                        var rawCancelledTurnId = S.assistantTurnId
+                            || S.assistantPendingTurnServerId
+                            || S.assistantSpeechActiveTurnId
+                            || pipelineTurnId;
+                        var cancelledTurnId = rawCancelledTurnId ? String(rawCancelledTurnId).trim() : '';
+                        if (cancelledTurnId) {
+                            S.assistantTurnSettledId = cancelledTurnId;
+                        }
+                        if (_thisSocket && S.isSwitchingCatgirl) {
+                            _thisSocket._nekoDroppedTurnTerminal = true;
+                        }
                         try {
                             window.dispatchEvent(new CustomEvent('neko:assistant-response-cancelled', {
                                 detail: {
                                     reason: response.reason || 'response-discarded',
-                                    requestId: resolveAssistantRequestId(response.request_id, response.meta)
+                                    requestId: resolveAssistantRequestId(response.request_id, response.meta),
+                                    turnId: cancelledTurnId || null
                                 }
                             }));
                         } catch (_) {}
                     }
                     emitAssistantSpeechCancel('response_discarded');
                     S.assistantTurnId = null;
-                    window._nekoAssistantTurnId = null;
                     S.assistantTurnRequestId = null;
                     clearPendingAssistantTurnStart();
                     // will_retry 时后端会再发一次 LLM 请求，对外仍然是"这一轮还在跑"——
@@ -4083,60 +4129,11 @@
                     var maxAttempts = response.max_attempts || 0;
                     console.log('[Discard] AI回复被丢弃 reason=' + response.reason + ' attempt=' + attempt + '/' + maxAttempts + ' retry=' + response.will_retry);
 
-                    window._realisticGeminiQueue = [];
-                    window._realisticGeminiBuffer = '';
-                    window._pendingMusicCommand = '';
-                    window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
                     clearPendingPartialPolicyStatus();
-                    // 重置并发锁，确保正在 sleep 的 processRealisticQueue 循环
-                    // 醒来后通过 version 检查退出，且不会阻塞下一轮启动
-                    window._isProcessingRealisticQueue = false;
-                    window._realisticProcessingOwner = null;
-
-                    // 同时清理 host 未就绪期间缓存的待发消息（防止 discard 的消息在 host ready 后被重放）
-                    var hadTrackedBubbles = window.currentTurnGeminiBubbles && window.currentTurnGeminiBubbles.length > 0;
-                    if (hadTrackedBubbles) {
-                        var _discardIds = [];
-                        window.currentTurnGeminiBubbles.forEach(function (bubble) {
-                            if (bubble && bubble.dataset && bubble.dataset.reactChatMessageId) {
-                                _discardIds.push(bubble.dataset.reactChatMessageId);
-                            }
-                        });
-                        if (_discardIds.length > 0 && typeof window._clearPendingHostMessagesByIds === 'function') {
-                            window._clearPendingHostMessagesByIds(_discardIds);
-                        }
-                        var _discardHost = window.reactChatWindowHost;
-                        window.currentTurnGeminiBubbles.forEach(function (bubble) {
-                            // Remove paired React mirror message
-                            if (_discardHost && typeof _discardHost.removeMessage === 'function' &&
-                                bubble && bubble.dataset && bubble.dataset.reactChatMessageId) {
-                                _discardHost.removeMessage(bubble.dataset.reactChatMessageId);
-                            }
-                            if (bubble && bubble.parentNode) {
-                                bubble.parentNode.removeChild(bubble);
-                            }
-                        });
-                        window.currentTurnGeminiBubbles = [];
-                    }
-                    window.currentGeminiMessage = null;
-
-                    if (window.currentTurnGeminiAttachments && window.currentTurnGeminiAttachments.length > 0) {
-                        window.currentTurnGeminiAttachments.forEach(function (attachment) {
-                            if (attachment && attachment.parentNode) {
-                                attachment.parentNode.removeChild(attachment);
-                            }
-                        });
-                        window.currentTurnGeminiAttachments = [];
+                    if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.discardCurrentTurn === 'function') {
+                        window.AssistantTurnPipeline.discardCurrentTurn();
                     }
                     window.realisticGeminiCurrentTurnId = null;
-
-                    window._geminiTurnFullText = '';
-                    window._geminiTurnSpokenText = '';
-                    window._geminiTurnSpokenSplit = false;
-                    window._pendingMusicCommand = '';
-                    // discard 后清掉 turn_end seal flag，避免残留导致下一个 chunk
-                    // 被误判为 sealedContinuation 触发不该触发的 lifecycle reset。
-                    window._geminiTurnEndSealed = false;
 
                     // 推进 epoch 并清空入站音频队列，防止在途 TTS blob 被消费播放
                     S.incomingAudioEpoch += 1;
@@ -5178,6 +5175,7 @@
                         if (statusCode === 'API_POLICY_VIOLATION') {
                             S.pendingTextTurnSubmitAt = 0;
                             clearPendingRollbackForRequest(response.request_id);
+                            notifyStickerTurnState();
                             clearPendingPartialPolicyStatus();
                             appendAssistantStatusMessage(translatedMessage);
                         } else {
@@ -6780,6 +6778,9 @@
                 // -------- session_ended_by_server --------
                 } else if (response.type === 'session_ended_by_server') {
                     console.log('[App] Session ended by server, input_mode:', response.input_mode);
+                    if (_thisSocket && S.isSwitchingCatgirl) {
+                        _thisSocket._nekoDroppedTurnTerminal = true;
+                    }
                     window.dispatchEvent(new CustomEvent('neko:session-ended-by-server', { detail: response }));
                     removeExternalAsrPreview();
                     // The server ended the session, so the independent-ASR route is
@@ -7089,7 +7090,9 @@
                 S.isRecording = false;
                 window.isRecording = false;
                 window.isMicStarting = false;
-                window.currentGeminiMessage = null;
+                if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.clearActiveBubble === 'function') {
+                    window.AssistantTurnPipeline.clearActiveBubble();
+                }
                 S.lastVoiceUserMessage = null;
                 S.lastVoiceUserMessageTime = 0;
 

@@ -834,13 +834,9 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
     const win = {
         document: doc,
         location: { pathname: '/' },
+        localStorage: { getItem: () => null, setItem() {} },
         appState,
         lanlan_config: { lanlan_name: 'CatA', model_type: 'live2d', live3d_sub_type: '' },
-        currentGeminiMessage: { id: 'g1' },
-        _geminiTurnFullText: 'partial reply',
-        _geminiTurnEndSealed: true,
-        currentTurnGeminiBubbles: ['b1'],
-        currentTurnGeminiAttachments: ['att1'],
         invalidatePendingMusicSearch() {},
         showStatusToast() {},
         clearAudioQueue: async () => {
@@ -876,7 +872,6 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
             clearMessages: () => { reactMessages = []; },
             setMessages: (msgs) => { reactMessages = msgs.slice(); },
         },
-        _resetReactChatSwitchState() {},
     };
     win.window = win;
 
@@ -905,10 +900,15 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
         return { ok: true, json: async () => ({ success: true }) };
     };
 
+    if (typeof doc.addEventListener !== 'function') {
+        doc.addEventListener = () => {};
+    }
+    doc.readyState = 'loading';
     const ctx = vm.createContext({
         window: win,
         document: doc,
         location: { pathname: '/' },
+        localStorage: win.localStorage,
         fetch: fakeFetch,
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
         Event,
@@ -925,6 +925,13 @@ test('F0355: handleCatgirlSwitch restores reactChatWindowHost, title, and turn g
         clearInterval,
         encodeURIComponent,
     });
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), ctx);
+    win.currentGeminiMessage = { id: 'g1' };
+    win._geminiTurnFullText = 'partial reply';
+    win._geminiTurnEndSealed = true;
+    win.currentTurnGeminiBubbles = ['b1'];
+    win.currentTurnGeminiAttachments = ['att1'];
     const code = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
     vm.runInContext(code, ctx);
 
@@ -1178,11 +1185,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         navigator: { userAgent: 'node-test' },
         appState,
         lanlan_config: { lanlan_name: 'CatA', model_type: 'live2d', live3d_sub_type: '' },
-        currentGeminiMessage: { id: 'old-g1' },
-        _geminiTurnFullText: 'old partial',
-        _geminiTurnEndSealed: true,
-        currentTurnGeminiBubbles: ['old-b1'],
-        currentTurnGeminiAttachments: ['old-att1'],
         invalidatePendingMusicSearch() {},
         showStatusToast() {},
         clearAudioQueue: async () => {
@@ -1220,7 +1222,6 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         },
         innerWidth: 1280,
         innerHeight: 800,
-        _resetReactChatSwitchState() {},
         setTimeout(fn, ms) {
             if (ms === 45000 || (ms >= 4000 && ms <= 5000)) {
                 const id = tid++;
@@ -1287,10 +1288,20 @@ test('PR3976 #9a & #9b: rollback restores choicePrompt, mini-game session dedupe
         encodeURIComponent,
     });
 
+    if (typeof doc.addEventListener !== 'function') {
+        doc.addEventListener = () => {};
+    }
     // Load real app-react-chat-window parts first, then keep a handle to internal state via helper
     for (const part of ['bootstrap-state-and-geometry.js', 'geometry-and-messages.js', 'message-bundle-actions-and-prompts.js']) {
         vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-react-chat-window', part), 'utf8'), ctx);
     }
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-text-utils.js'), 'utf8'), ctx);
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'static/app/app-chat-adapter.js'), 'utf8'), ctx);
+    win.currentGeminiMessage = { id: 'old-g1' };
+    win._geminiTurnFullText = 'old partial';
+    win._geminiTurnEndSealed = true;
+    win.currentTurnGeminiBubbles = ['old-b1'];
+    win.currentTurnGeminiAttachments = ['old-att1'];
     const reactParts = win.__appReactChatWindowParts;
     const realState = reactParts.state;
     reactParts.renderWindow = () => {};

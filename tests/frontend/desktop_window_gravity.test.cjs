@@ -6,6 +6,7 @@ const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '../..');
 const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
+const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
 
 class Classes {
   constructor() { this.values = new Set(); }
@@ -473,11 +474,31 @@ function runtime(options = {}) {
       if (window.NekoDesktopWindowGravity.isMoving(button)) context._startNekoIdleCat1PlaygroundPhysics();
     });
   };
-  vm.runInContext(fs.readFileSync(path.join(avatar, 'collision-deformation.js'), 'utf8'), context);
-  for (const file of ['idle-desktop-window-gravity.js', 'idle-desktop-window-interactions.js',
-    'idle-desktop-window-top-edge.js', 'idle-desktop-window-edge-peek.js']) {
-    vm.runInContext(fs.readFileSync(path.join(avatar, file), 'utf8'), context);
-  }
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/collision-deformation.js',
+    context,
+    { repoRoot: root },
+  ).initCollisionDeformation();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-gravity.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowGravity();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowInteractions();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-top-edge.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowTopEdge();
+  runMigratedPartInContext(
+    'static/avatar/avatar-ui-buttons/idle-desktop-window-edge-peek.js',
+    context,
+    { repoRoot: root },
+  ).initIdleDesktopWindowEdgePeek();
   // The gravity runner is now owned by the CAT1 Playground lifecycle. These
   // tests exercise that lifecycle unless a test explicitly uses the web path.
   if (!options.web) window.dispatchEvent({
@@ -2776,7 +2797,9 @@ function installDragProducer(r, model, { fromCreation = false } = {}) {
     });
     r.context.document.documentElement.style = style();
     r.window.__NEKO_MULTI_WINDOW__ = true;
-    r.window.__appUiParts = {
+    const { runMigratedPartInContext } = require(path.join(root, 'static/app-part-test-utils.cjs'));
+    const rt = {
+      mod: {}, S: {},
       MULTI_WINDOW_RETURN_BALL_DRAG_SHRINK_SIZE: 136,
       cleanupMultiWindowReturnBallDrag: noop, clearMultiWindowReturnBallDeferredWork: noop,
       clearReturnBallDragRecoveryTimer: noop, isNativeReturnBallDragDisabled: () => false,
@@ -2792,8 +2815,8 @@ function installDragProducer(r, model, { fromCreation = false } = {}) {
       start: () => true, reveal: () => true,
       stop: () => new Promise(resolve => { r.restoreNativeViewport = () => resolve({ x: 0, y: 0, width: 1200, height: 900 }); }),
     };
-    vm.runInContext(fs.readFileSync(path.join(root, 'static/app/app-ui/return-window-drag.js'), 'utf8'), r.context);
-    r.window.__appUiParts.ensureMultiWindowReturnBallDrag(r.container);
+    runMigratedPartInContext('static/app/app-ui/return-window-drag.js', r.context, { repoRoot: root }).initReturnWindowDrag(rt);
+    rt.ensureMultiWindowReturnBallDrag(r.container);
   } else {
     vm.runInContext(fs.readFileSync(path.join(avatar, 'methods-return.js'), 'utf8'), r.context);
     if (model === 'vrm') {
@@ -3069,12 +3092,14 @@ test('a fresh edge attachment lets all avatar providers start a second cat drag 
   }
 });
 
-test('a cat on a window edge can start a direct mouse or touch drag with edge locking enabled', () => {
+test('window edges and inherited Live2D anchors allow direct mouse and touch drags with edge locking enabled', () => {
   for (const model of ['live2d', 'vrm', 'mmd', 'pngtuber']) {
-    for (const [mode, edge, visualClass] of [
+    const placements = [
       ['desktop-window', 'left', 'is-cat1-desktop-window-edge-peeking'],
       ['top-edge', 'top', 'is-cat1-desktop-window-top-edge-active'],
-    ]) {
+    ];
+    if (model === 'live2d') placements.push(['live2d-edge-peek', 'left']);
+    for (const [mode, edge, visualClass] of placements) {
       for (const input of ['mouse', 'touch']) {
         const r = runtime({ model });
         r.window.__NEKO_DESKTOP_RUNTIME__ = { platform: 'win32' };
@@ -3086,11 +3111,16 @@ test('a cat on a window edge can start a direct mouse or touch drag with edge lo
           if (force) r.container.setAttribute(name, '');
           else r.container.removeAttribute(name);
         };
-        vm.runInContext(fs.readFileSync(path.join(avatar, 'edge-peek-controller.js'), 'utf8'), r.context);
+        runMigratedPartInContext(
+          'static/avatar/avatar-ui-buttons/edge-peek-controller.js',
+          r.context,
+          { repoRoot: root },
+        ).initEdgePeekController();
         r.window.NekoEdgePeekController.begin({
           button: r.button, container: r.container, mode, edge, phase: 'peeking',
         });
-        r.button.classList.add(visualClass);
+        if (visualClass) r.button.classList.add(visualClass);
+        else r.container.setAttribute('data-neko-live2d-peek-anchor', edge);
         const label = `${model}/${mode}/${input}`;
         if (input === 'mouse') drag.down(360, 260);
         else drag.touchDown(360, 260);

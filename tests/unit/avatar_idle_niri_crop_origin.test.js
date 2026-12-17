@@ -5,9 +5,12 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
+const { readMigratedPartSource } = require(path.join(projectRoot, 'static/app-part-test-utils.cjs'));
 
 function readFunction(relativePath, name) {
-    const source = fs.readFileSync(path.join(projectRoot, relativePath), 'utf8');
+    const source = relativePath.startsWith('static/app/app-ui/')
+        ? readMigratedPartSource(relativePath, { repoRoot: projectRoot, transpile: true })
+        : fs.readFileSync(path.join(projectRoot, relativePath), 'utf8');
     const start = source.indexOf(`function ${name}`);
     assert.notEqual(start, -1, `missing function ${name}`);
     const signatureEnd = source.indexOf(') {', start);
@@ -516,7 +519,7 @@ test('native edge-peek drag restoration keeps virtual positions outside the crop
                 }
             }
         },
-        I: {
+        rt: {
             clearNekoIdleCat1EdgePeek() {},
             isNekoIdleCat1EdgePeekEligible() {
                 return true;
@@ -704,7 +707,7 @@ test('CAT1 ordinary React follow compares the minimized chat in virtual crop coo
 
 test('model-to-cat anchor converts client managers once but keeps Live2D virtual bounds unchanged', () => {
     const context = {
-        I: {
+        rt: {
             toNekoVirtualTransitionRect(rect) {
                 return {
                     left: Number(rect.left) + 1200,

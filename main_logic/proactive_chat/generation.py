@@ -76,6 +76,7 @@ from .contracts import (
     PROACTIVE_REASON_DELIVERY_PREEMPTED,
     PROACTIVE_REASON_PASS_DUPLICATE,
     PROACTIVE_REASON_PASS_GENERATION_EMPTY,
+    PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE,
     PROACTIVE_REASON_PASS_MODEL_PASS,
     PROACTIVE_REASON_PASS_PRIVACY,
     PROACTIVE_REASON_PASS_USER_DIRECTIVE,
@@ -916,6 +917,43 @@ async def _finalize_messenger_phase2_output(
     )
 
 
+async def _messenger_candidate(
+    mgr, payload, *, lanlan_name, log, preempted, dispatch=None, on_model_reply=None,
+    recheck_consent: Callable[[], Awaitable[None]] | None = None,
+):
+    from main_logic.role_runtime.settings import enabled
+
+    async def request(current: Callable[[], bool] | None = None):
+        if current is not None and recheck_consent is not None:
+            from utils.preferences import get_preferences_write_generation, preferences_write_generation_current
+
+            generation = get_preferences_write_generation()
+            try:
+                await recheck_consent()
+            except Exception:
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY) from None
+            # A settings read can outlive the partition even when the turn is current.
+            if not current():
+                return None
+            # Skip this optional turn if the store is busy or the snapshot changed.
+            if not preferences_write_generation_current(generation):
+                raise DispatchSkipped(PROACTIVE_REASON_PASS_PRIVACY)
+        # A partition can expire before its callback starts. Charge only the actual attempt.
+        with dispatch.attempt() if dispatch is not None else nullcontext():
+            outcome = await request_messenger_proactive_turn(payload, lanlan_name=lanlan_name, log=log)
+        # An answer consumes the offer even if its draft is no longer
+        # deliverable when the partition reads it back.
+        if outcome is not None and outcome.succeeded and on_model_reply is not None:
+            on_model_reply()
+        return outcome
+
+    if not enabled():
+        return await request()
+    from main_logic.role_runtime.execution import read_messenger
+
+    return await read_messenger(mgr, request, preempted=preempted)
+
+
 async def _run_phase2_generation(
     *,
     dispatch: ProactiveDispatch | None = None,
@@ -1065,22 +1103,36 @@ async def _run_phase2_generation(
         mgr,
         is_restricted_screen_only=is_restricted_screen_only,
     ):
+        user_took_over = False
+
         def _messenger_preempted() -> bool:
-            return (
-                (round_is_current is not None and not round_is_current())
-                or bool(mgr.state.is_proactive_preempted(proactive_sid))
+            # The signal can disappear as the partition exits. A changed
+            # work stage or replaced session alone is not user interaction.
+            nonlocal user_took_over
+            if mgr.state.is_proactive_preempted(proactive_sid):
+                # A different claim token alone also preempts delivery.
+                user_took_over = user_took_over or bool(mgr.state.is_proactive_preempted(None))
+                return True
+            return user_took_over or (round_is_current is not None and not round_is_current())
+
+        async def _skip_messenger(*, preempted: bool) -> Phase2GuardedOutput:
+            if user_took_over:
+                message = "proactive messenger preempted by user takeover"
+            elif preempted:
+                message = "proactive messenger opportunity no longer current"
+            else:
+                message = "proactive messenger candidate unavailable"
+            reason = (
+                PROACTIVE_REASON_DELIVERY_PREEMPTED if preempted else PROACTIVE_REASON_PASS_MESSENGER_UNAVAILABLE
+            )
+            active_logger.info("[%s] %s", lanlan_name, message)
+            await _release_draft(mgr, proactive_sid, current)
+            return Phase2GuardedOutput(
+                result=ProactiveChatResult(body=_proactive_pass_body(reason, message=message))
             )
 
         if _messenger_preempted():
-            await _release_draft(mgr, proactive_sid, current)
-            return Phase2GuardedOutput(
-                result=ProactiveChatResult(
-                    body=_proactive_pass_body(
-                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                        message="proactive messenger skipped: user took over before request",
-                    )
-                )
-            )
+            return await _skip_messenger(preempted=True)
 
         effective_privacy_checker = (
             messenger_privacy_mode_check
@@ -1159,9 +1211,9 @@ async def _run_phase2_generation(
         if vision_consent_required and not live_consent_check():
             vision_declined = True
 
-        if vision_consent_required and vision_declined:
+        async def _skip_visual_messenger() -> Phase2GuardedOutput:
             active_logger.info(
-                "[%s] vision consent revoked before proactive messenger turn",
+                "[%s] context settings changed or unavailable before proactive messenger turn",
                 lanlan_name,
             )
             await _release_draft(mgr, proactive_sid, current)
@@ -1169,21 +1221,16 @@ async def _run_phase2_generation(
                 result=ProactiveChatResult(
                     body=_proactive_pass_body(
                         PROACTIVE_REASON_PASS_PRIVACY,
-                        message="vision consent revoked before messenger generation",
+                        message="context settings changed or unavailable before messenger generation",
                     )
                 )
             )
 
+        if vision_consent_required and vision_declined:
+            return await _skip_visual_messenger()
+
         if _messenger_preempted():
-            await _release_draft(mgr, proactive_sid, current)
-            return Phase2GuardedOutput(
-                result=ProactiveChatResult(
-                    body=_proactive_pass_body(
-                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                        message="proactive messenger skipped: user took over before request",
-                    )
-                )
-            )
+            return await _skip_messenger(preempted=True)
 
         vision_allowed = (
             (not privacy_active)
@@ -1206,41 +1253,42 @@ async def _run_phase2_generation(
             for_owner_block=clean_for_owner,
             log=active_logger,
         )
-        # Return the shared slot before any fallback starts its own call.
+
+        def _mark_messenger_reply() -> None:
+            nonlocal on_model_reply
+            if on_model_reply is not None:
+                on_model_reply()
+                on_model_reply = None
+
+        # The tier also governs retained dialogue history, even on a text-only turn.
+        tier = messenger_payload["context_tier"]
+        recheck_consent = None
+        if tier != "private":
+            recheck_consent = partial(
+                _check_proactive_vision_consent, None if tier == "activity" else live_consent_check,
+            )
+
         try:
-            with dispatch.attempt() if dispatch is not None else nullcontext():
-                messenger_outcome = await request_messenger_proactive_turn(
-                    messenger_payload,
-                    lanlan_name=lanlan_name,
-                    log=active_logger,
-                )
+            messenger_outcome = await _messenger_candidate(
+                mgr, messenger_payload, lanlan_name=lanlan_name, log=active_logger,
+                preempted=_messenger_preempted, dispatch=dispatch, on_model_reply=_mark_messenger_reply,
+                recheck_consent=recheck_consent,
+            )
         except DispatchSkipped as skipped:
+            if skipped.reason == PROACTIVE_REASON_PASS_PRIVACY:
+                return await _skip_visual_messenger()
             return Phase2GuardedOutput(result=_dispatch_pass(skipped))
-        if messenger_outcome.succeeded and on_model_reply is not None:
-            on_model_reply()
-            on_model_reply = None
         silence_since_after_messenger = _proactive_silence_since(mgr)
-        messenger_user_interacted = (
+        user_took_over = user_took_over or (
             silence_since_after_messenger is not None
             and (
                 silence_since_before_generation is None
                 or silence_since_after_messenger > silence_since_before_generation
             )
         )
-        if _messenger_preempted() or messenger_user_interacted:
-            active_logger.info(
-                "[%s] proactive messenger abandoned after user takeover during turn",
-                lanlan_name,
-            )
-            await _release_draft(mgr, proactive_sid, current)
-            return Phase2GuardedOutput(
-                result=ProactiveChatResult(
-                    body=_proactive_pass_body(
-                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
-                        message="proactive messenger preempted by user takeover",
-                    )
-                )
-            )
+        preempted = _messenger_preempted()
+        if messenger_outcome is None or preempted:
+            return await _skip_messenger(preempted=preempted)
         if messenger_outcome.succeeded:
             if not privacy_active:
                 try:

@@ -15,7 +15,7 @@
     window.reactChatWindowHost = window.reactChatWindowHost || {};
     const I = window.__appReactChatWindowParts || (window.__appReactChatWindowParts = {});
     I.ensureBundleLoaded = function ensureBundleLoaded() {
-        if (window.NekoChatWindow && (typeof window.NekoChatWindow.mount === 'function' || typeof window.NekoChatWindow.mountChatWindow === 'function')) {
+        if (hasReactChatMountApi(window.NekoChatWindow)) {
             return Promise.resolve(window.NekoChatWindow);
         }
 
@@ -26,7 +26,7 @@
             if (existing) {
                 // Script already finished loading but API is missing — re-create it
                 if (existing.readyState === 'loaded' || existing.readyState === 'complete' || existing.dataset.loaded === 'true') {
-                    if (window.NekoChatWindow && (typeof window.NekoChatWindow.mount === 'function' || typeof window.NekoChatWindow.mountChatWindow === 'function')) {
+                    if (hasReactChatMountApi(window.NekoChatWindow)) {
                         resolve(window.NekoChatWindow);
                     } else {
                         existing.parentNode.removeChild(existing);
@@ -39,7 +39,7 @@
                 } else {
                     existing.addEventListener('load', function () {
                         existing.dataset.loaded = 'true';
-                        if (window.NekoChatWindow && (typeof window.NekoChatWindow.mount === 'function' || typeof window.NekoChatWindow.mountChatWindow === 'function')) {
+                        if (hasReactChatMountApi(window.NekoChatWindow)) {
                             resolve(window.NekoChatWindow);
                         } else {
                             existing.dataset.error = 'true';
@@ -60,7 +60,7 @@
             script.dataset.reactChatWindowBundle = 'true';
 
             script.onload = function () {
-                if (window.NekoChatWindow && (typeof window.NekoChatWindow.mount === 'function' || typeof window.NekoChatWindow.mountChatWindow === 'function')) {
+                if (hasReactChatMountApi(window.NekoChatWindow)) {
                     script.dataset.loaded = 'true';
                     resolve(window.NekoChatWindow);
                 } else {
@@ -300,28 +300,845 @@
         I.rememberExpandedShellPosition(stored.left, stored.top);
     }
 
-    I.mountWindow = function mountWindow() {
+    function hasChatStoreSliceBuilders() {
+        return typeof I.buildSurfaceSlice === 'function'
+            && typeof I.buildComposerSlice === 'function'
+            && typeof I.buildExtensionsSlice === 'function'
+            && typeof I.buildChromeSlice === 'function'
+            && typeof I.buildHandlersSlice === 'function';
+    }
+
+    function hasReactChatStoreApi(api) {
+        return !!(
+            api
+            && typeof api.createStore === 'function'
+            && typeof api.mountWithStore === 'function'
+            && hasChatStoreSliceBuilders()
+        );
+    }
+
+    function hasReactChatMountApi(api) {
+        return !!(
+            api
+            && (
+                (typeof api.createStore === 'function' && typeof api.mountWithStore === 'function')
+                || typeof api.mount === 'function'
+                || typeof api.mountChatWindow === 'function'
+            )
+        );
+    }
+
+    function isValidChatStore(store) {
+        return !!(
+            store
+            && typeof store.appendMessage === 'function'
+            && typeof store.patchMessage === 'function'
+            && typeof store.removeMessages === 'function'
+            && typeof store.replaceMessages === 'function'
+            && typeof store.patchSurface === 'function'
+            && typeof store.patchComposer === 'function'
+            && typeof store.patchExtensions === 'function'
+            && typeof store.patchChrome === 'function'
+            && typeof store.setHandlers === 'function'
+            && typeof store.getSnapshot === 'function'
+            && typeof store.subscribeSlice === 'function'
+            && typeof store.getErrorResetSeq === 'function'
+            && typeof store.subscribeErrorReset === 'function'
+        );
+    }
+
+    function createEmptyStoreSyncState() {
+        return {
+            messagesDirty: true,
+            nonMessageDirty: true,
+            extensionsDirty: false,
+            hadCatMessages: false,
+            lastHostMessagesRef: null,
+            chatSurfaceMode: undefined,
+            compactChatState: undefined,
+            catLocalTextOnly: false,
+            compactInputLocked: undefined,
+            userName: undefined,
+            assistantName: undefined,
+            compactUnfoldFrom: null,
+            compactMinimizeCancelSeq: 0,
+            rollbackDraft: '',
+            rollbackKey: '',
+            avatarToolDeactivationKey: ''
+        };
+    }
+
+    function ensureStoreSyncState() {
+        if (!I._chatStoreSyncState) {
+            I._chatStoreSyncState = createEmptyStoreSyncState();
+        }
+        return I._chatStoreSyncState;
+    }
+
+    function markChatStoreDirtyFromHint(renderHint) {
+        var syncState = ensureStoreSyncState();
+        if (!renderHint || typeof renderHint !== 'object') {
+            syncState.messagesDirty = true;
+            syncState.nonMessageDirty = true;
+            return;
+        }
+        if (renderHint.type === 'noop') return;
+        if (renderHint.type === 'appendMessage'
+                || renderHint.type === 'patchMessage'
+                || renderHint.type === 'removeMessages'
+                || renderHint.type === 'replaceMessages') {
+            syncState.messagesDirty = true;
+            if (renderHint.patchExtensions) {
+                syncState.extensionsDirty = true;
+            }
+            return;
+        }
+        if (renderHint.type === 'patchSlices') {
+            syncState.nonMessageDirty = true;
+            return;
+        }
+        syncState.messagesDirty = true;
+        syncState.nonMessageDirty = true;
+    }
+
+    function releaseAudioMessageLeaseForStoreSwitch() {
+        if (!I.state || !I.state.audioMessageActive) return;
+        I.state.audioMessageActive = false;
+        I.state.audioMessagePhase = 'idle';
+        if (I.shellStateMachine && typeof I.shellStateMachine.syncAudioMessageLease === 'function') {
+            I.shellStateMachine.syncAudioMessageLease(false, 'idle');
+        }
+        if (typeof I.state.deferredAudioMessageTarget === 'string') {
+            I.state.audioMessageTarget = I.state.deferredAudioMessageTarget;
+            I.state.deferredAudioMessageTarget = null;
+        }
+    }
+
+    function teardownOwnedChatStore(releaseAudioLease) {
+        var oldStore = I.chatStore;
+        if (!oldStore) return;
+        if (releaseAudioLease) {
+            releaseAudioMessageLeaseForStoreSwitch();
+        }
+        I.chatStore = null;
+        I.chatStoreRoot = null;
+        I.chatStoreApi = null;
+        I.mounted = false;
+        var syncState = ensureStoreSyncState();
+        syncState.messagesDirty = true;
+        syncState.nonMessageDirty = true;
+        syncState.extensionsDirty = false;
+        syncState.hadCatMessages = false;
+        syncState.lastHostMessagesRef = null;
+        if (typeof oldStore.dispose === 'function') {
+            try {
+                oldStore.dispose();
+            } catch (_) {}
+        }
+    }
+
+    function recordSurfaceScalars(syncState, surface) {
+        syncState.chatSurfaceMode = surface.chatSurfaceMode;
+        syncState.compactChatState = surface.compactChatState;
+        syncState.catLocalTextOnly = surface.catLocalTextOnly;
+        syncState.compactInputLocked = surface.compactInputLocked;
+        syncState.compactUnfoldFrom = surface.compactUnfoldFrom;
+        syncState.compactMinimizeCancelSeq = surface.compactMinimizeCancelSeq;
+    }
+
+    function recordComposerScalars(syncState, composer) {
+        syncState.rollbackDraft = composer.rollbackDraft || '';
+        syncState.rollbackKey = composer._rollbackKey || '';
+        syncState.avatarToolDeactivationKey = composer._avatarToolDeactivationKey || '';
+    }
+
+    function recordChromeScalars(syncState, chrome) {
+        syncState.userName = chrome.userName;
+        syncState.assistantName = chrome.assistantName;
+    }
+
+    function buildAllNonMessageSlices() {
+        var visitView = typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null;
+        return {
+            surface: I.buildSurfaceSlice(),
+            composer: I.buildComposerSlice(visitView),
+            extensions: I.buildExtensionsSlice(visitView),
+            chrome: I.buildChromeSlice(),
+            handlers: I.buildHandlersSlice()
+        };
+    }
+
+    function syncAllNonMessageSlices(store, syncState) {
+        var slices = buildAllNonMessageSlices();
+        store.patchSurface(slices.surface);
+        store.patchComposer(slices.composer);
+        store.patchExtensions(slices.extensions);
+        store.patchChrome(slices.chrome);
+        store.setHandlers(slices.handlers);
+        syncState.nonMessageDirty = false;
+        syncState.extensionsDirty = false;
+        recordSurfaceScalars(syncState, slices.surface);
+        recordComposerScalars(syncState, slices.composer);
+        recordChromeScalars(syncState, slices.chrome);
+        return slices;
+    }
+
+    function buildErrorResetLegacyProps(syncedSlices, store, fallbackMessages) {
+        var snapshot = typeof store.getSnapshot === 'function' ? store.getSnapshot() : null;
+        var extensions = syncedSlices && syncedSlices.extensions ? syncedSlices.extensions : null;
+        var avatarToolRequests = extensions && extensions.avatarToolRequests ? extensions.avatarToolRequests : null;
+        var props = Object.assign(
+            {},
+            syncedSlices && syncedSlices.surface,
+            syncedSlices && syncedSlices.composer,
+            extensions,
+            avatarToolRequests,
+            syncedSlices && syncedSlices.chrome,
+            syncedSlices && syncedSlices.handlers,
+            {
+                messages: snapshot && Array.isArray(snapshot.messages)
+                    ? snapshot.messages
+                    : fallbackMessages
+            }
+        );
+        delete props.avatarToolRequests;
+        return props;
+    }
+
+    function triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedSlices, fallbackMessages) {
+        if (errorResetSeqBefore === null
+                || store.getErrorResetSeq() !== errorResetSeqBefore
+                || typeof store.ingestLegacyProps !== 'function') {
+            return;
+        }
+        // Unchanged host renders do not mutate any slice, so errorResetSeq stays flat.
+        // Re-ingesting the current raw slices with store.getSnapshot().messages
+        // preserves slice identities (zero slice wakeups) while forcing errorResetSeq += 1
+        // so ChatErrorBoundary recovers from transient non-data render errors.
+        var slices = syncedSlices || buildAllNonMessageSlices();
+        store.ingestLegacyProps(buildErrorResetLegacyProps(slices, store, fallbackMessages));
+    }
+
+    function syncDriftedScalarsToStore(store, syncState, skipSlices) {
+        var skipSurface = Array.isArray(skipSlices) && skipSlices.indexOf('surface') >= 0;
+        var skipComposer = Array.isArray(skipSlices) && skipSlices.indexOf('composer') >= 0;
+        var skipChrome = Array.isArray(skipSlices) && skipSlices.indexOf('chrome') >= 0;
+
+        if (!skipSurface) {
+            var currentSurfaceMode = typeof I.getCurrentChatSurfaceMode === 'function'
+                ? I.getCurrentChatSurfaceMode()
+                : (I.state && I.state.chatSurfaceMode);
+            var currentCompactState = typeof I.getCurrentCompactChatState === 'function'
+                ? I.getCurrentCompactChatState()
+                : (I.state && I.state.compactChatState);
+            var currentCatLocal = typeof I.isCatLocalChatActive === 'function' && I.isCatLocalChatActive();
+            var currentInputLocked = I.state && I.state.viewProps
+                ? I.state.viewProps.compactInputLocked
+                : undefined;
+            var currentUnfoldFrom = I.compactUnfoldFrom || null;
+            var currentCancelSeq = (typeof I.compactMinimizeCancelSeq === 'number'
+                && Number.isFinite(I.compactMinimizeCancelSeq)
+                && I.compactMinimizeCancelSeq >= 0)
+                ? Math.floor(I.compactMinimizeCancelSeq)
+                : 0;
+            if (currentSurfaceMode !== syncState.chatSurfaceMode
+                    || currentCompactState !== syncState.compactChatState
+                    || currentCatLocal !== syncState.catLocalTextOnly
+                    || currentInputLocked !== syncState.compactInputLocked
+                    || currentUnfoldFrom !== syncState.compactUnfoldFrom
+                    || currentCancelSeq !== syncState.compactMinimizeCancelSeq) {
+                var surface = I.buildSurfaceSlice();
+                store.patchSurface(surface);
+                recordSurfaceScalars(syncState, surface);
+            }
+        }
+
+        if (!skipComposer) {
+            var currentRollbackDraft = (I.state && I.state.rollbackDraft) ? I.state.rollbackDraft : '';
+            var currentRollbackKey = (I.state && I.state._rollbackKey) ? I.state._rollbackKey : '';
+            var currentDeactivationKey = (I.state && I.state._avatarToolDeactivationKey)
+                ? I.state._avatarToolDeactivationKey
+                : '';
+            if (currentRollbackDraft !== syncState.rollbackDraft
+                    || currentRollbackKey !== syncState.rollbackKey
+                    || currentDeactivationKey !== syncState.avatarToolDeactivationKey) {
+                var composer = I.buildComposerSlice();
+                store.patchComposer(composer);
+                recordComposerScalars(syncState, composer);
+            }
+        }
+
+        if (!skipChrome) {
+            var currentUserName = typeof I.getConfiguredUserNameForStore === 'function'
+                ? I.getConfiguredUserNameForStore()
+                : undefined;
+            var currentAssistantName = typeof I.getConfiguredAssistantNameForStore === 'function'
+                ? I.getConfiguredAssistantNameForStore()
+                : undefined;
+            if (currentUserName !== syncState.userName || currentAssistantName !== syncState.assistantName) {
+                var chrome = I.buildChromeSlice();
+                store.patchChrome(chrome);
+                recordChromeScalars(syncState, chrome);
+            }
+        }
+    }
+
+    function applySlicePatches(store, slices, syncState) {
+        var list = Array.isArray(slices) ? slices : [];
+        var seen = Object.create(null);
+        var needsVisitView = list.indexOf('composer') >= 0 || list.indexOf('extensions') >= 0 || syncState.extensionsDirty;
+        var visitView = needsVisitView
+            ? (typeof I.getVisitChatView === 'function' ? I.getVisitChatView() : null)
+            : null;
+        for (var i = 0; i < list.length; i += 1) {
+            var sliceName = list[i];
+            if (!sliceName || seen[sliceName]) continue;
+            seen[sliceName] = true;
+            if (sliceName === 'surface') {
+                var surface = I.buildSurfaceSlice();
+                store.patchSurface(surface);
+                recordSurfaceScalars(syncState, surface);
+            } else if (sliceName === 'composer') {
+                var composer = I.buildComposerSlice(visitView);
+                store.patchComposer(composer);
+                recordComposerScalars(syncState, composer);
+            } else if (sliceName === 'extensions') {
+                store.patchExtensions(I.buildExtensionsSlice(visitView));
+                syncState.extensionsDirty = false;
+            } else if (sliceName === 'chrome') {
+                var chrome = I.buildChromeSlice();
+                store.patchChrome(chrome);
+                recordChromeScalars(syncState, chrome);
+            } else if (sliceName === 'handlers') {
+                store.setHandlers(I.buildHandlersSlice());
+            }
+        }
+        if (syncState.extensionsDirty && !seen.extensions) {
+            store.patchExtensions(I.buildExtensionsSlice(visitView));
+            syncState.extensionsDirty = false;
+        }
+    }
+
+    function syncChatStore(store, renderHint) {
+        var syncState = ensureStoreSyncState();
+        try {
+            syncChatStoreBody(store, renderHint, syncState);
+        } catch (error) {
+            syncState.messagesDirty = true;
+            syncState.nonMessageDirty = true;
+            throw error;
+        }
+    }
+
+    function syncChatStoreBody(store, renderHint, syncState) {
+        var errorResetSeqBefore = typeof store.getErrorResetSeq === 'function'
+            ? store.getErrorResetSeq()
+            : null;
+        var catMessages = typeof I.getCatLocalDisplayMessages === 'function'
+            ? I.getCatLocalDisplayMessages()
+            : [];
+        var hasCatMessages = catMessages.length > 0;
+        var hostMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
+
+        if (!renderHint || typeof renderHint !== 'object') {
+            var syncedSlices = syncAllNonMessageSlices(store, syncState);
+            var effectiveMessages = hasCatMessages ? hostMessages.concat(catMessages) : hostMessages;
+            if (syncState.messagesDirty
+                    || syncState.lastHostMessagesRef !== hostMessages
+                    || hasCatMessages
+                    || syncState.hadCatMessages) {
+                store.replaceMessages(effectiveMessages);
+                syncState.hadCatMessages = hasCatMessages;
+                syncState.lastHostMessagesRef = hostMessages;
+                syncState.messagesDirty = false;
+            }
+            triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedSlices, effectiveMessages);
+            return;
+        }
+
+        var syncedAllNonMessage = false;
+        var syncedAllSlices = null;
+        if (syncState.nonMessageDirty) {
+            syncedAllSlices = syncAllNonMessageSlices(store, syncState);
+            syncedAllNonMessage = true;
+        } else {
+            syncDriftedScalarsToStore(
+                store,
+                syncState,
+                renderHint.type === 'patchSlices' ? renderHint.slices : null
+            );
+        }
+
+        if (syncState.messagesDirty) {
+            var dirtyMessages = hasCatMessages ? hostMessages.concat(catMessages) : hostMessages;
+            store.replaceMessages(dirtyMessages);
+            syncState.hadCatMessages = hasCatMessages;
+            syncState.lastHostMessagesRef = hostMessages;
+            syncState.messagesDirty = false;
+            if (!syncedAllNonMessage) {
+                if (renderHint.type === 'patchSlices') {
+                    applySlicePatches(store, renderHint.slices, syncState);
+                } else if (renderHint.patchExtensions || syncState.extensionsDirty) {
+                    store.patchExtensions(I.buildExtensionsSlice());
+                    syncState.extensionsDirty = false;
+                }
+            }
+            if (renderHint.type === 'patchSlices') {
+                triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedAllSlices, dirtyMessages);
+            }
+            return;
+        }
+
+        if (renderHint.type === 'noop') {
+            if (syncState.lastHostMessagesRef !== hostMessages || hasCatMessages || syncState.hadCatMessages) {
+                store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+                syncState.hadCatMessages = hasCatMessages;
+                syncState.lastHostMessagesRef = hostMessages;
+            }
+            if (!syncedAllNonMessage && syncState.extensionsDirty) {
+                store.patchExtensions(I.buildExtensionsSlice());
+                syncState.extensionsDirty = false;
+            }
+            return;
+        }
+
+        if (renderHint.type === 'appendMessage') {
+            if (!hasCatMessages
+                    && !syncState.hadCatMessages
+                    && renderHint.appendedAtEnd === true
+                    && !renderHint.hasEvictedIdCollision) {
+                if (Array.isArray(renderHint.evictedIds) && renderHint.evictedIds.length > 0) {
+                    store.removeMessages(renderHint.evictedIds);
+                }
+                store.appendMessage(renderHint.message);
+            } else {
+                store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+                syncState.hadCatMessages = hasCatMessages;
+            }
+            syncState.lastHostMessagesRef = hostMessages;
+            if (!syncedAllNonMessage && (renderHint.patchExtensions || syncState.extensionsDirty)) {
+                store.patchExtensions(I.buildExtensionsSlice());
+                syncState.extensionsDirty = false;
+            }
+            return;
+        }
+
+        if (renderHint.type === 'patchMessage') {
+            var patchIdMatches = !!(renderHint.message
+                && String(renderHint.message.id) === String(renderHint.messageId));
+            if (!hasCatMessages
+                    && !syncState.hadCatMessages
+                    && renderHint.orderUnchanged === true
+                    && patchIdMatches) {
+                var patched = store.patchMessage(renderHint.messageId, renderHint.message);
+                if (patched === null) {
+                    store.replaceMessages(hostMessages);
+                }
+            } else {
+                store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+                syncState.hadCatMessages = hasCatMessages;
+            }
+            syncState.lastHostMessagesRef = hostMessages;
+            if (!syncedAllNonMessage && syncState.extensionsDirty) {
+                store.patchExtensions(I.buildExtensionsSlice());
+                syncState.extensionsDirty = false;
+            }
+            return;
+        }
+
+        if (renderHint.type === 'removeMessages') {
+            if (!hasCatMessages
+                    && !syncState.hadCatMessages
+                    && Array.isArray(renderHint.ids)
+                    && renderHint.ids.length > 0
+                    && !renderHint.hasRemainingIdCollision) {
+                store.removeMessages(renderHint.ids);
+            } else {
+                store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+                syncState.hadCatMessages = hasCatMessages;
+            }
+            syncState.lastHostMessagesRef = hostMessages;
+            if (!syncedAllNonMessage && syncState.extensionsDirty) {
+                store.patchExtensions(I.buildExtensionsSlice());
+                syncState.extensionsDirty = false;
+            }
+            return;
+        }
+
+        if (renderHint.type === 'replaceMessages') {
+            store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+            syncState.hadCatMessages = hasCatMessages;
+            syncState.lastHostMessagesRef = hostMessages;
+            if (!syncedAllNonMessage && (renderHint.patchExtensions || syncState.extensionsDirty)) {
+                store.patchExtensions(I.buildExtensionsSlice());
+                syncState.extensionsDirty = false;
+            }
+            return;
+        }
+
+        if (renderHint.type === 'patchSlices') {
+            if (!syncedAllNonMessage) {
+                applySlicePatches(store, renderHint.slices, syncState);
+            }
+            var patchSlicesMessages = hasCatMessages ? hostMessages.concat(catMessages) : hostMessages;
+            if (syncState.lastHostMessagesRef !== hostMessages || hasCatMessages || syncState.hadCatMessages) {
+                store.replaceMessages(patchSlicesMessages);
+                syncState.hadCatMessages = hasCatMessages;
+                syncState.lastHostMessagesRef = hostMessages;
+            }
+            triggerErrorResetIfFlat(store, errorResetSeqBefore, syncedAllSlices, patchSlicesMessages);
+            return;
+        }
+
+        if (!syncedAllNonMessage) {
+            syncAllNonMessageSlices(store, syncState);
+        }
+        store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+        syncState.hadCatMessages = hasCatMessages;
+        syncState.lastHostMessagesRef = hostMessages;
+    }
+
+    function mountOrSyncWithStore(root, api, renderHint) {
+        if (I.chatStore && I.chatStoreRoot === root && I.chatStoreApi === api && I.mounted) {
+            syncChatStore(I.chatStore, renderHint);
+            return true;
+        }
+
+        var hasLegacyFallback = !!(api && (typeof api.mount === 'function' || typeof api.mountChatWindow === 'function'));
+        var preserveSameRootStoreOnFail = !hasLegacyFallback && !!(I.chatStore && I.chatStoreRoot === root);
+
+        var store = null;
+        try {
+            store = api.createStore();
+        } catch (error) {
+            console.warn('[ReactChatWindow] createStore failed; falling back to legacy mount:', error);
+            if (!preserveSameRootStoreOnFail) {
+                I.rejectedChatStoreApi = api;
+            }
+            return false;
+        }
+        if (!isValidChatStore(store)) {
+            if (!preserveSameRootStoreOnFail) {
+                I.rejectedChatStoreApi = api;
+            }
+            if (store && typeof store.dispose === 'function') {
+                try { store.dispose(); } catch (_) {}
+            }
+            return false;
+        }
+
+        var nextSyncState = createEmptyStoreSyncState();
+        var catMessages = typeof I.getCatLocalDisplayMessages === 'function'
+            ? I.getCatLocalDisplayMessages()
+            : [];
+        var hasCatMessages = catMessages.length > 0;
+        var hostMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
+        var willReleaseAudioLease = !!(I.chatStore || I.mounted) && !!(I.state && I.state.audioMessageActive);
+        var postSwitchAudioTarget = (willReleaseAudioLease && typeof I.state.deferredAudioMessageTarget === 'string')
+            ? I.state.deferredAudioMessageTarget
+            : null;
+        var reachedMountWithStore = false;
+        try {
+            var syncedSlices = syncAllNonMessageSlices(store, nextSyncState);
+            if (postSwitchAudioTarget !== null) {
+                var switchedComposer = Object.assign({}, syncedSlices.composer, {
+                    audioMessageTarget: typeof I.state.onComposerAudioMessage === 'function'
+                        ? (postSwitchAudioTarget || undefined)
+                        : undefined
+                });
+                store.patchComposer(switchedComposer);
+                recordComposerScalars(nextSyncState, switchedComposer);
+            }
+            store.replaceMessages(hasCatMessages ? hostMessages.concat(catMessages) : hostMessages);
+            if (I.state.compactCaption && typeof store.setCaption === 'function') {
+                store.setCaption(I.state.compactCaption);
+            }
+            if (I.state.turnLifecycle && typeof store.setTurnLifecycle === 'function') {
+                store.setTurnLifecycle(I.state.turnLifecycle);
+            }
+            nextSyncState.hadCatMessages = hasCatMessages;
+            nextSyncState.lastHostMessagesRef = hostMessages;
+            nextSyncState.messagesDirty = false;
+            reachedMountWithStore = true;
+            api.mountWithStore(root, store);
+        } catch (error) {
+            var currentSyncState = ensureStoreSyncState();
+            currentSyncState.messagesDirty = true;
+            currentSyncState.nonMessageDirty = true;
+            if (typeof store.dispose === 'function') {
+                try { store.dispose(); } catch (_) {}
+            }
+            if (reachedMountWithStore && !preserveSameRootStoreOnFail) {
+                I.rejectedChatStoreApi = api;
+            }
+            console.warn('[ReactChatWindow] store mount failed; falling back to legacy mount:', error);
+            return false;
+        }
+
+        if (I.chatStore) {
+            teardownOwnedChatStore(true);
+        } else if (I.mounted) {
+            releaseAudioMessageLeaseForStoreSwitch();
+            I.mounted = false;
+        }
+
+        I._chatStoreSyncState = nextSyncState;
+        I.rejectedChatStoreApi = null;
+        I.chatStore = store;
+        I.chatStoreRoot = root;
+        I.chatStoreApi = api;
+        I.mounted = true;
+        return true;
+    }
+
+    function normalizeHostCompactCaptionText(text) {
+        return String(text || '')
+            .replace(/\[play_music:[^\]]*(\]|$)/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+    }
+
+    function accumulateHostCompactCaption(current, incoming) {
+        if (!incoming || typeof incoming !== 'object') return null;
+        var turnId = incoming.turnId ? String(incoming.turnId) : '';
+        if (!turnId) return null;
+        var explicitSegmentId = incoming.segmentId ? String(incoming.segmentId) : '';
+        var isEnded = incoming.isEnded === true;
+
+        if (Array.isArray(incoming.segments) && incoming.segments.length > 0) {
+            var clonedSegments = [];
+            for (var i = 0; i < incoming.segments.length; i += 1) {
+                var seg = incoming.segments[i];
+                if (!seg || typeof seg !== 'object') continue;
+                var segText = normalizeHostCompactCaptionText(seg.text);
+                if (!segText) continue;
+                var segId = seg.segmentId ? String(seg.segmentId) : ('legacy-segment-' + clonedSegments.length);
+                clonedSegments.push({ segmentId: segId, text: segText });
+            }
+            if (clonedSegments.length === 0) return null;
+            var joined = normalizeHostCompactCaptionText(clonedSegments.map(function (s) { return s.text; }).join(' '));
+            if (!joined) return null;
+            var tailSeg = clonedSegments[clonedSegments.length - 1];
+            return {
+                turnId: turnId,
+                segmentId: explicitSegmentId || tailSeg.segmentId,
+                lastSegmentText: incoming.lastSegmentText ? normalizeHostCompactCaptionText(incoming.lastSegmentText) : tailSeg.text,
+                segments: clonedSegments,
+                text: joined,
+                isEnded: isEnded,
+                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || (current && current.turnId === turnId && current.isTurnEnded)) : false
+            };
+        }
+
+        if (incoming.settlementOnly === true) {
+            if (!current || current.turnId !== turnId) {
+                return current || null;
+            }
+            var settledSegments = (Array.isArray(current.segments) && current.segments.length > 0)
+                ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+                : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
+            return {
+                turnId: turnId,
+                segmentId: current.segmentId || settledSegments[settledSegments.length - 1].segmentId,
+                lastSegmentText: current.lastSegmentText || settledSegments[settledSegments.length - 1].text,
+                segments: settledSegments,
+                text: current.text,
+                isEnded: isEnded,
+                isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
+            };
+        }
+
+        var text = normalizeHostCompactCaptionText(incoming.text);
+        if (!text) return null;
+
+        if (!current || current.turnId !== turnId) {
+            var initialSegmentId = explicitSegmentId || 'legacy-segment-0';
+            return {
+                turnId: turnId,
+                segmentId: initialSegmentId,
+                lastSegmentText: text,
+                segments: [{ segmentId: initialSegmentId, text: text }],
+                text: text,
+                isEnded: isEnded,
+                isTurnEnded: isEnded && incoming.isTurnEnded === true
+            };
+        }
+
+        var currentSegments = (Array.isArray(current.segments) && current.segments.length > 0)
+            ? current.segments.map(function (s) { return { segmentId: s.segmentId, text: s.text }; })
+            : [{ segmentId: current.segmentId || 'legacy-segment-0', text: current.lastSegmentText || current.text }];
+
+        var prevSegText = current.lastSegmentText || '';
+        var resolvedSegId = explicitSegmentId || (
+            !prevSegText
+            || text === prevSegText
+            || text.indexOf(prevSegText) === 0
+            || prevSegText.indexOf(text) === 0
+                ? (current.segmentId || 'legacy-segment-0')
+                : ('legacy-segment-' + currentSegments.length)
+        );
+        var existingIdx = -1;
+        for (var j = 0; j < currentSegments.length; j += 1) {
+            if (currentSegments[j].segmentId === resolvedSegId) {
+                existingIdx = j;
+                break;
+            }
+        }
+        if (existingIdx >= 0) {
+            currentSegments[existingIdx] = { segmentId: resolvedSegId, text: text };
+        } else {
+            currentSegments.push({ segmentId: resolvedSegId, text: text });
+        }
+        return {
+            turnId: turnId,
+            segmentId: resolvedSegId,
+            lastSegmentText: text,
+            segments: currentSegments,
+            text: normalizeHostCompactCaptionText(currentSegments.map(function (s) { return s.text; }).join(' ')),
+            isEnded: isEnded,
+            isTurnEnded: isEnded ? Boolean(incoming.isTurnEnded || current.isTurnEnded) : false
+        };
+    }
+
+    I.setCompactCaption = function setCompactCaption(caption) {
+        var incoming = null;
+        if (caption && typeof caption === 'object') {
+            var turnId = caption.turnId ? String(caption.turnId) : null;
+            var text = typeof caption.text === 'string' ? caption.text : '';
+            var hasSegments = Array.isArray(caption.segments) && caption.segments.length > 0;
+            var settlementOnly = caption.settlementOnly === true;
+            if (turnId && (text || hasSegments || settlementOnly)) {
+                incoming = {
+                    turnId: turnId,
+                    segmentId: caption.segmentId ? String(caption.segmentId) : null,
+                    text: text,
+                    isEnded: caption.isEnded === true,
+                    isTurnEnded: caption.isTurnEnded === true
+                };
+                if (settlementOnly) {
+                    incoming.settlementOnly = true;
+                }
+                if (hasSegments) {
+                    incoming.segments = caption.segments.map(function (seg) {
+                        return { segmentId: String(seg.segmentId || ''), text: String(seg.text || '') };
+                    });
+                }
+                if (typeof caption.lastSegmentText === 'string' && caption.lastSegmentText) {
+                    incoming.lastSegmentText = caption.lastSegmentText;
+                }
+            }
+        }
+        var accumulated = accumulateHostCompactCaption(I.state.compactCaption, incoming);
+        if (I.chatStore && typeof I.chatStore.setCaption === 'function') {
+            I.chatStore.setCaption(incoming);
+            if (typeof I.chatStore.getSnapshot === 'function') {
+                var storeSnap = I.chatStore.getSnapshot();
+                if (storeSnap && Object.prototype.hasOwnProperty.call(storeSnap, 'caption')) {
+                    if (storeSnap.caption === null) {
+                        I.state.compactCaption = null;
+                        return null;
+                    }
+                    if (Array.isArray(storeSnap.caption.segments) && storeSnap.caption.segments.length > 0) {
+                        I.state.compactCaption = accumulateHostCompactCaption(null, storeSnap.caption);
+                        return I.state.compactCaption;
+                    }
+                }
+            }
+        }
+        I.state.compactCaption = accumulated;
+        return I.state.compactCaption;
+    };
+
+    I.getCompactCaption = function getCompactCaption() {
+        var current = null;
+        if (I.chatStore && typeof I.chatStore.getSnapshot === 'function') {
+            var snap = I.chatStore.getSnapshot();
+            if (snap && Object.prototype.hasOwnProperty.call(snap, 'caption')) {
+                current = snap.caption || null;
+                return current ? accumulateHostCompactCaption(null, current) : null;
+            }
+        }
+        current = I.state && I.state.compactCaption ? I.state.compactCaption : null;
+        return current ? accumulateHostCompactCaption(null, current) : null;
+    };
+
+    I.setTurnLifecycle = function setTurnLifecycle(lifecycle) {
+        var next = null;
+        if (lifecycle && typeof lifecycle === 'object') {
+            var turnId = lifecycle.turnId ? String(lifecycle.turnId).trim() : '';
+            if (turnId) {
+                next = {
+                    turnId: turnId,
+                    acceptStreaming: lifecycle.acceptStreaming === true,
+                    turnEnded: lifecycle.turnEnded === true
+                };
+                if (lifecycle.gameClosed === true) {
+                    next.gameClosed = true;
+                }
+            }
+        }
+        I.state.turnLifecycle = next;
+        if (I.chatStore && typeof I.chatStore.setTurnLifecycle === 'function') {
+            I.chatStore.setTurnLifecycle(next);
+        }
+        return next;
+    };
+
+    I.mountWindow = function mountWindow(renderHint) {
         var root = I.getRoot();
-        if (!root) return false;
+        if (!root) {
+            if (I.chatStore) markChatStoreDirtyFromHint(renderHint);
+            return false;
+        }
 
         var api = window.NekoChatWindow;
+        if (hasReactChatStoreApi(api) && I.rejectedChatStoreApi !== api) {
+            if (mountOrSyncWithStore(root, api, renderHint)) {
+                return true;
+            }
+        }
+
         var mount = api && (api.mount || api.mountChatWindow);
-        if (typeof mount !== 'function') return false;
+        if (typeof mount !== 'function') {
+            // Architectural invariant (issue #4958 #4): when a store-only replacement API
+            // (no legacy mount() fallback) fails inside mountWithStore() over an already-mounted
+            // root, I.mounted intentionally stays `true` on the same root because the existing
+            // React tree remains live and continues receiving updates through the preserved
+            // I.chatStore. Only a genuine root swap tears down the old store and clears I.mounted.
+            if (I.chatStore) {
+                if (I.chatStoreRoot !== root) {
+                    teardownOwnedChatStore(true);
+                } else if (I.mounted) {
+                    syncChatStore(I.chatStore, renderHint);
+                    return true;
+                } else {
+                    markChatStoreDirtyFromHint(renderHint);
+                }
+            }
+            return false;
+        }
+
+        if (I.chatStore) {
+            teardownOwnedChatStore(true);
+        }
 
         mount(root, I.buildRenderProps());
         I.mounted = true;
         return true;
     }
 
-    I.renderWindow = function renderWindow() {
+    I.renderWindow = function renderWindow(renderHint) {
         if (window.nekoChatHistory) window.nekoChatHistory.publish();
         else if (typeof I.persistWebAskHistory === 'function') I.persistWebAskHistory();
         var overlay = I.getOverlay();
-        if (!overlay || overlay.hidden) return;
+        if (!overlay || overlay.hidden) {
+            markChatStoreDirtyFromHint(renderHint);
+            return;
+        }
         if (!I.mounted && I.getCurrentChatSurfaceMode() === 'compact') {
             I.seedCompactSurfaceAnchorForRender();
         }
-        I.mountWindow();
+        I.mountWindow(renderHint);
         I.scheduleMobileContentLayout();
     }
 
@@ -403,7 +1220,7 @@
         // can't land into the new turn context); we only re-render when the
         // visible state actually changed.
         if (I.invalidatePendingGalgameRequest()) {
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         }
 
         // Store last submitted text for rollback on RESPONSE_TOO_LONG
@@ -439,7 +1256,7 @@
             };
             I.state.choicePrompt = null;
             delete I.state.pendingRollbackDrafts[detail.requestId];
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['composer', 'extensions'] });
             window.dispatchEvent(new CustomEvent('neko:icebreaker-free-text-submitted', { detail: icebreakerDetail }));
             I.dispatchHostEvent('icebreaker-free-text-submit', icebreakerDetail);
             try {
@@ -494,7 +1311,7 @@
         if (!text && images.length === 0) return false;
 
         if (I.invalidatePendingGalgameRequest()) {
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         }
 
         var requestId = typeof detail.requestId === 'string' ? detail.requestId : '';
@@ -617,7 +1434,7 @@
             // 草稿刚结束：被推迟的收起马上生效，不留可以再点麦克风的空档
             I.state.audioMessageTarget = I.state.deferredAudioMessageTarget;
             I.state.deferredAudioMessageTarget = null;
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
         }
     };
 
@@ -677,7 +1494,7 @@
         I.state._rollbackKey = 'rb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
         delete I.state.pendingRollbackDrafts[requestId];
         console.log('[ROLLBACK] rollbackLastDraft: rollbackDraftPresent=true length=' + I.state.rollbackDraft.length + ' key=' + I.state._rollbackKey);
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
     }
 
     I.clearPendingRollbackDraft = function clearPendingRollbackDraft(requestId) {
@@ -1091,7 +1908,7 @@
 
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), { translateEnabled: next });
         syncSubtitleWindowFromTranslateToggle(next);
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
 
         if (requestOptions.suppressHostEvent !== true) {
             I.dispatchHostEvent('translate-toggle', { enabled: next });
@@ -1145,7 +1962,7 @@
         // Update React prop to reflect new state
         I.state.viewProps = Object.assign({}, I.ensureViewProps(), { translateEnabled: next });
         syncSubtitleWindowFromTranslateToggle(next);
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
 
         I.dispatchHostEvent('translate-toggle', { enabled: next });
     }
@@ -1157,7 +1974,7 @@
             return;
         }
         I.state.viewProps = Object.assign({}, props, { translateEnabled: next });
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
     }
 
     function handleSubtitleSettingsChange(event) {
@@ -1262,7 +2079,9 @@
             I.persistGalgameModePreference(next);
         }
         if (!requestOptions.skipRender) {
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+        } else {
+            ensureStoreSyncState().extensionsDirty = true;
         }
         if (changed) {
             // 派发 effective 值（与 body class 一致）：composer 隐藏期间即使
@@ -1284,13 +2103,114 @@
         }
     }
 
-    I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs) {
-        // Resolve as soon as app-chat-adapter's realistic-mode queue is empty
-        // and not in the middle of processing a sentence. In merge / non-Gemini
-        // paths the queue is never populated and the predicate is true on the
-        // first check, so this just collapses to a microtask.
+    function scheduleHostTimeout(fn, delay) {
+        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+            return window.setTimeout(fn, delay);
+        }
+        return setTimeout(fn, delay);
+    }
+
+    function clearHostTimeout(id) {
+        if (id === null || id === undefined) return;
+        if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+            window.clearTimeout(id);
+            return;
+        }
+        clearTimeout(id);
+    }
+
+    I.handleCancelledGalgameBubbleWait = function handleCancelledGalgameBubbleWait(seqAtSchedule) {
+        if (typeof seqAtSchedule !== 'number'
+                || !I.state
+                || I.state._galgameRequestSeq !== seqAtSchedule
+                || typeof I.invalidatePendingGalgameRequest !== 'function') {
+            return false;
+        }
+        if (I.invalidatePendingGalgameRequest() && typeof I.renderWindow === 'function') {
+            try {
+                I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+            } catch (error) {
+                console.warn('[ReactChatWindow] renderWindow failed during cancelled galgame wait:', error);
+            }
+        }
+        return true;
+    };
+
+    I.waitForAssistantBubblesFlushed = function waitForAssistantBubblesFlushed(maxWaitMs, turnId) {
+        // Pure wait utility backed by AssistantTurnPipeline.whenDrained() (zero polling).
+        // Cancels the underlying waiter immediately on timeout so _drainWaiters never leaks;
+        // business callers explicitly consume `{ drained, cancelled }` rather than relying
+        // on implicit GalGame side effects here.
+        var waitMs = (typeof maxWaitMs === 'number' && Number.isFinite(maxWaitMs))
+            ? Math.max(0, maxWaitMs)
+            : 4000;
+        var pipeline = window.AssistantTurnPipeline;
+
+        if (pipeline && typeof pipeline.whenDrained === 'function') {
+            var abortController = typeof AbortController === 'function' ? new AbortController() : null;
+            var drainOptions = abortController ? { signal: abortController.signal } : undefined;
+            var drainPromise = null;
+            try {
+                drainPromise = arguments.length >= 2
+                    ? (drainOptions ? pipeline.whenDrained(turnId, drainOptions) : pipeline.whenDrained(turnId))
+                    : (drainOptions ? pipeline.whenDrained(undefined, drainOptions) : pipeline.whenDrained());
+            } catch (_) {
+                drainPromise = null;
+            }
+            if (drainPromise && typeof drainPromise.then === 'function') {
+                return new Promise(function (resolve) {
+                    var settled = false;
+                    var timeoutId = null;
+
+                    function cancelUnderlyingWaiter() {
+                        if (abortController) {
+                            try { abortController.abort(); } catch (_) {}
+                        }
+                        if (typeof drainPromise.cancel === 'function') {
+                            try { drainPromise.cancel(); } catch (_) {}
+                        }
+                    }
+
+                    function finish(result, shouldCancelWaiter) {
+                        if (settled) return;
+                        settled = true;
+                        if (timeoutId !== null) {
+                            clearHostTimeout(timeoutId);
+                            timeoutId = null;
+                        }
+                        if (shouldCancelWaiter) {
+                            cancelUnderlyingWaiter();
+                        }
+                        resolve(result);
+                    }
+
+                    if (waitMs > 0) {
+                        timeoutId = scheduleHostTimeout(function () {
+                            timeoutId = null;
+                            finish({ drained: false, cancelled: false, timedOut: true }, true);
+                        }, waitMs);
+                    }
+
+                    drainPromise.then(function (status) {
+                        var cancelled = !!(status && status.cancelled === true);
+                        var drained = status && typeof status.drained === 'boolean'
+                            ? status.drained
+                            : !cancelled;
+                        finish({ drained: drained, cancelled: cancelled }, false);
+                    }, function () {
+                        finish({ drained: false, cancelled: true }, false);
+                    });
+
+                    if (waitMs === 0) {
+                        Promise.resolve().then(function () {
+                            finish({ drained: false, cancelled: false, timedOut: true }, true);
+                        });
+                    }
+                });
+            }
+        }
+
         return new Promise(function (resolve) {
-            var deadline = Date.now() + (typeof maxWaitMs === 'number' ? maxWaitMs : 4000);
             function isDrained() {
                 var q = window._realisticGeminiQueue;
                 var processing = !!window._isProcessingRealisticQueue;
@@ -1298,15 +2218,40 @@
                 return queueEmpty && !processing;
             }
             if (isDrained()) {
-                resolve();
+                resolve({ drained: true, cancelled: false });
                 return;
             }
-            var pollId = setInterval(function () {
-                if (isDrained() || Date.now() >= deadline) {
-                    clearInterval(pollId);
-                    resolve();
+            if (waitMs === 0) {
+                resolve({ drained: false, cancelled: false, timedOut: true });
+                return;
+            }
+            var settled = false;
+            var timeoutId = null;
+            function finish(result) {
+                if (settled) return;
+                settled = true;
+                if (timeoutId !== null) {
+                    clearHostTimeout(timeoutId);
+                    timeoutId = null;
                 }
-            }, 100);
+                if (typeof window.removeEventListener === 'function') {
+                    window.removeEventListener('neko-realistic-queue-idle', onIdle);
+                }
+                resolve(result);
+            }
+            function onIdle() {
+                if (isDrained()) {
+                    finish({ drained: true, cancelled: false });
+                }
+            }
+            if (typeof window.addEventListener === 'function') {
+                window.addEventListener('neko-realistic-queue-idle', onIdle);
+            }
+            timeoutId = scheduleHostTimeout(function () {
+                timeoutId = null;
+                var drainedNow = isDrained();
+                finish({ drained: drainedNow, cancelled: false, timedOut: !drainedNow });
+            }, waitMs);
         });
     }
 
@@ -1414,6 +2359,12 @@
         var requestOptions = arguments[0] && typeof arguments[0] === 'object' ? arguments[0] : {};
         if (isGalgameModeTemporarilyDisabled()) return;
         if (!I.state.galgameModeEnabled) return;
+        // Re-verify terminal control at submit time: a terminal that lost control
+        // while waiting for bubbles to flush must not submit /api/galgame/options.
+        if (window.nekoTerminalControl && typeof window.nekoTerminalControl.isReadonly === 'function'
+                && window.nekoTerminalControl.isReadonly()) {
+            return;
+        }
         // 小剧场演绎期间选项槽由剧场推荐输入占用；普通聊天的 A/B/C 既不显示也不应再花一次 summary 模型调用。
         if (isTheaterPresentationActive(I.state.viewProps)) return;
         // icebreaker 脚本选项激活期间不抢选项槽——含揭示延迟内 prompt 已就位、按钮尚未
@@ -1436,7 +2387,7 @@
         var requestSeq = ++I.state._galgameRequestSeq;
         I.state.galgameOptions = [];
         I.state.galgameOptionsLoading = true;
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
 
         // 30s timeout cleanup: clears loading state in addition to aborting,
         // so the catch's blanket AbortError swallow doesn't leave the panel
@@ -1452,7 +2403,7 @@
             if (requestSeq !== I.state._galgameRequestSeq) return;
             I.state.galgameOptions = [];
             I.state.galgameOptionsLoading = false;
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         }, GALGAME_FETCH_TIMEOUT_MS) : null;
 
         var payload = {
@@ -1504,7 +2455,7 @@
             });
             I.state.galgameOptions = opts;
             I.state.galgameOptionsLoading = false;
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         }).catch(function (err) {
             clearTimer();
             if (requestSeq !== I.state._galgameRequestSeq) return;
@@ -1514,7 +2465,7 @@
             console.warn('[ReactChatWindow] galgame options fetch failed:', err);
             I.state.galgameOptions = [];
             I.state.galgameOptionsLoading = false;
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         });
     }
 
@@ -1564,7 +2515,7 @@
         I.state.galgameOptions = [];
         I.state.galgameOptionsLoading = false;
         I.state._galgameRequestSeq += 1;
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
 
         var detail = {
             text: text,
@@ -1595,7 +2546,7 @@
                 option: option
             };
             I.state.choicePrompt = null;
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
             window.dispatchEvent(new CustomEvent('neko:icebreaker-choice-selected', {
                 detail: detail
             }));
@@ -1698,7 +2649,7 @@
         // 啥）。立即清 prompt 防连点；fail catch 里恢复。
         var rollbackPrompt = prompt;
         I.state.choicePrompt = null;
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
 
         var lanlanName = '';
         try {
@@ -1830,7 +2781,7 @@
                     && sessionId
                     && !I.state._launchedMiniGameSessionIds[sessionId]) {
                 I.state.choicePrompt = rollbackPrompt;
-                I.renderWindow();
+                I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
             }
         });
     }
@@ -1873,7 +2824,7 @@
         //      让 invite dismiss 后老结果突然冒出来（A/B/C 选项是基于 invite
         //      文本生成的，与后续对话无关）
         I.invalidatePendingGalgameRequest();
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
     }
 
     var choicePromptRevealTimer = null;
@@ -1900,7 +2851,7 @@
             // 仅当同一个 prompt 仍在台上才揭示——期间被新 prompt 覆盖或清空则什么都不做。
             if (I.state.choicePrompt === prompt) {
                 prompt.revealAt = 0;
-                I.renderWindow();
+                I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
             }
         }, remaining);
     }
@@ -1943,7 +2894,7 @@
         };
         I.invalidatePendingGalgameRequest();
         scheduleChoicePromptReveal();
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
     }
 
     I.setChoicePrompt = function setChoicePrompt(payload) {
@@ -1984,7 +2935,7 @@
             choicePromptRevealTimer = null;
         }
         I.invalidatePendingGalgameRequest();
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         return true;
     }
 
@@ -1996,7 +2947,7 @@
             window.clearTimeout(choicePromptRevealTimer);
             choicePromptRevealTimer = null;
         }
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         return true;
     }
 
@@ -2006,7 +2957,7 @@
                 && I.state.choicePrompt.source === 'mini_game_invite'
                 && I.state.choicePrompt.sessionId === sessionId) {
             I.state.choicePrompt = null;
-            I.renderWindow();
+            I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
         }
     }
 
@@ -2065,6 +3016,92 @@
         if (opened && sessionId) {
             I.state._launchedMiniGameSessionIds[sessionId] = true;
         }
+    }
+
+    var VIEW_PROP_SLICE_BY_KEY = {
+        chatSurfaceMode: 'surface',
+        compactChatState: 'surface',
+        compactMinimizeCancelSeq: 'surface',
+        compactUnfoldFrom: 'surface',
+        compactInputLocked: 'surface',
+        catLocalTextOnly: 'surface',
+        composerHidden: 'composer',
+        goodbyeComposerHidden: 'composer',
+        composerDisabled: 'composer',
+        composerAttachments: 'composer',
+        inputPlaceholder: 'composer',
+        inputHint: 'composer',
+        audioMessageTarget: 'composer',
+        rollbackDraft: 'composer',
+        _rollbackKey: 'composer',
+        _avatarToolDeactivationKey: 'composer',
+        translateEnabled: 'extensions',
+        galgameModeEnabled: 'extensions',
+        galgameOptions: 'extensions',
+        galgameOptionsLoading: 'extensions',
+        choicePrompt: 'extensions',
+        theaterPresentation: 'extensions',
+        visitBar: 'extensions',
+        avatarToolMenuOpenRequest: 'extensions',
+        compactToolFanOpenRequest: 'extensions',
+        compactHistoryOpenRequest: 'extensions',
+        compactToolWheelRotateRequest: 'extensions',
+        compactToolWheelIndexRequest: 'extensions',
+        title: 'chrome',
+        iconSrc: 'chrome',
+        userName: 'chrome',
+        assistantName: 'chrome',
+        sendButtonLabel: 'chrome',
+        chatWindowAriaLabel: 'chrome',
+        messageListAriaLabel: 'chrome',
+        composerToolsAriaLabel: 'chrome',
+        composerAttachmentsAriaLabel: 'chrome',
+        importImageButtonLabel: 'chrome',
+        screenshotButtonLabel: 'chrome',
+        importImageButtonAriaLabel: 'chrome',
+        screenshotButtonAriaLabel: 'chrome',
+        removeAttachmentButtonAriaLabel: 'chrome',
+        failedStatusLabel: 'chrome',
+        jukeboxButtonLabel: 'chrome',
+        jukeboxButtonAriaLabel: 'chrome',
+        avatarGeneratorButtonLabel: 'chrome',
+        avatarGeneratorButtonAriaLabel: 'chrome',
+        exportConversationButtonLabel: 'chrome',
+        exportConversationButtonAriaLabel: 'chrome',
+        translateButtonLabel: 'chrome',
+        translateButtonAriaLabel: 'chrome',
+        galgameToggleButtonLabel: 'chrome',
+        galgameToggleButtonAriaLabel: 'chrome',
+        galgameLoadingLabel: 'chrome',
+        onOpenPowerDetail: 'handlers'
+    };
+
+    function classifyViewPropsSlices(nextProps, surfaceModeChanged) {
+        var keys = nextProps && typeof nextProps === 'object' ? Object.keys(nextProps) : [];
+        if (keys.length === 0) {
+            return surfaceModeChanged
+                ? ['surface']
+                : ['surface', 'composer', 'extensions', 'chrome', 'handlers'];
+        }
+        var slices = [];
+        var seen = Object.create(null);
+        function add(name) {
+            if (!seen[name]) {
+                seen[name] = true;
+                slices.push(name);
+            }
+        }
+        if (surfaceModeChanged) {
+            add('surface');
+        }
+        for (var i = 0; i < keys.length; i += 1) {
+            var sliceName = VIEW_PROP_SLICE_BY_KEY[keys[i]];
+            if (!sliceName) {
+                return ['surface', 'composer', 'extensions', 'chrome', 'handlers'];
+            }
+            add(sliceName);
+        }
+        return slices;
     }
 
     I.setViewProps = function setViewProps(nextViewProps) {
@@ -2163,7 +3200,10 @@
             // 进入小剧场时丢弃普通聊天仍在进行的 Galgame 请求，避免迟到的 A/B/C 写进剧场选项槽。
             I.invalidatePendingGalgameRequest();
         }
-        I.renderWindow();
+        I.renderWindow({
+            type: 'patchSlices',
+            slices: classifyViewPropsSlices(nextProps, surfaceModeChanged)
+        });
         // setViewProps can now land a real surface change (e.g. compact -> the
         // revived `full`) because normalizeChatSurfaceMode preserves all three
         // modes. renderWindow only updates the React tree; the host shell's
@@ -2193,6 +3233,7 @@
         if (hadVisibleState) {
             I.state.galgameOptions = [];
             I.state.galgameOptionsLoading = false;
+            ensureStoreSyncState().extensionsDirty = true;
         }
         return hadVisibleState;
     }
@@ -2239,19 +3280,35 @@
         if (I.state.messages.length > MAX_MESSAGES) {
             I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
         }
-        I.invalidatePendingGalgameRequest();
+        var galgameChanged = !!I.invalidatePendingGalgameRequest();
+        var streamingTurnIds = historyRestore ? I.state.messages.filter(function (message) {
+            return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
+        }).map(function (message) { return message.turnId; }) : undefined;
+        if (I.state.compactCaption) {
+            var keepCompactCaption = !!(
+                historyRestore
+                && I.state.messages.length > 0
+                && !I.state.compactCaption.isEnded
+                && streamingTurnIds
+                && streamingTurnIds.indexOf(I.state.compactCaption.turnId) >= 0
+            );
+            if (!keepCompactCaption) {
+                I.setCompactCaption(null);
+            }
+        }
+        if (I.state.messages.length === 0 && typeof I.setTurnLifecycle === 'function') {
+            I.setTurnLifecycle(null);
+        }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', {
             detail: {
                 conversationReset: I.state.messages.length === 0,
                 keepClearedScreen: keepClearedScreen === true,
                 historyRestore: historyRestore,
                 restoredReplyKeys: restoredReplyKeys,
-                streamingTurnIds: historyRestore ? I.state.messages.filter(function (message) {
-                    return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
-                }).map(function (message) { return message.turnId; }) : undefined
+                streamingTurnIds: streamingTurnIds
             }
         }));
-        I.renderWindow();
+        I.renderWindow({ type: 'replaceMessages', patchExtensions: galgameChanged });
         return I.state.messages;
     }
 
@@ -2284,7 +3341,10 @@
             return resetAt > 0 && message.createdAt <= resetAt;
         }
         var currentBubbles = new Map();
-        (window.currentTurnGeminiBubbles || []).forEach(function (bubble) {
+        var trackedBubbles = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getTurnBubbles === 'function')
+            ? window.AssistantTurnPipeline.getTurnBubbles()
+            : (window.currentTurnGeminiBubbles || []);
+        trackedBubbles.forEach(function (bubble) {
             var id = bubble?.dataset?.reactChatMessageId;
             if (id) currentBubbles.set(id, bubble);
         });
@@ -2447,7 +3507,7 @@
             // 重新评估窗口最小高度；effective OFF 时它会跳过撑高（b.height >= minH 兜底）。
             I.dispatchHostEvent('galgame-mode-change', { enabled: I.getEffectiveGalgameEnabled() });
         }
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
     }
 
     I.setGoodbyeComposerHidden = function setGoodbyeComposerHidden(hidden, reason) {
@@ -2464,7 +3524,7 @@
         if (I.state.goodbyeComposerHidden === next) {
             if (wasEffectiveHidden !== I.getEffectiveComposerHidden()) {
                 I.syncComposerAttachmentsVisibility(previousAttachmentsVisible);
-                I.renderWindow();
+                I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
             }
             return;
         }
@@ -2490,7 +3550,7 @@
                 }
             }
         }
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
     I.syncGoodbyeComposerHidden = function syncGoodbyeComposerHidden(reason, options) {
@@ -2539,7 +3599,7 @@
             composerDisabled: !!next
         });
         syncTutorialGalgameSuppression();
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
     I.setHomeTutorialInputLocked = function setHomeTutorialInputLocked(locked, reason) {
@@ -2562,7 +3622,7 @@
         });
         I.syncComposerAttachmentsVisibility(previousAttachmentsVisible);
         syncTutorialGalgameSuppression();
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['surface', 'composer', 'extensions'] });
     }
 
     // 轮盘已换成聊天条里的工具抽屉（七个工具一直全部摆着，不能转）。这两个接口名字留给旧调用方：
@@ -2602,7 +3662,7 @@
 
     I.deactivateAvatarTool = function deactivateAvatarTool() {
         I.state._avatarToolDeactivationKey = 'atd-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
     }
 
     I.setComposerAttachments = function setComposerAttachments(attachments) {
@@ -2618,7 +3678,7 @@
             }).filter(Boolean)
             : [];
         I.syncComposerAttachmentsVisibility(previousVisible);
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['composer'] });
         return I.state.composerAttachments;
     }
 
@@ -2718,10 +3778,33 @@
         var normalized = I.normalizeMessage(message, getNextAppendSortKey());
         if (!retainIncomingMessage(normalized)) return null;
 
-        I.state.messages = I.sortMessages(I.state.messages.concat([normalized]));
-        if (I.state.messages.length > MAX_MESSAGES) {
-            I.state.messages = I.state.messages.slice(-MAX_MESSAGES);
+        var sortedMessages = I.sortMessages(I.state.messages.concat([normalized]));
+        var evictedIds = [];
+        var hasEvictedIdCollision = false;
+        if (sortedMessages.length > MAX_MESSAGES) {
+            var evicted = sortedMessages.slice(0, sortedMessages.length - MAX_MESSAGES);
+            I.state.messages = sortedMessages.slice(-MAX_MESSAGES);
+            var keptIds = Object.create(null);
+            for (var ki = 0; ki < I.state.messages.length; ki += 1) {
+                if (I.state.messages[ki] && I.state.messages[ki].id !== undefined && I.state.messages[ki].id !== null) {
+                    keptIds[String(I.state.messages[ki].id)] = true;
+                }
+            }
+            for (var ei = 0; ei < evicted.length; ei += 1) {
+                if (evicted[ei] && evicted[ei].id !== undefined && evicted[ei].id !== null) {
+                    var evictedId = String(evicted[ei].id);
+                    if (keptIds[evictedId]) {
+                        hasEvictedIdCollision = true;
+                    } else {
+                        evictedIds.push(evictedId);
+                    }
+                }
+            }
+        } else {
+            I.state.messages = sortedMessages;
         }
+        var appendedAtEnd = I.state.messages.length > 0
+            && I.state.messages[I.state.messages.length - 1] === normalized;
         var clearedIcebreakerHandoff = false;
         if ((normalized.role === 'assistant' || normalized.role === 'user')
                 && !isYuiGuideChatMessage(normalized)
@@ -2734,11 +3817,19 @@
         // when the message came in via voice / proactive / sendTextPayload
         // rather than the React composer. Invalidate any pending GalGame fetch
         // so its response can't render against the old turn context.
+        var galgameChanged = false;
         if (normalized.role === 'user' || isNewUserIcebreakerChatMessage(normalized)
                 || clearedIcebreakerHandoff) {
-            I.invalidatePendingGalgameRequest();
+            galgameChanged = !!I.invalidatePendingGalgameRequest();
         }
-        I.renderWindow();
+        I.renderWindow({
+            type: 'appendMessage',
+            message: normalized,
+            appendedAtEnd: appendedAtEnd,
+            evictedIds: evictedIds,
+            hasEvictedIdCollision: hasEvictedIdCollision,
+            patchExtensions: galgameChanged
+        });
         pruneMessageReactions();
         scheduleMessageReaction(normalized);
         return normalized;
@@ -2746,9 +3837,20 @@
 
     I.updateMessage = function updateMessage(messageId, patch, options) {
         var updatedMessage = null;
-        var bubble = window.currentGeminiMessage;
+        var targetId = String(messageId);
+        var beforeIndex = -1;
+        var matchCount = 0;
+        for (var i = 0; i < I.state.messages.length; i += 1) {
+            if (I.state.messages[i] && String(I.state.messages[i].id) === targetId) {
+                beforeIndex = i;
+                matchCount += 1;
+            }
+        }
+        var bubble = (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.getActiveBubble === 'function')
+            ? window.AssistantTurnPipeline.getActiveBubble()
+            : window.currentGeminiMessage;
         if (patch?.status === 'streaming' && Array.isArray(patch.blocks)
-                && bubble?.dataset?.reactChatMessageId === String(messageId) && bubble.restoredHistoryBlocks) {
+                && bubble?.dataset?.reactChatMessageId === targetId && bubble.restoredHistoryBlocks) {
             // Text-only stream chunks leave attachments intact. An explicit block array replaces them.
             var blocks = options?.streamText
                 ? mergeChatHistoryReplyBlocks(bubble.restoredHistoryBlocks, patch.blocks, options.pendingMusicCommand) : patch.blocks;
@@ -2756,32 +3858,60 @@
             patch = Object.assign({}, patch, { blocks: blocks });
         }
 
+        var removedOnReject = [];
         I.state.messages = I.state.messages.map(function (message, index) {
-            if (String(message.id) !== String(messageId)) return message;
-            updatedMessage = I.normalizeMessage(Object.assign({}, message, patch || {}), index);
-            return updatedMessage || message;
+            if (String(message.id) !== targetId) return message;
+            var nextMessage = I.normalizeMessage(Object.assign({}, message, patch || {}), index);
+            updatedMessage = nextMessage;
+            if (nextMessage) {
+                removedOnReject.push(nextMessage);
+                return nextMessage;
+            }
+            removedOnReject.push(message);
+            return message;
         });
 
         if (updatedMessage && !retainIncomingMessage(updatedMessage)) {
-            I.removeMessage(messageId);
+            if (String(updatedMessage.id) === targetId) {
+                I.removeMessage(messageId);
+            } else {
+                I.state.messages = I.state.messages.filter(function (message) {
+                    return removedOnReject.indexOf(message) < 0 && (!message || String(message.id) !== targetId);
+                });
+                pruneMessageReactions();
+                I.renderWindow({ type: 'replaceMessages' });
+            }
             return null;
         }
 
         I.state.messages = I.sortMessages(I.state.messages);
-        I.renderWindow();
+        var afterIndex = updatedMessage ? I.state.messages.indexOf(updatedMessage) : -1;
+        var idUnchanged = !!(updatedMessage && String(updatedMessage.id) === targetId);
+        var orderUnchanged = !!(idUnchanged && matchCount === 1 && beforeIndex >= 0 && beforeIndex === afterIndex);
+        I.renderWindow(updatedMessage ? {
+            type: 'patchMessage',
+            messageId: targetId,
+            message: updatedMessage,
+            orderUnchanged: orderUnchanged
+        } : { type: 'noop' });
         scheduleMessageReaction(updatedMessage);
         return updatedMessage;
     }
 
     I.removeMessage = function removeMessage(messageId) {
+        var targetId = String(messageId);
         var beforeLength = I.state.messages.length;
         I.state.messages = I.state.messages.filter(function (message) {
-            return String(message.id) !== String(messageId);
+            return String(message.id) !== targetId;
         });
         pruneMessageReactions();
         var changed = I.state.messages.length !== beforeLength;
         if (changed) {
-            I.renderWindow();
+            I.renderWindow({
+                type: 'removeMessages',
+                ids: [targetId],
+                hasRemainingIdCollision: false
+            });
         }
         return changed;
     }
@@ -2795,12 +3925,29 @@
 
     I.clearGuideMessages = function clearGuideMessages() {
         var beforeLength = I.state.messages.length;
+        var removedIds = [];
+        I.state.messages.forEach(function (message) {
+            if (isYuiGuideChatMessage(message) && message && message.id !== undefined && message.id !== null) {
+                removedIds.push(String(message.id));
+            }
+        });
         I.state.messages = I.state.messages.filter(function (message) {
             return !isYuiGuideChatMessage(message);
         });
         var changed = I.state.messages.length !== beforeLength;
         if (changed) {
-            I.renderWindow();
+            var remainingIds = Object.create(null);
+            for (var ri = 0; ri < I.state.messages.length; ri += 1) {
+                if (I.state.messages[ri] && I.state.messages[ri].id !== undefined && I.state.messages[ri].id !== null) {
+                    remainingIds[String(I.state.messages[ri].id)] = true;
+                }
+            }
+            var hasRemainingIdCollision = removedIds.some(function (id) { return !!remainingIds[id]; });
+            I.renderWindow({
+                type: 'removeMessages',
+                ids: removedIds,
+                hasRemainingIdCollision: hasRemainingIdCollision
+            });
         }
         return changed;
     }
@@ -2808,6 +3955,10 @@
     I.clearMessages = function clearMessages() {
         cancelMessageReactions();
         I.state.messages = [];
+        I.setCompactCaption(null);
+        if (typeof I.setTurnLifecycle === 'function') {
+            I.setTurnLifecycle(null);
+        }
         window.dispatchEvent(new CustomEvent('react-chat-window:messages-cleared'));
         I.state.pendingIcebreakerGalgameHandoffMessageId = '';
         I._sortKeySeq = 0;
@@ -2823,7 +3974,7 @@
         Object.keys(restoredWebAskChars).forEach(function (key) {
             delete restoredWebAskChars[key];
         });
-        I.renderWindow();
+        I.renderWindow({ type: 'replaceMessages', patchExtensions: true });
     }
 
     function cloneChoicePrompt(prompt) {
@@ -2837,17 +3988,104 @@
         });
     }
 
+    function findLatestDialogueMessage(messages) {
+        var list = Array.isArray(messages) ? messages : [];
+        for (var i = list.length - 1; i >= 0; i -= 1) {
+            var m = list[i];
+            if (!m) continue;
+            if (isYuiGuideChatMessage(m)) continue;
+            if (m.role !== 'assistant' && m.role !== 'user') continue;
+            return m;
+        }
+        return null;
+    }
+
+    function isLiveAssistantTurnInProgress() {
+        var tl = I.state.turnLifecycle;
+        if (tl && typeof tl === 'object' && tl.acceptStreaming === true && tl.turnEnded !== true) {
+            return true;
+        }
+        var pipeline = window.AssistantTurnPipeline;
+        if (pipeline && typeof pipeline.getSnapshot === 'function') {
+            try {
+                var snap = pipeline.getSnapshot();
+                if (snap && snap.turnId && !snap.endSealed) {
+                    return true;
+                }
+            } catch (_) {}
+        }
+        var latestMsg = findLatestDialogueMessage(I.state.messages);
+        if (latestMsg && latestMsg.role === 'assistant' && latestMsg.status === 'streaming') {
+            return true;
+        }
+        return false;
+    }
+    I.isLiveAssistantTurnInProgress = isLiveAssistantTurnInProgress;
+
+    function isLiveAssistantTurnComplete() {
+        if (isLiveAssistantTurnInProgress()) return false;
+        var latestMsg = findLatestDialogueMessage(I.state.messages);
+        return Boolean(latestMsg && latestMsg.role === 'assistant');
+    }
+    I.isLiveAssistantTurnComplete = isLiveAssistantTurnComplete;
+
     I.captureSwitchSnapshot = function captureSwitchSnapshot() {
+        var pipelineForSnap = window.AssistantTurnPipeline;
+        var pipeSnapAtCapture = null;
+        if (pipelineForSnap && typeof pipelineForSnap.getSnapshot === 'function') {
+            try {
+                pipeSnapAtCapture = pipelineForSnap.getSnapshot();
+            } catch (_) {}
+        }
+        var pipelineTurnUnsealedAtCapture = Boolean(
+            pipeSnapAtCapture && pipeSnapAtCapture.turnId && !pipeSnapAtCapture.endSealed
+        );
+        var lifecycleTurnActiveAtCapture = Boolean(
+            I.state.turnLifecycle
+            && typeof I.state.turnLifecycle === 'object'
+            && I.state.turnLifecycle.acceptStreaming === true
+            && I.state.turnLifecycle.turnEnded !== true
+        );
+        var latestDialogueMsg = findLatestDialogueMessage(I.state.messages);
+        var latestAssistantStillStreaming = Boolean(
+            latestDialogueMsg
+            && latestDialogueMsg.role === 'assistant'
+            && latestDialogueMsg.status === 'streaming'
+        );
+        var hadIncompleteAssistantTurn = Boolean(
+            latestAssistantStillStreaming
+            || pipelineTurnUnsealedAtCapture
+            || lifecycleTurnActiveAtCapture
+        );
         return {
             messages: I.state.messages.map(I.cloneMessage),
             choicePrompt: cloneChoicePrompt(I.state.choicePrompt),
             launchedMiniGameSessionIds: Object.keys(I.state._launchedMiniGameSessionIds || {}),
-            pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || '')
+            pendingIcebreakerGalgameHandoffMessageId: String(I.state.pendingIcebreakerGalgameHandoffMessageId || ''),
+            turnLifecycle: (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
+                ? Object.assign({}, I.state.turnLifecycle)
+                : null,
+            galgameOptionsLoading: !!I.state.galgameOptionsLoading,
+            hadGalgameOptions: Array.isArray(I.state.galgameOptions) && I.state.galgameOptions.length > 0,
+            hadAssistantTurnInMessages: I.state.messages.some(function (msg) {
+                return Boolean(msg && msg.role === 'assistant');
+            }),
+            hadCompletedAssistantTurnInMessages: Boolean(
+                latestDialogueMsg
+                && latestDialogueMsg.role === 'assistant'
+                && !hadIncompleteAssistantTurn
+            ),
+            hadIncompleteAssistantTurn: hadIncompleteAssistantTurn
         };
     }
 
-    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot) {
+    I.restoreSwitchSnapshot = function restoreSwitchSnapshot(snapshot, options) {
         if (!snapshot || typeof snapshot !== 'object') return;
+        var opts = options && typeof options === 'object' ? options : {};
+        var liveTurnLifecycle = (I.state.turnLifecycle && typeof I.state.turnLifecycle === 'object')
+            ? Object.assign({}, I.state.turnLifecycle)
+            : null;
+        var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
         var snapshotMessages = Array.isArray(snapshot.messages)
             ? snapshot.messages.map(I.cloneMessage).filter(Boolean)
             : [];
@@ -2865,7 +4103,6 @@
             }
         });
         var nextPostClearSortKey = maxSnapshotSortKey + 1;
-        var liveMessages = Array.isArray(I.state.messages) ? I.state.messages : [];
         var postClearMessages = [];
         liveMessages.forEach(function (msg) {
             if (!msg) return;
@@ -2877,7 +4114,34 @@
             cloned.sortKey = nextPostClearSortKey++;
             postClearMessages.push(cloned);
         });
+        var hasLivePostClearMessages = postClearMessages.some(function (msg) {
+            return Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'));
+        });
+        var settleStreamingSnapshotMessages = opts.restoreTurnLifecycle === false
+            || Boolean(liveTurnLifecycle)
+            || hasLivePostClearMessages;
+        if (settleStreamingSnapshotMessages) {
+            // When the active turn pipeline is not being restored (e.g. old WS closed
+            // or dropped a terminal turn_end while retired, or a newer turn took over),
+            // settle orphaned snapshot streaming bubbles to 'sent' so live-turn guards
+            // and Markdown rendering never stay stuck in streaming state.
+            snapshotMessages.forEach(function (msg) {
+                if (msg && msg.role === 'assistant' && msg.status === 'streaming') {
+                    msg.status = 'sent';
+                }
+            });
+        }
         I.setMessages(snapshotMessages.concat(postClearMessages));
+        if (typeof I.setTurnLifecycle === 'function') {
+            if (liveTurnLifecycle) {
+                I.setTurnLifecycle(liveTurnLifecycle);
+            } else if (opts.restoreTurnLifecycle !== false
+                    && !hasLivePostClearMessages
+                    && snapshot.turnLifecycle
+                    && typeof snapshot.turnLifecycle === 'object') {
+                I.setTurnLifecycle(Object.assign({}, snapshot.turnLifecycle));
+            }
+        }
 
         if (!I.state.choicePrompt && snapshot.choicePrompt) {
             I.state.choicePrompt = cloneChoicePrompt(snapshot.choicePrompt);
@@ -2903,7 +4167,60 @@
             I.state.pendingIcebreakerGalgameHandoffMessageId = restoredHandoffId;
         }
 
-        I.renderWindow();
+        I.renderWindow({ type: 'patchSlices', slices: ['extensions'] });
+
+        // Failed character-switch rollback (issue #4958 #3): clearMessages() and
+        // pipeline reset invalidated any in-flight or rendered GalGame options for
+        // the original conversation. When rolling back onto a completed assistant
+        // turn in the original session without newer post-clear messages, reschedule
+        // a fresh options fetch so the panel does not stay permanently blank. Never
+        // submit /api/galgame/options for an unsealed/streaming assistant bubble.
+        var restoredAssistantTurnComplete = snapshot.hadIncompleteAssistantTurn !== true
+            && isLiveAssistantTurnComplete();
+        var shouldRescheduleGalgame = opts.rescheduleGalgame !== false
+            && postClearMessages.length === 0
+            && restoredAssistantTurnComplete
+            && !!I.state.galgameModeEnabled
+            && !I.state.galgameOptionsLoading
+            && (!Array.isArray(I.state.galgameOptions) || I.state.galgameOptions.length === 0)
+            && !(window.nekoTerminalControl && window.nekoTerminalControl.isReadonly())
+            && Boolean(
+                snapshot.galgameOptionsLoading
+                || snapshot.hadGalgameOptions
+                || restoredHandoffId
+                || (opts.rescheduleGalgame === true
+                    && (snapshot.hadCompletedAssistantTurnInMessages === true
+                        || (snapshot.hadCompletedAssistantTurnInMessages === undefined
+                            && snapshot.hadAssistantTurnInMessages)))
+            );
+        if (shouldRescheduleGalgame) {
+            var overlay = I.getOverlay();
+            if (overlay && !overlay.hidden) {
+                if (typeof I.refetchGalgameOptionsAfterOpen === 'function') {
+                    I.refetchGalgameOptionsAfterOpen();
+                } else {
+                    var seqAtRollback = I.state._galgameRequestSeq;
+                    I.waitForAssistantBubblesFlushed(2000).then(function (drainResult) {
+                        if (drainResult && drainResult.cancelled === true) {
+                            I.handleCancelledGalgameBubbleWait(seqAtRollback);
+                            return;
+                        }
+                        if (!I.state.galgameModeEnabled) return;
+                        if (I.state._galgameRequestSeq !== seqAtRollback) return;
+                        if (window.nekoTerminalControl && typeof window.nekoTerminalControl.isReadonly === 'function'
+                                && window.nekoTerminalControl.isReadonly()) {
+                            return;
+                        }
+                        if (!isLiveAssistantTurnComplete()) return;
+                        var overlayNow = I.getOverlay();
+                        if (!overlayNow || overlayNow.hidden) return;
+                        if (typeof I.fetchPendingIcebreakerGalgameHandoffOrLatest === 'function') {
+                            I.fetchPendingIcebreakerGalgameHandoffOrLatest();
+                        }
+                    });
+                }
+            }
+        }
     }
 
     I.getStateSnapshot = function getStateSnapshot() {

@@ -84,7 +84,7 @@
                 nativeSnapshot = await native.prepareExpandedForTutorial();
                 if (!nativeSnapshot.ready) throw new Error('native_chat_not_ready');
             }
-            await host.openWindow();
+            await host.openWindow({ source: 'tutorial' });
             await api.waitUntil(() => host.getState()?.mounted, new AbortController().signal, 10000);
             host.setChatSurfaceMode('compact');
             host.setCompactChatState('input');

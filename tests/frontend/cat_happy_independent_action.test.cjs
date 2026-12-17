@@ -1724,7 +1724,8 @@ test('all interruption paths cancel the shared owner and action CSS does not alt
     );
   }
 
-  const transitionSource = fs.readFileSync(path.join(ROOT, 'static/app/app-ui/return-transitions.js'), 'utf8');
+  const { readMigratedPartSource } = require(path.join(ROOT, 'static/app-part-test-utils.cjs'));
+  const transitionSource = readMigratedPartSource('static/app/app-ui/return-transitions.js', { repoRoot: ROOT });
   assert.match(transitionSource, /'is-cat1-visual-action'/);
   assert.match(transitionSource, /removeAttribute\(['"]data-neko-cat1-visual-action['"]\)/);
   assert.match(transitionSource, /removeAttribute\(['"]data-neko-cat1-visual-layout['"]\)/);

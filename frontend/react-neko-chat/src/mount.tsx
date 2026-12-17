@@ -62,7 +62,7 @@ function renderStoreTree(
   const tree = (
     <React.StrictMode>
       <StoreErrorBoundaryHost store={store}>
-        <StoreChatWindowRoot store={store} />
+        <StoreChatWindowRoot store={store} legacyWindowCaptionFallback={ownsStore} />
       </StoreErrorBoundaryHost>
     </React.StrictMode>
   );

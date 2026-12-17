@@ -147,9 +147,14 @@ test('栏高优先用量到的（喵能力收起后是四颗），量不到时�
 });
 
 test('Live2D、VRM、MMD 的栏高都走同一个公共函数，估计值不算收起的喵能力', () => {
-    for (const file of ['static/live2d/live2d-ui-buttons.js', 'static/vrm/vrm-ui-buttons.js', 'static/mmd/mmd-ui-buttons.js']) {
+    for (const file of ['static/live2d/live2d-ui-buttons.js', 'static/avatar/avatar-3d-ui-anchor.js']) {
         const source = fs.readFileSync(path.join(PROJECT_ROOT, file), 'utf8');
         assert.match(source, /\.resolveToolbarHeight\(buttonsContainer, /, `${file} 要用 resolveToolbarHeight`);
+        assert.doesNotMatch(source, /\{ id: 'agent' \}, \{ id: 'social' \}/, `${file} 的估计值不该算喵能力`);
+    }
+    for (const file of ['static/vrm/vrm-ui-buttons.js', 'static/mmd/mmd-ui-buttons.js']) {
+        const source = fs.readFileSync(path.join(PROJECT_ROOT, file), 'utf8');
+        assert.match(source, /window\.NekoAvatar3DUIAnchor\.createController\(/, `${file} 必须委托共享锚定控制器`);
         assert.doesNotMatch(source, /\{ id: 'agent' \}, \{ id: 'social' \}/, `${file} 的估计值不该算喵能力`);
     }
 });

@@ -634,6 +634,47 @@
             // 旧实例继续作为 active mmdManager；不再 commit 时 dispose。
             _mmdDeferredDispose = null;
         };
+        // 恢复尚未退役的旧 VRM 实例可见性与浮动按钮（例如 switch-pending-commit 仅暂停渲染、
+        // 隐藏容器并拆除了浮动按钮，随后 PNGTuber 加载失败或超时回滚回旧角色时调用）。
+        const _restoreDeferredVrmUi = (options = {}) => {
+            if (configuredRenderer(window.lanlan_config) !== 'vrm') return;
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel || !mgr.currentModel.vrm) return;
+            if (mgr._goodbyeClicked || mgr._isInReturnState) return;
+            try {
+                const vrmContainer = document.getElementById('vrm-container');
+                if (vrmContainer) {
+                    vrmContainer.classList.remove('hidden');
+                    vrmContainer.style.display = 'block';
+                }
+                if (mgr.renderer && mgr.renderer.domElement && mgr.renderer.domElement.style?.display === 'none') {
+                    mgr.renderer.domElement.style.display = 'block';
+                }
+                if (!options.skipResume && !mgr._animationFrameId) {
+                    if (typeof mgr.resumeRendering === 'function') {
+                        mgr.resumeRendering();
+                    } else if (typeof mgr.startAnimation === 'function') {
+                        mgr.startAnimation();
+                    }
+                }
+                if (typeof window._restorePausedVrmIdleRotation === 'function') {
+                    window._restorePausedVrmIdleRotation(mgr);
+                }
+                if (typeof mgr.setupFloatingButtons === 'function'
+                    && !document.getElementById('vrm-floating-buttons')
+                    && !window.nekoYuiGuideSuppressFloatingToolbar) {
+                    mgr.setupFloatingButtons();
+                }
+                if (window.AvatarRuntimeHost
+                    && typeof window.AvatarRuntimeHost.markActive === 'function'
+                    && (window.AvatarRuntimeHost.getActiveKind?.() !== 'vrm'
+                        || window.AvatarRuntimeHost.getLatestRequestedKind?.() !== 'vrm')) {
+                    window.AvatarRuntimeHost.markActive('vrm', { source: 'catgirl-switch-rollback' });
+                }
+            } catch (recoveryErr) {
+                console.warn('[猫娘切换] VRM UI 恢复出错:', recoveryErr);
+            }
+        };
         // dispose 延后保留的旧 MMD 实例，commit / finally 兜底 / watchdog 错配三个路径
         // 都用这个 helper（避免 dispose 调用 + window.mmdManager null 化 + 引用清空的
         // 三步散在多处出现数字后缀的代码重复）。
@@ -769,7 +810,48 @@
             console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件');
             return true;
         }
-        const renderer = configuredRenderer(currentConfig);
+        // 若 VRM→PNGTuber 热切换仍处于未提交暂存阶段，校验接力记录身份与令牌，
+        // 避免角色切换把临时的 pngtuber 记成切换前配置（失败回滚时导致 VRM 工具栏守卫误拦截）。
+        const pendingHotVrmRelay = (() => {
+            const relay = window._nekoPendingHotSwitchVrm || null;
+            if (!relay || !relay.prevVrmConfig) return null;
+            if (String(currentConfig?.model_type || '').trim().toLowerCase() !== 'pngtuber') return null;
+            const mgr = window.vrmManager;
+            if (!mgr || mgr._isDisposed || !mgr.currentModel?.vrm) return null;
+            if (relay.manager !== mgr || relay.model !== mgr.currentModel) return null;
+            if ((mgr._activeLoadToken ?? null) !== relay.expectedVrmToken) return null;
+            const host = window.AvatarRuntimeHost || null;
+            const hostToken = (host && typeof host.getSwitchToken === 'function') ? host.getSwitchToken() : null;
+            if (relay.expectedHostToken !== null && hostToken !== null && relay.expectedHostToken !== hostToken) {
+                return null;
+            }
+            const hostActiveKind = (host && typeof host.getActiveKind === 'function') ? host.getActiveKind() : null;
+            const hostLatestKind = (host && typeof host.getLatestRequestedKind === 'function') ? host.getLatestRequestedKind() : null;
+            if ((hostActiveKind && hostActiveKind !== 'vrm' && hostActiveKind !== 'pngtuber')
+                || (hostLatestKind && hostLatestKind !== 'vrm' && hostLatestKind !== 'pngtuber')) {
+                return null;
+            }
+            return relay;
+        })();
+        // 保存切换前的 lanlan_config 三件套用于失败回滚。三个字段都在 fallible await 之前
+        // 被乐观写入：lanlan_name 在 line 489（connectWebSocket 之前），model_type / live3d_sub_type
+        // 在 line ~234（VRM 模型类型分支判定之前）。任何路径上失败/超时都得整套回滚，否则：
+        //   - lanlan_name 不回滚 → 重试同名被入口 dedupe 拦掉
+        //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
+        //     后续分支走偏（preload 穿透逻辑读这两个字段）
+        const previousLanlanConfig = {
+            lanlan_name: (currentConfig && currentConfig.lanlan_name) || '',
+            model_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.modelType || 'vrm')
+                : ((currentConfig && currentConfig.model_type) || ''),
+            live3d_sub_type: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.live3dSubType || '')
+                : ((currentConfig && currentConfig.live3d_sub_type) || ''),
+            vrm_model: pendingHotVrmRelay
+                ? (pendingHotVrmRelay.prevVrmConfig.vrmModel || pendingHotVrmRelay.model?.url || '')
+                : '',
+        };
+        const renderer = configuredRenderer(previousLanlanConfig);
         const localModelPage = ownsLocalRenderer();
         let coldTarget = null;
         let coldVrmLoad = null;
@@ -782,17 +864,6 @@
         S.isSwitchingCatgirl = true;
         _switchOldSocket = S.socket;
         _switchOldHeartbeat = S.heartbeatInterval;
-        // 保存切换前的 lanlan_config 三件套用于失败回滚。三个字段都在 fallible await 之前
-        // 被乐观写入：lanlan_name 在 line 489（connectWebSocket 之前），model_type / live3d_sub_type
-        // 在 line ~234（VRM 模型类型分支判定之前）。任何路径上失败/超时都得整套回滚，否则：
-        //   - lanlan_name 不回滚 → 重试同名被入口 dedupe 拦掉
-        //   - model_type / live3d_sub_type 不回滚 → 全局类型跟实际仍跑的旧模型不一致，
-        //     后续分支走偏（preload 穿透逻辑读这两个字段）
-        const previousLanlanConfig = {
-            lanlan_name: (window.lanlan_config && window.lanlan_config.lanlan_name) || '',
-            model_type: (window.lanlan_config && window.lanlan_config.model_type) || '',
-            live3d_sub_type: (window.lanlan_config && window.lanlan_config.live3d_sub_type) || '',
-        };
         const restorePreviousLanlanConfig = () => {
             rolledBackRenderer = previousRenderer;
             if (failedModelRecovery && failedModelRecovery.name !== previousLanlanConfig.lanlan_name) {
@@ -822,6 +893,17 @@
                 window.lanlan_config.lanlan_name = previousLanlanConfig.lanlan_name;
                 window.lanlan_config.model_type = previousLanlanConfig.model_type;
                 window.lanlan_config.live3d_sub_type = previousLanlanConfig.live3d_sub_type;
+                if (previousLanlanConfig.vrm_model && !window.vrmModel) {
+                    window.vrmModel = previousLanlanConfig.vrm_model;
+                }
+                if (pendingHotVrmRelay && window._nekoPendingHotSwitchVrm === pendingHotVrmRelay) {
+                    window._nekoPendingHotSwitchVrm = null;
+                }
+                if (pendingHotVrmRelay?.provisionalShown
+                    && window.pngtuberManager
+                    && typeof window.pngtuberManager.hide === 'function') {
+                    try { window.pngtuberManager.hide(); } catch (_e) { /* ignore */ }
+                }
                 // Roll back the avatar identity, not the high-water mark of observed receipts.
                 if (isChatFollower && S._committedChatScopeRevision !== undefined) {
                     window.lanlan_config.switch_revision = S._committedChatScopeRevision;
@@ -911,19 +993,116 @@
         let previousReactSwitchSnapshot = null;
         let previousDocumentTitle = document.title;
         let previousChatTurnState = null;
+        let previousAssistantTurnLifecycle = null;
 
         const restorePreviousChatUi = () => {
-            if (!chatUiClearedForSwitch || switchHasCommitted) return;
+            if (switchHasCommitted) return;
+            const wsClosed = typeof WebSocket !== 'undefined' ? WebSocket.CLOSED : 3;
+            const wsClosing = typeof WebSocket !== 'undefined' ? WebSocket.CLOSING : 2;
+            const oldSocketStillUsable = !!(
+                _switchOldSocket
+                && _switchOldSocket.readyState !== wsClosed
+                && _switchOldSocket.readyState !== wsClosing
+            );
+            const noNewSocketTookOver = !S.socket || S.socket === _switchOldSocket;
+            const socketStillBelongsToOldSession = oldSocketStillUsable && noNewSocketTookOver;
+            if (!chatUiClearedForSwitch) {
+                // Early failure before chat UI clear: emitAssistantSpeechCancel already
+                // cleared S.assistantTurnId / pending server ID / awaiting flag at try entry.
+                // Restore them when the original socket still owns the session and no newer
+                // turn has taken over.
+                if (previousAssistantTurnLifecycle
+                        && socketStillBelongsToOldSession
+                        && !S.assistantTurnId
+                        && !S.assistantPendingTurnServerId
+                        && !S.assistantTurnAwaitingBubble) {
+                    const pipelineNow = window.AssistantTurnPipeline;
+                    const pipeSnap = (pipelineNow && typeof pipelineNow.getSnapshot === 'function')
+                        ? pipelineNow.getSnapshot()
+                        : null;
+                    const activePipeTurnId = (pipeSnap && pipeSnap.turnId)
+                        ? String(pipeSnap.turnId)
+                        : '';
+                    const pipeEndSealed = !!(pipeSnap && pipeSnap.endSealed === true);
+                    const prevLifecycleTurnId = previousAssistantTurnLifecycle.assistantTurnId
+                        ? String(previousAssistantTurnLifecycle.assistantTurnId)
+                        : '';
+                    const oldSocketTurnTerminated = Boolean(
+                        _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                    );
+                    const prevTurnAlreadyCompleted = !!(
+                        prevLifecycleTurnId
+                        && (S.assistantTurnCompletedId === prevLifecycleTurnId
+                            || S.assistantTurnSettledId === prevLifecycleTurnId)
+                    );
+                    if (!oldSocketTurnTerminated
+                            && !pipeEndSealed
+                            && !prevTurnAlreadyCompleted
+                            && (!activePipeTurnId
+                                || !prevLifecycleTurnId
+                                || activePipeTurnId === prevLifecycleTurnId)) {
+                        if (prevLifecycleTurnId) {
+                            S.assistantTurnId = prevLifecycleTurnId;
+                        }
+                        if (previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
+                            S.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
+                        }
+                        if (previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
+                            S.assistantTurnAwaitingBubble = true;
+                        }
+                        if (!S.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
+                            S.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                        }
+                    }
+                }
+                return;
+            }
             chatUiClearedForSwitch = false;
 
             try {
                 if (typeof previousDocumentTitle === 'string') {
                     document.title = previousDocumentTitle;
                 }
+                const pipeline = window.AssistantTurnPipeline;
+                const hasNewTurnState = !!(
+                    pipeline
+                    && typeof pipeline.hasActiveTurnState === 'function'
+                    && pipeline.hasActiveTurnState()
+                );
+                const oldSocketDroppedTurnTerminal = Boolean(
+                    _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                );
+                const prevSnapTurnId = (previousChatTurnState
+                    && (previousChatTurnState.turnId || previousChatTurnState.assistantTurnId))
+                    ? String(previousChatTurnState.turnId || previousChatTurnState.assistantTurnId)
+                    : '';
+                const prevSnapAlreadyCompleted = !!(
+                    prevSnapTurnId
+                    && (S.assistantTurnCompletedId === prevSnapTurnId
+                        || S.assistantTurnSettledId === prevSnapTurnId)
+                );
+                const previousTurnWasUnsealed = !!(
+                    previousChatTurnState
+                    && !previousChatTurnState.endSealed
+                    && (previousChatTurnState.turnId
+                        || previousChatTurnState.assistantTurnId
+                        || previousChatTurnState.assistantTurnAwaitingBubble)
+                );
+                const unsealedTurnInvalidated = previousTurnWasUnsealed
+                    && (prevSnapAlreadyCompleted || oldSocketDroppedTurnTerminal);
+                const canRestoreActiveTurn = socketStillBelongsToOldSession
+                    && !hasNewTurnState
+                    && !unsealedTurnInvalidated;
+                const canRescheduleGalgame = canRestoreActiveTurn
+                    && !previousTurnWasUnsealed
+                    && !oldSocketDroppedTurnTerminal;
                 if (previousReactSwitchSnapshot
                         && window.reactChatWindowHost
                         && typeof window.reactChatWindowHost.restoreSwitchSnapshot === 'function') {
-                    window.reactChatWindowHost.restoreSwitchSnapshot(previousReactSwitchSnapshot);
+                    window.reactChatWindowHost.restoreSwitchSnapshot(previousReactSwitchSnapshot, {
+                        rescheduleGalgame: canRescheduleGalgame,
+                        restoreTurnLifecycle: canRestoreActiveTurn,
+                    });
                 } else if (Array.isArray(previousReactMessages) && window.reactChatWindowHost) {
                     const currentReactState = (typeof window.reactChatWindowHost.getState === 'function')
                         ? window.reactChatWindowHost.getState()
@@ -944,7 +1123,18 @@
                         seenIds.add(msgId);
                         return true;
                     });
-                    const mergedReactMessages = previousReactMessages.concat(postClearReactMessages);
+                    const hasLivePostClearReactMessages = postClearReactMessages.some(
+                        msg => Boolean(msg && !(msg.role === 'user' && msg.status === 'failed'))
+                    );
+                    const settleFallbackStreaming = !canRestoreActiveTurn || hasLivePostClearReactMessages;
+                    const normalizedPreviousReactMessages = settleFallbackStreaming
+                        ? previousReactMessages.map(msg => (
+                            msg && msg.role === 'assistant' && msg.status === 'streaming'
+                                ? Object.assign({}, msg, { status: 'sent' })
+                                : msg
+                        ))
+                        : previousReactMessages;
+                    const mergedReactMessages = normalizedPreviousReactMessages.concat(postClearReactMessages);
                     if (typeof window.reactChatWindowHost.setMessages === 'function') {
                         window.reactChatWindowHost.setMessages(mergedReactMessages);
                     } else if (typeof window.reactChatWindowHost.appendMessage === 'function') {
@@ -953,20 +1143,35 @@
                         });
                     }
                 }
-                const hasNewTurnState = !!(
-                    window.currentGeminiMessage
-                    || window._geminiTurnFullText
-                    || window._geminiTurnEndSealed
-                    || (Array.isArray(window.currentTurnGeminiBubbles) && window.currentTurnGeminiBubbles.length > 0)
-                    || (Array.isArray(window.currentTurnGeminiAttachments) && window.currentTurnGeminiAttachments.length > 0)
+                const droppedClosedGameSessionIds = (noNewSocketTookOver
+                    && _switchOldSocket
+                    && _switchOldSocket._nekoDroppedClosedGameSessionIds
+                    && typeof _switchOldSocket._nekoDroppedClosedGameSessionIds === 'object')
+                    ? Object.keys(_switchOldSocket._nekoDroppedClosedGameSessionIds)
+                    : [];
+                if (droppedClosedGameSessionIds.length > 0
+                        && pipeline
+                        && typeof pipeline.markClosedGameSession === 'function') {
+                    droppedClosedGameSessionIds.forEach(sessionId => {
+                        pipeline.markClosedGameSession(sessionId);
+                    });
+                }
+                const hasCompletedCaptionSnapshot = !!(
+                    previousChatTurnState
+                    && (previousChatTurnState.endSealed === true
+                        || (previousChatTurnState.compactCaption
+                            && previousChatTurnState.compactCaption.isTurnEnded === true))
                 );
-                const socketStillBelongsToOldSession = !S.socket || S.socket === _switchOldSocket;
-                if (previousChatTurnState && !hasNewTurnState && socketStillBelongsToOldSession) {
-                    window.currentGeminiMessage = previousChatTurnState.currentGeminiMessage;
-                    window._geminiTurnFullText = previousChatTurnState._geminiTurnFullText;
-                    window._geminiTurnEndSealed = previousChatTurnState._geminiTurnEndSealed;
-                    window.currentTurnGeminiBubbles = previousChatTurnState.currentTurnGeminiBubbles;
-                    window.currentTurnGeminiAttachments = previousChatTurnState.currentTurnGeminiAttachments;
+                if (previousChatTurnState
+                        && !hasNewTurnState
+                        && noNewSocketTookOver
+                        && pipeline
+                        && typeof pipeline.restoreSwitchSnapshot === 'function') {
+                    if (canRestoreActiveTurn) {
+                        pipeline.restoreSwitchSnapshot(previousChatTurnState);
+                    } else if (hasCompletedCaptionSnapshot) {
+                        pipeline.restoreSwitchSnapshot(previousChatTurnState, { captionOnly: true });
+                    }
                 }
             } catch (chatRestoreErr) {
                 console.warn('[猫娘切换] 恢复聊天 UI 失败:', chatRestoreErr);
@@ -1031,6 +1236,8 @@
                             && _switchOldSocket.readyState !== WebSocket.CLOSED
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
                             if (S.socket === null) {
+                                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                                 S.socket = _switchOldSocket;
                                 console.log('[猫娘切换] watchdog 触发，恢复 S.socket 引用到旧连接');
                             } else if (S.socket !== _switchOldSocket) {
@@ -1049,6 +1256,7 @@
                     // isFailedNoRecovery 因 isCurrentAttempt=false 不触发——这里不显式 dispose
                     // 就漏（与连接态正常 commit 后的 connected-replaced 边界 case 同源）。
                     if (_switchOldSocket && S.socket === _switchOldSocket) {
+                        _restoreDeferredVrmUi();
                         _restoreDeferredMmdUi();
                     } else {
                         _disposeDeferredMmd();
@@ -1094,6 +1302,16 @@
         (async () => {
         try {
             window.appChatAvatarState?.beginCharacterSwitch(myAttemptId);
+            if (_switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
+            }
+            previousAssistantTurnLifecycle = {
+                assistantTurnId: S.assistantTurnId || null,
+                assistantPendingTurnServerId: S.assistantPendingTurnServerId || null,
+                assistantTurnAwaitingBubble: Boolean(S.assistantTurnAwaitingBubble),
+                assistantTurnRequestId: S.assistantTurnRequestId || null,
+            };
             emitAssistantSpeechCancel('character_switch');
             // VRM applyLighting retry ownership token：无论新角色是 VRM/Live2D/MMD 都先刷新。
             // 之前只在 VRM 分支刷的话，VRM→Live2D/MMD 时旧 VRM retry 仍持有相同 token →
@@ -1437,6 +1655,7 @@
             showStatusToast(window.t ? window.t('app.switchingCatgirl', { name: newCatgirl }) : `正在切换到 ${newCatgirl}...`, 3000);
 
             // 先退役旧 socket，让它后续的 onmessage / onclose 在清空会话期间直接走 stale guard。
+            // 保留 _nekoDroppedTurnTerminal / _nekoDroppedClosedGameSessionIds，避免丢失配置等待期间已收到的终态事件。
             if (_switchOldSocket && S.socket === _switchOldSocket) {
                 S.socket = null;
             }
@@ -1451,39 +1670,60 @@
             previousReactMessages = (reactState && Array.isArray(reactState.messages))
                 ? reactState.messages.slice()
                 : null;
-            previousChatTurnState = {
-                currentGeminiMessage: window.currentGeminiMessage ?? null,
-                _geminiTurnFullText: window._geminiTurnFullText ?? '',
-                _geminiTurnEndSealed: !!window._geminiTurnEndSealed,
-                currentTurnGeminiBubbles: Array.isArray(window.currentTurnGeminiBubbles)
-                    ? window.currentTurnGeminiBubbles.slice()
-                    : [],
-                currentTurnGeminiAttachments: Array.isArray(window.currentTurnGeminiAttachments)
-                    ? window.currentTurnGeminiAttachments.slice()
-                    : [],
-            };
+            const turnPipeline = window.AssistantTurnPipeline;
+            previousChatTurnState = (turnPipeline && typeof turnPipeline.captureSwitchSnapshot === 'function')
+                ? turnPipeline.captureSwitchSnapshot()
+                : null;
+            if (previousChatTurnState && typeof previousChatTurnState === 'object' && previousAssistantTurnLifecycle) {
+                const prevLifecycleTurnId = previousAssistantTurnLifecycle.assistantTurnId
+                    ? String(previousAssistantTurnLifecycle.assistantTurnId)
+                    : '';
+                const snapTurnId = previousChatTurnState.turnId
+                    ? String(previousChatTurnState.turnId)
+                    : '';
+                const oldSocketTurnTerminated = Boolean(
+                    _switchOldSocket && _switchOldSocket._nekoDroppedTurnTerminal === true
+                );
+                const prevTurnAlreadyCompleted = !!(
+                    prevLifecycleTurnId
+                    && (S.assistantTurnCompletedId === prevLifecycleTurnId
+                        || S.assistantTurnSettledId === prevLifecycleTurnId)
+                );
+                if (!oldSocketTurnTerminated
+                        && !previousChatTurnState.endSealed
+                        && !prevTurnAlreadyCompleted
+                        && (!snapTurnId || !prevLifecycleTurnId || snapTurnId === prevLifecycleTurnId)) {
+                    if (!previousChatTurnState.assistantTurnId && prevLifecycleTurnId) {
+                        previousChatTurnState.assistantTurnId = prevLifecycleTurnId;
+                    }
+                    if (!previousChatTurnState.assistantPendingTurnServerId && previousAssistantTurnLifecycle.assistantPendingTurnServerId) {
+                        previousChatTurnState.assistantPendingTurnServerId = previousAssistantTurnLifecycle.assistantPendingTurnServerId;
+                    }
+                    if (!previousChatTurnState.assistantTurnAwaitingBubble && previousAssistantTurnLifecycle.assistantTurnAwaitingBubble) {
+                        previousChatTurnState.assistantTurnAwaitingBubble = true;
+                    }
+                    if (!previousChatTurnState.assistantTurnRequestId && previousAssistantTurnLifecycle.assistantTurnRequestId) {
+                        previousChatTurnState.assistantTurnRequestId = previousAssistantTurnLifecycle.assistantTurnRequestId;
+                    }
+                }
+            }
+            // Phase 1 终态标记已由上面的回填守卫消费完毕；此处紧接 S.socket = null 同步复位，
+            // 避免配置等待期间旧回合的终态标记泄漏至 Phase 2 回滚并误杀快照边界前已启动/结案的新回合。
+            if (_switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+            }
             chatUiClearedForSwitch = true;
 
-            // 清空聊天记录和相关全局状态
+            // 清空聊天记录和相关全局状态（流式状态统一走 AssistantTurnPipeline）
             if (window.reactChatWindowHost && typeof window.reactChatWindowHost.clearMessages === 'function') {
                 window.reactChatWindowHost.clearMessages();
             }
             if (typeof window._resetReactChatSwitchState === 'function') {
                 window._resetReactChatSwitchState();
+            } else if (turnPipeline && typeof turnPipeline.reset === 'function') {
+                turnPipeline.reset('character-switch');
             }
-            // 重置聊天相关的全局状态
-            window.currentGeminiMessage = null;
-            window._geminiTurnFullText = '';
-            window._geminiTurnEndSealed = false;
-            window.currentTurnGeminiBubbles = [];
-            window.currentTurnGeminiAttachments = [];
-            // 清空realistic synthesis队列和缓冲区，防止旧角色的语音继续播放
-            window._realisticGeminiQueue = [];
-            window._realisticGeminiBuffer = '';
-            window._pendingMusicCommand = '';
             window._realisticGeminiTimestamp = null;
-            window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-            window._isProcessingRealisticQueue = false;
             window.realisticGeminiCurrentTurnId = null;
             // 重置语音模式用户转录合并追踪
             S.lastVoiceUserMessage = null;
@@ -1561,7 +1801,9 @@
                 if (window.lanlan_config) {
                     window.lanlan_config.pngtuber = Object.assign({}, pngtuberConfig);
                 }
-                await window.loadPNGTuberAvatar(pngtuberConfig);
+                await window.loadPNGTuberAvatar(pngtuberConfig, {
+                    isCurrent: () => S._currentSwitchAttemptId === myAttemptId
+                });
                 throwIfStale();
                 // 清除 goodbyeClicked 标志，确保新模型可以正常显示（与 VRM/MMD 分支对称）
                 if (window.pngtuberManager) {
@@ -2594,6 +2836,10 @@
             // 还要看 attempt ownership——某些路径上 await 真实 reject（如 network error）发生
             // 在 watchdog 超时/新 attempt 接管之后，error 没 stale 标记但 attempt 已 stale，
             // 走 else 分支会弹"切换失败"toast 给已被取代的 attempt，干扰新 attempt 的 UI。
+            // 注意：刻意不把 live2dManager.loadModel() 抛出的 LoadSuperseded 当成 isStaleAttempt——
+            // 若是新角色切换接管，S._currentSwitchAttemptId !== myAttemptId 已自然命中 stale；
+            // 若是直接调用（非切换）抢占了加载令牌，当前切换仍是唯一活跃 attempt，必须进入 else 回滚
+            // lanlan_config / 延迟保留的旧 VRM / socket，绝不能静默跳过回滚留下半切换态。
             const isStaleAttempt = !!error?.isStaleSwitchAttempt
                 || S._currentSwitchAttemptId !== myAttemptId;
             if (isStaleAttempt) {
@@ -2636,6 +2882,8 @@
                         if (_switchOldSocket && S.socket === null
                             && _switchOldSocket.readyState !== WebSocket.CLOSED
                             && _switchOldSocket.readyState !== WebSocket.CLOSING) {
+                            _switchOldSocket._nekoDroppedTurnTerminal = false;
+                            _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                             S.socket = _switchOldSocket;
                             console.log('[猫娘切换] 切换失败，恢复 S.socket 引用到旧连接，避免角色掉线');
                         }
@@ -2653,6 +2901,8 @@
             // 注：上面 restorePreviousLanlanConfig 那段也会把 S.socket 从 null 恢复成
             // _switchOldSocket，所以这里的 === _switchOldSocket 检查能命中。
             if (!isStaleAttempt && _switchOldSocket && S.socket === _switchOldSocket) {
+                _switchOldSocket._nekoDroppedTurnTerminal = false;
+                _switchOldSocket._nekoDroppedClosedGameSessionIds = null;
                 try {
                     const ticker = window.live2dManager?.pixi_app?.ticker;
                     if (ticker && !ticker.started) ticker.start();
@@ -2661,7 +2911,9 @@
                     // rollback 恢复：startAnimation 在 VRMManager 上不存在（历史
                     // 遗留 no-op），切换失败后旧 VRM 会被 pauseRendering 冻住——
                     // 改用真实的 resumeRendering() 恢复渲染循环
-                    if (window.vrmManager && !window.vrmManager._animationFrameId) {
+                    if (configuredRenderer(window.lanlan_config) === 'vrm'
+                        && window.vrmManager
+                        && !window.vrmManager._animationFrameId) {
                         if (typeof window.vrmManager.resumeRendering === 'function') {
                             window.vrmManager.resumeRendering();
                         } else if (typeof window.vrmManager.startAnimation === 'function') {
@@ -2669,6 +2921,9 @@
                         }
                     }
                 } catch (_e) { /* ignore */ }
+                // VRM rollback 恢复：若旧 VRM 仍持有已加载模型（例如 switch-pending-commit
+                // 期间隐藏了 #vrm-container 并拆除了浮动按钮），恢复其容器可见性与浮动按钮。
+                _restoreDeferredVrmUi({ skipResume: true });
                 // MMD rollback 恢复：清理阶段为防 MMD→非 MMD 切换中途失败让模型区空白，
                 // 把旧 mmdManager.dispose 延后到了 commit 之后。这里 commit 没到，旧实例
                 // 还活着；helper 恢复 mmd-container + canvas 可见性 + 浮动按钮，让用户看到
@@ -2910,19 +3165,11 @@
         }
         if (typeof window._resetReactChatSwitchState === 'function') {
             window._resetReactChatSwitchState();
+        } else if (window.AssistantTurnPipeline && typeof window.AssistantTurnPipeline.reset === 'function') {
+            window.AssistantTurnPipeline.reset('character-switch');
         }
 
-        window.currentGeminiMessage = null;
-        window._geminiTurnFullText = '';
-        window._geminiTurnEndSealed = false;
-        window.currentTurnGeminiBubbles = [];
-        window.currentTurnGeminiAttachments = [];
-        window._realisticGeminiQueue = [];
-        window._realisticGeminiBuffer = '';
-        window._pendingMusicCommand = '';
         window._realisticGeminiTimestamp = null;
-        window._realisticGeminiVersion = (window._realisticGeminiVersion || 0) + 1;
-        window._isProcessingRealisticQueue = false;
         window.realisticGeminiCurrentTurnId = null;
 
         console.info('[cloudsave] 角色 ' + character_name + ' 数据已从云端重新加载，聊天 UI 已刷新');
