@@ -3360,7 +3360,9 @@ def test_deferred_load_failure_recovery_completes_when_last_host_or_handle_detac
     assert rec4.last_error is None
     assert rec4.pending_load_recovery is False
 
-    # Subcase 5: metadata that keeps runtime_load_state="failed" stays FAILED after detach.
+    # Subcase 5: arming pending_load_recovery via a healthy refresh and then receiving
+    # runtime_load_state="failed" again must disarm pending_load_recovery (_apply_meta_state_locked)
+    # so subsequent detach stays FAILED.
     pid5 = "still_failed_after_detach"
     host5 = _DummyHost(alive=False)
     reg.register_plugin_meta(pid5, {"id": pid5, "name": pid5})
@@ -3372,9 +3374,14 @@ def test_deferred_load_failure_recovery_completes_when_last_host_or_handle_detac
             "id": pid5,
             "name": pid5,
             "runtime_load_state": "failed",
-            "runtime_load_error_message": "still broken",
+            "runtime_load_error_message": "initial broken",
         },
     )
+    reg.register_plugin_meta(pid5, {"id": pid5, "name": pid5})
+    rec5_armed = reg.get_record(pid5)
+    assert rec5_armed is not None
+    assert rec5_armed.state is PluginLifecycleState.FAILED
+    assert rec5_armed.pending_load_recovery is True
     reg.register_plugin_meta(
         pid5,
         {
@@ -3384,6 +3391,10 @@ def test_deferred_load_failure_recovery_completes_when_last_host_or_handle_detac
             "runtime_load_error_message": "still broken",
         },
     )
+    rec5_re_failed = reg.get_record(pid5)
+    assert rec5_re_failed is not None
+    assert rec5_re_failed.state is PluginLifecycleState.FAILED
+    assert rec5_re_failed.pending_load_recovery is False
     assert reg.detach_host(pid5) is host5
     rec5 = reg.get_record(pid5)
     assert rec5 is not None
@@ -3463,4 +3474,246 @@ def test_deferred_load_failure_recovery_completes_when_last_host_or_handle_detac
     assert rec8.state is PluginLifecycleState.REGISTERED
     assert rec8.last_error is None
     assert rec8.pending_load_recovery is False
+    assert reg.check_state_consistency() == []
+
+
+def test_bind_execution_handle_none_deferred_recovery_is_nonblocking_under_hosts_write_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unbinding an execution handle under hosts write-lock contention must probe with timeout=0.
+
+    Verifies:
+    1. ``bind_execution_handle(pid, None)`` returns immediately (<< 0.2s) instead of
+       blocking on ``DEFAULT_LOCK_TIMEOUT``, emits no error log, keeps ``FAILED`` +
+       ``pending_load_recovery=True``, and unbinds ``execution_handle``.
+    2. Once the hosts write lock releases:
+       - Subsequent production-style ``detach_host(pid, expected_host=handle)``
+         (as called by ``SharedPluginHost._pop_host_table_entry_sync`` after
+         ``pool.detach_tenant``) self-heals via the ``expected_host`` mismatch
+         branch (``existing is None and rec.execution_handle is None``), honoring
+         manual-freeze -> ``FROZEN`` as well as normal -> ``REGISTERED``;
+       - Unconditional ``detach_host(pid)`` and subsequent metadata refresh also
+         self-heal the record to ``REGISTERED``;
+       - Negative controls: ``detach_host(pid, expected_host=stale)`` with
+         ``target_state`` / ``manual=True`` / ``error`` or when a newer host or
+         handle is already attached MUST NOT prematurely recover or clobber state.
+    3. ``RWLock.acquire_read(timeout=0)`` and ``acquire_write(timeout=0)`` stay
+       strictly non-blocking even if wall-clock ``time.time()`` steps backwards.
+    """
+    import sys
+
+    reg = PluginRuntimeRegistry()
+    state_mod = sys.modules["plugin.core.state"]
+
+    # Keep DEFAULT_LOCK_TIMEOUT large enough that any accidental blocking wait fails elapsed < 0.2s.
+    monkeypatch.setattr(state_mod, "DEFAULT_LOCK_TIMEOUT", 1.0)
+    error_logs: list[str] = []
+    debug_logs: list[str] = []
+    monkeypatch.setattr(
+        state_mod,
+        "logger",
+        SimpleNamespace(
+            error=lambda msg, *a, **kw: error_logs.append(str(msg)),
+            debug=lambda msg, *a, **kw: debug_logs.append(str(msg)),
+            warning=lambda *_a, **_kw: None,
+        ),
+    )
+
+    def _arm_handle_only_pending(pid: str) -> object:
+        handle = object()
+        reg.register_plugin_meta(pid, {"id": pid, "name": pid})
+        reg.bind_execution_handle(pid, handle, mode="shared", pool_id="pool-nb")
+        reg.mark_failed(pid, error="tenant error")
+        reg.register_plugin_meta(
+            pid,
+            {
+                "id": pid,
+                "name": pid,
+                "runtime_load_state": "failed",
+                "runtime_load_error_message": "manifest load error",
+            },
+        )
+        reg.register_plugin_meta(pid, {"id": pid, "name": pid})
+        rec = reg.get_record(pid)
+        assert rec is not None
+        assert rec.state is PluginLifecycleState.FAILED
+        assert rec.pending_load_recovery is True
+        return handle
+
+    pid_detach_expected = "nonblock_recover_via_expected_detach"
+    pid_detach_frozen = "nonblock_recover_via_expected_detach_frozen"
+    pid_detach_uncond = "nonblock_recover_via_uncond_detach"
+    pid_refresh = "nonblock_recover_via_refresh"
+    pid_guard = "nonblock_recover_mismatch_guard"
+    handle_expected = _arm_handle_only_pending(pid_detach_expected)
+    handle_frozen = _arm_handle_only_pending(pid_detach_frozen)
+    with reg._frozen_plugins_lock:
+        reg._frozen_plugins.add(pid_detach_frozen)
+    assert reg.is_plugin_frozen(pid_detach_frozen) is True
+
+    handle_uncond = _arm_handle_only_pending(pid_detach_uncond)
+    handle_refresh = _arm_handle_only_pending(pid_refresh)
+    handle_guard = _arm_handle_only_pending(pid_guard)
+
+    acquired = threading.Event()
+    release = threading.Event()
+
+    def _hold_hosts_write() -> None:
+        assert reg._plugin_hosts_rwlock.acquire_write(timeout=2.0)
+        try:
+            acquired.set()
+            release.wait(timeout=5.0)
+        finally:
+            reg._plugin_hosts_rwlock.release_write()
+
+    holder = threading.Thread(target=_hold_hosts_write, daemon=True)
+    holder.start()
+    assert acquired.wait(timeout=2.0)
+    try:
+        t0 = time.monotonic()
+        snap_expected = reg.bind_execution_handle(
+            pid_detach_expected, None, expected_handle=handle_expected
+        )
+        snap_frozen = reg.bind_execution_handle(
+            pid_detach_frozen, None, expected_handle=handle_frozen
+        )
+        snap_uncond = reg.bind_execution_handle(
+            pid_detach_uncond, None, expected_handle=handle_uncond
+        )
+        snap_refresh = reg.bind_execution_handle(
+            pid_refresh, None, expected_handle=handle_refresh
+        )
+        snap_guard = reg.bind_execution_handle(
+            pid_guard, None, expected_handle=handle_guard
+        )
+        elapsed = time.monotonic() - t0
+
+        assert elapsed < 0.2, (
+            f"bind_execution_handle(None) blocked under hosts write lock ({elapsed:.3f}s)"
+        )
+        for snap in (snap_expected, snap_frozen, snap_uncond, snap_refresh, snap_guard):
+            assert snap.execution_handle is None
+            assert snap.state is PluginLifecycleState.FAILED
+            assert snap.last_error == "manifest load error"
+            assert snap.pending_load_recovery is True
+        assert error_logs == []
+        assert len(debug_logs) == 5
+
+        # Verify RWLock timeout=0 probes never block even under a backward wall-clock jump.
+        clock_ticks = iter([100.0, 90.0])
+        monkeypatch.setattr(
+            state_mod,
+            "time",
+            SimpleNamespace(time=lambda: next(clock_ticks, 90.0)),
+        )
+        t_probe = time.monotonic()
+        assert reg._plugin_hosts_rwlock.acquire_read(timeout=0) is False
+        assert reg._plugin_hosts_rwlock.acquire_write(timeout=0) is False
+        assert (time.monotonic() - t_probe) < 0.1
+    finally:
+        release.set()
+        holder.join(timeout=2.0)
+
+    monkeypatch.setattr(state_mod, "time", time)
+
+    # Path A1 (production SharedPluginHost._pop_host_table_entry_sync):
+    # detach_host with expected_host=handle after handle was already unbound under contention.
+    gen_before_expected = reg.get_record(pid_detach_expected).lifecycle_generation
+    assert reg.detach_host(pid_detach_expected, expected_host=handle_expected) is None
+    rec_e = reg.get_record(pid_detach_expected)
+    assert rec_e is not None
+    assert rec_e.state is PluginLifecycleState.REGISTERED
+    assert rec_e.last_error is None
+    assert rec_e.pending_load_recovery is False
+    assert rec_e.lifecycle_generation == gen_before_expected + 1
+
+    # Path A1-frozen: manually frozen plugin recovers to FROZEN and preserves last_error.
+    assert reg.detach_host(pid_detach_frozen, expected_host=handle_frozen) is None
+    rec_f = reg.get_record(pid_detach_frozen)
+    assert rec_f is not None
+    assert rec_f.state is PluginLifecycleState.FROZEN
+    assert rec_f.last_error == "manifest load error"
+    assert rec_f.pending_load_recovery is False
+
+    # Path A2 (unconditional detach_host without expected_host).
+    assert reg.detach_host(pid_detach_uncond) is None
+    rec_u = reg.get_record(pid_detach_uncond)
+    assert rec_u is not None
+    assert rec_u.state is PluginLifecycleState.REGISTERED
+    assert rec_u.last_error is None
+    assert rec_u.pending_load_recovery is False
+
+    # Negative controls on mismatch branch when existing is None and execution_handle is None:
+    # non-clean detach calls (target_state / manual / error) must stay no-op and keep recovery armed.
+    assert reg.detach_host(
+        pid_guard, expected_host=handle_guard, target_state=PluginLifecycleState.STOPPED
+    ) is None
+    assert reg.detach_host(pid_guard, expected_host=handle_guard, manual=True) is None
+    assert reg.detach_host(pid_guard, expected_host=handle_guard, error="stale err") is None
+    rec_g = reg.get_record(pid_guard)
+    assert rec_g is not None
+    assert rec_g.state is PluginLifecycleState.FAILED
+    assert rec_g.last_error == "manifest load error"
+    assert rec_g.pending_load_recovery is True
+    assert rec_g.manually_stopped is False
+
+    # Negative control: if a newer execution_handle is already bound, stale expected_host must NOT recover.
+    new_handle = object()
+    reg.bind_execution_handle(
+        pid_guard,
+        new_handle,
+        mode="shared",
+        pool_id="pool-nb",
+        target_state=PluginLifecycleState.FAILED,
+    )
+    # Re-arm pending_load_recovery while new_handle is bound.
+    reg.register_plugin_meta(
+        pid_guard,
+        {
+            "id": pid_guard,
+            "name": pid_guard,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "manifest load error 2",
+        },
+    )
+    reg.register_plugin_meta(pid_guard, {"id": pid_guard, "name": pid_guard})
+    assert reg.get_record(pid_guard).pending_load_recovery is True
+    assert reg.detach_host(pid_guard, expected_host=handle_guard) is None
+    rec_g2 = reg.get_record(pid_guard)
+    assert rec_g2 is not None
+    assert rec_g2.execution_handle is new_handle
+    assert rec_g2.state is PluginLifecycleState.FAILED
+    assert rec_g2.pending_load_recovery is True
+
+    # Negative control: if a newer host is attached in plugin_hosts, stale expected_host must NOT recover.
+    new_host = object()
+    reg.attach_host(pid_guard, new_host, mode="isolated")
+    reg.mark_failed(pid_guard, error="runtime err")
+    reg.register_plugin_meta(
+        pid_guard,
+        {
+            "id": pid_guard,
+            "name": pid_guard,
+            "runtime_load_state": "failed",
+            "runtime_load_error_message": "manifest load error 3",
+        },
+    )
+    reg.register_plugin_meta(pid_guard, {"id": pid_guard, "name": pid_guard})
+    assert reg.get_record(pid_guard).pending_load_recovery is True
+    assert reg.detach_host(pid_guard, expected_host=handle_guard) is None
+    rec_g3 = reg.get_record(pid_guard)
+    assert rec_g3 is not None
+    assert rec_g3.state is PluginLifecycleState.FAILED
+    assert rec_g3.pending_load_recovery is True
+    assert reg.detach_host(pid_guard, expected_host=new_host) is new_host
+    assert reg.get_record(pid_guard).state is PluginLifecycleState.REGISTERED
+
+    # Path B: self-heal via subsequent metadata refresh.
+    reg.register_plugin_meta(pid_refresh, {"id": pid_refresh, "name": pid_refresh})
+    rec_r = reg.get_record(pid_refresh)
+    assert rec_r is not None
+    assert rec_r.state is PluginLifecycleState.REGISTERED
+    assert rec_r.last_error is None
+    assert rec_r.pending_load_recovery is False
+
     assert reg.check_state_consistency() == []
