@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = process.env.NEKO_TEST_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const avatar = path.join(root, 'static/avatar/avatar-ui-buttons');
+const { loadAvatarBasePartsIntoContext } = require('./_avatar_base_vm_helper.cjs');
 const visualKeys = ['happy', 'touch', 'cosplay1', 'change', 'cosplay2', 'eat2', 'eat3',
   'laugh', 'lionDance', 'love1', 'mouse', 'banana', 'catnip1', 'catnip2', 'cry',
   'ninjutsu', 'wag1', 'wag2', 'oiia', 'wave', 'sad', 'sad2', 'scared', 'stroke',
@@ -119,14 +119,11 @@ function runtime(tier = 'cat1', { playground = true, catOnly = false } = {}) {
     CustomEvent: function(type, init = {}) { this.type = type; this.detail = init.detail || {}; },
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: window.cancelAnimationFrame,
     setTimeout: window.setTimeout, clearTimeout: window.clearTimeout });
-  for (const name of ['cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
+  loadAvatarBasePartsIntoContext(context, [
+    'cat-resource-registry.js', 'core.js', 'idle-assets-and-question.js',
     'idle-playground.js', 'idle-actions-and-audio.js', 'idle-drag-and-subactions.js',
-    'idle-journey-and-presentation.js']) {
-    const source = fs.readFileSync(path.join(avatar, name), 'utf8');
-    vm.runInContext(name === 'idle-journey-and-presentation.js'
-      ? source.replace(/\n_ensureNekoIdleReturnPresentationBridge\(\);\s*$/, '\n') : source,
-    context, { filename: name });
-  }
+    'idle-journey-and-presentation.js',
+  ], { repoRoot: root, skipInit: ['idle-journey-and-presentation.js'] });
   const no = () => false;
   Object.assign(context, {
     _getNekoGoodbyeIdleAppearance: () => 'cat',

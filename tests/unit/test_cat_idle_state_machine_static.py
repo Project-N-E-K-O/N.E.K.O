@@ -237,7 +237,7 @@ def test_cat_mind_phase0_declares_first_action_and_observation_ids():
 
 def test_cat_mind_thought_bubble_click_only_records_the_pop_fact():
     source = _read(AVATAR_UI_BUTTONS_PATH)
-    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button, event)", 1)[1].split(
+    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button?: any, event?: any)", 1)[1].split(
         "function _showNekoIdleThoughtBubbleForSound",
         1,
     )[0]
@@ -250,7 +250,7 @@ def test_cat_mind_phase1_avatar_emits_canonical_observation_facts_only():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
     assert "const _NEKO_CAT_IDLE_OBSERVATION_SOURCE_EVENT = 'neko:cat-mind:observation';" in source
-    assert "function _dispatchNekoCatIdleObservationSource(type, detail = {})" in source
+    assert "function _dispatchNekoCatIdleObservationSource(type?: any, detail: any = {})" in source
     assert "window.dispatchEvent(new CustomEvent(_NEKO_CAT_IDLE_OBSERVATION_SOURCE_EVENT" in source
 
     for observation_type in (
@@ -264,8 +264,8 @@ def test_cat_mind_phase1_avatar_emits_canonical_observation_facts_only():
     ):
         assert observation_type in source
 
-    helper_block = source.split("function _sanitizeNekoCatIdleObservationDetail(detail = {})", 1)[1].split(
-        "function _dispatchNekoCatIdleObservationSource(type, detail = {})",
+    helper_block = source.split("function _sanitizeNekoCatIdleObservationDetail(detail: any = {})", 1)[1].split(
+        "function _dispatchNekoCatIdleObservationSource(type?: any, detail: any = {})",
         1,
     )[0]
     for skipped_key in ("button", "container", "target", "originalEvent"):
@@ -279,7 +279,7 @@ def test_cat_mind_phase2_avatar_providers_stay_read_only_before_phase3_adapter()
     assert "const _NEKO_CAT_MIND_ACTION_RESULT_EVENT = 'neko:cat-mind:action-result';" in source
     assert "window.NekoCatMindActionProviders = Object.freeze({" in source
     assert "dryRun: _dryRunNekoCatMindActionProvider" in source
-    assert "function _isNekoIdleReturnDragActionBlocking(button)" in source
+    assert "function _isNekoIdleReturnDragActionBlocking(button?: any)" in source
     assert "dragging === 'pending' || dragging === 'true'" in source
     assert "const _NEKO_CAT_MIND_ACTION_REQUEST_EVENT = 'neko:cat-mind:action-request';" in source
     assert "function _dryRunNekoCatMindActionProvider" in source
@@ -313,40 +313,40 @@ def test_cat_mind_phase2_avatar_providers_stay_read_only_before_phase3_adapter()
 def test_cat_mind_runners_report_results_without_legacy_entries():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
-    remove_block = source.split("function _removeFloatingButtonsElement(el)", 1)[1].split(
+    remove_block = source.split("function _removeFloatingButtonsElement(el?: any)", 1)[1].split(
         "function _setupFloatingButtonsEntranceHooks",
         1,
     )[0]
-    eat_cancel_block = source.split("function _cancelNekoIdleCat1EatAction(button, options = {})", 1)[1].split(
+    eat_cancel_block = source.split("function _cancelNekoIdleCat1EatAction(button?: any, options: any = {})", 1)[1].split(
         "function _finishNekoIdleCat1EatAction",
         1,
     )[0]
-    eat_play_block = source.split("function _playNekoIdleCat1EatAction(button)", 1)[1].split(
+    eat_play_block = source.split("function _playNekoIdleCat1EatAction(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _getNekoIdleCat1PlayActionState",
         1,
     )[0]
-    play_cancel_block = source.split("function _cancelNekoIdleCat1PlayAction(button, options = {})", 1)[1].split(
+    play_cancel_block = source.split("function _cancelNekoIdleCat1PlayAction(button?: any, options: any = {})", 1)[1].split(
         "function _finishNekoIdleCat1PlayAction",
         1,
     )[0]
-    play_block = source.split("function _playNekoIdleCat1PlayAction(button)", 1)[1].split(
+    play_block = source.split("function _playNekoIdleCat1PlayAction(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _clearNekoIdleThoughtBubble",
         1,
     )[0]
-    social_block = source.split("function _playNekoIdleCat1AmbientSound(token)", 1)[1].split(
+    social_block = source.split("function _playNekoIdleCat1AmbientSound(token?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _stopNekoIdleCat1AmbientSound",
         1,
     )[0]
-    social_stop_block = source.split("function _stopNekoIdleCat1AmbientSoundAudio(options = {})", 1)[1].split(
+    social_stop_block = source.split("function _stopNekoIdleCat1AmbientSoundAudio(options: any = {})", 1)[1].split(
         "function _pickNekoIdleCat1AmbientSoundUrl",
         1,
     )[0]
-    sleep_block = source.split("function _playNekoIdleSleepSound(tier, token)", 1)[1].split(
+    sleep_block = source.split("function _playNekoIdleSleepSound(tier?: any, token?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _syncNekoIdleSleepSoundForTier",
         1,
     )[0]
-    sleep_stop_block = source.split("function _stopNekoIdleSleepSoundAudio(options = {})", 1)[1].split(
-        "function _stopNekoIdleSleepSound(options = {})",
+    sleep_stop_block = source.split("function _stopNekoIdleSleepSoundAudio(options: any = {})", 1)[1].split(
+        "function _stopNekoIdleSleepSound(options: any = {})",
         1,
     )[0]
 
@@ -396,7 +396,7 @@ def test_cat_mind_runners_report_results_without_legacy_entries():
         "_reportNekoCatMindStateActionRunResult("
     )
 
-    near_chat_block = source.split("function _isNekoCatMindCat1NearChat(button)", 1)[1].split(
+    near_chat_block = source.split("function _isNekoCatMindCat1NearChat(button?: any)", 1)[1].split(
         "function _canNekoCatMindControlPlayYarn",
         1,
     )[0]
@@ -411,7 +411,7 @@ def test_cat_mind_runners_report_results_without_legacy_entries():
 def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_ownership():
     source = _read(AVATAR_UI_BUTTONS_PATH)
 
-    adapter_block = source.split("function _runNekoCatMindActionRequest(request)", 1)[1].split(
+    adapter_block = source.split("function _runNekoCatMindActionRequest(request?: any)", 1)[1].split(
         "function _isNekoCatMindAudioActionActive",
         1,
     )[0]
@@ -425,8 +425,8 @@ def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_own
     assert "_playNekoIdleSleepSound(" in adapter_block
     assert "source: 'cat_mind'" in adapter_block
     assert "requestId: request.requestId" in adapter_block
-    assert "onAccepted(run)" in adapter_block
-    assert "onStarted(run)" in adapter_block
+    assert "onAccepted(run?: any)" in adapter_block
+    assert "onStarted(run?: any)" in adapter_block
     assert "_dispatchNekoCatMindActionResult(" not in adapter_block
 
     request_listener = "window.addEventListener(_getNekoCatMindActionRequestEventName()"
@@ -444,7 +444,7 @@ def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_own
     )[0]
     assert "requestId: detail.requestId || state.catMindRequestId" in report_block
 
-    pair_move_finish_block = source.split("function _finishNekoIdleCat1PairMove(button)", 1)[1].split(
+    pair_move_finish_block = source.split("function _finishNekoIdleCat1PairMove(button?: any)", 1)[1].split(
         "function _stepNekoIdleCat1PairMove",
         1,
     )[0]
@@ -454,12 +454,12 @@ def test_cat_mind_phase3_avatar_has_one_request_adapter_and_preserves_runner_own
         "_reportNekoCatMindStateActionResult("
     )
 
-    cancel_pair_move_block = source.split("function _cancelNekoIdleCat1PairMove(state, options = {})", 1)[1].split(
+    cancel_pair_move_block = source.split("function _cancelNekoIdleCat1PairMove(state?: any, options: any = {})", 1)[1].split(
         "function _interruptNekoIdleCat1PairMoveForRetarget",
         1,
     )[0]
     assert "options.reason || 'cat1-small-move-cancelled'" in cancel_pair_move_block
-    cancel_journey_block = source.split("function _cancelNekoIdleReturnSubactionState(state, options = {})", 1)[1].split(
+    cancel_journey_block = source.split("function _cancelNekoIdleReturnSubactionState(state?: any, options: any = {})", 1)[1].split(
         "function _cancelNekoIdleCat1Journey",
         1,
     )[0]
@@ -471,15 +471,15 @@ def test_cat_mind_phase3_removes_legacy_action_dispatchers():
 
     for removed_legacy_entry in (
         "function _isNekoCatMindTakeoverV1ActionsEnabled()",
-        "function _dispatchNekoCatMindSchedulerWakeup(actionId, detail = {})",
-        "function _queueNekoCatMindWakeupAfterRuntimeGateRelease(reason)",
+        "function _dispatchNekoCatMindSchedulerWakeup(",
+        "function _queueNekoCatMindWakeupAfterRuntimeGateRelease(",
         "function _scheduleNekoIdleSleepSoundInterval",
         "function _scheduleNekoIdleCat1AmbientSoundInterval",
-        "function _scheduleNekoIdleCat1PairMove(button)",
+        "function _scheduleNekoIdleCat1PairMove(",
     ):
         assert removed_legacy_entry not in source
 
-    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button, event)", 1)[1].split(
+    click_block = source.split("function _handleNekoIdleThoughtBubbleClick(button?: any, event?: any)", 1)[1].split(
         "function _showNekoIdleThoughtBubbleForSound",
         1,
     )[0]
@@ -498,7 +498,7 @@ def test_cat_mind_phase3_removes_legacy_action_dispatchers():
     assert "CAT1_LOCAL_PLAY_DONE" in walk_finish_block
     assert "CAT1_LOCAL_PLAY_CANCELLED" in walk_finish_block
 
-    pair_move_block = source.split("function _startNekoIdleCat1PairMove(button)", 1)[1].split(
+    pair_move_block = source.split("function _startNekoIdleCat1PairMove(button?: any, ..._extraArgs: any[])", 1)[1].split(
         "function _refreshNekoIdleCat1Observer",
         1,
     )[0]
@@ -597,19 +597,15 @@ def test_cat1_walk_finish_resolves_one_local_tail_per_approach():
     """A duplicated finish callback may neither re-roll nor append the other tail."""
     script = textwrap.dedent(
         f"""
-        const fs = require('node:fs');
+        const path = require('node:path');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const avatarPartsDir = {json.dumps(str(AVATAR_UI_BUTTONS_PATH))};
-        const avatarSource = fs.readdirSync(avatarPartsDir)
-          .filter((name) => name.endsWith('.js'))
-          .sort()
-          .map((name) => fs.readFileSync(`${{avatarPartsDir}}/${{name}}`, 'utf8'))
-          .join('\\n');
-        const start = avatarSource.indexOf('function _finishNekoIdleCat1Walk');
-        const end = avatarSource.indexOf('function _finishNekoIdleCat1CompactTopEdgeWalk', start);
-        assert.ok(start >= 0 && end > start);
-        const finishSource = avatarSource.slice(start, end);
+        const {{
+          readAvatarPartSource,
+          extractFunctionSource,
+        }} = require(path.join({json.dumps(str(PROJECT_ROOT))}, 'tests', 'frontend', '_avatar_base_vm_helper.cjs'));
+        const journeySource = readAvatarPartSource('idle-journey-and-presentation.js');
+        const finishSource = extractFunctionSource(journeySource, '_finishNekoIdleCat1Walk');
         let state = null;
         let playSucceeds = false;
         let randomCalls = 0;
@@ -875,14 +871,12 @@ def test_cat_mind_phase2_social_ping_runner_ignores_stale_audio_callbacks():
     script = (
         r"""
         const fs = require('node:fs');
+        const path = require('node:path');
         const vm = require('node:vm');
         const assert = require('node:assert/strict');
-        const avatarPartsDir = __AVATAR_PATH__;
-        const avatarSource = fs.readdirSync(avatarPartsDir)
-          .filter((name) => name.endsWith('.js'))
-          .sort()
-          .map((name) => fs.readFileSync(`${avatarPartsDir}/${name}`, 'utf8'))
-          .join('\n');
+        const { loadAvatarBasePartsIntoContext } = require(
+          path.join(__PROJECT_ROOT__, 'tests', 'frontend', '_avatar_base_vm_helper.cjs')
+        );
         const catMindSource = fs.readFileSync(__CAT_MIND_PATH__, 'utf8');
 
         class EventTargetLike {
@@ -1063,7 +1057,7 @@ def test_cat_mind_phase2_social_ping_runner_ignores_stale_audio_callbacks():
         context.globalThis = context;
         vm.createContext(context);
         vm.runInContext(catMindSource, context);
-        vm.runInContext(avatarSource, context);
+        loadAvatarBasePartsIntoContext(context);
 
         win.dispatchEvent(new CustomEventLike('neko:cat-local-active-change', {
           detail: { active: true, autoGoodbye: false, source: 'manual-goodbye', tier: 'cat1', timestamp: 1000 }
@@ -1148,7 +1142,7 @@ def test_cat_mind_phase2_social_ping_runner_ignores_stale_audio_callbacks():
         const afterCurrentAudio = win.nekoCatMind.getRecentEvents().filter((event) => event.category === 'action_result');
         assert.equal(afterCurrentAudio.length, 0);
         """
-        .replace("__AVATAR_PATH__", json.dumps(str(AVATAR_UI_BUTTONS_PATH)))
+        .replace("__PROJECT_ROOT__", json.dumps(str(PROJECT_ROOT)))
         .replace("__CAT_MIND_PATH__", json.dumps(str(CAT_MIND_PATH)))
     )
 

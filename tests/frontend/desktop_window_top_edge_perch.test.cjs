@@ -13,10 +13,7 @@ const runnerLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-to
 const coordinatorLegacyPath = 'static/avatar/avatar-ui-buttons/idle-desktop-window-interactions.js';
 const desktopWindowIndexPath = path.join(projectRoot, 'frontend/app-shell/src/avatar/desktop-window/index.ts');
 const templatePath = path.join(projectRoot, 'templates/index.html');
-const methodsReturnPath = path.join(
-  projectRoot,
-  'static/avatar/avatar-ui-buttons/methods-return.js'
-);
+const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 const cssPath = path.join(projectRoot, 'static/css/index.css');
 class FakeClassList {
   constructor() { this.values = new Set(); }
@@ -265,7 +262,7 @@ test('desktop runner is loaded after the sole sensing owner and stays independen
   const template = fs.readFileSync(templatePath, 'utf8');
   const source = readMigratedPartSource(runnerLegacyPath, { repoRoot: projectRoot, transpile: true });
   const domainEntry = fs.readFileSync(desktopWindowIndexPath, 'utf8');
-  const returnSource = fs.readFileSync(methodsReturnPath, 'utf8');
+  const returnSource = readAvatarPartSource('methods-return.js', { repoRoot: projectRoot });
   const css = fs.readFileSync(cssPath, 'utf8');
   const ownerIndex = template.indexOf('/static/app/app-desktop-window-sensing.js');
   const domainIndex = template.indexOf('data-init-domain="avatar-ui-buttons-desktop-window"');

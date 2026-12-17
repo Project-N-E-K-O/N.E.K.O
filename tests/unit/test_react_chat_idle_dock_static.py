@@ -237,7 +237,7 @@ def test_cat1_minimized_ball_target_wins_over_stale_compact_surface():
     source = _read(AVATAR_UI_BUTTONS_PATH)
     target_block = _between(
         source,
-        "function _getNekoIdleCat1Target(container, chatRect, options = {}) {",
+        "function _getNekoIdleCat1Target(container?: any, chatRect?: any, options: any = {}) {",
         "function _setNekoIdleCat1ContainerPosition",
     )
 
@@ -260,16 +260,16 @@ def test_desktop_cat1_minimized_and_compact_surface_state_are_timestamp_ordered(
 
     state_init_block = _between(
         source,
-        "let _nekoIdleDesktopChatMinimizedState = {",
-        "function _getNekoIdleDesktopStateSourceUpdatedAt(detail, fallbackUpdatedAt) {",
+        "export function createInitialDesktopChatMinimizedState(): DesktopChatMinimizedState {",
+        "export function createInitialDesktopCompactSurfaceState(): DesktopCompactSurfaceState {",
     )
     assert "sourceUpdatedAt: 0" in state_init_block
     assert "lifecycleSequence: 0" in state_init_block
     assert "lifecycleTerminal: false" in state_init_block
     assert "expandedRecent: false" in state_init_block
-    assert "function _getNekoIdleDesktopStateSourceUpdatedAt(detail, fallbackUpdatedAt)" in source
-    assert "function _getNekoIdleDesktopStateLifecycleSequence(detail)" in source
-    assert "function _compareNekoIdleDesktopStateOrder(sourceUpdatedAt, lifecycleSequence, state)" in source
+    assert "function _getNekoIdleDesktopStateSourceUpdatedAt(detail?: any, fallbackUpdatedAt?: any)" in source
+    assert "function _getNekoIdleDesktopStateLifecycleSequence(detail?: any)" in source
+    assert "function _compareNekoIdleDesktopStateOrder(sourceUpdatedAt?: any, lifecycleSequence?: any, state?: any)" in source
     assert "function _isNekoIdleDesktopStateStaleAgainst(" in source
     assert "function _isNekoIdleDesktopStateNewerThan(" in source
     assert "function _makeNekoIdleDesktopChatMinimizedState(" in source
@@ -278,20 +278,20 @@ def test_desktop_cat1_minimized_and_compact_surface_state_are_timestamp_ordered(
 
     pair_move_block = _between(
         source,
-        "function _rememberNekoIdleDesktopChatPairMoveRect(screenRect) {",
-        "function _getNekoIdleDesktopChatPairMoveSignature(screenRect) {",
+        "function _rememberNekoIdleDesktopChatPairMoveRect(screenRect?: any) {",
+        "function _getNekoIdleDesktopChatPairMoveSignature(screenRect?: any) {",
     )
-    assert "_nekoIdleDesktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState(" in pair_move_block
-    assert "_nekoIdleDesktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in pair_move_block
+    assert "avatarBaseState.desktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState(" in pair_move_block
+    assert "avatarBaseState.desktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in pair_move_block
 
     desktop_compact_rect = _between(
         source,
         "function _getNekoIdleDesktopCompactSurfaceRect() {",
         "function _getNekoIdleChatCompactSurfaceRect() {",
     )
-    assert "_nekoIdleDesktopChatMinimizedState.minimized" in desktop_compact_rect
+    assert "avatarBaseState.desktopChatMinimizedState.minimized" in desktop_compact_rect
     assert "_isNekoIdleDesktopStateNewerThan(" in desktop_compact_rect
-    assert "_nekoIdleDesktopChatMinimizedState.lifecycleSequence" in desktop_compact_rect
+    assert "avatarBaseState.desktopChatMinimizedState.lifecycleSequence" in desktop_compact_rect
     assert "const virtualOrigin = _getNekoDesktopVirtualViewportOrigin();" in desktop_compact_rect
     assert "const screenLeft = virtualOrigin.x;" in desktop_compact_rect
 
@@ -300,49 +300,47 @@ def test_desktop_cat1_minimized_and_compact_surface_state_are_timestamp_ordered(
         "function _getNekoIdleDesktopChatMinimizedRect() {",
         "function _isNekoIdleDesktopChatExpandedRecent() {",
     )
-    assert "_nekoIdleDesktopCompactSurfaceState.visible" in desktop_minimized_rect
+    assert "avatarBaseState.desktopCompactSurfaceState.visible" in desktop_minimized_rect
     assert "_isNekoIdleDesktopStateNewerThan(" in desktop_minimized_rect
-    assert "_nekoIdleDesktopCompactSurfaceState.lifecycleSequence" in desktop_minimized_rect
+    assert "avatarBaseState.desktopCompactSurfaceState.lifecycleSequence" in desktop_minimized_rect
     assert "const virtualOrigin = _getNekoDesktopVirtualViewportOrigin();" in desktop_minimized_rect
     assert "const screenLeft = virtualOrigin.x;" in desktop_minimized_rect
 
     minimized_listener = _between(
         source,
-        "window.addEventListener('neko:idle-chat-minimized-state', (event) => {",
-        "window.addEventListener('neko:idle-chat-compact-surface-state', (event) => {",
+        "window.addEventListener('neko:idle-chat-minimized-state', (event?: any) => {",
+        "window.addEventListener('neko:idle-chat-compact-surface-state', (event?: any) => {",
     )
     assert "const sourceUpdatedAt = _getNekoIdleDesktopStateSourceUpdatedAt(detail, receivedAt);" in minimized_listener
     assert "const lifecycleSequence = _getNekoIdleDesktopStateLifecycleSequence(detail);" in minimized_listener
     assert "const lifecycleTerminal = !targetAvailable;" in minimized_listener
     assert "_isNekoIdleDesktopStateStaleAgainst(" in minimized_listener
     assert "const compactSurfaceCurrentlyVisible = !!_getNekoIdleDesktopCompactSurfaceRect();" in minimized_listener
-    assert "_nekoIdleDesktopCompactSurfaceState.visible" in minimized_listener
-    assert "_nekoIdleDesktopCompactSurfaceState" in minimized_listener
-    assert "_nekoIdleDesktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in minimized_listener
+    assert "avatarBaseState.desktopCompactSurfaceState" in minimized_listener
+    assert "avatarBaseState.desktopCompactSurfaceState = _makeNekoIdleDesktopCompactSurfaceState(" in minimized_listener
     assert "!!(targetAvailable && detail && !detail.minimized && !compactSurfaceCurrentlyVisible)" in minimized_listener
     assert "const targetAvailable = !(detail && detail.available === false);" in minimized_listener
     assert "if (nextMinimized || !targetAvailable)" in minimized_listener
 
     compact_listener = _between(
         source,
-        "window.addEventListener('neko:idle-chat-compact-surface-state', (event) => {",
+        "window.addEventListener('neko:idle-chat-compact-surface-state', (event?: any) => {",
         "const currentTier = _readNekoAutoGoodbyeVisualTier();",
     )
     assert "const sourceUpdatedAt = _getNekoIdleDesktopStateSourceUpdatedAt(detail, receivedAt);" in compact_listener
     assert "const lifecycleSequence = _getNekoIdleDesktopStateLifecycleSequence(detail);" in compact_listener
     assert "_isNekoIdleDesktopStateStaleAgainst(" in compact_listener
-    assert "_nekoIdleDesktopChatMinimizedState.minimized" in compact_listener
-    assert "_nekoIdleDesktopChatMinimizedState" in compact_listener
+    assert "avatarBaseState.desktopChatMinimizedState" in compact_listener
     assert "const heartbeat = !!(detail && detail.heartbeat);" in compact_listener
     assert "if (!heartbeat) {" in compact_listener
-    assert "_nekoIdleDesktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState(" in compact_listener
+    assert "avatarBaseState.desktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState(" in compact_listener
     # Heartbeat must retain original sourceUpdatedAt, avoiding fresh timestamps disrupting cross-state ordering.
     assert "prevCompactSourceUpdatedAt" in compact_listener
     # Reproduce later heartbeat catch-up: minimized confirmed false but compact cache not yet restored;
     # heartbeat restores compact visibility (Electron setMinimized returns early without compact event).
-    assert "!_nekoIdleDesktopChatMinimizedState.minimized" in compact_listener
+    assert "!avatarBaseState.desktopChatMinimizedState.minimized" in compact_listener
     # Reassign minimized state only inside !heartbeat branch.
-    minimized_reassign_line = compact_listener[compact_listener.index("_nekoIdleDesktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState("):]
+    minimized_reassign_line = compact_listener[compact_listener.index("avatarBaseState.desktopChatMinimizedState = _makeNekoIdleDesktopChatMinimizedState("):]
     assert minimized_reassign_line.index("false") < minimized_reassign_line.index("null")
     assert minimized_reassign_line.index("null") < minimized_reassign_line.index("receivedAt")
     assert minimized_reassign_line.index("receivedAt") < minimized_reassign_line.index("sourceUpdatedAt")
@@ -487,29 +485,29 @@ def test_cat1_desktop_pair_move_skips_linux_runtime_native_bounds_sync():
     assert "runtime.isLinuxX11" in source
     assert "runtime.platform === 'linux'" in source
     assert "_NEKO_IDLE_CAT1_DESKTOP_PAIR_MOVE_SYNC_MIN_MS = 50" in source
-    assert "let _nekoIdleDesktopChatPairMoveLastDispatchAt = 0;" in source
-    assert "let _nekoIdleDesktopChatPairMoveLastDispatchSignature = '';" in source
-    assert "function _getNekoIdleDesktopChatPairMoveSignature(screenRect)" in source
+    assert "desktopChatPairMoveLastDispatchAt: 0," in source
+    assert "desktopChatPairMoveLastDispatchSignature: ''," in source
+    assert "function _getNekoIdleDesktopChatPairMoveSignature(screenRect?: any)" in source
 
     dispatch_block = _between(
         source,
-        "function _dispatchNekoIdleDesktopChatPairMoveBounds(screenRect, options = {}) {",
+        "function _dispatchNekoIdleDesktopChatPairMoveBounds(screenRect?: any, options: any = {}) {",
         "function _getNekoIdleCat1PairMoveChatTarget() {",
     )
     assert "const force = !!(options && options.force);" in dispatch_block
     assert "if (_isNekoDesktopLinuxRuntime() && !force) return false;" in dispatch_block
     assert "_rememberNekoIdleDesktopChatPairMoveRect(screenRect)" in dispatch_block
     assert "if (!force) {" in dispatch_block
-    assert "signature === _nekoIdleDesktopChatPairMoveLastDispatchSignature" in dispatch_block
-    assert "now - _nekoIdleDesktopChatPairMoveLastDispatchAt < _NEKO_IDLE_CAT1_DESKTOP_PAIR_MOVE_SYNC_MIN_MS" in dispatch_block
-    assert "_nekoIdleDesktopChatPairMoveLastDispatchAt = now;" in dispatch_block
-    assert "_nekoIdleDesktopChatPairMoveLastDispatchSignature = signature;" in dispatch_block
+    assert "signature === avatarBaseState.desktopChatPairMoveLastDispatchSignature" in dispatch_block
+    assert "now - avatarBaseState.desktopChatPairMoveLastDispatchAt < _NEKO_IDLE_CAT1_DESKTOP_PAIR_MOVE_SYNC_MIN_MS" in dispatch_block
+    assert "avatarBaseState.desktopChatPairMoveLastDispatchAt = now;" in dispatch_block
+    assert "avatarBaseState.desktopChatPairMoveLastDispatchSignature = signature;" in dispatch_block
     assert "timestamp: now" in dispatch_block
 
     plan_block = _between(
         source,
-        "function _getNekoIdleCat1PairMovePlan(button) {",
-        "function _easeNekoIdleCat1PairMove(progress) {",
+        "function _getNekoIdleCat1PairMovePlan(button?: any) {",
+        "function _easeNekoIdleCat1PairMove(progress?: any) {",
     )
     assert "chatTarget && chatTarget.mode === 'desktop' && _isNekoDesktopLinuxRuntime()" in plan_block
     assert "chatTarget && chatTarget.localRect ? chatTarget.localRect.left" in plan_block
@@ -534,15 +532,15 @@ def test_cat1_desktop_pair_move_skips_linux_runtime_native_bounds_sync():
 
     schedule_guard_block = _between(
         source,
-        "function _canScheduleNekoIdleCat1PairMove(button, state) {",
-        "function _finishNekoIdleCat1PairMove(button) {",
+        "function _canScheduleNekoIdleCat1PairMove(button?: any, state?: any) {",
+        "function _finishNekoIdleCat1PairMove(button?: any) {",
     )
     assert "chatTarget && chatTarget.mode === 'desktop' && _isNekoDesktopLinuxRuntime()" in schedule_guard_block
 
     pair_move_block = _between(
         source,
-        "function _applyNekoIdleCat1PairMovePlan(plan, progress) {",
-        "function _setNekoIdleCat1Substate(button, substate, options = {}) {",
+        "function _applyNekoIdleCat1PairMovePlan(plan?: any, progress?: any) {",
+        "function _setNekoIdleCat1Substate(button?: any, substate?: any, options: any = {}) {",
     )
     assert "force: progress >= 1" in pair_move_block
 
@@ -591,18 +589,18 @@ def test_cat1_compact_follow_treats_resize_as_active_surface_adjustment():
 
     move_state_block = _between(
         source,
-        "function _handleNekoIdleCompactSurfaceMoveState(detail) {",
-        "function _shouldRecheckNekoIdleCat1AfterManualMove(detail) {",
+        "function _handleNekoIdleCompactSurfaceMoveState(detail?: any) {",
+        "function _shouldRecheckNekoIdleCat1AfterManualMove(detail?: any) {",
     )
     assert "const resizeActive = !!(detail && detail.resizeActive);" in move_state_block
     assert "const activeSurfaceAdjustment = dragging || resizeActive;" in move_state_block
-    assert "_nekoIdleCompactSurfaceDragging = activeSurfaceAdjustment;" in move_state_block
+    assert "avatarBaseState.compactSurfaceDragging = activeSurfaceAdjustment;" in move_state_block
     assert "_interruptNekoIdleCat1PairMovesForRetarget({ scheduleSync: !activeSurfaceAdjustment });" in move_state_block
 
     follow_block = _between(
         source,
-        "function _syncNekoIdleCat1CompactTopEdgeSurfaceFollow(detail) {",
-        "function _isNekoIdleCat1Walking(button) {",
+        "function _syncNekoIdleCat1CompactTopEdgeSurfaceFollow(detail?: any) {",
+        "function _isNekoIdleCat1Walking(button?: any) {",
     )
     assert "const resizeActive = !!(detail && detail.resizeActive);" in follow_block
     assert "const fastMove = !resizeActive && motion.hasPrevious" in follow_block

@@ -1,20 +1,12 @@
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { readAvatarPartSource } = require('./_avatar_base_vm_helper.cjs');
 
-const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
-const JOURNEY_PATH = path.join(
-    PROJECT_ROOT,
-    'static',
-    'avatar',
-    'avatar-ui-buttons',
-    'idle-journey-and-presentation.js'
-);
+const JOURNEY_PATH = 'idle-journey-and-presentation.js';
 
 function sourceBetween(startMarker, endMarker) {
-    const source = fs.readFileSync(JOURNEY_PATH, 'utf8');
+    const source = readAvatarPartSource(JOURNEY_PATH);
     const start = source.indexOf(startMarker);
     const end = source.indexOf(endMarker, start);
     assert.ok(start >= 0 && end > start, 'small-move provider slice not found');
