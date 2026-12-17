@@ -46,6 +46,15 @@
     };
     const setGoodbyePointerBlocked = I.setGoodbyePointerBlocked;
 
+    function clearGoodbyeBlockIfHeld(el) {
+        if (!el) return;
+        const gate = window.NekoPointerGate;
+        const hadGoodbye = (gate && typeof gate.isElementBlocked === 'function')
+            ? gate.isElementBlocked(el, 'goodbye')
+            : (typeof el.getAttribute === 'function' && el.getAttribute('data-neko-pe-blocked') === 'true');
+        I.setGoodbyePointerBlocked(el, false, hadGoodbye ? { clearLegacyInlineNone: true } : undefined);
+    }
+
     I.clearGoodbyePointerBlocks = function clearGoodbyePointerBlocks() {
         if (typeof document === 'undefined') return;
         const interactiveIds = [
@@ -58,7 +67,7 @@
         for (let i = 0; i < interactiveIds.length; i++) {
             const el = document.getElementById(interactiveIds[i]);
             if (el) {
-                I.setGoodbyePointerBlocked(el, false, { clearLegacyInlineNone: true });
+                clearGoodbyeBlockIfHeld(el);
             }
         }
         const pngtuberContainer = document.getElementById('pngtuber-container');
@@ -70,7 +79,7 @@
                 ? pngtuberContainer.querySelector('.pngtuber-image')
                 : null;
             if (pngtuberImage) {
-                I.setGoodbyePointerBlocked(pngtuberImage, false, { clearLegacyInlineNone: true });
+                clearGoodbyeBlockIfHeld(pngtuberImage);
             }
         }
         if (typeof document.querySelectorAll === 'function') {
@@ -84,7 +93,7 @@
                 const popups = document.querySelectorAll(popupSelectors[i]);
                 if (popups && typeof popups.forEach === 'function') {
                     popups.forEach((popup) => {
-                        I.setGoodbyePointerBlocked(popup, false, { clearLegacyInlineNone: true });
+                        clearGoodbyeBlockIfHeld(popup);
                     });
                 }
             }
@@ -2472,7 +2481,7 @@
                 const allLive2dPopups = document.querySelectorAll('[id^="live2d-popup-"]');
                 allLive2dPopups.forEach(popup => {
                     popup.style.removeProperty('visibility');
-                    I.setGoodbyePointerBlocked(popup, false, { clearLegacyInlineNone: true });
+                    clearGoodbyeBlockIfHeld(popup);
                 });
                 console.log('[App] 已恢复所有Live2D弹窗的交互能力，数量:', allLive2dPopups.length);
             }
@@ -2502,7 +2511,7 @@
                 const allVrmPopups = document.querySelectorAll('[id^="vrm-popup-"]');
                 allVrmPopups.forEach(popup => {
                     popup.style.removeProperty('visibility');
-                    I.setGoodbyePointerBlocked(popup, false, { clearLegacyInlineNone: true });
+                    clearGoodbyeBlockIfHeld(popup);
                 });
                 console.log('[App] 已恢复所有VRM弹窗的交互能力，数量:', allVrmPopups.length);
             }
@@ -2532,7 +2541,7 @@
                 const allMmdPopups = document.querySelectorAll('[id^="mmd-popup-"]');
                 allMmdPopups.forEach(popup => {
                     popup.style.removeProperty('visibility');
-                    I.setGoodbyePointerBlocked(popup, false, { clearLegacyInlineNone: true });
+                    clearGoodbyeBlockIfHeld(popup);
                 });
                 console.log('[App] 已恢复所有MMD弹窗的交互能力，数量:', allMmdPopups.length);
             }
@@ -2559,7 +2568,7 @@
                 const allPngtuberPopups = document.querySelectorAll('[id^="pngtuber-popup-"]');
                 allPngtuberPopups.forEach(popup => {
                     popup.style.removeProperty('visibility');
-                    I.setGoodbyePointerBlocked(popup, false, { clearLegacyInlineNone: true });
+                    clearGoodbyeBlockIfHeld(popup);
                 });
             }
 

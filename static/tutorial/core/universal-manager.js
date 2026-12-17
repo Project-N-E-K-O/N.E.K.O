@@ -2543,11 +2543,18 @@ class UniversalTutorialManager {
                 } else if (wasGuideForcedHidden && typeof element.removeAttribute === 'function') {
                     element.removeAttribute('data-neko-pe-blocked');
                 }
-                if (
-                    typeof element.style.getPropertyValue === 'function'
-                    && String(element.style.getPropertyValue('pointer-events') || '').trim().toLowerCase() === 'none'
-                ) {
-                    element.style.removeProperty('pointer-events');
+                if (typeof element.style.getPropertyValue === 'function') {
+                    const inlinePointerEvents = String(element.style.getPropertyValue('pointer-events') || '').trim().toLowerCase();
+                    if (inlinePointerEvents === 'none') {
+                        element.style.removeProperty('pointer-events');
+                    } else if (
+                        inlinePointerEvents === 'auto'
+                        && typeof element.style.getPropertyPriority === 'function'
+                        && element.style.getPropertyPriority('pointer-events') === 'important'
+                        && typeof element.style.setProperty === 'function'
+                    ) {
+                        element.style.setProperty('pointer-events', 'auto', '');
+                    }
                 }
             } else {
                 element.style.removeProperty('pointer-events');

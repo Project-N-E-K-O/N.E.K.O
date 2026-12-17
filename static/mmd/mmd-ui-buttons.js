@@ -542,7 +542,7 @@ MMDManager.prototype.setupFloatingButtons = function() {
     this._uiWindowHandlers.push({ event: 'click', handler: this._outsideClickHandler, target: document });
 
     // 通知外部浮动按钮已就绪（通过 AvatarRuntimeHost 统一派发并保留旧事件别名）
-    // 锚点启动显式返回 false（例如共享脚本加载失败）时不发布就绪事件，保留重试路径。
+    // 锚点启动显式返回 false（例如共享脚本未加载）时不发布就绪事件，避免误报锚定已就绪（仅在后续再次调用 setupFloatingButtons 时重新初始化）。
     if (uiLoopStarted !== false) {
         if (window.AvatarRuntimeHost && typeof window.AvatarRuntimeHost.emitFloatingButtonsReady === 'function') {
             window.AvatarRuntimeHost.emitFloatingButtonsReady('mmd', this);

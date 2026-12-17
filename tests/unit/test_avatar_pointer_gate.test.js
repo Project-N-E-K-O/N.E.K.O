@@ -1965,7 +1965,7 @@ test('Model manager loads avatar-3d-ui-anchor before VRM/MMD buttons and missing
 });
 
 test('Tutorial skip/exit clears yui-guide-preparing token on live2d-floating-buttons via both clearTutorialLive2dPreparingStyles and tutorialProtectionTimer exit', () => {
-    const sb = createGateSandbox();
+    const sb = createGateSandbox({ loadDrag: true });
     const gate = sb.window.NekoPointerGate;
     const rules = sb.getRules();
     const toolbar = createFakeElement('div', { id: 'live2d-floating-buttons' });
@@ -2015,6 +2015,18 @@ test('Tutorial skip/exit clears yui-guide-preparing token on live2d-floating-but
     assert.equal(computePointerEvents(toolbar, rules), 'none');
     gate.unblockElement(toolbar, 'live2d-peek');
     assert.equal(computePointerEvents(toolbar, rules), 'auto', 'clearing legacy inline none during skip lets subsequent unrelated unblock restore auto');
+
+    // Inline `pointer-events: auto !important` (e.g. from yui-stage.js showAvatarMotionFloatingButtons)
+    // must be downgraded to non-important `auto` so body.neko-model-dragging can still suppress it.
+    toolbar.style.setProperty('pointer-events', 'auto', 'important');
+    umHelper.clearTutorialLive2dPreparingStyles();
+    assert.equal(toolbar.style.getPropertyValue('pointer-events'), 'auto');
+    assert.equal(toolbar.style.getPropertyPriority('pointer-events'), '', 'clearTutorialLive2dPreparingStyles must downgrade auto !important to normal auto');
+    assert.equal(computePointerEvents(toolbar, rules), 'auto');
+    gate.acquireScope('neko-model-dragging', 'drag-test', sb.body);
+    assert.equal(computePointerEvents(toolbar, rules), 'none', 'body.neko-model-dragging must suppress toolbar after auto !important downgrade');
+    gate.releaseScope('neko-model-dragging', 'drag-test', sb.body);
+    assert.equal(computePointerEvents(toolbar, rules), 'auto');
 
     // 2. Verify live2d-ui-buttons.js tutorialProtectionTimer also releases yui-guide-preparing when window.isInTutorial flips false
     const live2dSrc = fs.readFileSync(path.join(PROJECT_ROOT, 'static/live2d/live2d-ui-buttons.js'), 'utf8');
@@ -2193,4 +2205,181 @@ test('Model manager runtime-loaders isolates optional avatar-3d-ui-anchor load f
     assert.ok(vrmFailEvt && vrmFailEvt.detail.failedModules.includes('/static/vrm/vrm-core.js'), 'required VRM module failure must emit vrm-modules-failed');
     assert.ok(mmdFailEvt && mmdFailEvt.detail.failedModules.includes('/static/mmd/mmd-core.js'), 'required MMD module failure must emit mmd-modules-failed');
     assert.equal(reqFail.win.mmdModuleLoaded, false);
+});
+
+test('clearGoodbyePointerBlocks preserves locked Live2D inline pointer-events: none across showCurrentModel while clearing genuine goodbye blocks', async () => {
+    const sb = createGateSandbox();
+    const gate = sb.window.NekoPointerGate;
+    const rules = sb.getRules();
+
+    const live2dContainer = createFakeElement('div', { id: 'live2d-container' });
+    const live2dCanvas = createFakeElement('canvas', { id: 'live2d-canvas' });
+    live2dContainer.appendChild(live2dCanvas);
+    const vrmContainer = createFakeElement('div', { id: 'vrm-container' });
+    const vrmCanvas = createFakeElement('canvas', { id: 'vrm-canvas' });
+    vrmContainer.appendChild(vrmCanvas);
+    const mmdContainer = createFakeElement('div', { id: 'mmd-container' });
+    const mmdCanvas = createFakeElement('canvas', { id: 'mmd-canvas' });
+    mmdContainer.appendChild(mmdCanvas);
+    const pngtuberContainer = createFakeElement('div', { id: 'pngtuber-container' });
+    const pngtuberImage = createFakeElement('img', { className: 'pngtuber-image' });
+    pngtuberContainer.appendChild(pngtuberImage);
+    const live2dPopup = createFakeElement('div', { id: 'live2d-popup-settings', className: 'live2d-popup' });
+    sb.body.appendChild(live2dContainer);
+    sb.body.appendChild(vrmContainer);
+    sb.body.appendChild(mmdContainer);
+    sb.body.appendChild(pngtuberContainer);
+    sb.body.appendChild(live2dPopup);
+
+    pngtuberContainer.querySelector = (sel) => (sel === '.pngtuber-image' ? pngtuberImage : null);
+
+    const byId = new Map([
+        ['live2d-canvas', live2dCanvas],
+        ['vrm-container', vrmContainer],
+        ['vrm-canvas', vrmCanvas],
+        ['mmd-container', mmdContainer],
+        ['mmd-canvas', mmdCanvas],
+        ['pngtuber-container', pngtuberContainer],
+        ['live2d-popup-settings', live2dPopup]
+    ]);
+
+    const listeners = new Map();
+    const win = {
+        NekoPointerGate: gate,
+        appUi: {},
+        __appUiParts: { mod: {}, S: {} },
+        appState: {},
+        appConst: {},
+        appUtils: {},
+        lanlan_config: { lanlan_name: 'neko' },
+        live2dManager: { _goodbyeClicked: false, isLocked: true },
+        vrmManager: { _goodbyeClicked: false, currentModel: null },
+        mmdManager: { _goodbyeClicked: false, currentModel: null },
+        pngtuberManager: { _goodbyeClicked: false },
+        innerWidth: 1280,
+        innerHeight: 720,
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, []);
+            listeners.get(type).push(fn);
+        },
+        removeEventListener() {},
+        dispatchEvent(evt) {
+            const list = listeners.get(evt.type) || [];
+            list.forEach((fn) => fn(evt));
+        }
+    };
+    win.window = win;
+
+    const doc = {
+        body: sb.body,
+        getElementById: (id) => byId.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: (sel) => {
+            if (sel === '[id^="live2d-popup-"]') return [live2dPopup];
+            return [];
+        },
+        addEventListener() {},
+        removeEventListener() {}
+    };
+
+    const sfcSrc = fs.readFileSync(
+        path.join(PROJECT_ROOT, 'static/app/app-ui/surface-floating-controls.js'),
+        'utf8'
+    );
+    const mdSrc = fs.readFileSync(
+        path.join(PROJECT_ROOT, 'static/app/app-ui/model-display.js'),
+        'utf8'
+    );
+    let fetchCalls = 0;
+    const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        lanlan_config: win.lanlan_config,
+        console: { log() {}, warn() {}, error() {} },
+        setTimeout,
+        clearTimeout,
+        requestAnimationFrame: (cb) => setTimeout(cb, 0),
+        cancelAnimationFrame: clearTimeout,
+        CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
+        fetch: async () => {
+            fetchCalls += 1;
+            return { ok: false, json: async () => ({}) };
+        }
+    });
+    vm.runInContext(sfcSrc, ctx, { filename: 'surface-floating-controls.js' });
+    vm.runInContext(mdSrc, ctx, { filename: 'model-display.js' });
+
+    const I = win.__appUiParts;
+    I.ensureModelViewportReadyBeforeShowCurrentModel = async () => ({ ready: true });
+
+    // (a) Live2D locked (inline pointer-events: none written by live2d-interaction.js:1216, NO 'goodbye' token)
+    //     + non-goodbye inline none on vrm-canvas, .pngtuber-image, popup
+    live2dCanvas.style.pointerEvents = 'none';
+    vrmCanvas.style.pointerEvents = 'none';
+    pngtuberImage.style.pointerEvents = 'none';
+    live2dPopup.style.pointerEvents = 'none';
+    pngtuberContainer.style.setProperty('pointer-events', 'none', 'important');
+
+    // Run showCurrentModel() cancelling right after clearGoodbyePointerBlocks() (or via neko:goodbye-state-cleared)
+    let checks = 0;
+    await I.showCurrentModel({
+        isCurrent: () => {
+            checks += 1;
+            // True for initial guard + viewport ready, false right after fetch so showLive2d does not overwrite
+            return checks <= 2;
+        }
+    });
+    assert.equal(fetchCalls, 1, 'showCurrentModel must reach fetch after clearGoodbyePointerBlocks');
+    assert.equal(live2dCanvas.style.getPropertyValue('pointer-events'), 'none', 'locked live2d-canvas inline pointer-events: none must survive showCurrentModel');
+    assert.equal(computePointerEvents(live2dCanvas, rules), 'none', 'locked live2d-canvas must remain click-through');
+    assert.equal(vrmCanvas.style.getPropertyValue('pointer-events'), 'none', 'non-goodbye vrm-canvas inline none must survive');
+    assert.equal(pngtuberImage.style.getPropertyValue('pointer-events'), 'none', 'non-goodbye .pngtuber-image inline none must survive');
+    assert.equal(live2dPopup.style.getPropertyValue('pointer-events'), 'none', 'non-goodbye popup inline none must survive');
+
+    // Dispatching neko:goodbye-state-cleared must also preserve non-goodbye inline none
+    win.dispatchEvent({ type: 'neko:goodbye-state-cleared' });
+    assert.equal(live2dCanvas.style.getPropertyValue('pointer-events'), 'none', 'locked live2d-canvas must survive neko:goodbye-state-cleared');
+
+    // (b) Genuine goodbye flow: elements holding 'goodbye' token + legacy inline none MUST be cleared on return,
+    //     while #pngtuber-container root passthrough and unrelated tokens (e.g. sidepanel-guard) remain intact.
+    I.setGoodbyePointerBlocked(live2dCanvas, true);
+    I.setGoodbyePointerBlocked(pngtuberContainer, true);
+    I.setGoodbyePointerBlocked(pngtuberImage, true);
+    I.setGoodbyePointerBlocked(live2dPopup, true);
+    gate.blockElement(live2dPopup, 'sidepanel-guard');
+    assert.equal(gate.isElementBlocked(live2dCanvas, 'goodbye'), true);
+
+    I.clearGoodbyePointerBlocks();
+    assert.equal(gate.isElementBlocked(live2dCanvas, 'goodbye'), false, 'genuine goodbye token must be cleared on live2d-canvas');
+    assert.equal(live2dCanvas.hasAttribute('data-neko-pe-blocked'), false);
+    assert.equal(live2dCanvas.style.getPropertyValue('pointer-events'), '', 'legacy inline none must be cleared when live2d-canvas held goodbye');
+    assert.equal(gate.isElementBlocked(pngtuberImage, 'goodbye'), false);
+    assert.equal(pngtuberImage.style.getPropertyValue('pointer-events'), '', 'legacy inline none must be cleared when .pngtuber-image held goodbye');
+    assert.equal(computePointerEvents(pngtuberImage, rules), 'auto');
+
+    // Active unlocked live2d-canvas (inline auto) blocked by goodbye must return to auto on clearGoodbyePointerBlocks
+    live2dCanvas.style.pointerEvents = 'auto';
+    I.setGoodbyePointerBlocked(live2dCanvas, true);
+    assert.equal(computePointerEvents(live2dCanvas, rules), 'none');
+    I.clearGoodbyePointerBlocks();
+    assert.equal(live2dCanvas.style.getPropertyValue('pointer-events'), 'auto');
+    assert.equal(computePointerEvents(live2dCanvas, rules), 'auto');
+    assert.equal(gate.isElementBlocked(pngtuberContainer, 'goodbye'), false);
+    assert.equal(pngtuberContainer.style.getPropertyValue('pointer-events'), 'none', '#pngtuber-container root passthrough must remain none');
+    assert.equal(pngtuberContainer.style.getPropertyPriority('pointer-events'), 'important', '#pngtuber-container root passthrough priority must remain important');
+    assert.equal(gate.isElementBlocked(live2dPopup, 'goodbye'), false, 'popup goodbye token must be cleared');
+    assert.equal(gate.isElementBlocked(live2dPopup, 'sidepanel-guard'), true, 'unrelated popup sidepanel-guard token must survive clearGoodbyePointerBlocks');
+    assert.equal(live2dPopup.style.getPropertyValue('pointer-events'), 'none', 'inline none must not be cleared while another token still blocks popup');
+
+    // (c) Fallback mode without window.NekoPointerGate: locked live2d-canvas without data-neko-pe-blocked survives;
+    //     goodbye-blocked live2d-canvas with data-neko-pe-blocked="true" is cleared.
+    win.NekoPointerGate = null;
+    live2dCanvas.style.pointerEvents = 'none';
+    I.clearGoodbyePointerBlocks();
+    assert.equal(live2dCanvas.style.getPropertyValue('pointer-events'), 'none', 'fallback mode must preserve locked live2d-canvas without goodbye marker');
+    I.setGoodbyePointerBlocked(live2dCanvas, true);
+    assert.equal(live2dCanvas.getAttribute('data-neko-pe-blocked'), 'true');
+    I.clearGoodbyePointerBlocks();
+    assert.equal(live2dCanvas.getAttribute('data-neko-pe-blocked'), null);
+    assert.equal(live2dCanvas.style.getPropertyValue('pointer-events'), '', 'fallback mode must clear goodbye inline none when goodbye marker was present');
 });
