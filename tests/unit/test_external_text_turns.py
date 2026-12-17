@@ -4592,22 +4592,29 @@ def test_every_bounded_wait_is_measured_or_says_why_not():
 
     # Explicit UTF-8: Windows CI defaults to cp1252, so Chinese comments in repository source
     # would break this guard with UnicodeDecodeError (local GBK-capable defaults hide it).
-    source = Path(
-        "main_logic/omni_realtime_client/_response_arbiter.py"
-    ).read_text(encoding="utf-8")
-    lines = source.splitlines()
+    arbiter_dir = Path("main_logic/omni_realtime_client")
+    arbiter_files = [
+        arbiter_dir / "_response_arbiter.py",
+        *sorted(arbiter_dir.glob("_arbiter_*.py")),
+    ]
     unmeasured = []
-    for index, line in enumerate(lines, 1):
-        if "def " in line:
-            continue
-        if "asyncio.wait_for(" not in line and not re.search(r"asyncio\.wait\(", line):
-            continue
-        window = "\n".join(lines[max(0, index - 9) : index])
-        measured = "_report_wait_margin" in window
-        excused = "Deliberately NOT wrapped" in window or "Unbounded on purpose" in window
-        if not measured and not excused:
-            unmeasured.append(f"{index}: {line.strip()[:60]}")
+    scanned_waits = 0
+    for path in arbiter_files:
+        source = path.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        for index, line in enumerate(lines, 1):
+            if "def " in line:
+                continue
+            if "asyncio.wait_for(" not in line and not re.search(r"asyncio\.wait\(", line):
+                continue
+            scanned_waits += 1
+            window = "\n".join(lines[max(0, index - 9) : index])
+            measured = "_report_wait_margin" in window
+            excused = "Deliberately NOT wrapped" in window or "Unbounded on purpose" in window
+            if not measured and not excused:
+                unmeasured.append(f"{path.name}:{index}: {line.strip()[:60]}")
 
+    assert scanned_waits > 0, "expected bounded waits across response arbiter modules"
     assert unmeasured == [], (
         "every bounded wait needs `_report_wait_margin` or a written reason; "
         f"these have neither: {unmeasured}"

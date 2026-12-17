@@ -51,6 +51,7 @@ from ._protocol_capabilities import (
     MultimodalTurnDelivery,
     STRICT_REALTIME_PROTOCOL_CAPABILITIES,
 )
+from ._transport_contract import resolve_realtime_transport_adapter
 
 
 # A missing response.done must fail conservatively instead of acknowledging a
@@ -393,11 +394,11 @@ class _ResponseMixin:
 
     def supports_separate_passive_swap_prime(self) -> bool:
         """Whether passive hot-swap callbacks can ride in a separate instructions-only prime."""
-        return not bool(getattr(self, "_is_gemini", False))
+        return resolve_realtime_transport_adapter(self).capabilities.supports_separate_passive_swap_prime
 
     def supports_async_native_image_rejection(self) -> bool:
         """Whether native callback images may fail asynchronously after ``stream_image`` returns."""
-        return not bool(getattr(self, "_is_gemini", False))
+        return resolve_realtime_transport_adapter(self).capabilities.supports_async_native_image_rejection
 
     def uses_websocket_native_image_delivery(self) -> bool:
         """Whether ``stream_image`` currently sends native frames over the async WebSocket channel."""
@@ -412,7 +413,7 @@ class _ResponseMixin:
         """Whether this session coordinates turns through ``RealtimeResponseArbiter``."""
         return bool(
             getattr(self, "_response_arbiter", None) is not None
-            and not getattr(self, "_is_gemini", False)
+            and resolve_realtime_transport_adapter(self).capabilities.uses_response_arbiter
         )
 
     def bind_external_turn_pause_guard(self, probe) -> bool:
@@ -3165,19 +3166,39 @@ class _ResponseMixin:
         send_guard: Callable[[], bool] | None = None,
     ) -> None:
         """Cancel the current response."""
-        if self._is_gemini:
-            if self._gemini_session is None:
-                return
-            if send_guard is not None and not send_guard():
-                return
-            # Gemini Live has no response.cancel event. Any client_content
-            # interrupts current generation; leaving turn_complete false avoids
-            # immediately starting a replacement model turn.
-            await self._gemini_session.send_client_content(
-                turns=None,
-                turn_complete=False,
-            )
+        await resolve_realtime_transport_adapter(self).cancel_response(
+            self,
+            wait=wait,
+            timeout=timeout,
+            send_guard=send_guard,
+        )
+
+    async def _cancel_response_gemini(
+        self,
+        *,
+        send_guard: Callable[[], bool] | None = None,
+    ) -> None:
+        """Interrupt active Gemini Live generation via a non-completing client content frame."""
+        if self._gemini_session is None:
             return
+        if send_guard is not None and not send_guard():
+            return
+        # Gemini Live has no response.cancel event. Any client_content
+        # interrupts current generation; leaving turn_complete false avoids
+        # immediately starting a replacement model turn.
+        await self._gemini_session.send_client_content(
+            turns=None,
+            turn_complete=False,
+        )
+
+    async def _cancel_response_websocket(
+        self,
+        *,
+        wait: bool = False,
+        timeout: float = 3.0,
+        send_guard: Callable[[], bool] | None = None,
+    ) -> None:
+        """Cancel active WebSocket generation through the arbiter or a raw response.cancel event."""
         if wait:
             await self._ensure_response_arbiter().cancel_current(timeout)
             return
