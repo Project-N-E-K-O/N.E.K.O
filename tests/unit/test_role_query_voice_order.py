@@ -22,13 +22,15 @@ from tests.unit.test_role_expression import _owner
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["proxy", "raw"])
-@pytest.mark.parametrize("order", [
+@pytest.mark.parametrize("order,provider", [(order, provider) for order in (
     "before", "during", "after", "older", "correction", "interrupt", "session", "reload",
     "idless", "missing_transcript_id", "corrected_then_older", "sequential", "duplicate_start",
     "rotated_before", "rotated_during", "rotated_after", "rotated_older", "rotated_sequential",
     "interrupted_reply", "prior_announcement", "rotated_missing_response_id", "late_unannounced",
     "rotated_corrected_then_older", "rotated_session", "rotated_reload", "rotated_duplicate_start",
+) for provider in ("proxy", "raw")] + [
+    ("rotated_late_first", "raw"), ("rotated_overlap", "raw"),
+    ("rotated_content_first", "proxy"), ("rotated_content_interrupted", "proxy"),
 ])
 async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order, provider):
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -37,6 +39,11 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     manager = _make_transcript_manager()
     full_turn = order.startswith("rotated_")
     order = order.removeprefix("rotated_")
+    content_first = order == "content_first"
+    content_interrupted = order == "content_interrupted"
+    if content_first or content_interrupted:
+        order = "sequential"
+    pending_a = order in {"late_first", "overlap"}
     initial_sid = manager.current_speech_id
     manager._fire_task = lambda coro: coro.close()
     manager._is_agent_enabled = manager._nekopower_master_on = lambda: True
@@ -92,6 +99,8 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     client.on_tool_call = manager._make_tool_call_handler(client)
     socket = client.ws = _QueueSocket()
     client._on_connection_attached()
+    if content_first:
+        client._begin_response_lifecycle = Mock(wraps=client._begin_response_lifecycle)
 
     def speech(key):
         event = {"type": "input_audio_buffer.speech_started"}
@@ -104,7 +113,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         transcripts = {
             "A": "How was the earlier draft?",
             "B": "Where are we with this task?",
-            "C": "Never mind, I meant the other task.",
+            "C": "Please check again." if content_interrupted else "Never mind, I meant the other task.",
         }
         event = {"type": "conversation.item.input_audio_transcription.completed", "transcript": transcripts[key]}
         if order not in {"idless", "missing_transcript_id"}:
@@ -115,6 +124,12 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     async def query(call_id, response_id):
         started.clear()
         release.clear()
+        if content_first and response_id == "second":
+            # The continuation has an owner and starts with content. Its same-ID
+            # announcement must confirm the existing lifecycle, not begin another.
+            socket.feed({"type": "response.text.delta", "response_id": response_id, "delta": "Checking."})
+            while client._current_response_id != response_id:
+                await asyncio.sleep(0)
         if full_turn:
             socket.feed({"type": "response.created", "response": {"id": response_id}})
         # The tool question is a paraphrase, not a transcript identity.
@@ -125,6 +140,9 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
         event["arguments"] = json.dumps({"question": "task status", "id": "B"})
         socket.feed(event)
         await started.wait()
+        if content_first and response_id == "second":
+            assert client._current_response_source == "tool_result"
+            assert client._begin_response_lifecycle.call_count == 2
         if full_turn:
             sid = manager.current_speech_id
             assert sid is not None and client._current_turn_host_id == sid
@@ -143,7 +161,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
     receive = asyncio.create_task(client.handle_messages())
     # Without an announced response, keep dispatching the call but let the
     # accepted transcript invalidate its result, even for a genuine late final.
-    unproven = order in {"prior_announcement", "missing_response_id", "late_unannounced"} or (
+    unproven = pending_a or order in {"prior_announcement", "missing_response_id", "late_unannounced"} or (
         not full_turn and order in {"during", "older"}
     )
     expected = order in {"before", "after", "sequential", "interrupted_reply"} or (
@@ -156,6 +174,10 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 socket.feed({"type": "response.done", "response": {"id": "previous"}})
             if order in {"older", "corrected_then_older", "prior_announcement", "late_unannounced"}:
                 speech("A")
+            if pending_a:
+                # A stopped, but its reply was not announced before B spoke.
+                speech("A")
+                socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "A"})
             if order == "duplicate_start":
                 speech("B")
             if order == "interrupted_reply":
@@ -182,7 +204,7 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 manager._post_to_task_system.assert_not_awaited()
                 assert not client._inflight_tool_args
                 socket.feed({"type": "response.created", "response": {"id": "response-1"}})
-            if full_turn and provider == "raw":
+            if full_turn and provider == "raw" and order != "late_first":
                 socket.feed({"type": "input_audio_buffer.speech_stopped", "item_id": "B"})
             if order == "before":
                 await transcript("B")
@@ -195,12 +217,23 @@ async def test_raw_task_query_returns_only_the_current_result(monkeypatch, order
                 await _wait_for_tool_tasks(client)
                 if not full_turn:
                     socket.feed({"type": "response.created", "response": {"id": "second"}})
+                if content_interrupted:
+                    # C interrupts the continuation before its same-ID announcement.
+                    # Neither the old tool nor its confirmation may take C's turn.
+                    socket.feed({"type": "response.text.delta", "response_id": "old", "delta": "Checking."})
+                    speech("C")
+                    socket.feed({"type": "response.created", "response": {"id": "old"}})
+                    socket.feed({
+                        **_raw_tool_event("obsolete", "old"), "name": QUERY_TOOL_NAME,
+                        "arguments": json.dumps({"question": "old task"}),
+                    })
+                    socket.feed({"type": "response.done", "response": {"id": "old", "status": "cancelled"}})
                 await query("lookup-b2", "second")
-                await transcript("B")
+                await transcript("C" if content_interrupted else "B")
                 if not full_turn:
                     socket.feed({"type": "response.done", "response": {"id": "second"}})
             elif unproven or order in {"during", "older", "idless", "missing_transcript_id", "duplicate_start"}:
-                await transcript("A" if order == "older" else "B")
+                await transcript("A" if pending_a or order == "older" else "B")
             elif order in {"correction", "corrected_then_older"}:
                 await transcript("C")
                 if order == "corrected_then_older":
