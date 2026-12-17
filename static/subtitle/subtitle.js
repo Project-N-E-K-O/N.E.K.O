@@ -1490,7 +1490,7 @@ window.subtitleBridge = {
         }
         if (typeof window.appSettings !== 'undefined'
             && typeof window.appSettings.markUserDirtySettingsKeys === 'function') {
-            window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled']);
+            window.appSettings.markUserDirtySettingsKeys(['subtitleEnabled'], { force: true });
         }
         if (typeof window.appSettings !== 'undefined' && window.appSettings.saveSettings) {
             window.appSettings.saveSettings();

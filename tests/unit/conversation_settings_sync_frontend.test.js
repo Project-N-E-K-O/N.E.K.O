@@ -6196,4 +6196,70 @@ test('1B-B1c Round 15 (#4950 cloud-pr-review pc=4955518168 & CodeRabbit R3 pc=49
     assert.equal(env.win.appState.userLanguage, 'ko', 'accepted different-value peer snapshot must adopt ko');
     assert.equal(env.clearedTimers.has(retryB3Id), true, 'accepted different-value peer snapshot must cancel pending POST retry');
   }
+
+  // (C) Round 15b (#1093 Electron common.js:955/958/1177 regression guard):
+  // Unchanged subtitleBridge.setSubtitleEnabled / setUserLanguage replays WITHOUT a preceding
+  // subtitle-bus-sync baseline roll MUST NOT force-dirty keys, block in-flight boot GET hydration,
+  // or leak into a subsequent unrelated saveSettings() changedKeys!
+  {
+    let resolveBootC = null;
+    const postedC = [];
+    const envC = createFullSubtitleEnv((url, init) => {
+      if (url.includes('/api/config/conversation-settings') && (!init.method || init.method === 'GET')) {
+        return new Promise((resolve) => { resolveBootC = resolve; });
+      }
+      if (url.includes('/api/config/conversation-settings') && init.method === 'POST') {
+        const body = JSON.parse(init.body || '{}');
+        postedC.push(body);
+        return Promise.resolve(makeJsonResponse(200, {
+          success: true,
+          revision: 2,
+          settings: Object.assign({ subtitleEnabled: true, userLanguage: 'ja', proactiveChatEnabled: true, proactiveChatInterval: 30 }, body),
+        }, '"conversation-settings-2"'));
+      }
+      return Promise.resolve(makeJsonResponse(200, { success: true }));
+    }, {
+      initialAppState: { subtitleEnabled: false, userLanguage: 'zh' },
+      initialStorage: [
+        ['subtitleEnabled', 'false'],
+        ['userLanguage', 'zh'],
+      ],
+    });
+    await envC.flushMicrotasks();
+
+    // Scenario 1: boot GET in flight (server has subtitleEnabled=true, userLanguage='ja');
+    // Electron common.js replays unchanged defaults (false, 'zh') during an unrelated speakerVolume/proactive edit.
+    envC.win.subtitleBridge.setSubtitleEnabled(false);
+    envC.win.subtitleBridge.setUserLanguage('zh');
+    const savedBeforeHydrate = JSON.parse(envC.storage.get('project_neko_settings') || '{}');
+    const claimedBeforeHydrate = (savedBeforeHydrate._sharedWriteMeta && savedBeforeHydrate._sharedWriteMeta.changedKeys) || [];
+    assert.equal(claimedBeforeHydrate.includes('subtitleEnabled'), false, 'unchanged setSubtitleEnabled replay must NOT claim subtitleEnabled dirty');
+    assert.equal(claimedBeforeHydrate.includes('userLanguage'), false, 'unchanged setUserLanguage replay must NOT claim userLanguage dirty');
+
+    // Boot GET completes with server truth { subtitleEnabled: true, userLanguage: 'ja' } -> MUST hydrate both!
+    resolveBootC(makeJsonResponse(200, {
+      success: true,
+      revision: 1,
+      settings: { subtitleEnabled: true, userLanguage: 'ja', proactiveChatEnabled: true, proactiveChatInterval: 30 },
+    }, '"conversation-settings-1"'));
+    await envC.flushMicrotasks();
+    assert.equal(envC.win.appState.subtitleEnabled, true, 'boot GET must hydrate server subtitleEnabled=true');
+    assert.equal(envC.win.appState.userLanguage, 'ja', 'boot GET must hydrate server userLanguage=ja');
+    if (postedC.length > 0) {
+      const lastPostC = postedC[postedC.length - 1];
+      assert.equal(lastPostC.subtitleEnabled, true, 'no-op replays must NOT POST default subtitleEnabled=false over server truth');
+      assert.equal(lastPostC.userLanguage, 'ja', 'no-op replays must NOT POST default userLanguage=zh over server truth');
+    }
+
+    // Scenario 3: standalone no-op setSubtitleEnabled(true) without calling saveSettings(), followed later
+    // by an unrelated proactiveChatEnabled edit -> changedKeys must contain ONLY proactiveChatEnabled!
+    envC.win.subtitleBridge.setSubtitleEnabled(true);
+    envC.win.proactiveChatEnabled = false;
+    envC.win.appState.proactiveChatEnabled = false;
+    envC.win.saveNEKOSettings();
+    await envC.flushMicrotasks();
+    const savedAfterUnrelated = JSON.parse(envC.storage.get('project_neko_settings') || '{}');
+    const claimedAfterUnrelated = (savedAfterUnrelated._sharedWriteMeta && savedAfterUnrelated._sharedWriteMeta.changedKeys) || [];
+    assert.deepEqual(claimedAfterUnrelated, ['proactiveChatEnabled'], 'no-op setSubtitleEnabled must NOT leak into subsequent unrelated save changedKeys');
+  }
 });

@@ -52,6 +52,7 @@
     const _dirtySettingsKeys = new Set();
     const _pendingSettingsKeys = new Set();
     const _forcedDirtySettingsKeys = new Set();
+    const _subtitleBusRolledBaselineKeys = new Map();
     let _crossWindowMutationVersion = 0;
     const _crossWindowKeyMutationVersions = Object.create(null);
     let _settingsBaseline = null;
@@ -535,6 +536,8 @@
                 if (protectedKeys.has(key)) continue;
                 if (serverSettings[key] !== undefined) {
                     _settingsBaseline[key] = S[key];
+                    _subtitleBusRolledBaselineKeys.delete(key);
+                    _forcedDirtySettingsKeys.delete(key);
                 }
             }
         }
@@ -808,10 +811,19 @@
      * so a toggle-and-back still leaves its key dirty (the set is monotone —
      * a key the user touched stays user-authoritative for the boot merge).
      */
-    function markUserDirtySettingsKeys(keys) {
+    function markUserDirtySettingsKeys(keys, options) {
         if (!Array.isArray(keys)) return;
+        const force = !!(options && options.force === true);
         for (const key of keys) {
-            if (key === 'subtitleEnabled' || key === 'userLanguage') {
+            if (key !== 'subtitleEnabled' && key !== 'userLanguage') continue;
+            if (force) {
+                _subtitleBusRolledBaselineKeys.delete(key);
+                _forcedDirtySettingsKeys.add(key);
+                continue;
+            }
+            if (_subtitleBusRolledBaselineKeys.has(key)
+                && _subtitleBusRolledBaselineKeys.get(key) === S[key]) {
+                _subtitleBusRolledBaselineKeys.delete(key);
                 _forcedDirtySettingsKeys.add(key);
             }
         }
@@ -834,6 +846,7 @@
                 if (cur !== base) {
                     _dirtySettingsKeys.add(key);
                     _pendingSettingsKeys.add(key);
+                    _subtitleBusRolledBaselineKeys.delete(key);
                     _syncStoreExplicitDirty(key);
                 }
             });
@@ -843,6 +856,7 @@
                 if (Object.prototype.hasOwnProperty.call(current, key)) {
                     _dirtySettingsKeys.add(key);
                     _pendingSettingsKeys.add(key);
+                    _subtitleBusRolledBaselineKeys.delete(key);
                     _syncStoreExplicitDirty(key);
                 }
             }
@@ -3699,6 +3713,8 @@
                         if (_SHARED_SETTINGS_KEYS.indexOf(key) !== -1
                             || key === 'userLanguage') {
                             acceptedSharedSettings[key] = serverSettings[key];
+                            _subtitleBusRolledBaselineKeys.delete(key);
+                            _forcedDirtySettingsKeys.delete(key);
                         } else if (S[key] !== serverSettings[key]) {
                             S[key] = serverSettings[key];
                             hasUpdate = true;
@@ -4314,6 +4330,7 @@
                 for (const key of supersededPendingKeys) {
                     _pendingSettingsKeys.delete(key);
                     _forcedDirtySettingsKeys.delete(key);
+                    _subtitleBusRolledBaselineKeys.delete(key);
                 }
                 if (supersededPendingKeys.length > 0 && !_hasPendingServerSync()) {
                     _hasFailedServerSync = false;
@@ -4432,6 +4449,20 @@
                 for (const key of _SHARED_SETTINGS_KEYS) {
                     if (!Object.prototype.hasOwnProperty.call(incoming, key) || _pendingSettingsKeys.has(key)) continue;
                     _settingsBaseline[key] = S[key];
+                    if (_subtitleBusRolledBaselineKeys.has(key)) {
+                        const prov = meta ? _extractSharedKeyProvenance(meta, key) : null;
+                        const confirmedOrServer = !!(
+                            prov
+                            && (
+                                prov.isServerAuth
+                                || (prov.token && Number.isInteger(prov.token.confirmedRevision))
+                            )
+                        );
+                        if (confirmedOrServer || _subtitleBusRolledBaselineKeys.get(key) !== S[key]) {
+                            _subtitleBusRolledBaselineKeys.delete(key);
+                            _forcedDirtySettingsKeys.delete(key);
+                        }
+                    }
                 }
             }
             if (Object.prototype.hasOwnProperty.call(incoming, 'independentAsrEnabled')) {
@@ -4619,6 +4650,7 @@
                     _settingsBaseline[key] = state[key];
                 }
                 if (valueChanged) {
+                    _subtitleBusRolledBaselineKeys.set(key, state[key]);
                     _forcedDirtySettingsKeys.delete(key);
                     if (_pendingSettingsKeys.delete(key)) {
                         removedPending = true;
