@@ -1399,9 +1399,25 @@ def _rollback_interrupted_publish(
     backup_root = transaction_root / "backup"
     trash_root = transaction_root / "trash"
 
+    def _require_original(entry_name: str, *, unrecorded_stage: Path | None = None) -> None:
+        # A recovered work may be the last complete copy if sync changed
+        # the source after the initial inventory. Recheck just this entry.
+        if entry_name not in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+            return
+        source = str(payload.get("source_root") or "").strip()
+        if not source or not _source_matches_checkpoint(
+            payload, normalize_runtime_root(source), entry_name,
+            require_manifest=True, unrecorded_stage=unrecorded_stage,
+        ):
+            raise StorageMigrationError(
+                "migration_rollback_required",
+                f"无法确认原始副本，已保留迁移事务。恢复原件后重试，若暂存不完整请人工核对: {entry_name}",
+            )
+
     def _move_into_trash(entry_name: str, target_entry: Path) -> None:
         if not os.path.lexists(target_entry):
             return
+        _require_original(entry_name)
         trash_entry = trash_root / entry_name
         trash_root.mkdir(exist_ok=True)
         ensure_entry_parents(trash_root, entry_name)
@@ -1582,6 +1598,14 @@ def _rollback_interrupted_publish(
             continue
         _move_into_trash(entry_name, target_entry)
 
+    # Restoring the original target may take time. Do not discard a staged
+    # or withdrawn copy on the strength of the earlier check alone.
+    for name in _RECOVERY_ONLY_RUNTIME_ENTRY_NAMES:
+        _require_recovery_parents(name, stage_root, trash_root)
+        if not _path_is_absent(trash_root / name):
+            _require_original(name)
+        elif not _path_is_absent(stage_root / name):
+            _require_original(name, unrecorded_stage=None if candidates else stage_root / name)
     _remove_transaction(transaction_root)
 
 
@@ -1724,11 +1748,15 @@ def _remove_completed_transaction_leftover(payload: dict[str, Any] | None) -> No
             for entry_name in _recovery_entries():
                 _require_recovery_parents(entry_name, trash_root)
                 trashed = trash_root / entry_name
-                if _path_is_absent(trashed) or not _tree_has_user_file(trashed):
+                if _path_is_absent(trashed):
+                    continue
+                _require_recovery_directory(trashed)
+                if not _tree_has_user_file(trashed):
                     continue
                 _require_recovery_parents(entry_name, target_root)
                 rescues.append((entry_name, trashed))
             for entry_name, trashed in rescues:
+                _require_recovery_directory(trashed)
                 ensure_entry_parents(target_root, entry_name)
                 if not _rescue_from_trash(trashed, target_root / entry_name):
                     logger.warning("Kept a transaction holding user data: %s", trashed)
@@ -1736,6 +1764,38 @@ def _remove_completed_transaction_leftover(payload: dict[str, Any] | None) -> No
         _remove_transaction(transaction_root)
     except Exception as exc:
         logger.warning("Failed to remove leftover storage migration transaction: %s", exc)
+
+
+def _source_matches_checkpoint(
+    payload: dict[str, Any], source_root: Path, name: str, *,
+    require_manifest: bool = False, unrecorded_stage: Path | None = None,
+) -> bool:
+    _require_recovery_parents(name, source_root)
+    entry = source_root / name
+    if not os.path.lexists(entry):
+        return False
+    copied = payload.get("copied_entries")
+    proof = copied.get(name) if isinstance(copied, dict) else None
+    expected = proof.get("source_manifest") if isinstance(proof, dict) else None
+    if not isinstance(expected, dict):
+        staged = payload.get("staged_source_manifests")
+        expected = staged.get(name) if isinstance(staged, dict) else None
+    try:
+        if not isinstance(expected, dict):
+            if not require_manifest:
+                return True  # Preserve the legacy existence-only preflight.
+            if unrecorded_stage is None:
+                return False
+            # Copying can stop before the first manifest is persisted, never
+            # publishing. Release only an empty skeleton or an identical copy.
+            expected = _manifest_path(unrecorded_stage)
+            if expected["kind"] != "dir":
+                return False
+            if not expected["file_count"]:
+                return True
+        return _snapshot_path(entry) == expected
+    except (StorageMigrationError, OSError):
+        return False
 
 
 def _transaction_entries_diverged_from_source(
@@ -1750,13 +1810,11 @@ def _transaction_entries_diverged_from_source(
     once staged, so this is a comparison, not a guess."""
     entries = [str(entry) for entry in payload.get("published_entries") or []]
     entries.append(str(payload.get("publishing_entry") or ""))
-    recorded: dict[str, Any] = {}
-    staged_records = payload.get("staged_source_manifests")
-    if isinstance(staged_records, dict):
-        recorded.update({str(name): manifest for name, manifest in staged_records.items() if isinstance(manifest, dict)})
     # Staged entries are recorded once staged; the listing adds the one whose
     # record may not have landed yet.
-    entries.extend(recorded)
+    staged_records = payload.get("staged_source_manifests")
+    if isinstance(staged_records, dict):
+        entries.extend(str(name) for name, manifest in staged_records.items() if isinstance(manifest, dict))
     stage_root = transaction_root / "stage"
     if os.path.lexists(stage_root):
         try:
@@ -1774,30 +1832,10 @@ def _transaction_entries_diverged_from_source(
                 "migration_stage_unreadable",
                 f"迁移事务的暂存目录无法读取，迁移未完成，已保留目标与事务目录，可以读取后会继续处理: {stage_root}",
             ) from exc
-    for entry_name, proof in copy_evidence_entries(payload.get("copied_entries"), recovery=True).items():
-        if isinstance(proof.get("source_manifest"), dict):
-            recorded[entry_name] = proof["source_manifest"]
-    diverged: list[str] = []
-    for entry_name in dict.fromkeys(entries):
-        if not _is_recoverable_runtime_entry(entry_name):
-            continue
-        _require_recovery_parents(entry_name, source_root)
-        source_entry = source_root / entry_name
-        if not os.path.lexists(source_entry):
-            diverged.append(entry_name)
-            continue
-        expected = recorded.get(entry_name)
-        if expected is None:
-            continue
-        try:
-            changed = _snapshot_path(source_entry) != expected
-        except (StorageMigrationError, OSError):
-            # Unreadable right now (a Windows sharing violation, say) is no
-            # proof the source is intact: keep everything and retry later.
-            changed = True
-        if changed:
-            diverged.append(entry_name)
-    return diverged
+    return [
+        name for name in dict.fromkeys(entries)
+        if _is_recoverable_runtime_entry(name) and not _source_matches_checkpoint(payload, source_root, name)
+    ]
 
 
 def _ensure_transaction_parent(transaction_root: Path) -> None:

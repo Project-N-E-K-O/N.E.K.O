@@ -5277,6 +5277,79 @@ def test_a_leftover_catch_up_trash_that_is_a_link_is_left_alone(tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("interrupted", ["before", "empty", "complete", "partial"])
+def test_unrecorded_hobby_stage_survives_only_when_its_contents_are_uncertain(
+    tmp_path, monkeypatch, interrupted,
+):
+    from utils import storage_migration as migration
+
+    manager, target = _start_migration_into_empty_target(tmp_path)
+    source = manager.app_docs_dir
+    name = "companion/hobbies"
+    original = source / name / "book.sqlite3"
+    original.parent.mkdir(parents=True)
+    original.write_bytes(b"complete work")
+    copy = migration._copy_and_verify_entry
+    reader = tuple(entry for entry in migration.MIGRATED_RUNTIME_ENTRY_NAMES if entry != name)
+
+    def stop_during_copy(src, dst, **kwargs):
+        if src != source / name:
+            return copy(src, dst, **kwargs)
+        if interrupted == "complete":
+            copy(src, dst, **kwargs)
+        elif interrupted != "before":
+            dst.mkdir(parents=True)
+            if interrupted == "partial":
+                (dst / original.name).write_bytes(b"part")
+        raise KeyboardInterrupt("interrupted during staging")
+
+    with monkeypatch.context() as writer:
+        writer.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", (*reader, name))
+        writer.setattr(migration, "_copy_and_verify_entry", stop_during_copy)
+        with pytest.raises(KeyboardInterrupt, match="during staging"):
+            run_pending_storage_migration(manager)
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    checkpoint = load_storage_migration(manager)
+    assert name not in checkpoint["staged_source_manifests"]
+    transaction = Path(migration.migration_transaction_root(checkpoint))
+    result = run_pending_storage_migration(manager)
+    if interrupted == "partial":
+        assert result["error_code"] == "migration_rollback_required"
+        assert (transaction / "stage" / name / original.name).read_bytes() == b"part"
+    else:
+        assert result["error_code"] == "migration_requires_newer_version"
+        assert not transaction.exists()
+    assert original.read_bytes() == b"complete work"
+    assert not (target / name).exists()
+
+
+@pytest.mark.unit
+def test_hobby_rescue_rejects_an_unexpected_entry_before_reading_contents(tmp_path, monkeypatch):
+    from utils import storage_migration as migration
+
+    _, target = _start_migration_into_empty_target(tmp_path)
+    txid = "f2" * 16
+    entry = "companion/hobbies"
+    leftover = migration._transaction_path(target, txid) / "trash" / entry
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"not a directory")
+    inspected = []
+    has_content = migration._tree_has_user_file
+
+    def observe(path, **kwargs):
+        inspected.append(path)
+        return has_content(path, **kwargs)
+
+    monkeypatch.setattr(migration, "_tree_has_user_file", observe)
+    migration._remove_completed_transaction_leftover(
+        {"status": "completed", "target_root": str(target), "txid": txid}
+    )
+    assert leftover not in inspected
+    assert leftover.read_bytes() == b"not a directory"
+    assert not (target / entry).exists()
+
+
+@pytest.mark.unit
 def test_a_leftover_catch_up_trash_with_a_linked_parent_is_left_alone(tmp_path):
     """trash/state is a link: state/game_scores below it is not ours."""
     from utils import storage_migration as storage_migration_module
