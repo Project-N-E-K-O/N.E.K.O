@@ -3501,3 +3501,387 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #1/#2/#3 & Arch #1): concurrent read 
         );
     }
 });
+
+test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564228/4955564241/4955564251): screenshot refresh local notify dedup, read() awaits replacement screenshot reconcile, and resyncSnapshot enforces total 5000ms wait budget', async () => {
+    const busSrc = fs.readFileSync(path.resolve(__dirname, '../../static/app/cross-window-bus.js'), 'utf8');
+
+    function createR15Harness(opts = {}) {
+        const listeners = new Map();
+        const subscribers = new Set();
+        const busPublishes = [];
+        const storageWrites = [];
+        const pendingByEndpoint = {
+            coreGet: [],
+            reviewGet: [],
+            strongGet: [],
+            shotGet: [],
+            shotPost: [],
+        };
+        const activeTimers = new Map();
+        const clearedTimers = new Set();
+        let nextTimerId = 1;
+        let fakeNowMs = typeof opts.initialNowMs === 'number' ? opts.initialNowMs : 10000;
+        const notifications = [];
+        const settingsChangedEvents = [];
+        const shotChangedEvents = [];
+
+        const hostBus = {
+            publish(topic, payload, pubOpts) {
+                busPublishes.push({ topic, payload: plain(payload), opts: pubOpts });
+                return Promise.resolve({ ok: true, deliveredCount: 1 });
+            },
+            subscribe(topicOrFn, maybeFn) {
+                const entry = typeof topicOrFn === 'function' ? { topic: null, fn: topicOrFn } : { topic: topicOrFn, fn: maybeFn };
+                subscribers.add(entry);
+                return () => subscribers.delete(entry);
+            },
+        };
+        const storage = new Map();
+        const win = {
+            location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+            nekoDesktopHost: { bus: hostBus },
+            appState: {},
+            addEventListener: (t, fn) => { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); },
+            removeEventListener: () => {},
+            dispatchEvent: (ev) => {
+                if (ev.type === 'neko:settings-changed') settingsChangedEvents.push(plain(ev.detail));
+                if (ev.type === 'neko-screenshot-local-save-changed') shotChangedEvents.push(plain(ev.detail));
+                (listeners.get(ev.type) || []).forEach((fn) => fn(ev));
+                return true;
+            },
+            localStorage: {
+                getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+                setItem: (k, v) => { storageWrites.push({ k, v: String(v) }); storage.set(k, String(v)); },
+                removeItem: (k) => { storage.delete(k); },
+            },
+            fetch(url, fetchOpts = {}) {
+                if (url === '/api/config/core_api' && fetchOpts.method !== 'POST') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.coreGet.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/review_config') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.reviewGet.push({ resolve, reject }));
+                }
+                if (url === '/api/memory/powerful_memory_config') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.strongGet.push({ resolve, reject }));
+                }
+                if (url === '/api/screenshot/settings' && fetchOpts.method === 'POST') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.shotPost.push({ resolve, reject }));
+                }
+                if (url === '/api/screenshot/available') {
+                    return new Promise((resolve, reject) => pendingByEndpoint.shotGet.push({ resolve, reject }));
+                }
+                return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) });
+            },
+        };
+
+        const FakeDate = opts.useFakeClock
+            ? Object.assign(function FakeDate(...args) { return new Date(...args); }, {
+                now: () => fakeNowMs,
+                parse: Date.parse,
+                UTC: Date.UTC,
+            })
+            : Date;
+
+        const sandbox = {
+            window: win,
+            document: { readyState: 'complete', addEventListener: () => {} },
+            CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+            AbortController,
+            Date: FakeDate,
+            setTimeout: (fn, ms) => {
+                const id = nextTimerId++;
+                activeTimers.set(id, { fn, ms });
+                return id;
+            },
+            clearTimeout: (id) => {
+                if (activeTimers.has(id)) {
+                    activeTimers.delete(id);
+                    clearedTimers.add(id);
+                }
+            },
+            console: { log() {}, warn() {}, error() {} },
+            localStorage: win.localStorage,
+            fetch: (...args) => win.fetch(...args),
+        };
+        vm.createContext(sandbox);
+        vm.runInContext(busSrc, sandbox, { filename: 'cross-window-bus.js' });
+        vm.runInContext(source, sandbox, { filename: 'app-settings-store.js' });
+        const store = win.NekoSettingsStore;
+        store.subscribe((detail) => notifications.push(plain(detail)));
+
+        const deliverBus = (payload, msgId) => {
+            for (const sub of subscribers) {
+                if (sub.topic && sub.topic !== 'settings-sync') continue;
+                sub.fn({
+                    protocolVersion: 1,
+                    msgId,
+                    topic: 'settings-sync',
+                    senderId: 99,
+                    senderRole: 'full-chat',
+                    targetScope: 'others',
+                    origin: 'http://127.0.0.1:48911',
+                    payload,
+                });
+            }
+        };
+        const deliverStoreSync = (key, val, msgId) => deliverBus(
+            { kind: 'store-sync', hydrated: true, explicitDirtyKeys: [key], values: { [key]: val } },
+            msgId,
+        );
+        const deliverShotNotice = (enabled, noticeId, msgId) => deliverBus(
+            { kind: 'screenshot-local-save', enabled, ts: fakeNowMs, noticeId },
+            msgId,
+        );
+        const flush = async () => {
+            for (let i = 0; i < 4; i += 1) {
+                await new Promise((r) => setImmediate(r));
+            }
+        };
+        const primeStore = async (shotEnabled = true) => {
+            const p = store.read();
+            await flush();
+            pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+            pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+            pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+            pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: shotEnabled }) });
+            await p;
+            notifications.length = 0;
+            settingsChangedEvents.length = 0;
+            shotChangedEvents.length = 0;
+            busPublishes.length = 0;
+            storageWrites.length = 0;
+        };
+        return {
+            store,
+            pendingByEndpoint,
+            activeTimers,
+            clearedTimers,
+            notifications,
+            settingsChangedEvents,
+            shotChangedEvents,
+            busPublishes,
+            storageWrites,
+            deliverStoreSync,
+            deliverShotNotice,
+            advanceNow: (ms) => { fakeNowMs += ms; },
+            flush,
+            primeStore,
+        };
+    }
+
+    // (1) pc=4955564228: cross-window screenshot disable notice GET 500 -> public refreshScreenshotLocalSave()
+    // succeeds with enabled=false BEFORE retry fires -> cancels retry AND emits local neko:settings-changed
+    // exactly ONCE without rebroadcasting over Bus/localStorage; also verifies direct notice & coalesced
+    // notice+public refresh emit exactly once and failed/stale refresh emits 0 notifications.
+    {
+        const h = createR15Harness();
+        await h.primeStore(true);
+
+        // Cross-window disable notice triggers GET 500 -> schedules 1500ms retry timer, emits 0 notifications.
+        h.deliverShotNotice(false, 'r15-shot-500-1', 501);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1);
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: false, status: 500, json: () => Promise.resolve({}) });
+        await h.flush();
+        assert.equal(h.store.get('screenshotLocalSave'), true);
+        assert.equal(h.notifications.length, 0, 'failed notice reconcile must emit 0 notifications');
+        const retryTimersBefore = Array.from(h.activeTimers.entries()).filter(([, t]) => t.ms === 1500);
+        assert.equal(retryTimersBefore.length, 1, 'failed notice reconcile must arm 1500ms retry timer');
+        const retryTimerId = retryTimersBefore[0][0];
+
+        // Public refreshScreenshotLocalSave() succeeds 200 with enabled=false BEFORE retry fires!
+        const refPromise = h.store.refreshScreenshotLocalSave();
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1);
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        await refPromise;
+        await h.flush();
+
+        assert.equal(h.store.get('screenshotLocalSave'), false);
+        assert.equal(h.clearedTimers.has(retryTimerId), true, 'successful public refresh must cancel pending retry timer');
+        assert.equal(Array.from(h.activeTimers.values()).filter((t) => t.ms === 1500).length, 0);
+        assert.deepEqual(
+            h.notifications.filter((n) => n.key === 'screenshotLocalSave'),
+            [{ key: 'screenshotLocalSave', value: false, ok: true, external: true }],
+            'pc=4955564228: public refresh cancelling notice retry must notify subscribers exactly once',
+        );
+        assert.deepEqual(
+            h.settingsChangedEvents.filter((e) => e.key === 'screenshotLocalSave'),
+            [{ key: 'screenshotLocalSave', value: false, ok: true, external: true }],
+            'pc=4955564228: public refresh must dispatch local neko:settings-changed exactly once',
+        );
+        assert.equal(h.busPublishes.length, 0, 'must NOT rebroadcast over CrossWindowBus');
+        assert.equal(h.storageWrites.length, 0, 'must NOT write localStorage');
+        assert.equal(h.shotChangedEvents.length, 0, 'must NOT emit neko-screenshot-local-save-changed');
+
+        // Repeated no-op public refresh with unchanged server value must emit 0 notifications.
+        h.notifications.length = 0;
+        h.settingsChangedEvents.length = 0;
+        const noopRef = h.store.refreshScreenshotLocalSave();
+        await h.flush();
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        await noopRef;
+        assert.equal(h.notifications.length, 0, 'unchanged public refresh with no pending notice must emit 0 notifications');
+
+        // Coalesced direct cross-window notice + public refreshScreenshotLocalSave() emits EXACTLY ONCE (no duplicate).
+        h.deliverShotNotice(true, 'r15-shot-coalesce-2', 502);
+        const coalescedRef = h.store.refreshScreenshotLocalSave();
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1, 'same-epoch notice + public refresh must coalesce onto 1 GET');
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: true }) });
+        await coalescedRef;
+        await h.flush();
+        assert.deepEqual(
+            h.notifications.filter((n) => n.key === 'screenshotLocalSave'),
+            [{ key: 'screenshotLocalSave', value: true, ok: true, external: true }],
+            'coalesced notice + public refresh must notify exactly once without duplication',
+        );
+
+        // Stale refresh invalidated by mid-flight local set() must NOT emit external notification.
+        h.notifications.length = 0;
+        const staleRef = h.store.refreshScreenshotLocalSave();
+        await h.flush();
+        const staleGet = h.pendingByEndpoint.shotGet.shift();
+        const setOp = h.store.set('screenshotLocalSave', false);
+        await h.flush();
+        // Resolve stale GET while local set() is still pending -> must be ignored!
+        staleGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: true }) });
+        await staleRef;
+        await h.flush();
+        assert.equal(
+            h.notifications.filter((n) => n.key === 'screenshotLocalSave' && n.external === true).length,
+            0,
+            'stale screenshot refresh must emit 0 external notifications',
+        );
+        h.pendingByEndpoint.shotPost.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: false }) });
+        assert.deepEqual(plain(await setOp), { ok: true });
+    }
+
+    // (2) pc=4955564241: pageProvider.read() awaits replacement screenshotLocalSaveRefreshInFlight launched
+    // by a mid-flight cross-window screenshot-local-save notice so snapshot returns authoritative false!
+    {
+        const h = createR15Harness();
+        await h.primeStore(true);
+        assert.equal(h.store.get('screenshotLocalSave'), true);
+
+        const readPromise = h.store.read();
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1);
+        const origShotGet = h.pendingByEndpoint.shotGet.shift();
+        h.pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+
+        // Mid-flight cross-window disable notice bumps epoch and starts replacement screenshot probe.
+        h.deliverShotNotice(false, 'r15-read-race-1', 601);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1, 'mid-flight notice must start replacement screenshot GET');
+        const replacementShotGet = h.pendingByEndpoint.shotGet.shift();
+
+        // Original screenshot probe returns stale true FIRST -> read() MUST NOT settle yet!
+        let readSettled = false;
+        readPromise.then(() => { readSettled = true; });
+        origShotGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: true }) });
+        await h.flush();
+        assert.equal(readSettled, false, 'pc=4955564241: read() must await replacement screenshot reconcile before resolving');
+
+        // Replacement probe resolves authoritative false -> read() resolves with screenshotLocalSave === false!
+        replacementShotGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        const snap = await readPromise;
+        assert.equal(snap.screenshotLocalSave, false, 'pc=4955564241: read() snapshot must reflect replacement screenshot false');
+        assert.equal(h.store.get('screenshotLocalSave'), false);
+
+        // Positive control: read() without mid-flight replacement settles immediately on its own probes.
+        const controlRead = h.store.read();
+        await h.flush();
+        h.pendingByEndpoint.coreGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        const controlSnap = await controlRead;
+        assert.equal(controlSnap.screenshotLocalSave, false);
+    }
+
+    // (3) pc=4955564251: resyncSnapshot enforces cumulative 5000ms wall-clock budget across rounds
+    // (Round 0 takes 2800ms -> Round 1 gets 2200ms -> deadline settles read() while hanging R2 finishes in background;
+    // early completion clears deadline timer cleanly).
+    {
+        const h = createR15Harness({ useFakeClock: true, initialNowMs: 10000 });
+        await h.primeStore(false);
+
+        const readPromise = h.store.read();
+        await h.flush();
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const coreReadGet = h.pendingByEndpoint.coreGet.shift();
+        await h.flush();
+
+        // Notice #1 starts R1 after reviewGet already committed while coreReadGet is still pending ->
+        // resyncSnapshot enters Round 0 waiting on R1 with the full 5000ms cumulative deadline.
+        h.deliverStoreSync('memoryAutoReview', true, 701);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.reviewGet.length, 1);
+        const r1Get = h.pendingByEndpoint.reviewGet.shift();
+
+        let readSettled = false;
+        readPromise.then(() => { readSettled = true; });
+        coreReadGet.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        await h.flush();
+        assert.equal(readSettled, false, 'resyncSnapshot Round 0 must wait on R1');
+
+        const round0Timer = Array.from(h.activeTimers.entries()).find(([, t]) => t.ms === 5000);
+        assert.ok(round0Timer, 'pc=4955564251: Round 0 must arm full 5000ms deadline timer');
+        const [round0TimerId] = round0Timer;
+
+        // 2800ms elapse during Round 0, then Notice #2 launches R2 and R1 completes ->
+        // Round 0 deadline timer MUST be cleared and Round 1 MUST arm a remaining 2200ms deadline timer!
+        h.advanceNow(2800);
+        h.deliverStoreSync('memoryAutoReview', true, 702);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.reviewGet.length, 1);
+        const r2Get = h.pendingByEndpoint.reviewGet.shift();
+        r1Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        await h.flush();
+
+        assert.equal(h.clearedTimers.has(round0TimerId), true, 'early completion of Round 0 must clear Round 0 deadline timer');
+        assert.equal(readSettled, false, 'Round 1 must still wait on R2 within remaining 2200ms budget');
+        const round1Timer = Array.from(h.activeTimers.entries()).find(([, t]) => t.ms === 2200);
+        assert.ok(round1Timer, 'pc=4955564251: Round 1 must arm remaining 2200ms budget (5000 - 2800)');
+
+        // Advance remaining 2200ms and fire deadline timer while R2 is STILL hanging -> read() MUST settle now!
+        h.advanceNow(2200);
+        const [round1TimerId, round1TimerObj] = round1Timer;
+        h.activeTimers.delete(round1TimerId);
+        round1TimerObj.fn();
+        const snap = await readPromise;
+        assert.equal(readSettled, true, 'pc=4955564251: read() must settle at total 5000ms deadline even while R2 hangs');
+        assert.equal(snap.memoryAutoReview, false);
+
+        // Background R2 eventually resolves true -> cache updates cleanly without error.
+        r2Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        await h.flush();
+        assert.equal(h.store.get('memoryAutoReview'), true, 'background R2 must still converge cache after read() deadline');
+
+        // Positive control: early completion before deadline clears timer cleanly and returns R3 value.
+        const read2 = h.store.read();
+        await h.flush();
+        h.pendingByEndpoint.shotGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        h.pendingByEndpoint.strongGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        h.pendingByEndpoint.reviewGet.shift().resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) });
+        const core2 = h.pendingByEndpoint.coreGet.shift();
+        await h.flush();
+        h.deliverStoreSync('memoryAutoReview', false, 703);
+        await h.flush();
+        const r3Get = h.pendingByEndpoint.reviewGet.shift();
+        core2.resolve({ ok: true, status: 200, json: () => Promise.resolve({ disableTts: false }) });
+        await h.flush();
+        const earlyTimer = Array.from(h.activeTimers.entries()).find(([, t]) => t.ms === 5000);
+        assert.ok(earlyTimer);
+        const [earlyTimerId] = earlyTimer;
+        r3Get.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) });
+        const snap2 = await read2;
+        assert.equal(snap2.memoryAutoReview, false);
+        assert.equal(h.clearedTimers.has(earlyTimerId), true, 'early completion must clear deadline timer without leaking');
+    }
+});

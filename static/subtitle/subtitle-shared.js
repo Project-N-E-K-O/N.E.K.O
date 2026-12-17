@@ -697,6 +697,9 @@
         if (hasOwn(effectivePatch, 'subtitlePanelPosition')) {
             next.subtitlePanelPosition = normalizePanelPosition(effectivePatch.subtitlePanelPosition);
         }
+        var isRemoteSyncSource = source === 'subtitle-bus-sync'
+            || source === 'subtitle-storage-sync'
+            || source === 'app-settings-sync';
         if (hasOwn(effectivePatch, 'subtitlePanelLocked') || hasOwn(effectivePatch, 'subtitleInteractionPassthrough')) {
             var hasPanelLocked = hasOwn(effectivePatch, 'subtitlePanelLocked');
             var hasInteractionPassthrough = hasOwn(effectivePatch, 'subtitleInteractionPassthrough');
@@ -705,7 +708,7 @@
             }
             if (hasInteractionPassthrough) {
                 next.subtitleInteractionPassthrough = effectivePatch.subtitleInteractionPassthrough !== false;
-            } else if (hasPanelLocked) {
+            } else if (hasPanelLocked && !isRemoteSyncSource) {
                 next.subtitleInteractionPassthrough = next.subtitlePanelLocked;
             }
         }
@@ -766,6 +769,9 @@
                     : saveFallbackEarly;
                 var normPsTok = normalizeSubtitleWriteToken(rawPsTok);
                 if (!normPsTok) continue;
+                if (subtitleTokenOutranks(knownSubtitleKeyWrites[psKey], normPsTok)) {
+                    continue;
+                }
                 if (subtitleTokenOutranks(normPsTok, knownSubtitleKeyWrites[psKey])) {
                     knownSubtitleKeyWrites[psKey] = normPsTok;
                 }
@@ -796,9 +802,11 @@
                     var asmKeys = Object.keys(appSaveMetaEntries);
                     for (var am = 0; am < asmKeys.length; am += 1) {
                         var asmKey = asmKeys[am];
+                        var asmToken = appSaveMetaEntries[asmKey];
+                        var asmDiskToken = unchangedSaveMetaSnapshot.keyWrites[asmKey];
                         if (incomingSubtitleLegacyKeyMatchesStorage(asmKey, next[asmKey])
-                            && canonicalSubtitleKeyMatchesStorage(asmKey, next[asmKey], unchangedSaveMetaSnapshot)) {
-                            matchedSaveMeta[asmKey] = appSaveMetaEntries[asmKey];
+                            && subtitleTokenOutranks(asmToken, asmDiskToken)) {
+                            matchedSaveMeta[asmKey] = asmToken;
                             hasMatchedSaveMeta = true;
                         }
                     }
@@ -865,9 +873,11 @@
                     for (var usk = 0; usk < unchangedSaveKeys.length; usk += 1) {
                         var uKey = unchangedSaveKeys[usk];
                         if (hasOwn(saveWriteResults, uKey)) continue;
+                        var uToken = appSaveMetaEntries[uKey];
+                        var uDiskToken = unchangedChangedSaveMeta.keyWrites[uKey];
                         if (incomingSubtitleLegacyKeyMatchesStorage(uKey, next[uKey])
-                            && canonicalSubtitleKeyMatchesStorage(uKey, next[uKey], unchangedChangedSaveMeta)) {
-                            saveMetaEntries[uKey] = appSaveMetaEntries[uKey];
+                            && subtitleTokenOutranks(uToken, uDiskToken)) {
+                            saveMetaEntries[uKey] = uToken;
                             hasSaveMetaEntries = true;
                         }
                     }
@@ -1477,17 +1487,11 @@
         if (hasOwn(rawPatch, 'subtitlePanelPosition')) {
             normalized.subtitlePanelPosition = normalizePanelPosition(rawPatch.subtitlePanelPosition);
         }
-        if (hasOwn(rawPatch, 'subtitlePanelLocked') || hasOwn(rawPatch, 'subtitleInteractionPassthrough')) {
-            var hasPanelLocked = hasOwn(rawPatch, 'subtitlePanelLocked');
-            var hasInteractionPassthrough = hasOwn(rawPatch, 'subtitleInteractionPassthrough');
-            if (hasPanelLocked) {
-                normalized.subtitlePanelLocked = !!rawPatch.subtitlePanelLocked;
-            }
-            if (hasInteractionPassthrough) {
-                normalized.subtitleInteractionPassthrough = rawPatch.subtitleInteractionPassthrough !== false;
-            } else if (hasPanelLocked) {
-                normalized.subtitleInteractionPassthrough = normalized.subtitlePanelLocked;
-            }
+        if (hasOwn(rawPatch, 'subtitlePanelLocked')) {
+            normalized.subtitlePanelLocked = !!rawPatch.subtitlePanelLocked;
+        }
+        if (hasOwn(rawPatch, 'subtitleInteractionPassthrough')) {
+            normalized.subtitleInteractionPassthrough = rawPatch.subtitleInteractionPassthrough !== false;
         }
         if (hasOwn(rawPatch, 'subtitleDanmakuMode')) {
             normalized.subtitleDanmakuMode = !!rawPatch.subtitleDanmakuMode;

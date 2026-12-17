@@ -2901,33 +2901,73 @@ test('1B-B1c C9 deferred reconciliation in app-settings.js replays remote update
     assert.equal(env.S.proactiveVisionEnabled, false, 'C9: deferred remote update must reconcile after pending settles');
   }
 
-  // Case 2: Alias pending (privacyMode maps to proactiveVisionEnabled) with newer local write:
-  // older remote snapshot must NOT clobber newer local write when pending settles!
+  // Case 2: Alias pending (privacyMode maps to proactiveVisionEnabled):
+  // (a) acceptable remote snapshot MUST be deferred while ONLY privacyMode is pending,
+  //     and settling privacyMode adopts it when no newer local write intervened;
+  // (b) if a newer local write arrives before privacyMode settles, deferred replay MUST enforce
+  //     provenance and preserve the newer local write!
   {
-    const env = createPendingEnv();
+    // (a) Positive alias-deferral control: acceptable remote writeId > localWriteId is held while
+    // ONLY privacyMode is pending, then adopted when privacyMode settles.
+    const envHold = createPendingEnv();
     await new Promise((r) => setImmediate(r));
     await new Promise((r) => setImmediate(r));
-    // Local window saves proactiveVisionEnabled=false with a newer local write token.
-    env.S.proactiveVisionEnabled = false;
-    env.mod.saveSettings({ skipServerSync: true, explicitSharedKeys: ['proactiveVisionEnabled'] });
-    const localSaved = JSON.parse(env.storage.get('project_neko_settings'));
-    const localWriteId = localSaved._sharedWriteMeta.writeId;
+    envHold.S.proactiveVisionEnabled = false;
+    envHold.mod.saveSettings({ skipServerSync: true, explicitSharedKeys: ['proactiveVisionEnabled'] });
+    const baseSaved = JSON.parse(envHold.storage.get('project_neko_settings'));
+    const baseWriteId = baseSaved._sharedWriteMeta.writeId;
 
-    env.pendingKeys.add('privacyMode');
-    env.deliverStorage({
+    envHold.pendingKeys.add('privacyMode');
+    envHold.deliverStorage({
       proactiveVisionEnabled: true,
       _sharedWriteMeta: {
-        writerId: 'peer-win-B',
-        writeId: localWriteId - 10,
+        writerId: 'peer-win-B-hold',
+        writeId: baseWriteId + 10,
         changedKeys: ['proactiveVisionEnabled'],
         knownKeyWrites: {
-          proactiveVisionEnabled: { writeId: localWriteId - 10, writerId: 'peer-win-B' },
+          proactiveVisionEnabled: { writeId: baseWriteId + 10, writerId: 'peer-win-B-hold' },
         },
         hydrated: true,
         serverMerged: true,
       },
     });
-    assert.equal(env.S.proactiveVisionEnabled, false);
+    assert.equal(envHold.S.proactiveVisionEnabled, false, 'C9: acceptable remote update must be held while ONLY privacyMode alias is pending');
+    envHold.settleKey('privacyMode', true, true);
+    assert.equal(envHold.S.proactiveVisionEnabled, true, 'C9: settling privacyMode alias must replay held remote update when no newer local write occurred');
+
+    // (b) Provenance guard on deferred replay: acceptable remote update enters pending queue via
+    // privacyMode alias, then a newer local write occurs BEFORE settle -> replay must NOT clobber it!
+    const env = createPendingEnv();
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    env.S.proactiveVisionEnabled = false;
+    env.mod.saveSettings({ skipServerSync: true, explicitSharedKeys: ['proactiveVisionEnabled'] });
+    const localSaved1 = JSON.parse(env.storage.get('project_neko_settings'));
+    const localWriteId1 = localSaved1._sharedWriteMeta.writeId;
+
+    env.pendingKeys.add('privacyMode');
+    const acceptableRemoteWriteId = localWriteId1 + 10;
+    env.deliverStorage({
+      proactiveVisionEnabled: true,
+      _sharedWriteMeta: {
+        writerId: 'peer-win-B',
+        writeId: acceptableRemoteWriteId,
+        changedKeys: ['proactiveVisionEnabled'],
+        knownKeyWrites: {
+          proactiveVisionEnabled: { writeId: acceptableRemoteWriteId, writerId: 'peer-win-B' },
+        },
+        hydrated: true,
+        serverMerged: true,
+      },
+    });
+    assert.equal(env.S.proactiveVisionEnabled, false, 'C9: acceptable remote update must wait on privacyMode alias instead of applying immediately');
+
+    // Before privacyMode settles, a newer local write (writeId > acceptableRemoteWriteId) commits false.
+    env.S.proactiveVisionEnabled = false;
+    env.mod.saveSettings({ skipServerSync: true, explicitSharedKeys: ['proactiveVisionEnabled'] });
+    const localSaved2 = JSON.parse(env.storage.get('project_neko_settings'));
+    assert.ok(localSaved2._sharedWriteMeta.writeId > acceptableRemoteWriteId, 'newer local write must outrank deferred remote writeId');
+
     env.settleKey('privacyMode', true, true);
     assert.equal(env.S.proactiveVisionEnabled, false, 'C9: deferred replay must still enforce provenance and preserve newer local write');
   }
@@ -4325,20 +4365,35 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
   }
 
   // (1D) Unrelated save hitting 412 Conflict after prior confirmed write at rev 1 + subtitle-bus-sync:
-  // 412 merge MUST NOT overwrite subtitleEnabled/userLanguage with stale rev 2 values.
+  // 412 merge MUST NOT overwrite subtitleEnabled/userLanguage with stale rev 2 values, and the retry POST
+  // MUST carry If-Match from the 412 response together with proactiveChatEnabled=false and preserved subtitle values.
   {
-    let postCount = 0;
+    let phase = 'boot';
+    let conflictPostAttempt = 0;
+    let retryPostReq = null;
+    let resolveRetryPost = null;
     const env = createServerSyncEnv([], (url, init) => {
       if (url.includes('/api/config/conversation-settings')) {
         if (!init.method || init.method === 'GET') {
           return Promise.resolve(makeJsonResponse(200, {
             success: true,
             revision: 1,
-            settings: { subtitleEnabled: true, userLanguage: 'zh', proactiveChatEnabled: true },
+            settings: {
+              subtitleEnabled: true,
+              userLanguage: 'zh',
+              proactiveChatEnabled: true,
+              proactiveChatInterval: 30,
+            },
           }, '"conversation-settings-1"'));
         }
-        postCount += 1;
-        if (postCount === 1) {
+        if (phase === 'boot') {
+          return Promise.resolve(makeJsonResponse(200, {
+            success: true,
+            revision: 1,
+            settings: JSON.parse(init.body || '{}'),
+          }, '"conversation-settings-1"'));
+        }
+        if (phase === 'confirm-rev1') {
           // Confirm local write of subtitleEnabled=false, userLanguage='en' at rev 1.
           return Promise.resolve(makeJsonResponse(200, {
             success: true,
@@ -4346,8 +4401,9 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
             settings: { subtitleEnabled: false, userLanguage: 'en', proactiveChatEnabled: true },
           }, '"conversation-settings-1"'));
         }
-        if (postCount === 2) {
-          // Unrelated proactiveChatEnabled save hits 412 with server rev 2 holding stale false/'en'.
+        conflictPostAttempt += 1;
+        if (conflictPostAttempt === 1) {
+          // Unrelated proactiveChatEnabled=false save hits 412 with server rev 2 holding stale false/'en'/true.
           return Promise.resolve(makeJsonResponse(412, {
             success: false,
             error: 'conflict',
@@ -4355,16 +4411,19 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
             settings: { subtitleEnabled: false, userLanguage: 'en', proactiveChatEnabled: true },
           }, '"conversation-settings-2"'));
         }
-        return Promise.resolve(makeJsonResponse(200, {
-          success: true,
-          revision: 3,
-          settings: { subtitleEnabled: true, userLanguage: 'ja', proactiveChatEnabled: false },
-        }, '"conversation-settings-3"'));
+        retryPostReq = {
+          headers: Object.assign({}, init.headers || {}),
+          body: JSON.parse(init.body || '{}'),
+        };
+        return new Promise((resolve) => {
+          resolveRetryPost = resolve;
+        });
       }
       return Promise.resolve(makeJsonResponse(200, { success: true }));
     });
     await env.flushMicrotasks();
 
+    phase = 'confirm-rev1';
     env.win.appState.subtitleEnabled = false;
     env.win.appState.userLanguage = 'en';
     env.win.saveNEKOSettings();
@@ -4375,12 +4434,28 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
     assert.equal(env.win.appState.subtitleEnabled, true);
     assert.equal(env.win.appState.userLanguage, 'ja');
 
-    // Unrelated edit triggers 412 Conflict -> must preserve true / 'ja'!
+    // Unrelated edit triggers 412 Conflict -> pause retry POST to assert If-Match & payload BEFORE resolving!
+    phase = 'conflict-save';
+    env.win.proactiveChatEnabled = false;
     env.win.appState.proactiveChatEnabled = false;
     env.win.saveNEKOSettings();
     await env.flushMicrotasks();
 
-    assert.ok(postCount >= 3, '412 must retry after merge');
+    assert.equal(conflictPostAttempt, 2, '412 must issue retry POST after merge');
+    assert.ok(retryPostReq && typeof resolveRetryPost === 'function', 'retry POST must be paused for inspection');
+    assert.equal(retryPostReq.headers['If-Match'], '"conversation-settings-2"', '412 retry POST must send rev 2 ETag from 412 response');
+    assert.equal(retryPostReq.body.proactiveChatEnabled, false, '412 retry POST must include new proactiveChatEnabled=false');
+    assert.equal(retryPostReq.body.subtitleEnabled, true, '412 retry POST must preserve subtitle-bus-sync subtitleEnabled=true');
+    assert.equal(retryPostReq.body.userLanguage, 'ja', '412 retry POST must preserve subtitle-bus-sync userLanguage=ja');
+
+    resolveRetryPost(makeJsonResponse(200, {
+      success: true,
+      revision: 3,
+      settings: retryPostReq.body,
+    }, '"conversation-settings-3"'));
+    await env.flushMicrotasks();
+
+    assert.equal(env.win.appState.proactiveChatEnabled, false);
     assert.equal(env.win.appState.subtitleEnabled, true, '412 merge must preserve subtitle-bus-sync subtitleEnabled');
     assert.equal(env.win.appState.userLanguage, 'ja', '412 merge must preserve subtitle-bus-sync userLanguage');
     assert.equal(env.storage.get('subtitleEnabled'), 'true');
@@ -4665,7 +4740,12 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
     assert.equal(env.storage.get('neko_subtitle_sync_meta_v1:userLanguage'), undefined, 'boot GET with writtenAuthKeys leaves userLanguage disk meta absent so memory seed is exercised');
 
     const storeNotifs = [];
-    env.win.NekoSettingsStore.subscribe((ev) => storeNotifs.push({ key: ev.key, value: ev.value, external: ev.external }));
+    env.win.NekoSettingsStore.subscribe((ev) => storeNotifs.push({
+      key: ev.key,
+      value: ev.value,
+      external: ev.external,
+      appStateUserLanguage: env.win.appState.userLanguage,
+    }));
 
     // (a) Stale Bus message (writeId 200 < 500) + unversioned positive control subtitleOpacity=66.
     env.deliverSubtitleBus({ userLanguage: 'en', subtitleOpacity: 66 }, 200, 'SUB-OLD');
@@ -4715,7 +4795,7 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
     assert.equal(env.win.NekoSettingsStore.get('userLanguage'), 'ko');
     assert.deepEqual(
       storeNotifs.filter((e) => e.key === 'userLanguage'),
-      [{ key: 'userLanguage', value: 'ko', external: true }],
+      [{ key: 'userLanguage', value: 'ko', external: true, appStateUserLanguage: 'ko' }],
       'app-settings.js must notify NekoSettingsStore AFTER updating S.userLanguage',
     );
   }
@@ -5093,6 +5173,88 @@ test('1B-B1c Round 5 regression (#778 P1 #1 & #2): subtitle-bus-sync increments 
     });
     assert.equal(envA3.win.appState.userLanguage, 'ja', 'PROBE A3: rev=2 must NOT revert unconfirmed storage writeId=200');
     assert.equal(envA3.win.nekoSubtitleShared.getSettings().userLanguage, 'ja');
+
+    // PROBE A4 (pc=4955564305): current per-key record neko_subtitle_sync_meta_v1:userLanguage ({ token, value })
+    // with same value 'ja' and newer token 250 > 100 MUST emit 1 subtitle event, 0 NekoSettingsStore notifications,
+    // 0 duplicate events on follow-up Bus at same token 250, and shield against delayed rev=2 snapshot!
+    const envA4 = createServerSyncEnv([
+      ['userLanguage', 'ja'],
+      ['neko_subtitle_sync_meta_v1:userLanguage', JSON.stringify({ token: { writeId: 100, writerId: 'APP-A4' }, value: 'ja' })],
+      ['project_neko_settings', JSON.stringify({
+        subtitleEnabled: false,
+        userLanguage: 'ja',
+        proactiveChatEnabled: true,
+        _sharedWriteMeta: {
+          writerId: 'APP-MERGE-A4',
+          writeId: 120,
+          changedKeys: [],
+          knownKeyWrites: { userLanguage: { writeId: 100, writerId: 'APP-A4', confirmedRevision: 1 } },
+          serverKeyRevisions: { userLanguage: 1 },
+          serverRevision: 1,
+          serverAuthoritativeKeys: ['userLanguage', 'proactiveChatEnabled'],
+          hydrated: true,
+          serverMerged: true,
+        },
+      })],
+    ], (url, init) => {
+      if (url.includes('/api/config/conversation-settings') && (!init.method || init.method === 'GET')) {
+        return Promise.resolve(makeJsonResponse(200, {
+          success: true,
+          revision: 1,
+          settings: { subtitleEnabled: false, userLanguage: 'ja', proactiveChatEnabled: true },
+        }, '"conversation-settings-1"'));
+      }
+      return Promise.resolve(makeJsonResponse(200, { success: true }));
+    });
+    await envA4.flushMicrotasks();
+    const eventsA4 = [];
+    const storeNotifsA4 = [];
+    envA4.win.addEventListener('neko-subtitle-settings-change', (ev) => eventsA4.push(ev.detail));
+    envA4.win.NekoSettingsStore.subscribe((ev) => {
+      if (ev.key === 'userLanguage') storeNotifsA4.push(ev);
+    });
+
+    const perKeyRecordA4 = JSON.stringify({
+      token: { writeId: 250, writerId: 'SUB-PEER-A4' },
+      value: 'ja',
+    });
+    envA4.storage.set('neko_subtitle_sync_meta_v1:userLanguage', perKeyRecordA4);
+    envA4.win.dispatchEvent({
+      type: 'storage',
+      key: 'neko_subtitle_sync_meta_v1:userLanguage',
+      newValue: perKeyRecordA4,
+      storageArea: envA4.localStorageObj,
+    });
+    assert.equal(eventsA4.length, 1, 'PROBE A4: per-key record storage event with newer token=250 must emit 1 subtitle event');
+    assert.equal(eventsA4[0].source, 'subtitle-storage-sync');
+    assert.equal(eventsA4[0].keyWriteTokens.userLanguage.writeId, 250);
+    assert.equal(storeNotifsA4.length, 0, 'PROBE A4: same-value per-key token refresh must emit 0 NekoSettingsStore notifications');
+
+    envA4.deliverSubtitleBus({ userLanguage: 'ja' }, 250, 'SUB-PEER-A4');
+    assert.equal(eventsA4.length, 1, 'PROBE A4: follow-up Bus at same token=250 must emit 0 duplicate subtitle events');
+    assert.equal(storeNotifsA4.length, 0, 'PROBE A4: follow-up Bus at same token=250 must emit 0 store notifications');
+
+    envA4.win.dispatchEvent({
+      type: 'storage',
+      key: 'project_neko_settings',
+      newValue: JSON.stringify({
+        userLanguage: 'en',
+        proactiveChatEnabled: true,
+        _sharedWriteMeta: {
+          writerId: 'WIN-REV2-A4',
+          writeId: 600,
+          changedKeys: [],
+          knownKeyWrites: {},
+          serverKeyRevisions: { userLanguage: 2 },
+          serverRevision: 2,
+          serverAuthoritativeKeys: ['userLanguage', 'proactiveChatEnabled'],
+          hydrated: true,
+          serverMerged: true,
+        },
+      }),
+    });
+    assert.equal(envA4.win.appState.userLanguage, 'ja', 'PROBE A4: rev=2 must NOT revert unconfirmed per-key storage writeId=250');
+    assert.equal(envA4.win.nekoSubtitleShared.getSettings().userLanguage, 'ja');
   }
 });
 
@@ -5324,26 +5486,38 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #5/#6/Outside-diff & cloud-pr-review 
     assert.equal(postedBodies[0].userLanguage, 'ja');
     const retryTimersBefore = Array.from(env.activeTimers.entries()).filter(([, t]) => t.ms >= 1000);
     assert.equal(retryTimersBefore.length, 1, 'failed POST must schedule retry timer');
+    const originalRetryTimerId = retryTimersBefore[0][0];
 
     // (B1) Same-value Bus token refresh (ja @ higher writeId) -> MUST NOT cancel retry timer or clear pending!
     const nextWid1 = env.win.nekoSubtitleShared.getLatestWriteId() + 100;
     env.deliverSubtitleBus({ userLanguage: 'ja' }, nextWid1, 'SUB-PEER-1');
     const retryTimersAfterBus = Array.from(env.activeTimers.entries()).filter(([, t]) => t.ms >= 1000);
     assert.equal(retryTimersAfterBus.length, 1, 'same-value subtitle-bus-sync refresh must NOT cancel failed POST retry');
+    assert.equal(retryTimersAfterBus[0][0], originalRetryTimerId, 'same-value Bus refresh must preserve original retry timer');
 
-    // (B2) Same-value storage token refresh (ja @ even higher writeId) -> MUST NOT cancel retry timer!
+    // (B2) Same-value per-key storage token refresh (neko_subtitle_sync_meta_v1:userLanguage @ even higher writeId) ->
+    // MUST actually deliver subtitle-storage-sync event at nextWid2 AND preserve exact original retry timer!
+    const b2SubtitleEvents = [];
+    env.win.addEventListener('neko-subtitle-settings-change', (ev) => b2SubtitleEvents.push(ev.detail));
     const nextWid2 = env.win.nekoSubtitleShared.getLatestWriteId() + 200;
-    const metaRaw = JSON.stringify({ version: 1, keyWrites: { userLanguage: { writeId: nextWid2, writerId: 'SUB-PEER-2' } } });
+    const perKeyRaw = JSON.stringify({
+      token: { writeId: nextWid2, writerId: 'SUB-PEER-2' },
+      value: 'ja',
+    });
     env.storage.set('userLanguage', 'ja');
-    env.storage.set('neko_subtitle_sync_meta_v1', metaRaw);
+    env.storage.set('neko_subtitle_sync_meta_v1:userLanguage', perKeyRaw);
     env.win.dispatchEvent({
       type: 'storage',
-      key: 'neko_subtitle_sync_meta_v1',
-      newValue: metaRaw,
+      key: 'neko_subtitle_sync_meta_v1:userLanguage',
+      newValue: perKeyRaw,
       storageArea: env.localStorageObj,
     });
+    assert.equal(b2SubtitleEvents.length, 1, 'B2: newer per-key subtitle-storage-sync token must actually be applied, not ignored');
+    assert.equal(b2SubtitleEvents[0].source, 'subtitle-storage-sync');
+    assert.equal(b2SubtitleEvents[0].keyWriteTokens.userLanguage.writeId, nextWid2);
     const retryTimersAfterStorage = Array.from(env.activeTimers.entries()).filter(([, t]) => t.ms >= 1000);
     assert.equal(retryTimersAfterStorage.length, 1, 'same-value subtitle-storage-sync refresh must NOT cancel failed POST retry');
+    assert.equal(retryTimersAfterStorage[0][0], originalRetryTimerId, 'B2: original retry timer must remain untouched (not replaced)');
 
     // Server recovers and retry timer fires -> POSTs userLanguage='ja' successfully!
     failPosts = false;
@@ -5461,6 +5635,63 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #5/#6/Outside-diff & cloud-pr-review 
     await env.flushMicrotasks();
     assert.equal(postHeaders.length, 1);
     assert.equal(postHeaders[0]['If-Match'], '"conversation-settings-4"');
+
+    // (C2) pc=4955564318: isolated environment proving partially-filtered peer rev 3 snapshot ITSELF
+    // advances CAS ETag to rev 3 BEFORE any rev 3 GET runs!
+    const c2PostHeaders = [];
+    let c2GetCount = 0;
+    const envC2 = createR10Env([], (url, init) => {
+      if (url.includes('/api/config/conversation-settings')) {
+        if (!init.method || init.method === 'GET') {
+          c2GetCount += 1;
+          return Promise.resolve(makeJsonResponse(200, {
+            success: true,
+            revision: 2,
+            settings: { userLanguage: 'zh', proactiveChatEnabled: true, subtitleEnabled: false },
+          }, '"conversation-settings-2"'));
+        }
+        c2PostHeaders.push(Object.assign({}, init.headers || {}));
+        return Promise.resolve(makeJsonResponse(200, {
+          success: true,
+          revision: 4,
+          settings: JSON.parse(init.body),
+        }, '"conversation-settings-4"'));
+      }
+      return Promise.resolve(makeJsonResponse(200, { success: true }));
+    });
+    await envC2.flushMicrotasks();
+    assert.equal(c2GetCount, 1);
+
+    const c2WidJa = envC2.win.nekoSubtitleShared.getLatestWriteId() + 100;
+    envC2.deliverSubtitleBus({ userLanguage: 'ja' }, c2WidJa, 'SUB-C2');
+    envC2.win.dispatchEvent({
+      type: 'storage',
+      key: 'project_neko_settings',
+      newValue: JSON.stringify({
+        userLanguage: 'ja',
+        proactiveChatEnabled: true,
+        subtitleEnabled: false,
+        _sharedWriteMeta: {
+          writerId: 'PEER-REV3-C2',
+          writeId: c2WidJa + 50,
+          changedKeys: [],
+          knownKeyWrites: {},
+          serverKeyRevisions: { userLanguage: 3, proactiveChatEnabled: 3, subtitleEnabled: 3 },
+          serverRevision: 3,
+          serverAuthoritativeKeys: ['userLanguage', 'proactiveChatEnabled', 'subtitleEnabled'],
+          hydrated: true,
+          serverMerged: true,
+        },
+      }),
+    });
+    // Trigger local save BEFORE any rev 3 GET -> first POST MUST already use If-Match rev 3!
+    envC2.win.proactiveChatEnabled = false;
+    envC2.win.appState.proactiveChatEnabled = false;
+    envC2.win.saveNEKOSettings();
+    await envC2.flushMicrotasks();
+    assert.equal(c2GetCount, 1, 'C2: no extra GET ran before save');
+    assert.equal(c2PostHeaders.length, 1);
+    assert.equal(c2PostHeaders[0]['If-Match'], '"conversation-settings-3"', 'C2: partially-filtered peer rev 3 snapshot must directly advance CAS If-Match to rev 3');
   }
 
   // (D) cloud-pr-review R1 optional #2 (app-settings.js:4207): legacy meta-less snapshot must NOT overwrite
@@ -5500,5 +5731,469 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #5/#6/Outside-diff & cloud-pr-review 
     assert.equal(env.win.appState.subtitleEnabled, true, 'meta-less legacy snapshot must NOT diverge appState.subtitleEnabled from nekoSubtitleShared');
     assert.equal(env.win.nekoSubtitleShared.getSettings().subtitleEnabled, true);
     assert.equal(env.win.appState.proactiveChatEnabled, false, 'positive control: non-subtitle key in legacy snapshot still applies');
+  }
+});
+
+test('1B-B1c Round 15 (#4950 cloud-pr-review pc=4955518168 & CodeRabbit R3 pc=4955564258): subtitleBridge IPC persistence after cross-window baseline roll AND pre-pending subtitle token filtering', async () => {
+  const storeSrc = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings-store.js'),
+    'utf8',
+  );
+  const subtitleSharedSrc = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle-shared.js'),
+    'utf8',
+  );
+  const settingsSrc = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'static', 'app', 'app-settings.js'),
+    'utf8',
+  );
+  const subtitleSrc = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'static', 'subtitle', 'subtitle.js'),
+    'utf8',
+  );
+
+  function makeJsonResponse(status, body, etag) {
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      headers: {
+        get(name) {
+          return String(name).toLowerCase() === 'etag' ? (etag || null) : null;
+        },
+      },
+      json: async () => body,
+    };
+  }
+
+  function createFullSubtitleEnv(fetchHandler, extraOpts = {}) {
+    const storage = new Map(extraOpts.initialStorage || []);
+    const listeners = new Map();
+    const busSubscriptions = new Map();
+    const activeTimers = new Map();
+    const clearedTimers = new Set();
+    let nextTimerId = 1;
+
+    const localStorageObj = {
+      getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+      setItem(k, v) { storage.set(k, String(v)); },
+      removeItem(k) { storage.delete(k); },
+    };
+
+    const sandbox = {
+      console: { log() {}, warn() {}, error() {}, debug() {}, info() {} },
+      CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init ? init.detail : undefined; } },
+      navigator: { language: 'zh-CN' },
+      AbortController,
+      setInterval() { return 0; },
+      clearInterval() {},
+      setTimeout(fn, ms) {
+        const id = nextTimerId++;
+        activeTimers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout(id) {
+        if (activeTimers.has(id)) {
+          activeTimers.delete(id);
+          clearedTimers.add(id);
+        }
+      },
+      document: {
+        readyState: 'complete',
+        visibilityState: 'visible',
+        body: { classList: { contains() { return false; }, add() {}, remove() {}, toggle() {} } },
+        getElementById() { return null; },
+        querySelector() { return null; },
+        addEventListener() {},
+      },
+      localStorage: localStorageObj,
+      fetch(url, init) {
+        return fetchHandler(String(url), init || {});
+      },
+    };
+    sandbox.window = {
+      location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+      appState: Object.assign(
+        { subtitleEnabled: true, userLanguage: 'zh', proactiveChatEnabled: true, focusModeEnabled: false, settingsHydrated: false },
+        extraOpts.initialAppState || {},
+      ),
+      appConst: {},
+      appUtils: { mapRenderQualityToFollowPerf() { return 'medium'; } },
+      localStorage: localStorageObj,
+      nekoCrossWindowBus: {
+        subscribe(topic, fn) {
+          if (!busSubscriptions.has(topic)) busSubscriptions.set(topic, []);
+          busSubscriptions.get(topic).push(fn);
+          return () => {};
+        },
+        publish() { return { ok: true }; },
+      },
+      scheduleProactiveChat() {},
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      dispatchEvent(ev) {
+        (listeners.get(ev.type) || []).slice().forEach((fn) => fn(ev));
+        return true;
+      },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(storeSrc, sandbox, { filename: 'app-settings-store.js' });
+    vm.runInContext(subtitleSharedSrc, sandbox, { filename: 'subtitle-shared.js' });
+    if (extraOpts.loadSubtitleFirst) {
+      vm.runInContext(subtitleSrc, sandbox, { filename: 'subtitle.js' });
+      vm.runInContext(settingsSrc, sandbox, { filename: 'app-settings.js' });
+    } else {
+      vm.runInContext(settingsSrc, sandbox, { filename: 'app-settings.js' });
+      vm.runInContext(subtitleSrc, sandbox, { filename: 'subtitle.js' });
+    }
+
+    const deliverSubtitleBus = (patch, writeId, writerId = 'SUB-WIN-STANDALONE') => {
+      const payload = { kind: 'subtitle-settings', persist: true, patch };
+      if (writeId !== null && writeId !== undefined) payload.meta = { writeId, writerId };
+      for (const fn of busSubscriptions.get('settings-sync') || []) {
+        fn({ payload });
+      }
+    };
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 8; i += 1) {
+        await new Promise((r) => setImmediate(r));
+      }
+    };
+    return {
+      win: sandbox.window,
+      storage,
+      localStorageObj,
+      activeTimers,
+      clearedTimers,
+      deliverSubtitleBus,
+      flushMicrotasks,
+    };
+  }
+
+  // (A) pc=4955518168: Standalone subtitle window writes via storage/Bus BEFORE Electron IPC reaches Pet ->
+  // Pet's neko-subtitle-settings-change rolls _settingsBaseline to the new value ->
+  // Pet IPC calls subtitleBridge.setUserLanguage('ja') / setSubtitleEnabled(false) + saveSettings() ->
+  // MUST STILL mark key dirty/pending, POST to /api/config/conversation-settings, stamp changedKeys,
+  // and schedule retry if POST fails! Also verifies boot GET merge does NOT spuriously mark dirty or POST.
+  {
+    const postedBodies = [];
+    let failNextPost = false;
+    let rev = 1;
+    const env = createFullSubtitleEnv((url, init) => {
+      if (url.includes('/api/config/conversation-settings')) {
+        if (!init.method || init.method === 'GET') {
+          return Promise.resolve(makeJsonResponse(200, {
+            success: true,
+            revision: rev,
+            settings: { subtitleEnabled: true, userLanguage: 'zh', proactiveChatEnabled: true },
+          }, `"conversation-settings-${rev}"`));
+        }
+        const parsed = JSON.parse(init.body || '{}');
+        postedBodies.push(parsed);
+        if (failNextPost) {
+          return Promise.resolve(makeJsonResponse(500, { success: false, error: 'db_down' }));
+        }
+        rev += 1;
+        return Promise.resolve(makeJsonResponse(200, {
+          success: true,
+          revision: rev,
+          settings: parsed,
+        }, `"conversation-settings-${rev}"`));
+      }
+      return Promise.resolve(makeJsonResponse(200, { success: true }));
+    }, { loadSubtitleFirst: true });
+
+    await env.flushMicrotasks();
+    assert.equal(postedBodies.length, 0, 'boot GET merge calling subtitleBridge with persist:false must NOT trigger POST');
+    assert.equal(env.win.appState.subtitleEnabled, true);
+    assert.equal(env.win.appState.userLanguage, 'zh');
+
+    // Control: unrelated save right after boot GET must NOT falsely mark subtitleEnabled/userLanguage changed!
+    env.win.proactiveChatEnabled = false;
+    env.win.appState.proactiveChatEnabled = false;
+    env.win.appSettings.saveSettings();
+    await env.flushMicrotasks();
+    const afterUnrelated = JSON.parse(env.storage.get('project_neko_settings') || '{}');
+    assert.equal((afterUnrelated._sharedWriteMeta.changedKeys || []).includes('subtitleEnabled'), false);
+    assert.equal((afterUnrelated._sharedWriteMeta.changedKeys || []).includes('userLanguage'), false);
+    postedBodies.length = 0;
+
+    // Case A1 (post-merge setUserLanguage): subtitle-storage-sync arrives FIRST rolling baseline to 'ja',
+    // then Electron IPC invokes subtitleBridge.setUserLanguage('ja') -> MUST POST userLanguage='ja' & mark changedKeys!
+    const wid1 = env.win.nekoSubtitleShared.getLatestWriteId() + 100;
+    const perKeyJa = JSON.stringify({ token: { writeId: wid1, writerId: 'SUB-STANDALONE' }, value: 'ja' });
+    env.storage.set('userLanguage', 'ja');
+    env.storage.set('neko_subtitle_sync_meta_v1:userLanguage', perKeyJa);
+    env.win.dispatchEvent({
+      type: 'storage',
+      key: 'neko_subtitle_sync_meta_v1:userLanguage',
+      newValue: perKeyJa,
+      storageArea: env.localStorageObj,
+    });
+    assert.equal(env.win.appState.userLanguage, 'ja', 'storage event reached Pet first');
+
+    env.win.subtitleBridge.setUserLanguage('ja');
+    await env.flushMicrotasks();
+    assert.equal(postedBodies.length, 1, 'pc=4955518168: setUserLanguage after cross-window baseline roll MUST POST to server');
+    assert.equal(postedBodies[0].userLanguage, 'ja');
+    const savedA1 = JSON.parse(env.storage.get('project_neko_settings') || '{}');
+    assert.equal((savedA1._sharedWriteMeta.changedKeys || []).includes('userLanguage'), true, 'pc=4955518168: changedKeys must include userLanguage');
+
+    // Case A2 (post-merge setSubtitleEnabled(false) + saveSettings(), matching pet-window-bridge.js:344-353):
+    // subtitle-bus-sync arrives FIRST rolling baseline to false, then IPC calls setSubtitleEnabled(false) + saveSettings()!
+    postedBodies.length = 0;
+    const wid2 = env.win.nekoSubtitleShared.getLatestWriteId() + 100;
+    env.deliverSubtitleBus({ subtitleEnabled: false }, wid2, 'SUB-STANDALONE');
+    assert.equal(env.win.appState.subtitleEnabled, false);
+
+    env.win.subtitleBridge.setSubtitleEnabled(false, { source: 'subtitle-window-toggle' });
+    env.win.appSettings.saveSettings();
+    await env.flushMicrotasks();
+    assert.equal(postedBodies.length, 1, 'pc=4955518168: setSubtitleEnabled(false)+saveSettings after Bus baseline roll MUST POST to server');
+    assert.equal(postedBodies[0].subtitleEnabled, false);
+    const savedA2 = JSON.parse(env.storage.get('project_neko_settings') || '{}');
+    assert.equal((savedA2._sharedWriteMeta.changedKeys || []).includes('subtitleEnabled'), true, 'pc=4955518168: changedKeys must include subtitleEnabled');
+
+    // Case A3 (failed POST 500 + retry recovery after cross-window baseline roll):
+    postedBodies.length = 0;
+    env.activeTimers.clear();
+    failNextPost = true;
+    const wid3 = env.win.nekoSubtitleShared.getLatestWriteId() + 100;
+    env.deliverSubtitleBus({ userLanguage: 'ko' }, wid3, 'SUB-STANDALONE');
+    assert.equal(env.win.appState.userLanguage, 'ko');
+
+    env.win.subtitleBridge.setUserLanguage('ko');
+    await env.flushMicrotasks();
+    assert.equal(postedBodies.length, 1);
+    assert.equal(postedBodies[0].userLanguage, 'ko');
+    const retryEntries = Array.from(env.activeTimers.entries()).filter(([, t]) => t.ms >= 1000);
+    assert.equal(retryEntries.length, 1, 'pc=4955518168: failed POST after baseline roll must still keep userLanguage pending and arm retry');
+    failNextPost = false;
+    const [retryId, retryObj] = retryEntries[0];
+    env.activeTimers.delete(retryId);
+    retryObj.fn();
+    await env.flushMicrotasks();
+    assert.equal(postedBodies.length, 2, 'retry must re-POST userLanguage=ko upon recovery');
+    assert.equal(postedBodies[1].userLanguage, 'ko');
+  }
+
+  // Case A4 (pre-merge: boot GET still pending so _settingsMergedFromServer === false):
+  // subtitle-bus-sync sets userLanguage='ko' & subtitleEnabled=false BEFORE boot GET resolves,
+  // then IPC invokes setUserLanguage('ko') & setSubtitleEnabled(false) + saveSettings() ->
+  // MUST send dirty-only pre-merge POST and shield both keys from stale boot GET ('zh', true)!
+  {
+    let resolveBootGet = null;
+    const postedBodies = [];
+    const envPre = createFullSubtitleEnv((url, init) => {
+      if (url.includes('/api/config/conversation-settings')) {
+        if (!init.method || init.method === 'GET') {
+          return new Promise((resolve) => { resolveBootGet = resolve; });
+        }
+        const parsed = JSON.parse(init.body || '{}');
+        postedBodies.push(parsed);
+        return Promise.resolve(makeJsonResponse(200, {
+          success: true,
+          revision: 2,
+          settings: Object.assign({ subtitleEnabled: false, userLanguage: 'ko', proactiveChatEnabled: true }, parsed),
+        }, '"conversation-settings-2"'));
+      }
+      return Promise.resolve(makeJsonResponse(200, { success: true }));
+    }, { loadSubtitleFirst: true });
+
+    const widPre = envPre.win.nekoSubtitleShared.getLatestWriteId() + 100;
+    envPre.deliverSubtitleBus({ userLanguage: 'ko', subtitleEnabled: false }, widPre, 'SUB-PRE-MERGE');
+    assert.equal(envPre.win.appState.userLanguage, 'ko');
+    assert.equal(envPre.win.appState.subtitleEnabled, false);
+
+    envPre.win.subtitleBridge.setUserLanguage('ko');
+    envPre.win.subtitleBridge.setSubtitleEnabled(false, { source: 'subtitle-window-toggle' });
+    envPre.win.appSettings.saveSettings();
+    // Advance boot-GET wait gate timer (boot GET is still pending, so _settingsMergedFromServer stays false)
+    // to exercise the pre-merge dirty-only POST path!
+    for (const [tid, tobj] of Array.from(envPre.activeTimers.entries())) {
+      if (tobj.ms >= 1000) {
+        envPre.activeTimers.delete(tid);
+        tobj.fn();
+      }
+    }
+    await envPre.flushMicrotasks();
+
+    assert.ok(postedBodies.length >= 1, 'pc=4955518168 pre-merge: must emit dirty-only POST');
+    assert.equal(
+      postedBodies[0].userLanguage,
+      'ko',
+      'pc=4955518168 pre-merge: first dirty-only POST MUST include userLanguage=ko',
+    );
+    assert.equal(
+      postedBodies[0].subtitleEnabled,
+      false,
+      'pc=4955518168 pre-merge: first dirty-only POST MUST include subtitleEnabled=false',
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(postedBodies[0], 'proactiveChatEnabled'),
+      false,
+      'pc=4955518168 pre-merge: dirty-only POST must NOT leak untouched boot defaults like proactiveChatEnabled',
+    );
+
+    // Boot GET resolves late with stale rev 1 ('zh', true) -> dirty user intent MUST survive!
+    resolveBootGet(makeJsonResponse(200, {
+      success: true,
+      revision: 1,
+      settings: { subtitleEnabled: true, userLanguage: 'zh', proactiveChatEnabled: true },
+    }, '"conversation-settings-1"'));
+    await envPre.flushMicrotasks();
+    assert.equal(envPre.win.appState.userLanguage, 'ko');
+    assert.equal(envPre.win.appState.subtitleEnabled, false);
+  }
+
+  // (B) pc=4955564258: _handleIncomingSharedSettingsEvent MUST filter subtitle tokens outranked by
+  // nekoSubtitleShared BEFORE _pendingSettingsKeys supersession, and preserve pending POST retry on
+  // unconfirmed same-value peer snapshots while still cancelling retry on accepted different-value peer writes!
+  {
+    let failPosts = true;
+    const postedBodies = [];
+    const env = createFullSubtitleEnv((url, init) => {
+      if (url.includes('/api/config/conversation-settings')) {
+        if (!init.method || init.method === 'GET') {
+          return Promise.resolve(makeJsonResponse(200, {
+            success: true,
+            revision: 1,
+            settings: { subtitleEnabled: false, userLanguage: 'zh', proactiveChatEnabled: true, proactiveChatInterval: 30 },
+          }, '"conversation-settings-1"'));
+        }
+        const parsed = JSON.parse(init.body || '{}');
+        postedBodies.push(parsed);
+        if (failPosts) {
+          return Promise.resolve(makeJsonResponse(500, { success: false, error: 'db_down' }));
+        }
+        return Promise.resolve(makeJsonResponse(200, {
+          success: true,
+          revision: 2,
+          settings: parsed,
+        }, '"conversation-settings-2"'));
+      }
+      return Promise.resolve(makeJsonResponse(200, { success: true }));
+    });
+    await env.flushMicrotasks();
+    postedBodies.length = 0;
+    env.activeTimers.clear();
+
+    // Local user saves userLanguage='ja', POST fails 500 -> userLanguage pending, retry timer armed.
+    env.win.appState.userLanguage = 'ja';
+    env.win.saveNEKOSettings();
+    await env.flushMicrotasks();
+    assert.equal(postedBodies.length, 1);
+    assert.equal(postedBodies[0].userLanguage, 'ja');
+    const savedApp = JSON.parse(env.storage.get('project_neko_settings') || '{}');
+    const appWid = savedApp._sharedWriteMeta.knownKeyWrites.userLanguage.writeId;
+    const retryBefore = Array.from(env.activeTimers.entries()).filter(([, t]) => t.ms >= 1000);
+    assert.equal(retryBefore.length, 1);
+    const retryTimerId = retryBefore[0][0];
+
+    // Raise nekoSubtitleShared's token floor for userLanguage='ja' to appWid + 200 (higher than app-settings' appWid).
+    env.win.nekoSubtitleShared.updateSettings(
+      { userLanguage: 'ja' },
+      {
+        source: 'app-settings-save',
+        syncWriteTokens: { userLanguage: { writeId: appWid + 200, writerId: 'SUB-FLOOR-HIGH' } },
+      },
+    );
+
+    // (B1) Late peer project_neko_settings snapshot carries userLanguage='en' at writeId=appWid+50
+    // (outranks app-settings' appWid, BUT outranked by nekoSubtitleShared's appWid+200) ->
+    // MUST be filtered out BEFORE _pendingSettingsKeys supersession! Retry timer MUST stay armed!
+    env.win.dispatchEvent({
+      type: 'storage',
+      key: 'project_neko_settings',
+      newValue: JSON.stringify({
+        userLanguage: 'en',
+        subtitleEnabled: false,
+        proactiveChatEnabled: true,
+        _sharedWriteMeta: {
+          writerId: 'PEER-STALE-SUB',
+          writeId: appWid + 50,
+          changedKeys: ['userLanguage'],
+          knownKeyWrites: {
+            userLanguage: { writeId: appWid + 50, writerId: 'PEER-STALE-SUB' },
+          },
+          hydrated: true,
+          serverMerged: true,
+        },
+      }),
+    });
+    assert.equal(env.win.appState.userLanguage, 'ja', 'pc=4955564258: outranked peer snapshot must NOT change userLanguage');
+    assert.equal(env.clearedTimers.has(retryTimerId), false, 'pc=4955564258: outranked peer snapshot must NOT cancel pending POST retry');
+    assert.equal(env.activeTimers.has(retryTimerId), true);
+
+    // (B2) Newer unconfirmed same-value peer snapshot (userLanguage='ja' @ appWid+400, no confirmedRevision) ->
+    // MUST ALSO preserve pending POST retry!
+    env.win.dispatchEvent({
+      type: 'storage',
+      key: 'project_neko_settings',
+      newValue: JSON.stringify({
+        userLanguage: 'ja',
+        subtitleEnabled: false,
+        proactiveChatEnabled: true,
+        _sharedWriteMeta: {
+          writerId: 'PEER-SAME-UNCONFIRMED',
+          writeId: appWid + 400,
+          changedKeys: ['userLanguage'],
+          knownKeyWrites: {
+            userLanguage: { writeId: appWid + 400, writerId: 'PEER-SAME-UNCONFIRMED' },
+          },
+          hydrated: true,
+          serverMerged: true,
+        },
+      }),
+    });
+    assert.equal(env.activeTimers.has(retryTimerId), true, 'pc=4955564258: unconfirmed same-value peer snapshot must preserve retry timer');
+
+    // Recover server and fire preserved retry -> POSTs userLanguage='ja'!
+    failPosts = false;
+    const retryObj = env.activeTimers.get(retryTimerId);
+    env.activeTimers.delete(retryTimerId);
+    retryObj.fn();
+    await env.flushMicrotasks();
+    assert.equal(postedBodies.length, 2, 'pc=4955564258: preserved retry timer must re-POST userLanguage=ja');
+    assert.equal(postedBodies[1].userLanguage, 'ja');
+
+    // (B3) Control: accepted newer DIFFERENT-value peer snapshot (userLanguage='ko' @ writeId > current)
+    // DOES adopt 'ko' and cancel failed POST retry!
+    failPosts = true;
+    env.activeTimers.clear();
+    env.win.appState.userLanguage = 'en';
+    env.win.saveNEKOSettings();
+    await env.flushMicrotasks();
+    const retryB3 = Array.from(env.activeTimers.entries()).filter(([, t]) => t.ms >= 1000);
+    assert.equal(retryB3.length, 1);
+    const retryB3Id = retryB3[0][0];
+
+    const newestWid = Math.max(
+      env.win.nekoSubtitleShared.getLatestWriteId(),
+      JSON.parse(env.storage.get('project_neko_settings') || '{}')._sharedWriteMeta.writeId,
+    ) + 500;
+    env.win.dispatchEvent({
+      type: 'storage',
+      key: 'project_neko_settings',
+      newValue: JSON.stringify({
+        userLanguage: 'ko',
+        subtitleEnabled: false,
+        proactiveChatEnabled: true,
+        _sharedWriteMeta: {
+          writerId: 'PEER-SUPERSEDE',
+          writeId: newestWid,
+          changedKeys: ['userLanguage'],
+          knownKeyWrites: {
+            userLanguage: { writeId: newestWid, writerId: 'PEER-SUPERSEDE' },
+          },
+          hydrated: true,
+          serverMerged: true,
+        },
+      }),
+    });
+    assert.equal(env.win.appState.userLanguage, 'ko', 'accepted different-value peer snapshot must adopt ko');
+    assert.equal(env.clearedTimers.has(retryB3Id), true, 'accepted different-value peer snapshot must cancel pending POST retry');
   }
 });

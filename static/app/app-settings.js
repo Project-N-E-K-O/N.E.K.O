@@ -51,6 +51,7 @@
     // returned revision does not supersede the POST that acknowledged them.
     const _dirtySettingsKeys = new Set();
     const _pendingSettingsKeys = new Set();
+    const _forcedDirtySettingsKeys = new Set();
     let _crossWindowMutationVersion = 0;
     const _crossWindowKeyMutationVersions = Object.create(null);
     let _settingsBaseline = null;
@@ -807,6 +808,15 @@
      * so a toggle-and-back still leaves its key dirty (the set is monotone —
      * a key the user touched stays user-authoritative for the boot merge).
      */
+    function markUserDirtySettingsKeys(keys) {
+        if (!Array.isArray(keys)) return;
+        for (const key of keys) {
+            if (key === 'subtitleEnabled' || key === 'userLanguage') {
+                _forcedDirtySettingsKeys.add(key);
+            }
+        }
+    }
+
     function _markUserDirtySettings(options) {
         const rollBaseline = !(options && options.rollBaseline === false);
         const current = getConversationSettings();
@@ -827,6 +837,16 @@
                     _syncStoreExplicitDirty(key);
                 }
             });
+        }
+        if (_forcedDirtySettingsKeys.size > 0) {
+            for (const key of _forcedDirtySettingsKeys) {
+                if (Object.prototype.hasOwnProperty.call(current, key)) {
+                    _dirtySettingsKeys.add(key);
+                    _pendingSettingsKeys.add(key);
+                    _syncStoreExplicitDirty(key);
+                }
+            }
+            _forcedDirtySettingsKeys.clear();
         }
         if (rollBaseline) {
             _settingsBaseline = current;
@@ -902,7 +922,7 @@
             const divergedFromBaseline = !!_settingsBaseline
                 && Object.prototype.hasOwnProperty.call(_settingsBaseline, key)
                 && _settingsBaseline[key] !== snapshot[key];
-            if (_pendingSettingsKeys.has(key) || divergedFromBaseline) {
+            if (_pendingSettingsKeys.has(key) || _forcedDirtySettingsKeys.has(key) || divergedFromBaseline) {
                 keys.push(key);
             }
         });
@@ -3699,12 +3719,19 @@
                     if (Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'subtitleEnabled')
                         && window.subtitleBridge
                         && typeof window.subtitleBridge.setSubtitleEnabled === 'function') {
-                        window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled);
+                        window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {
+                            persist: false,
+                            source: 'server-settings-boot'
+                        });
                     }
                     if (Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'userLanguage')
                         && window.subtitleBridge
                         && typeof window.subtitleBridge.setUserLanguage === 'function') {
-                        window.subtitleBridge.setUserLanguage(S.userLanguage);
+                        window.subtitleBridge.setUserLanguage(S.userLanguage, {
+                            persist: false,
+                            saveSettings: false,
+                            source: 'server-settings-boot'
+                        });
                     }
                 }
                 if (!serverSnapshotOlderThanCurrent
@@ -4217,50 +4244,6 @@
                     }
                 }
             }
-            const pendingKeysToReassert = [];
-            const supersededPendingKeys = [];
-            if (meta) {
-                // Keep this as for...of: static listener-contract tests slice
-                // at the first callback terminator.
-                for (const key of _pendingSettingsKeys) {
-                    // A full snapshot carries incidental copies of every other
-                    // key. A sender-declared edit supersedes local pending
-                    // intent only when its per-key token is at least as new.
-                    const localToken = _knownSharedKeyWrites[key];
-                    const incomingIsExplicit =
-                        meta.changedKeys.indexOf(key) !== -1;
-                    const incomingCanSupersede = incomingIsExplicit
-                        && (!localToken
-                            || _sharedWriteTokenOutranks(meta, localToken)
-                            || (meta.writeId === localToken.writeId
-                                && meta.writerId === localToken.writerId));
-                    if (incomingCanSupersede) {
-                        // The other window's newer edit replaces this
-                        // window's unsaved one, so it is no longer this
-                        // window's to send: the baseline rolls to it below.
-                        // Left pending, the next unrelated save would send the
-                        // received value out as this window's explicit write.
-                        if (Object.prototype.hasOwnProperty.call(incoming, key)) {
-                            supersededPendingKeys.push(key);
-                        }
-                        continue;
-                    }
-                    if (!Object.prototype.hasOwnProperty.call(settings, key)) continue;
-                    if (Object.prototype.hasOwnProperty.call(incoming, key)) {
-                        if (incoming === settings) incoming = Object.assign({}, settings);
-                        delete incoming[key];
-                    }
-                    pendingKeysToReassert.push(key);
-                }
-                for (const key of supersededPendingKeys) {
-                    _pendingSettingsKeys.delete(key);
-                }
-                if (supersededPendingKeys.length > 0 && !_hasPendingServerSync()) {
-                    _hasFailedServerSync = false;
-                    _hasTutorialDeferredSync = false;
-                    _cancelFailedSyncRetry(true);
-                }
-            }
             const subtitleSharedForSync = window.nekoSubtitleShared;
             if (subtitleSharedForSync && typeof subtitleSharedForSync.isWriteTokenOutranked === 'function') {
                 for (const key of ['subtitleEnabled', 'userLanguage']) {
@@ -4270,6 +4253,72 @@
                         if (incoming === settings) incoming = Object.assign({}, settings);
                         delete incoming[key];
                     }
+                }
+            }
+            const pendingKeysToReassert = [];
+            const supersededPendingKeys = [];
+            if (meta) {
+                // Keep this as for...of: static listener-contract tests slice
+                // at the first callback terminator.
+                for (const key of _pendingSettingsKeys) {
+                    // A full snapshot carries incidental copies of every other
+                    // key. A sender-declared edit supersedes local pending
+                    // intent only when its per-key token is at least as new,
+                    // survived subtitle token filtering above, and (for
+                    // unconfirmed subtitle keys) actually replaces the local value.
+                    const localToken = _knownSharedKeyWrites[key];
+                    const incomingIsExplicit =
+                        meta.changedKeys.indexOf(key) !== -1;
+                    const incomingHasKey = Object.prototype.hasOwnProperty.call(incoming, key);
+                    const isSubtitlePendingKey = key === 'subtitleEnabled' || key === 'userLanguage';
+                    const incomingSubtitleProv = isSubtitlePendingKey ? _extractSharedKeyProvenance(meta, key) : null;
+                    const incomingSubtitleConfirmed = !!(
+                        incomingSubtitleProv
+                        && (
+                            incomingSubtitleProv.isServerAuth
+                            || (incomingSubtitleProv.token && Number.isInteger(incomingSubtitleProv.token.confirmedRevision))
+                        )
+                    );
+                    const incomingSubtitleSameValueUnconfirmed = isSubtitlePendingKey
+                        && incomingHasKey
+                        && incoming[key] === S[key]
+                        && !incomingSubtitleConfirmed;
+                    const incomingCanSupersede = incomingIsExplicit
+                        && incomingHasKey
+                        && (!localToken
+                            || _sharedWriteTokenOutranks(meta, localToken)
+                            || (meta.writeId === localToken.writeId
+                                && meta.writerId === localToken.writerId));
+                    if (incomingCanSupersede) {
+                        if (incomingSubtitleSameValueUnconfirmed) {
+                            // Peer explicitly wrote the same subtitle value without server
+                            // confirmation: keep this window's pending POST retry intact
+                            // rather than assuming the server already persisted it.
+                            continue;
+                        }
+                        // The other window's newer edit replaces this
+                        // window's unsaved one, so it is no longer this
+                        // window's to send: the baseline rolls to it below.
+                        // Left pending, the next unrelated save would send the
+                        // received value out as this window's explicit write.
+                        supersededPendingKeys.push(key);
+                        continue;
+                    }
+                    if (!Object.prototype.hasOwnProperty.call(settings, key)) continue;
+                    if (incomingHasKey) {
+                        if (incoming === settings) incoming = Object.assign({}, settings);
+                        delete incoming[key];
+                    }
+                    pendingKeysToReassert.push(key);
+                }
+                for (const key of supersededPendingKeys) {
+                    _pendingSettingsKeys.delete(key);
+                    _forcedDirtySettingsKeys.delete(key);
+                }
+                if (supersededPendingKeys.length > 0 && !_hasPendingServerSync()) {
+                    _hasFailedServerSync = false;
+                    _hasTutorialDeferredSync = false;
+                    _cancelFailedSyncRetry(true);
                 }
             }
             const asrAdoptedByOtherWindow = asrChangedByOtherWindow
@@ -4381,7 +4430,7 @@
             // extracts by string split.
             if (_settingsBaseline) {
                 for (const key of _SHARED_SETTINGS_KEYS) {
-                    if (!Object.prototype.hasOwnProperty.call(incoming, key)) continue;
+                    if (!Object.prototype.hasOwnProperty.call(incoming, key) || _pendingSettingsKeys.has(key)) continue;
                     _settingsBaseline[key] = S[key];
                 }
             }
@@ -4569,8 +4618,11 @@
                 if (_settingsBaseline && (valueChanged || !_pendingSettingsKeys.has(key))) {
                     _settingsBaseline[key] = state[key];
                 }
-                if (valueChanged && _pendingSettingsKeys.delete(key)) {
-                    removedPending = true;
+                if (valueChanged) {
+                    _forcedDirtySettingsKeys.delete(key);
+                    if (_pendingSettingsKeys.delete(key)) {
+                        removedPending = true;
+                    }
                 }
                 if (normalizedToken && _sharedWriteTokenOutranks(normalizedToken, existingToken)) {
                     // Store as an unconfirmed write token (without confirmedRevision):
@@ -4703,6 +4755,7 @@
     // ======================== 导出 ========================
 
     mod.saveSettings = saveSettings;
+    mod.markUserDirtySettingsKeys = markUserDirtySettingsKeys;
     mod.scheduleDebouncedSave = scheduleDebouncedSave;
     mod.flushDebouncedSave = flushDebouncedSave;
     mod.cancelDebouncedSave = cancelDebouncedSave;

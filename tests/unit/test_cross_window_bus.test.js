@@ -1909,9 +1909,11 @@ test('1B-B1c chat.html loads app-settings-store.js after cross-window-bus.js and
     assert.ok(subtitleIdx > storeIdx, 'chat.html must load app-settings-store.js before subtitle-shared.js');
     assert.ok(stateIdx > storeIdx, 'chat.html must load app-settings-store.js before app-state.js');
     assert.ok(settingsIdx > storeIdx, 'chat.html must load app-settings-store.js before app-settings.js');
+    const assetVersionTupleMatch = pagesRouter.match(/_YUI_GUIDE_ASSET_VERSION_PATHS\s*=\s*\(([\s\S]*?)\r?\n\)/);
+    assert.ok(assetVersionTupleMatch, 'pages_router.py must define _YUI_GUIDE_ASSET_VERSION_PATHS tuple');
     assert.ok(
-        pagesRouter.includes('"static/app/app-settings-store.js"'),
-        'pages_router.py must register static/app/app-settings-store.js in _YUI_GUIDE_ASSET_VERSION_PATHS',
+        assetVersionTupleMatch[1].includes('"static/app/app-settings-store.js"'),
+        'pages_router.py must register static/app/app-settings-store.js inside _YUI_GUIDE_ASSET_VERSION_PATHS',
     );
 });
 
@@ -3706,22 +3708,34 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         // Step 3: Transport recovers and /chat sends yui_guide_chat_ready -> replays stream-adopted WITH finalized update,
         // and replays NOTHING for stream-unadopted!
         forceReject = false;
-        const chatAppends = [];
+        const chatBubbles = new Map();
         const chatUpdates = [];
         chat.win.reactChatWindowHost = {
-            appendMessage(msg) { chatAppends.push(msg); return msg; },
-            updateMessage(id, patch) { chatUpdates.push({ id, patch }); return true; },
+            appendMessage(msg) {
+                const copy = Object.assign({}, msg);
+                chatBubbles.set(copy.id, copy);
+                return copy;
+            },
+            updateMessage(id, patch) {
+                const existing = chatBubbles.get(id);
+                if (!existing) return null;
+                Object.assign(existing, patch);
+                chatUpdates.push({ id, patch: Object.assign({}, patch) });
+                return existing;
+            },
             openWindow() {},
         };
         mountInterpageRelay(chat, chat.rt);
         chat.rt.postYuiGuideMessageToPet('yui_guide_chat_ready', { timestamp: Date.now() + 2000 });
         await flushAsync();
 
-        assert.deepEqual(chatAppends.map((m) => m.id), ['stream-adopted'], 'only adopted stream should be replayed');
-        assert.equal(chatUpdates.length, 1, 'CR R2 Arch #3: rejected final update of adopted stream must be preserved for replay');
-        assert.equal(chatUpdates[0].id, 'stream-adopted');
-        assert.equal(chatUpdates[0].patch.text, '你好喵，欢迎回来！');
-        assert.equal(chatUpdates[0].patch.status, 'done');
+        assert.deepEqual(Array.from(chatBubbles.keys()), ['stream-adopted'], 'only adopted stream should be replayed');
+        assert.equal(chatBubbles.has('stream-unadopted'), false, 'unadopted stream must NOT be replayed');
+        const adoptedBubble = chatBubbles.get('stream-adopted');
+        assert.ok(adoptedBubble, 'CR R2 Arch #3: adopted stream bubble must exist after replay');
+        assert.equal(adoptedBubble.id, 'stream-adopted');
+        assert.equal(adoptedBubble.text, '你好喵，欢迎回来！', 'CR R2 Arch #3: rejected final update text must be preserved in replayed bubble');
+        assert.equal(adoptedBubble.status, 'done', 'CR R2 Arch #3: rejected final update status must be preserved in replayed bubble');
 
         // Sub-path A (guide-message-relay adapter.postMessage directly): rejected final update via direct adapter call
         // must still record into replay buffer so direct adapter callers don't lose finalized state.
@@ -3861,5 +3875,212 @@ test('1B-B1c Round 10 (#4950 CodeRabbit R2 #7/#8/Arch #2/Arch #3): partial-persi
         assert.equal(updPerm.patch.directOversizedField, undefined);
         assert.equal(updPerm.patch.bridgeOversizedField, undefined);
         assert.equal(updPerm.patch.unknownValidationField, undefined);
+    }
+});
+
+test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564264 & pc=4955564282): app-settings-save repairs failed per-key subtitle record with higher token AND remote subtitlePanelLocked sync does not synthesize subtitleInteractionPassthrough', () => {
+    const SUBTITLE_SHARED_SRC = fs.readFileSync(path.join(REPO_ROOT, 'static/subtitle/subtitle-shared.js'), 'utf8');
+    const createSubtitleR15Window = ({ pathname = '/', hostBus = undefined, storage = new Map(), onSetItem = null } = {}) => {
+        const w = createWindowSandbox({ pathname, hostBus });
+        w.win.navigator = { language: 'zh-CN' };
+        w.sandbox.navigator = w.win.navigator;
+        const backingStorage = {
+            getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+            setItem: (k, v) => {
+                if (typeof onSetItem === 'function') onSetItem(k, v);
+                storage.set(String(k), String(v));
+            },
+            removeItem: (k) => { storage.delete(String(k)); },
+        };
+        w.win.localStorage = backingStorage;
+        w.sandbox.localStorage = backingStorage;
+        return w;
+    };
+
+    // (1) pc=4955564264: when an earlier per-key atomic write failed quota (leaving disk at en/v0 while
+    // legacy key userLanguage='ja' succeeded), a subsequent higher-token app-settings-save MUST repair
+    // neko_subtitle_sync_meta_v1:userLanguage in BOTH the unchanged-keys branch AND the mixed changed+unchanged
+    // branch, while lower/stale tokens MUST NOT overwrite newer records!
+    for (const mixedBranch of [false, true]) {
+        const sharedStorage = new Map([
+            ['userLanguage', 'en'],
+            ['subtitleEnabled', 'false'],
+            ['neko_subtitle_sync_meta_v1:userLanguage', JSON.stringify({
+                token: { writeId: 10, writerId: 'BOOT-SEED' },
+                value: 'en',
+            })],
+        ]);
+        let failPerKeyLangOnce = false;
+        const winA = createSubtitleR15Window({
+            pathname: '/',
+            storage: sharedStorage,
+            onSetItem: (k) => {
+                if (failPerKeyLangOnce && k === 'neko_subtitle_sync_meta_v1:userLanguage') {
+                    failPerKeyLangOnce = false;
+                    throw new Error('QuotaExceededError');
+                }
+            },
+        });
+        winA.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        assert.equal(winA.win.nekoSubtitleShared.getSettings().userLanguage, 'en');
+
+        // Local update writes legacy 'userLanguage'='ja', but per-key atomic record throws QuotaExceededError once!
+        failPerKeyLangOnce = true;
+        winA.win.nekoSubtitleShared.updateSettings({ userLanguage: 'ja' }, { source: 'subtitle-ui-lang' });
+        assert.equal(sharedStorage.get('userLanguage'), 'ja', 'legacy key wrote ja');
+        const beforeRepair = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:userLanguage'));
+        assert.equal(beforeRepair.value, 'en', 'per-key record still holds stale en after quota failure');
+        const failedMemWid = winA.win.nekoSubtitleShared.getLatestWriteId();
+
+        // Negative control 1: lower token than disk (writeId=5 < 10) must NOT overwrite disk record.
+        winA.win.nekoSubtitleShared.updateSettings(
+            { userLanguage: 'ja' },
+            {
+                source: 'app-settings-save',
+                syncWriteTokens: { userLanguage: { writeId: 5, writerId: 'APP-OLDER-THAN-DISK' } },
+            },
+        );
+        assert.equal(JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:userLanguage')).value, 'en');
+
+        // Negative control 2: token higher than disk (10) but older than knownSubtitleKeyWrites (failedMemWid)
+        // must NOT downgrade disk to a stale intermediate token.
+        if (failedMemWid > 15) {
+            winA.win.nekoSubtitleShared.updateSettings(
+                { userLanguage: 'ja' },
+                {
+                    source: 'app-settings-save',
+                    syncWriteTokens: { userLanguage: { writeId: 15, writerId: 'APP-STALE-INTERMEDIATE' } },
+                },
+            );
+            assert.equal(JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:userLanguage')).value, 'en');
+        }
+
+        // Higher-token app-settings-save (unchanged-only OR mixed changed+unchanged) MUST repair per-key record to 'ja'!
+        const repairWid = failedMemWid + 100;
+        const patch = mixedBranch
+            ? { userLanguage: 'ja', subtitleEnabled: true }
+            : { userLanguage: 'ja' };
+        const tokens = mixedBranch
+            ? {
+                userLanguage: { writeId: repairWid, writerId: 'APP-REPAIR' },
+                subtitleEnabled: { writeId: repairWid, writerId: 'APP-REPAIR' },
+            }
+            : { userLanguage: { writeId: repairWid, writerId: 'APP-REPAIR' } };
+        winA.win.nekoSubtitleShared.updateSettings(patch, {
+            source: 'app-settings-save',
+            syncWriteTokens: tokens,
+        });
+
+        const repaired = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:userLanguage'));
+        assert.equal(repaired.value, 'ja', `mixedBranch=${mixedBranch}: higher-token app-settings-save must repair per-key record value to ja`);
+        assert.equal(repaired.token.writeId, repairWid);
+        if (mixedBranch) {
+            const enabledRec = JSON.parse(sharedStorage.get('neko_subtitle_sync_meta_v1:subtitleEnabled'));
+            assert.equal(enabledRec.value, 'true');
+        }
+
+        // Cold-boot reload in a brand-new window reads 'ja' instead of stale 'en'!
+        const winCold = createSubtitleR15Window({ pathname: '/subtitle', storage: sharedStorage });
+        winCold.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        assert.equal(
+            winCold.win.nekoSubtitleShared.getSettings().userLanguage,
+            'ja',
+            `mixedBranch=${mixedBranch}: cold-boot reload must observe repaired ja`,
+        );
+    }
+
+    // (2) pc=4955564282: remote sync carrying subtitlePanelLocked MUST NOT synthesize or overwrite
+    // subtitleInteractionPassthrough (neither when omitted nor when outranked), while local
+    // updateSettings({ subtitlePanelLocked: true }) continues to couple them!
+    {
+        const relay = createPcPr3HostRelay();
+        const senderPeer = relay.registerPeer(401, 'pet');
+        const receiverPeer = relay.registerPeer(402, 'subtitle');
+
+        const receiverStorage = new Map([
+            ['subtitlePanelLocked', 'false'],
+            ['subtitleInteractionPassthrough', 'false'],
+            ['neko_subtitle_sync_meta_v1:subtitleInteractionPassthrough', JSON.stringify({
+                token: { writeId: 300, writerId: 'RECEIVER-LOCAL' },
+                value: 'false',
+            })],
+        ]);
+        const receiver = createSubtitleR15Window({
+            pathname: '/subtitle',
+            hostBus: receiverPeer.hostBus,
+            storage: receiverStorage,
+        });
+        receiver.run(BUS_SRC, 'cross-window-bus.js');
+        receiver.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        const sender = createSubtitleR15Window({
+            pathname: '/',
+            hostBus: senderPeer.hostBus,
+            storage: new Map(),
+        });
+        sender.run(BUS_SRC, 'cross-window-bus.js');
+
+        assert.equal(receiver.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, false);
+        assert.equal(receiver.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough, false);
+
+        // (a) Remote Bus patch has ONLY subtitlePanelLocked: true (omits subtitleInteractionPassthrough) ->
+        // receiver MUST set subtitlePanelLocked: true while leaving subtitleInteractionPassthrough: false!
+        sender.win.nekoCrossWindowBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            patch: { subtitlePanelLocked: true },
+            meta: { writeId: 500, writerId: 'SENDER-REMOTE' },
+        }, { targetScope: 'others' });
+
+        assert.equal(receiver.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, true);
+        assert.equal(
+            receiver.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough,
+            false,
+            'pc=4955564282: remote subtitlePanelLocked patch omitting passthrough must NOT flip subtitleInteractionPassthrough',
+        );
+        assert.equal(receiverStorage.get('subtitleInteractionPassthrough'), 'false');
+
+        // Reset lock back to false via remote Bus @ 510.
+        sender.win.nekoCrossWindowBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            patch: { subtitlePanelLocked: false },
+            meta: { writeId: 510, writerId: 'SENDER-REMOTE' },
+        }, { targetScope: 'others' });
+        assert.equal(receiver.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, false);
+
+        // (b) Remote Bus patch carries BOTH { subtitlePanelLocked: true, subtitleInteractionPassthrough: true }
+        // at writeId=600 while receiver has newer passthrough token 700 > 600 > panelLocked 510!
+        receiver.win.nekoSubtitleShared.updateSettings(
+            { subtitleInteractionPassthrough: false },
+            { source: 'app-settings-save', syncWriteTokens: { subtitleInteractionPassthrough: { writeId: 700, writerId: 'RECEIVER-NEWER-PT' } } },
+        );
+        sender.win.nekoCrossWindowBus.publish('settings-sync', {
+            kind: 'subtitle-settings',
+            persist: true,
+            patch: { subtitlePanelLocked: true, subtitleInteractionPassthrough: true },
+            meta: { writeId: 600, writerId: 'SENDER-OLDER-PT' },
+        }, { targetScope: 'others' });
+
+        assert.equal(receiver.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, true, 'newer panelLocked @ 600 applies');
+        assert.equal(
+            receiver.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough,
+            false,
+            'pc=4955564282: outranked subtitleInteractionPassthrough @ 600 must NOT be re-derived from accepted subtitlePanelLocked @ 600',
+        );
+        assert.equal(receiverStorage.get('subtitleInteractionPassthrough'), 'false');
+
+        // (c) Positive control: local updateSettings({ subtitlePanelLocked: true }) still couples passthrough -> true!
+        const localWin = createSubtitleR15Window({ pathname: '/subtitle', storage: new Map() });
+        localWin.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        localWin.win.nekoSubtitleShared.updateSettings({ subtitleInteractionPassthrough: false }, { source: 'subtitle-ui-pt' });
+        assert.equal(localWin.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough, false);
+        localWin.win.nekoSubtitleShared.updateSettings({ subtitlePanelLocked: true }, { source: 'subtitle-ui-lock' });
+        assert.equal(localWin.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, true);
+        assert.equal(
+            localWin.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough,
+            true,
+            'positive control: local lock toggle must still couple subtitleInteractionPassthrough',
+        );
     }
 });

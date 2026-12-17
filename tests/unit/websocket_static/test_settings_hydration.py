@@ -91,8 +91,17 @@ def test_user_dirty_keys_survive_boot_get_merge_field_level():
         "Object.prototype.hasOwnProperty.call(acceptedSharedSettings, 'userLanguage')"
         in merge_block
     )
-    assert "window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled);" in merge_block
-    assert "window.subtitleBridge.setUserLanguage(S.userLanguage);" in merge_block
+    assert (
+        "window.subtitleBridge.setSubtitleEnabled(S.subtitleEnabled, {"
+        in merge_block
+    )
+    assert (
+        "window.subtitleBridge.setUserLanguage(S.userLanguage, {"
+        in merge_block
+    )
+    assert "persist: false" in merge_block
+    assert "saveSettings: false" in merge_block
+    assert "source: 'server-settings-boot'" in merge_block
     assert "serverSnapshotNewerThanCurrent" in merge_block
     roll_index = merge_block.index("_settingsBaseline = getConversationSettings();")
     assert pending_skip_index < roll_index < merge_block.index("saveSettings({")

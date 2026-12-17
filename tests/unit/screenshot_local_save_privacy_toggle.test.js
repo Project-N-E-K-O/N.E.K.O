@@ -783,3 +783,149 @@ test('app-buttons invalidates screenshot probe cache via real NekoSettingsStore 
         assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 3);
     }
 });
+
+test('app-buttons invalidates cached probe when public refreshScreenshotLocalSave succeeds after failed cross-partition disable notice (#4950 CR R3 pc=4955564228)', async () => {
+    const busPath = path.join(REPO_ROOT, 'static/app/cross-window-bus.js');
+    const storePath = path.join(REPO_ROOT, 'static/app/app-settings-store.js');
+    const busSource = fs.readFileSync(busPath, 'utf8');
+    const storeSource = fs.readFileSync(storePath, 'utf8');
+
+    let availMode = 'enabled';
+    const requests = [];
+    const busSubscribers = new Set();
+    const busPublishes = [];
+    const windowListeners = new Map();
+    const dispatchedEvents = [];
+    const activeTimers = new Map();
+    let nextTimerId = 1;
+
+    const hostBus = {
+        publish(topic, payload, opts) {
+            busPublishes.push({ topic, payload, opts });
+            return Promise.resolve({ ok: true, deliveredCount: 1 });
+        },
+        subscribe(topicOrFn, maybeFn) {
+            const entry = typeof topicOrFn === 'function'
+                ? { topic: null, fn: topicOrFn }
+                : { topic: topicOrFn, fn: maybeFn };
+            busSubscribers.add(entry);
+            return () => busSubscribers.delete(entry);
+        },
+    };
+    const storageMap = new Map();
+    const localStorageObj = {
+        getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
+        setItem(k, v) { storageMap.set(k, String(v)); },
+        removeItem(k) { storageMap.delete(k); },
+    };
+    const fetchImpl = async (url, init = {}) => {
+        const method = init.method || 'GET';
+        requests.push({ url, method });
+        if (url === '/api/screenshot/available') {
+            if (availMode === '500') {
+                return { ok: false, status: 500, json: async () => ({ success: false }) };
+            }
+            return { ok: true, status: 200, json: async () => ({ available: true, enabled: availMode === 'enabled' }) };
+        }
+        if (url === '/api/screenshot/save') {
+            return { ok: true, status: 200, json: async () => ({ success: true, path: '/tmp/shot.png' }) };
+        }
+        if (url === '/api/config/core_api') {
+            return { ok: true, status: 200, json: async () => ({ disableTts: false }) };
+        }
+        if (url === '/api/memory/review_config' || url === '/api/memory/powerful_memory_config') {
+            return { ok: true, status: 200, json: async () => ({ enabled: false }) };
+        }
+        throw new Error(`Unexpected URL: ${method} ${url}`);
+    };
+    const win = {
+        location: { pathname: '/', origin: 'http://127.0.0.1:48911' },
+        nekoDesktopHost: { bus: hostBus },
+        appState: { dom: {} },
+        appConst: {},
+        appUtils: {},
+        localStorage: localStorageObj,
+        fetch: fetchImpl,
+        addEventListener(type, fn) {
+            if (!windowListeners.has(type)) windowListeners.set(type, []);
+            windowListeners.get(type).push(fn);
+        },
+        removeEventListener() {},
+        dispatchEvent(evt) {
+            dispatchedEvents.push(evt);
+            (windowListeners.get(evt.type) || []).slice().forEach((fn) => fn(evt));
+            return true;
+        },
+    };
+    const sandbox = {
+        window: win,
+        document: { readyState: 'complete', getElementById() { return null; }, addEventListener() {} },
+        CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+        fetch: fetchImpl,
+        localStorage: localStorageObj,
+        AbortController,
+        console: { log() {}, warn() {}, error() {}, info() {} },
+        setTimeout(fn, ms) {
+            const id = nextTimerId++;
+            activeTimers.set(id, { fn, ms });
+            return id;
+        },
+        clearTimeout(id) { activeTimers.delete(id); },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(busSource, sandbox, { filename: busPath });
+    vm.runInContext(storeSource, sandbox, { filename: storePath });
+    vm.runInContext(BUTTONS_SOURCE, sandbox, { filename: BUTTONS_PATH });
+
+    const store = win.NekoSettingsStore;
+    const mod = win.appButtons;
+
+    await store.read();
+    const first = await mod.saveScreenshotToDisk('data:image/png;base64,AAAA');
+    assert.equal(first.status, 'saved');
+    assert.equal(requests.filter((r) => r.url === '/api/screenshot/save').length, 1);
+
+    // Cross-partition disable notice hits transient GET 500 -> arms 1500ms retry, store still cached true.
+    availMode = '500';
+    dispatchedEvents.length = 0;
+    busPublishes.length = 0;
+    for (const sub of busSubscribers) {
+        if (sub.topic && sub.topic !== 'settings-sync') continue;
+        sub.fn({
+            protocolVersion: 1,
+            msgId: 91,
+            topic: 'settings-sync',
+            senderId: 77,
+            senderRole: 'full-chat',
+            targetScope: 'others',
+            origin: 'http://127.0.0.1:48911',
+            payload: { kind: 'screenshot-local-save', enabled: false, ts: Date.now(), noticeId: 'r15-e2e-500' },
+        });
+    }
+    for (let i = 0; i < 6; i += 1) await flushMicrotasks();
+    assert.equal(Array.from(activeTimers.values()).filter((t) => t.ms === 1500).length, 1);
+
+    // Server recovers with enabled=false; public refreshScreenshotLocalSave() runs BEFORE retry timer fires ->
+    // cancels retry, dispatches local neko:settings-changed once, and invalidates real app-buttons probe cache!
+    availMode = 'disabled';
+    await store.refreshScreenshotLocalSave();
+    for (let i = 0; i < 4; i += 1) await flushMicrotasks();
+
+    assert.equal(store.get('screenshotLocalSave'), false);
+    assert.equal(Array.from(activeTimers.values()).filter((t) => t.ms === 1500).length, 0);
+    assert.equal(busPublishes.length, 0);
+    const shotChangedNotifs = dispatchedEvents.filter(
+        (e) => e.type === 'neko:settings-changed' && e.detail && e.detail.key === 'screenshotLocalSave',
+    );
+    assert.equal(shotChangedNotifs.length, 1, 'public refresh recovery must dispatch neko:settings-changed once');
+    assert.equal(shotChangedNotifs[0].detail.value, false);
+
+    const saveBeforeSecond = requests.filter((r) => r.url === '/api/screenshot/save').length;
+    const second = await mod.saveScreenshotToDisk('data:image/png;base64,BBBB');
+    assert.equal(second.status, 'unavailable', 'app-buttons must invalidate positive cache and abort upload');
+    assert.equal(
+        requests.filter((r) => r.url === '/api/screenshot/save').length,
+        saveBeforeSecond,
+        'must NOT POST /api/screenshot/save after public refresh recovered cross-partition disable',
+    );
+});
