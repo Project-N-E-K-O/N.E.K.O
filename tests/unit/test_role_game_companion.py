@@ -79,6 +79,26 @@ def test_default_path_and_two_role_score_rechecks(matches, monkeypatch):
     assert second_read() is None
 
 
+@pytest.mark.parametrize("game", ["badminton", "soccer"])
+def test_same_score_heartbeat_preserves_the_reader_but_not_past_its_deadline(matches, monkeypatch, game):
+    from tests.fake_clock import patch_module_clock
+
+    manager, state = matches("A", game)
+    owner = runtime.get_runtime(manager)
+    now = state["last_heartbeat_at"]
+    patch_module_clock(monkeypatch, install_game, time=lambda: now, monotonic=lambda: now)
+    read = expression.begin(owner, "这局比分是多少？", "text")
+
+    # A heartbeat decodes a new currentState even when neither side scored.
+    now += 2.5
+    state["last_heartbeat_at"] = now
+    state["last_state"] = {"score": {"player": 9, "ai": 6}, "streak": 2}
+    assert json.loads(read()) == {"game_observation": {"game": game, "score": {"player": 9, "ai": 6}}}
+
+    now += 1.5
+    assert read() is None
+
+
 @pytest.mark.asyncio
 async def test_transcribed_game_facts_follow_the_current_role_and_round(matches, monkeypatch):
     monkeypatch.setattr(game_handbook, "_READY", {"zh-CN": game_handbook._load("zh-CN")})
@@ -134,6 +154,8 @@ def test_plugin_events_are_data_and_only_for_the_named_round(matches):
     read = expression.begin(owner, current, "text")
     assert json.loads(read()) == {"game_observation": event["fact"]}
     assert _read(owner, previous) is None
+    event = state["last_state"] = dict(event)
+    assert json.loads(read()) == {"game_observation": event["fact"]}
     event["seq"] += 1
     assert read() is None
     event["fact"]["phase"] = "finished"
@@ -157,6 +179,8 @@ def test_plugin_events_are_data_and_only_for_the_named_round(matches):
 @pytest.mark.parametrize("case", ["stale", "inactive", "stopped", "pre_game", "missing", "partial"])
 def test_no_invented_score(matches, case):
     manager, state = matches("A")
+    reader = expression.begin(runtime.get_runtime(manager), "本局比分多少？", "text")
+    assert reader() is not None
     if case == "stale":
         state["last_heartbeat_at"] -= 5
     elif case == "inactive":
@@ -169,6 +193,7 @@ def test_no_invented_score(matches, case):
         state["last_state"] = {}
     else:
         state["last_state"]["score"] = {"ai": 1}
+    assert reader() is None
     assert _read(runtime.get_runtime(manager), "本局比分多少？") is None
 
 

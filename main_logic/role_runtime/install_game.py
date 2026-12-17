@@ -69,15 +69,16 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
     mode = state.get("mode")
     language = _language(owner.manager)
     last = asks_last_round(turn.text)
-    score_question = last or asks_current_score(turn.text)
+    sequence = None
     if turn.source == "text" and game_hint.apply(owner, state, turn.text):
         payload = {"game_reaction": {"hints": False, "spoilers": False, "claim_preference_saved": False}}
-    elif score_question:
+    elif last or asks_current_score(turn.text):
         snapshot = state.get("last_state")
         fact = _score(game, snapshot, last=last)
         if not fact:
             return None
-        sequence = snapshot.get("seq")
+        if game not in _GAMES:
+            sequence = snapshot["seq"]
         payload = {"game_observation": fact}
     else:
         fact = game_handbook.page(game, mode, language, turn.text)
@@ -92,9 +93,13 @@ def _prepare(turn: expression.Turn) -> expression.Reader | None:
                 or state.get("_route_activation_id") != activation or state.get("game_type") != game
                 or state.get("mode") != mode or _language(owner.manager) != language):
             return None
-        if score_question and (state.get("last_state") is not snapshot or snapshot.get("seq") != sequence
-                               or _score(game, snapshot, last=last) != fact):
-            return None
+        if "game_observation" in payload:
+            # A heartbeat replaces the dictionary even when the score is unchanged.
+            latest = state.get("last_state")
+            if _score(game, latest, last=last) != payload["game_observation"]:
+                return None
+            if sequence is not None and latest["seq"] != sequence:
+                return None
         # The request can be retried or abandoned. Never hold a branch while
         # waiting for the caller, and never publish the user's own input.
         try:
