@@ -187,13 +187,21 @@ class Studio:
         if not working:
             self._visit = None
             return
-        if not was_working:
-            self._request_visit()
+        self._ensure_work(entering=not was_working)
         self._resume_clock()
 
-    def _request_visit(self):
-        self._visit = _Change("visit", self.today(), disposition=self.desk.disposition())
-        self._submit(self._visit)
+    def _ensure_work(self, *, entering=False):
+        # A mode or focus request can outlive the previous creation setting.
+        # Let the ordinary writer check it again without duplicating a pending choice.
+        if not self._working or (self._deadline is not None and self.desk.clock() >= self._deadline):
+            return
+        if (entering or self.work is None) and not any(
+            item is self._visit or item.command in _CHOOSE for item in self._queue
+        ):
+            self._visit = _Change("visit", self.today(), disposition=self.desk.disposition())
+            self._submit(self._visit)
+        elif self._queue:
+            self._start_writer()
 
     def _resume_clock(self):
         # Mode alone is not a draft. A quick re-entry can continue an already
@@ -259,13 +267,9 @@ class Studio:
         self._last, self._read_receipt = turn.revision, None
         # A comparison also ends the reference to a single displayed cover.
         self._shown = None
-        if command == "work" and self._working and self._worker is None:
-            # Same-mode input does not cause another transition. Wake a stalled
-            # queue, or explicitly reopen after an error without replaying it.
-            if self._queue:
-                self._start_writer()
-            elif self._outcome == "unavailable" and self.work is None:
-                self._request_visit()
+        if command == "work":
+            # A repeated work command does not cause a new mode transition.
+            self._ensure_work()
             return None
         if command in _SHOW:
             # Only the typed dispatcher has checked for mixed media. Ordinary

@@ -377,6 +377,10 @@ async def test_reopening_creation_counts_only_resumed_work(desk, mode):
                 await life.desk._pending
         now[0] = 1600 if mode == "expired" else 300
         settings["companionHobbies"] = True
+        if mode in ("paused", "rest", "expired"):
+            _say(owner, "/neko work")
+            await life.settle()
+            assert life.work is None and life._since is None
         _say(owner, "/neko desk")
         await life.settle()
         assert life.work.id == original.id and life.pending_seconds() == 0
@@ -388,6 +392,51 @@ async def test_reopening_creation_counts_only_resumed_work(desk, mode):
         await life.settle()
         saved = HobbyLedger(*life.identity, create=False).read(original.id)
         assert saved.seconds == (10 if mode in ("work", "focus") else 0)
+    finally:
+        await owner.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["work", "focus"])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_work_request_rechecks_creation_after_disabled_save(desk, monkeypatch, command, enabled):
+    open_role, settings, now, _ = desk
+    owner, studio = open_role()
+    try:
+        _say(owner, "/neko work")
+        await studio.settle()
+        original = studio.work
+        settings["companionHobbies"] = False
+        now[0] = 90
+        studio._timer._run()
+        await studio.settle()
+        assert studio.work is None and studio._timer is None
+
+        visits = []
+        visit = HobbyLedger.visit
+
+        def record(self, *args, **kwargs):
+            visits.append(1)
+            return visit(self, *args, **kwargs)
+
+        monkeypatch.setattr(HobbyLedger, "visit", record)
+        settings["companionHobbies"] = enabled
+        now[0] = 300
+        _say(owner, "/neko " + command)
+        if command == "focus":
+            await studio.desk._pending
+            assert studio.desk.timer.timer_in_use()
+        await studio.settle()
+        assert len(visits) == int(enabled)
+        if enabled:
+            assert studio.work.id == original.id and studio._since == 300
+        else:
+            assert studio.work is studio._since is studio._timer is None
+        now[0] += 10
+        _say(owner, "/neko leisure")
+        await studio.settle()
+        book = HobbyLedger(*studio.identity, create=False)
+        assert book.read(original.id).seconds == (10 if enabled else 0)
     finally:
         await owner.aclose()
 
