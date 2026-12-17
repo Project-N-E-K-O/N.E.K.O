@@ -1339,6 +1339,21 @@ def _remove_transaction(transaction_root: Path) -> None:
         transaction_root.parent.rmdir()
 
 
+def _require_recovery_directory(path: Path) -> None:
+    # Recovery may create absent parents but must not guess about inaccessible ones.
+    if not _path_is_absent(path) and classify_entry_no_follow(path) != "dir":
+        raise StorageMigrationError(
+            "migration_rollback_required",
+            f"迁移事务目录不是普通目录（可能是链接或 junction），已原样保留等待人工处理: {path}",
+        )
+
+
+def _require_recovery_parents(entry_name: str, *roots: Path) -> None:
+    for root in roots:
+        for parent in _entry_parents(root, entry_name):
+            _require_recovery_directory(parent)
+
+
 def _ensure_transaction_dirs_not_linked(transaction_root: Path) -> None:
     """Refuse a transaction whose own directories were replaced by links.
 
@@ -1352,11 +1367,7 @@ def _ensure_transaction_dirs_not_linked(transaction_root: Path) -> None:
         transaction_root / "backup",
         transaction_root / "trash",
     ):
-        if os.path.lexists(path) and classify_entry_no_follow(path) != "dir":
-            raise StorageMigrationError(
-                "migration_rollback_required",
-                f"迁移事务目录不是普通目录（可能是链接或 junction），已原样保留等待人工处理: {path}",
-            )
+        _require_recovery_directory(path)
 
 
 def _rollback_interrupted_publish(
@@ -1437,6 +1448,11 @@ def _rollback_interrupted_publish(
             if entry_name
         )
     )
+    # Validate the whole rollback set before touching even its first entry.
+    stage_root = transaction_root / "stage"
+    for entry_name in candidates:
+        _require_recovery_parents(entry_name, target_root, backup_root, stage_root, trash_root)
+
     for entry_name in reversed(candidates):
         target_entry = target_root / entry_name
         backup_entry = backup_root / entry_name
@@ -1446,7 +1462,7 @@ def _rollback_interrupted_publish(
             target_existed = bool(payload.get("publishing_target_existed"))
         # The staged copy still being there means the final move never
         # happened, so what sits at the target now is not that copy.
-        staged_entry = transaction_root / "stage" / entry_name
+        staged_entry = stage_root / entry_name
 
         def foreign_at_target() -> bool:
             # Evaluated only where it decides something: an original target
@@ -1740,9 +1756,10 @@ def _transaction_entries_diverged_from_source(
             listed = {child.name for child in stage_root.iterdir()}
             entries.extend(listed)
             for entry_name in (*MIGRATED_RUNTIME_ENTRY_NAMES, *_RECOVERY_ONLY_RUNTIME_ENTRY_NAMES):
-                if "/" in entry_name and entry_name.split("/")[0] in listed and not _path_is_absent(
-                    stage_root / entry_name
-                ):
+                if "/" not in entry_name or entry_name.split("/")[0] not in listed:
+                    continue
+                _require_recovery_parents(entry_name, stage_root)
+                if not _path_is_absent(stage_root / entry_name):
                     entries.append(entry_name)
         except OSError as exc:
             # Cannot tell what the stage holds; it may be the only copy left.
@@ -1757,6 +1774,7 @@ def _transaction_entries_diverged_from_source(
     for entry_name in dict.fromkeys(entries):
         if not _is_recoverable_runtime_entry(entry_name):
             continue
+        _require_recovery_parents(entry_name, source_root)
         source_entry = source_root / entry_name
         if not os.path.lexists(source_entry):
             diverged.append(entry_name)
@@ -4238,7 +4256,7 @@ def run_pending_storage_migration(
             selection_source=selection_source,
         )
     except StorageMigrationError as exc:
-        if exc.error_code not in {"migration_source_missing", "migration_stage_unreadable"}:
+        if exc.error_code not in {"migration_rollback_required", "migration_source_missing", "migration_stage_unreadable"}:
             _cleanup_unpublished_transaction()
         if exc.error_code in {
             "migration_rollback_required",
