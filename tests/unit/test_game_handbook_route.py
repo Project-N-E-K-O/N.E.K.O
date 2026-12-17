@@ -332,7 +332,15 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
     send, model = playing
     manager = chat.manager
     manager._user_language_explicit = True
-    manager.websocket = Mock(client_state=WebSocketState.CONNECTED, send_text=AsyncMock())
+    frames = []
+    notified = asyncio.Event()
+
+    def receive(data):
+        frames.append(json.loads(data))
+        if len(frames) == 2:
+            notified.set()
+
+    manager.websocket = Mock(client_state=WebSocketState.CONNECTED, send_text=AsyncMock(side_effect=receive))
     del manager.send_status  # Exercise the actual status envelope.
     store = Mock(return_value=False)
     monkeypatch.setattr(game_hint_preferences, "set", store)
@@ -351,14 +359,14 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
         await send(command)
     else:
         await manager._process_stream_input(_input(data=command), on_dispatch_attempted=Mock())
-    pending = chat.component("games").choice.pending
-    if pending is not None:
-        await pending
+    # The write task clears choice.pending before it sends the failure notice.
+    await asyncio.wait_for(notified.wait(), timeout=5)
+    assert chat.component("games").choice.disabled is None
     store.assert_called_once()
-    model.assert_not_awaited()
-    manager.session.stream_text.assert_not_awaited()
+    model.assert_not_called()
+    manager.session.stream_text.assert_not_called()
     manager._send_turn_end_to_frontend.assert_awaited_once()
-    accepted, failure = [json.loads(call.args[0]) for call in manager.websocket.send_text.await_args_list]
+    accepted, failure = frames
     assert accepted == {"type": "status", "message": label("zh-CN", "hintChoice")}
     assert lookups == (["zh-CN"] if queued else ["zh-CN", "en"])
     assert failure["type"] == "status" and failure["message"] == label(lookups[-1], "hintNotSaved")
@@ -388,6 +396,10 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
         assert.deepEqual(toasts, [strings.companionSession.gameHandbook.hintNotSaved]);
         dispatch({ ...failure, message_key: 'unknown' });
         dispatch({ ...failure, message_key: undefined });
+        delete window.t;
+        dispatch(failure);
+        window.t = () => '';
+        dispatch(failure);
         window.t = key => key;
         dispatch(failure);
         window.t = () => { throw new Error('translations not ready'); };
@@ -395,7 +407,7 @@ async def test_hint_failure_uses_window_language_at_display(playing, chat, monke
         window.translateStatusMessage = () => 'existing translation';
         window.t = () => 'wrong status';
         dispatch(failure, 'MEMORY_SUMMARY_CONFIG_ERROR');
-        assert.deepEqual(toasts.slice(1), [...Array(4).fill(failure.message), 'existing translation']);
+        assert.deepEqual(toasts.slice(1), [...Array(6).fill(failure.message), 'existing translation']);
         """
     )
     assert result.returncode == 0, result.stderr
