@@ -150,8 +150,10 @@ _JSON_FILE_LOCKS_GUARD = _ForkSafeLock()
 _HELD_JSON_FILES = threading.local()
 
 # Guards lazy service attachment and lazy per-manager lock initialization on
-# bare __new__ instances that bypass ConfigManager.__init__.
-_SERVICE_INIT_GUARD = _ForkSafeLock()
+# bare __new__ instances that bypass ConfigManager.__init__. Uses a reentrant
+# fork-safe lock so weakref GC eviction callbacks triggered on the same thread
+# while holding the guard never self-deadlock.
+_SERVICE_INIT_GUARD = _ForkSafeRLock()
 
 # Single process-wide lock serializing voice_storage.json read-modify-write
 # operations (re-exported by imported_voices.py as VOICE_STORAGE_LOCK).

@@ -915,3 +915,27 @@ def test_slotted_manager_reuses_fallback_locks_in_mutation_service(tmp_path):
     del weak_svc_1, weak_svc_2, weak_mgr
     gc.collect()
     assert weak_id not in mutation_service._FALLBACK_SERVICES_WEAK
+
+    # Regression for Greptile P1 / cloud-pr-review: GC collecting a cyclic weak
+    # slotted manager while _SERVICE_INIT_GUARD is already held on the same
+    # thread must not self-deadlock and must still evict the dead entry.
+    class _CyclicWeakSlottedManager:
+        __slots__ = ("config_dir", "peer", "__weakref__")
+
+        def __init__(self, config_dir: Path):
+            self.config_dir = config_dir
+            self.peer = None
+
+    cyclic_a = _CyclicWeakSlottedManager(tmp_path)
+    cyclic_b = _CyclicWeakSlottedManager(tmp_path)
+    cyclic_a.peer = cyclic_b
+    cyclic_b.peer = cyclic_a
+    cyclic_id = id(cyclic_a)
+    mutation_service.get_mutation_service(cyclic_a)
+    assert cyclic_id in mutation_service._FALLBACK_SERVICES_WEAK
+    del cyclic_a, cyclic_b
+
+    with mutation_service._SERVICE_INIT_GUARD:
+        gc.collect()
+
+    assert cyclic_id not in mutation_service._FALLBACK_SERVICES_WEAK
