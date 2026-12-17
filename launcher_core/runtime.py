@@ -1276,6 +1276,8 @@ def _preflight_frontend_bundles(project_root: Path | None = None) -> bool:
         exclude_freshness_bundles=dev_bundles,
     )
     if report.ok:
+        for warning in report.warnings:
+            print(f"[Launcher] WARNING: {warning}", flush=True)
         return True
     strict = os.environ.get(FRONTEND_BUNDLE_STRICT_ENV, "").strip().lower() in {
         "1",

@@ -592,6 +592,14 @@ def test_unrelated_string_literal_in_other_scope_does_not_satisfy_domain_check(
         'function b(e){const t="interpage";e.registerDomain(t,{init(){}})}})();\n'
     )
     _make_healthy_repo(tmp_path, with_interpage=True, pet_bundle_js=bundle, chat_bundle_js=bundle)
+    manifest_path = tmp_path / "frontend/app-shell/domain-sources.json"
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_data["domains"]["ui"] = {
+        "bundle": "static/dist/app-shell/neko-pet-shell.iife.js",
+        "initScript": "static/dist/app-shell/init.js",
+        "requiresGlobals": [],
+    }
+    _write_timed(manifest_path, json.dumps(manifest_data, indent=2) + "\n", _OLD_NS)
     _write_timed(
         tmp_path / "templates/index.html",
         (
@@ -607,7 +615,7 @@ def test_unrelated_string_literal_in_other_scope_does_not_satisfy_domain_check(
 
     assert report.ok is False
     assert any(
-        issue.code == "template_domain_undeclared" and "'ui'" in issue.summary
+        issue.code == "manifest_domain_missing_in_bundle" and "'ui'" in issue.summary
         for issue in report.issues
     )
     assert any(
@@ -1403,27 +1411,18 @@ def test_dev_mode_enforces_stale_bundle_when_attaching_existing_backend_skips_vi
         frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",), on_build_failure="fail"),
         launch=LaunchConfig(enabled=True, command=("noop",)),
     )
-    fail_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
-    assert fail_res.ok is False
-    assert fail_res.kind == KIND_FRONTEND
-    assert fail_res.report.attached is True
-    assert fail_res.report.frontend_degraded is True
-    assert any("plugin-manager:stale_bundle" in item for item in fail_res.report.frontend_issues)
-    # Never kill an already-running attached backend when refusing stale attach.
+    # 1. Early attach with only stale Vite bundle warns and succeeds even under on_build_failure='fail'
+    #    (plugin-manager staleness is the normal steady state in dev mode; never trap attach in exit 1).
+    bus_early = LogBus()
+    early_res = Pipeline(fail_cfg, bus_early, state=LaunchState()).run(dry_run=False)
+    assert early_res.ok is True
+    assert early_res.report.attached is True
+    assert early_res.report.frontend_degraded is True
+    assert any("plugin-manager:stale_bundle" in item for item in early_res.report.frontend_issues)
+    assert any("复用既有后端将加载旧产物" in line for line in bus_early.tail(60))
     assert stopped_backends == []
 
-    warn_cfg = _dev_launcher_config(
-        tmp_path,
-        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",), on_build_failure="warn"),
-        launch=LaunchConfig(enabled=True, command=("noop",)),
-    )
-    warn_res = Pipeline(warn_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
-    assert warn_res.ok is True
-    assert warn_res.report.attached is True
-    assert warn_res.report.frontend_degraded is True
-    assert any("plugin-manager:stale_bundle" in item for item in warn_res.report.frontend_issues)
-
-    # Also cover late attach reported via wait_until_ready(attached=True).
+    # 2. Late attach reported via wait_until_ready(attached=True) behaves symmetrically.
     monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
     monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: None)
     monkeypatch.setattr(
@@ -1431,12 +1430,27 @@ def test_dev_mode_enforces_stale_bundle_when_attaching_existing_backend_skips_vi
         "wait_until_ready",
         lambda *a, **k: backend_mod.ReadyResult(ready=True, attached=True, instance_id="late-attach"),
     )
-    late_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
-    assert late_res.ok is False
-    assert late_res.kind == KIND_FRONTEND
+    bus_late = LogBus()
+    late_res = Pipeline(fail_cfg, bus_late, state=LaunchState()).run(dry_run=False)
+    assert late_res.ok is True
     assert late_res.report.attached is True
     assert late_res.report.frontend_degraded is True
     assert any("plugin-manager:stale_bundle" in item for item in late_res.report.frontend_issues)
+    assert stopped_backends == []
+
+    # 3. Hard issue on attach (e.g. plugin-manager dist deleted between pre-check and attach)
+    #    must still abort under on_build_failure='fail' without killing the attached backend.
+    def _attach_after_deleting_dist(self):
+        (tmp_path / "frontend/plugin-manager/dist/index.html").unlink()
+        return backend_mod.HealthSnapshot(True, "existing-missing", {"MAIN_SERVER_PORT": "main"}, ())
+
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", _attach_after_deleting_dist)
+    hard_fail_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
+    assert hard_fail_res.ok is False
+    assert hard_fail_res.kind == KIND_FRONTEND
+    assert hard_fail_res.report.attached is True
+    assert hard_fail_res.report.frontend_degraded is True
+    assert any("plugin-manager:missing_output" in item for item in hard_fail_res.report.frontend_issues)
     assert stopped_backends == []
 
 
@@ -1605,9 +1619,10 @@ def test_manifest_schema_matches_js_reader_contract(tmp_path: Path) -> None:
     _make_healthy_repo(tmp_path)
     manifest_path = tmp_path / "frontend/app-shell/domain-sources.json"
 
-    # Unsupported version (2 and bool True) must fail.
+    # Unsupported version (2, 1.5, and bool True) must fail.
     for bad_payload in (
         {"version": 2, "domains": {}, "directories": {}, "files": {}},
+        {"version": 1.5, "domains": {}, "directories": {}, "files": {}},
         {"version": True, "domains": {}, "directories": {}, "files": {}},
         {"version": 1, "domains": {}, "files": {}},
         {"version": 1, "domains": {}, "directories": {}},
@@ -1618,6 +1633,17 @@ def test_manifest_schema_matches_js_reader_contract(tmp_path: Path) -> None:
         rep = fb.validate_frontend_bundles(tmp_path)
         assert rep.ok is False, f"expected failure for {bad_payload}"
         assert any(issue.code == "manifest_invalid" for issue in rep.issues)
+
+    # JSON numeric 1.0 parses as JS number 1 (1.0 === 1 in app-part-test-utils.cjs)
+    # and must be accepted identically by Python validation.
+    _write_timed(
+        manifest_path,
+        json.dumps({"version": 1.0, "domains": {}, "directories": {}, "files": {}}),
+        _OLD_NS,
+    )
+    float_one_rep = fb.validate_frontend_bundles(tmp_path)
+    assert float_one_rep.ok is True
+    assert float_one_rep.issues == ()
 
     # Omitting 'domains' while keeping version=1, directories={}, files={} is valid
     # (matches static/app-part-test-utils.cjs loadDomainSourcesManifest).
@@ -1728,6 +1754,8 @@ def test_relaunch_backend_enforces_bundle_admission_policy(
     monkeypatch,
 ) -> None:
     _make_healthy_repo(tmp_path)
+    # 1. Complete dist that is merely stale (in-progress source edit during runtime)
+    #    must degrade to a warning and still relaunch even under on_build_failure='fail'.
     os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(_NEW_NS, _NEW_NS))
 
     spawned: list[bool] = []
@@ -1743,11 +1771,23 @@ def test_relaunch_backend_enforces_bundle_admission_policy(
         frontend=FrontendConfig(mode="build", on_build_failure="fail"),
         launch=LaunchConfig(enabled=True, command=("noop",)),
     )
-    fail_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).relaunch_backend()
-    assert fail_res.ok is False
-    assert fail_res.kind == KIND_FRONTEND
-    assert fail_res.report.frontend_degraded is True
-    assert any("app-shell:stale_bundle" in item for item in fail_res.report.frontend_issues)
+    stale_bus = LogBus()
+    stale_res = Pipeline(fail_cfg, stale_bus, state=LaunchState()).relaunch_backend()
+    assert stale_res.ok is True
+    assert stale_res.report.frontend_degraded is True
+    assert any("app-shell:stale_bundle" in item for item in stale_res.report.frontend_issues)
+    assert any("将继续重启后端" in line for line in stale_bus.tail(40))
+    assert spawned == [True]
+
+    # 2. Missing dist output (hard failure) must still abort under on_build_failure='fail'
+    #    and only proceed under on_build_failure='warn'.
+    (tmp_path / "static/dist/app-shell/init.js").unlink()
+    spawned.clear()
+    missing_fail_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert missing_fail_res.ok is False
+    assert missing_fail_res.kind == KIND_FRONTEND
+    assert missing_fail_res.report.frontend_degraded is True
+    assert any("app-shell:missing_output" in item for item in missing_fail_res.report.frontend_issues)
     assert spawned == []
 
     warn_cfg = _dev_launcher_config(
@@ -1755,11 +1795,22 @@ def test_relaunch_backend_enforces_bundle_admission_policy(
         frontend=FrontendConfig(mode="build", on_build_failure="warn"),
         launch=LaunchConfig(enabled=True, command=("noop",)),
     )
-    warn_res = Pipeline(warn_cfg, LogBus(), state=LaunchState()).relaunch_backend()
-    assert warn_res.ok is True
-    assert warn_res.report.frontend_degraded is True
-    assert any("app-shell:stale_bundle" in item for item in warn_res.report.frontend_issues)
+    missing_warn_res = Pipeline(warn_cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert missing_warn_res.ok is True
+    assert missing_warn_res.report.frontend_degraded is True
+    assert any("app-shell:missing_output" in item for item in missing_warn_res.report.frontend_issues)
     assert spawned == [True]
+
+    # 3. Template/manifest contract mismatch (hard failure) must also abort under 'fail'.
+    _make_healthy_repo(tmp_path)
+    _write_timed(tmp_path / "frontend/app-shell/domain-sources.json", "{broken json", _OLD_NS)
+    spawned.clear()
+    contract_fail_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert contract_fail_res.ok is False
+    assert contract_fail_res.kind == KIND_FRONTEND
+    assert any("manifest_invalid" in item for item in contract_fail_res.report.frontend_issues)
+    assert "domain-sources.json" in (contract_fail_res.failure.detail if contract_fail_res.failure else "")
+    assert spawned == []
 
 
 def test_partial_build_staggered_mtime_blocks_unrefreshed_sibling_outputs(
@@ -1888,3 +1939,169 @@ def test_future_source_mtime_does_not_mask_normal_unrefreshed_source_edit(
     )
     assert ok_issues == []
     assert any("future-clock.ts" in w and "future mtime" in w for w in ok_warnings)
+
+
+def test_preflight_honors_future_clock_tolerance_while_blocking_ordinary_stale(
+    tmp_path: Path,
+    monkeypatch,
+    capsys,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    now_ns = time.time_ns()
+    future_ns = now_ns + 3600 * 1_000_000_000
+    future_src = tmp_path / "frontend/app-shell/src/future-clock.ts"
+    _write_timed(future_src, "export const skew = 1;\n", future_ns)
+
+    # 1. With only a future-clock source ahead of dist, validate_frontend_bundles
+    #    and strict runtime preflight must warn and allow startup rather than deadlocking.
+    report = fb.validate_frontend_bundles(tmp_path, now_ns=now_ns)
+    assert report.ok is True
+    assert report.issues == ()
+    assert any("future-clock.ts" in w and "future mtime" in w for w in report.warnings)
+
+    monkeypatch.setattr(launcher_runtime, "IS_FROZEN", False)
+    monkeypatch.setenv(fb.STRICT_CHECK_ENV, "1")
+    monkeypatch.delenv(fb.SKIP_CHECK_ENV, raising=False)
+    monkeypatch.delenv(fb.DEV_BUNDLES_ENV, raising=False)
+    failures: list[str] = []
+    monkeypatch.setattr(
+        launcher_runtime,
+        "report_startup_failure",
+        lambda msg, **kw: failures.append(msg),
+    )
+    assert launcher_runtime._preflight_frontend_bundles(tmp_path) is True
+    assert failures == []
+    assert "future mtime" in capsys.readouterr().out
+
+    # Subsequent build-mode launch without git changes must not loop on rebuilding.
+    build_calls: list[bool] = []
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: build_calls.append(True) or True)
+    cfg = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(mode="build", on_build_failure="fail"),
+        launch=LaunchConfig(enabled=False),
+    )
+    bus = LogBus()
+    res = Pipeline(cfg, bus, state=LaunchState()).run(dry_run=False)
+    assert res.ok is True
+    assert res.report.frontend_action == "skipped"
+    assert build_calls == []
+    assert any("future mtime" in line for line in bus.tail(40))
+
+    # 2. Adding a normal non-future stale edit in the SAME bundle must still fail strict preflight.
+    normal_ns = now_ns - 5_000_000_000
+    os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(normal_ns, normal_ns))
+    stale_report = fb.validate_frontend_bundles(tmp_path, now_ns=now_ns)
+    assert stale_report.ok is False
+    assert any(
+        issue.bundle == "app-shell"
+        and issue.code == "stale_bundle"
+        and "pet-shell.ts" in issue.summary
+        for issue in stale_report.issues
+    )
+    assert launcher_runtime._preflight_frontend_bundles(tmp_path) is False
+    assert len(failures) == 1
+    assert "stale_bundle" in failures[0]
+
+
+def test_relaunch_backend_succeeds_after_future_mtime_build_and_still_blocks_later_edit(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    now_ns = time.time_ns()
+    future_ns = now_ns + 3600 * 1_000_000_000
+    future_src = tmp_path / "frontend/app-shell/src/future-clock.ts"
+    _write_timed(future_src, "export const skew = 1;\n", future_ns)
+
+    spawned: list[bool] = []
+    monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: spawned.append(True))
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="relaunch-future-ok"),
+    )
+
+    fail_cfg = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(mode="build", on_build_failure="fail"),
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+    )
+    # 1. Storage-migration restart with only a future-clock source must succeed cleanly with warning.
+    bus_ok = LogBus()
+    ok_res = Pipeline(fail_cfg, bus_ok, state=LaunchState()).relaunch_backend()
+    assert ok_res.ok is True
+    assert ok_res.report.frontend_degraded is False
+    assert spawned == [True]
+    assert any("future mtime" in line for line in bus_ok.tail(40))
+
+    # 2. A subsequent normal non-future source edit before another migration restart warns and still
+    #    relaunches (complete dist is never left offline on stale_bundle), while deleting a required
+    #    dist file still blocks restart under on_build_failure='fail'.
+    normal_ns = now_ns - 2_000_000_000
+    os.utime(tmp_path / "frontend/app-shell/src/entries/pet-shell.ts", ns=(normal_ns, normal_ns))
+    stale_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert stale_res.ok is True
+    assert stale_res.report.frontend_degraded is True
+    assert any("app-shell:stale_bundle" in item for item in stale_res.report.frontend_issues)
+    assert spawned == [True, True]
+
+    (tmp_path / "static/dist/app-shell/neko-pet-shell.iife.js").unlink()
+    blocked_res = Pipeline(fail_cfg, LogBus(), state=LaunchState()).relaunch_backend()
+    assert blocked_res.ok is False
+    assert blocked_res.kind == KIND_FRONTEND
+    assert blocked_res.report.frontend_degraded is True
+    assert any("app-shell:missing_output" in item for item in blocked_res.report.frontend_issues)
+    assert spawned == [True, True]
+
+
+def test_source_contract_errors_skip_futile_build_and_show_template_fix_hint(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    _make_healthy_repo(tmp_path)
+    _init_git_repo(tmp_path)
+    # Introduce a pure source-authored contract error (undeclared data-init-domain in template).
+    _write_timed(
+        tmp_path / "templates/index.html",
+        (
+            '<script src="/static/dist/app-shell/neko-pet-shell.iife.js"></script>\n'
+            '<script src="/static/dist/app-shell/init.js" data-init-domain="undeclared_xyz"></script>\n'
+            '<script src="/static/react/neko-chat/neko-chat-window.iife.js"></script>\n'
+            '<link rel="stylesheet" href="/static/react/neko-chat/neko-chat-window.css">\n'
+        ),
+        _OLD_NS,
+    )
+
+    build_calls: list[bool] = []
+    monkeypatch.setattr(dev_frontend, "build_frontend", lambda *a, **k: build_calls.append(True) or True)
+
+    fail_cfg = _dev_launcher_config(
+        tmp_path,
+        frontend=FrontendConfig(mode="build", on_build_failure="fail"),
+        launch=LaunchConfig(enabled=False),
+    )
+    bus = LogBus()
+    res = Pipeline(fail_cfg, bus, state=LaunchState()).run(dry_run=False)
+    assert res.ok is False
+    assert res.kind == KIND_FRONTEND
+    assert build_calls == []
+    assert any("template_domain_undeclared" in item for item in res.report.frontend_issues)
+    assert not any("template_domain_missing_in_bundle" in item for item in res.report.frontend_issues)
+    detail = res.failure.detail if res.failure else ""
+    assert "domain-sources.json" in detail
+    assert fb.rebuild_command_hint() not in detail
+
+    # Launcher banner also directs the user to fix templates / domain-sources.json.
+    report = fb.validate_frontend_bundles(tmp_path)
+    banner = fb.format_launcher_warning_banner(report, strict=True)
+    assert "domain-sources.json" in banner
+    assert fb.rebuild_command_hint() not in banner
+
+    # Dist-fixable contract error (domain declared in manifest but missing from compiled bundle)
+    # must STILL trigger build_frontend.
+    _make_healthy_repo(tmp_path, with_interpage=True, pet_bundle_js="// missing registerDomain\n")
+    res_buildable = Pipeline(fail_cfg, LogBus(), state=LaunchState()).run(dry_run=False)
+    assert res_buildable.ok is True
+    assert build_calls == [True]

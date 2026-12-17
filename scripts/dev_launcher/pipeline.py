@@ -7,7 +7,11 @@ import os
 import threading
 from collections.abc import Callable, Sequence
 
-from launcher_core.frontend_bundles import rebuild_command_hint
+from launcher_core.frontend_bundles import (
+    SOURCE_CONTRACT_ISSUE_CODES,
+    STALE_ISSUE_CODES,
+    rebuild_command_hint,
+)
 
 from . import backend as backend_mod
 from . import frontend as frontend_mod
@@ -289,8 +293,16 @@ class Pipeline:
         *,
         started_dev_bundles: Sequence[str],
         reason_prefix: str,
+        allow_stale: bool = False,
     ) -> PipelineResult | None:
-        """Re-validate dev bundles that ended up without a running Vite dev server."""
+        """Re-validate dev bundles that ended up without a running Vite dev server.
+
+        When ``allow_stale`` is True (attaching to an already-running backend where
+        Vite is intentionally skipped), ``stale_bundle`` issues on dev bundles are
+        degraded to high-visibility warnings rather than aborting, while missing
+        outputs and template/manifest contract mismatches still follow
+        ``config.frontend.on_build_failure``.
+        """
         if config.frontend.mode != "dev":
             return None
         expected_dev_bundles = self._excluded_dev_bundles()
@@ -302,6 +314,9 @@ class Pipeline:
         validation = self._validate_served_bundles(exclude_freshness_bundles=tuple(started_set))
         unserved_issues = tuple(issue for issue in validation.issues if issue.bundle in unserved_set)
         if not unserved_issues:
+            for warning in validation.warnings:
+                if any(warning.startswith(f"{bundle} ") for bundle in unserved_set):
+                    self.bus.write(f"提示：{warning}")
             return None
         unserved_report = frontend_mod.BundleValidationReport(
             root=validation.root,
@@ -318,6 +333,16 @@ class Pipeline:
         report.frontend_issues = tuple(combined_issues)
         hint = rebuild_command_hint()
         unserved_label = ", ".join(unserved)
+        hard_issues = tuple(issue for issue in unserved_issues if issue.code not in STALE_ISSUE_CODES)
+        if allow_stale and not hard_issues:
+            self.bus.write(
+                f"警告：{reason_prefix}（未由 Vite 热服：{unserved_label}），"
+                "对应静态产物落后于当前源码，复用既有后端将加载旧产物："
+            )
+            for line in issue_lines:
+                self.bus.write(f"  - {line}")
+            self.bus.write(f"提示：如需生效最新改动，请手动运行 {hint} 或重启以拉起 Vite dev server。")
+            return None
         self.bus.write(
             f"{reason_prefix}（未由 Vite 热服：{unserved_label}），且对应静态产物未通过校验："
         )
@@ -344,6 +369,55 @@ class Pipeline:
         )
         return None
 
+    def _enforce_frontend_validation_policy(
+        self,
+        config: LauncherConfig,
+        report: RunReport,
+        validation: frontend_mod.BundleValidationReport,
+    ) -> PipelineResult | None:
+        """Apply ``config.frontend.on_build_failure`` to a failed validation report."""
+        issue_lines = frontend_mod.format_bundle_issues(validation)
+        report.frontend_degraded = True
+        report.frontend_issues = issue_lines
+        only_source_contract = bool(validation.issues) and all(
+            issue.code in SOURCE_CONTRACT_ISSUE_CODES for issue in validation.issues
+        )
+        hint = rebuild_command_hint()
+        if only_source_contract:
+            self.bus.write("前端模板或 domain-sources.json 存在源码契约错误（重新构建无法修复）：")
+        else:
+            self.bus.write("前端产物校验未通过（缺失、过期或与模板 / domain manifest 不一致）：")
+        for line in issue_lines:
+            self.bus.write(f"  - {line}")
+        if config.frontend.on_build_failure == "fail":
+            if only_source_contract:
+                remediation = "请检查并修正 templates/*.html 或 frontend/app-shell/domain-sources.json"
+            else:
+                remediation = f"请修复构建问题并运行 {hint}"
+            self.bus.write(
+                f"已中止启动。{remediation}，"
+                "或在配置中设置 frontend.on_build_failure = 'warn' / 传入 --allow-degraded-frontend 以降级模式继续。"
+            )
+            detail = (
+                f"前端产物校验未通过（frontend bundle validation failed，共 {len(validation.issues)} 项）：\n"
+                + "\n".join(f"- {line}" for line in issue_lines)
+                + f"\n{remediation}；若需强制降级启动，请设置 "
+                "frontend.on_build_failure = 'warn' 或传入 --allow-degraded-frontend。"
+            )
+            return self._fail(report, detail, kind=KIND_FRONTEND)
+
+        if only_source_contract:
+            self.bus.write(
+                "警告：已按 on_build_failure='warn' 降级继续启动，页面可能不可用"
+                "（请检查并修正 templates/*.html 或 frontend/app-shell/domain-sources.json）"
+            )
+        else:
+            self.bus.write(
+                "警告：已按 on_build_failure='warn' 降级继续启动，页面可能不可用或加载旧代码"
+                f"（下次启动会重试构建，或手动运行 {hint}）"
+            )
+        return None
+
     def _prepare_frontend(
         self,
         plan: WorkPlan,
@@ -354,6 +428,9 @@ class Pipeline:
         """Prepare static frontend dist bundles and enforce build-failure validation policy."""
         config = self.config
         pre_validation = self._validate_served_bundles()
+        pre_only_source_contract = (not pre_validation.ok) and all(
+            issue.code in SOURCE_CONTRACT_ISSUE_CODES for issue in pre_validation.issues
+        )
         pending_projects = self._pending_node_projects(plan, dry_run=dry_run)
 
         if config.frontend.mode == "dev":
@@ -361,15 +438,25 @@ class Pipeline:
             deferred_build_due = self._deferred_build_due_in_dev_mode()
             # The backend still serves packaged frontends (app-shell, react-neko-chat,
             # and any bundle outside dev_servers). Build when outputs are missing/stale/
-            # mismatched, when a previous build failed, or when a deferred project left
-            # dev_servers.
+            # build-fixable, when a previous build failed, or when a deferred project left
+            # dev_servers. Pure source-authored contract errors (manifest/template) skip
+            # futile rebuilds and enforce on_build_failure directly.
             frontend_needed = (
                 plan.frontend
-                or not pre_validation.ok
+                or (not pre_validation.ok and not pre_only_source_contract)
                 or self._state.frontend_pending
                 or deferred_build_due
             )
             if not frontend_needed:
+                if pre_only_source_contract:
+                    if dry_run:
+                        self.bus.write("（模拟）前端模板或 domain-sources.json 存在源码契约错误（重新构建无法修复）：")
+                        for line in frontend_mod.format_bundle_issues(pre_validation):
+                            self.bus.write(f"  - {line}")
+                        return None
+                    return self._enforce_frontend_validation_policy(config, report, pre_validation)
+                for warning in pre_validation.warnings:
+                    self.bus.write(f"提示：{warning}")
                 return None
             if deferred_build_due:
                 self.bus.write("先前推迟的静态前端构建尚未完成，本次补构建")
@@ -381,12 +468,22 @@ class Pipeline:
         else:
             frontend_needed = (
                 plan.frontend
-                or not pre_validation.ok
+                or (not pre_validation.ok and not pre_only_source_contract)
                 or self._state.frontend_pending
                 or self._state.static_build_stale
                 or bool(pending_projects)
             )
             if not frontend_needed:
+                if pre_only_source_contract:
+                    report.frontend_action = "skipped"
+                    if dry_run:
+                        self.bus.write("（模拟）前端模板或 domain-sources.json 存在源码契约错误（重新构建无法修复）：")
+                        for line in frontend_mod.format_bundle_issues(pre_validation):
+                            self.bus.write(f"  - {line}")
+                        return None
+                    return self._enforce_frontend_validation_policy(config, report, pre_validation)
+                for warning in pre_validation.warnings:
+                    self.bus.write(f"提示：{warning}")
                 report.frontend_action = "skipped"
                 self.bus.write("前端源码无变化，跳过构建")
                 return None
@@ -428,35 +525,13 @@ class Pipeline:
             exclude_freshness_bundles=() if not config.launch.enabled else None
         )
         if post_validation.ok:
+            for warning in post_validation.warnings:
+                self.bus.write(f"提示：{warning}")
             report.frontend_degraded = False
             report.frontend_issues = ()
             return None
 
-        issue_lines = frontend_mod.format_bundle_issues(post_validation)
-        report.frontend_degraded = True
-        report.frontend_issues = issue_lines
-        hint = rebuild_command_hint()
-        self.bus.write("前端产物校验未通过（缺失、过期或与模板 / domain manifest 不一致）：")
-        for line in issue_lines:
-            self.bus.write(f"  - {line}")
-        if config.frontend.on_build_failure == "fail":
-            self.bus.write(
-                f"已中止启动。请修复构建问题并运行 {hint}，"
-                "或在配置中设置 frontend.on_build_failure = 'warn' / 传入 --allow-degraded-frontend 以降级模式继续。"
-            )
-            detail = (
-                f"前端产物校验未通过（frontend bundle validation failed，共 {len(post_validation.issues)} 项）：\n"
-                + "\n".join(f"- {line}" for line in issue_lines)
-                + f"\n请运行 {hint} 重新构建；若需在无 Node 环境下强制降级启动，请设置 "
-                "frontend.on_build_failure = 'warn' 或传入 --allow-degraded-frontend。"
-            )
-            return self._fail(report, detail, kind=KIND_FRONTEND)
-
-        self.bus.write(
-            "警告：已按 on_build_failure='warn' 降级继续启动，页面可能不可用或加载旧代码"
-            f"（下次启动会重试构建，或手动运行 {hint}）"
-        )
-        return None
+        return self._enforce_frontend_validation_policy(config, report, post_validation)
 
     def _remind_plugin_mutation_origins(self, config: LauncherConfig) -> None:
         """Point to the actual Vite origin without changing the backend's trust settings."""
@@ -670,6 +745,7 @@ class Pipeline:
                     report,
                     started_dev_bundles=(),
                     reason_prefix="复用已有后端，未启动前端 dev server",
+                    allow_stale=True,
                 )
                 if unserved_failure is not None:
                     return unserved_failure
@@ -687,38 +763,58 @@ class Pipeline:
         """Spawn a fresh backend generation after a storage-migration restart.
 
         Skips git update, dependency sync, and frontend build: the checkout did not
-        change, only the data directory did. Re-checks served bundle admission so
-        bundles that became missing or stale before migration cannot bypass
-        ``on_build_failure``.
+        change, only the data directory did. Re-checks served bundle integrity so
+        missing dist outputs or template/manifest mismatches enforce
+        ``on_build_failure``, while ``stale_bundle`` is always degraded to a
+        warning so in-progress source edits cannot strand a migrating backend
+        offline.
         """
         config = self._launch_config
         report = RunReport(repo=str(config.repo.path))
         self.stop_dev_servers()
         validation = self._validate_served_bundles()
-        if not validation.ok:
+        if validation.ok:
+            for warning in validation.warnings:
+                self.bus.write(f"提示：{warning}")
+        else:
             issue_lines = frontend_mod.format_bundle_issues(validation)
             report.frontend_degraded = True
             report.frontend_issues = issue_lines
             hint = rebuild_command_hint()
-            self.bus.write("存储迁移重启前前端产物校验未通过（缺失、过期或与模板 / domain manifest 不一致）：")
-            for line in issue_lines:
-                self.bus.write(f"  - {line}")
-            if config.frontend.on_build_failure == "fail":
+            hard_issues = tuple(issue for issue in validation.issues if issue.code not in STALE_ISSUE_CODES)
+            if not hard_issues:
+                self.bus.write("警告：存储迁移重启前检测到前端静态产物落后于源码，将继续重启后端（页面仍沿用旧产物）：")
+                for line in issue_lines:
+                    self.bus.write(f"  - {line}")
+                self.bus.write(f"提示：如需生效最新前端改动，请手动运行 {hint} 重新构建。")
+            else:
+                only_source_contract = all(
+                    issue.code in SOURCE_CONTRACT_ISSUE_CODES for issue in validation.issues
+                )
+                remediation = (
+                    "请检查并修正 templates/*.html 或 frontend/app-shell/domain-sources.json"
+                    if only_source_contract
+                    else f"请运行 {hint} 重新构建静态产物"
+                )
+                self.bus.write("存储迁移重启前前端产物校验未通过（产物缺失或与模板 / domain manifest 不一致）：")
+                for line in issue_lines:
+                    self.bus.write(f"  - {line}")
+                if config.frontend.on_build_failure == "fail":
+                    self.bus.write(
+                        f"已中止重启。{remediation}，"
+                        "或在配置中设置 frontend.on_build_failure = 'warn' / 传入 --allow-degraded-frontend 以降级模式继续。"
+                    )
+                    detail = (
+                        f"存储迁移重启前前端产物校验未通过（frontend bundle validation failed，共 {len(validation.issues)} 项）：\n"
+                        + "\n".join(f"- {line}" for line in issue_lines)
+                        + f"\n{remediation}；若需降级继续，请设置 "
+                        "frontend.on_build_failure = 'warn' 或传入 --allow-degraded-frontend。"
+                    )
+                    return self._fail(report, detail, kind=KIND_FRONTEND)
                 self.bus.write(
-                    f"已中止重启。请运行 {hint} 重新构建静态产物，"
-                    "或在配置中设置 frontend.on_build_failure = 'warn' / 传入 --allow-degraded-frontend 以降级模式继续。"
+                    "警告：存储迁移重启前前端产物未通过校验，已按 on_build_failure='warn' 降级继续"
+                    f"（{remediation}）"
                 )
-                detail = (
-                    f"存储迁移重启前前端产物校验未通过（frontend bundle validation failed，共 {len(validation.issues)} 项）：\n"
-                    + "\n".join(f"- {line}" for line in issue_lines)
-                    + f"\n请运行 {hint} 重新构建；若需降级继续，请设置 "
-                    "frontend.on_build_failure = 'warn' 或传入 --allow-degraded-frontend。"
-                )
-                return self._fail(report, detail, kind=KIND_FRONTEND)
-            self.bus.write(
-                "警告：存储迁移重启前前端产物未通过校验，已按 on_build_failure='warn' 降级继续"
-                f"（手动运行 {hint} 可更新静态产物）"
-            )
         backend = backend_mod.Backend(config, self.bus)
         self.backend = backend
         self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
@@ -798,6 +894,7 @@ class Pipeline:
                 report,
                 started_dev_bundles=(),
                 reason_prefix="复用已有后端，未启动前端 dev server",
+                allow_stale=True,
             )
             if unserved_failure is not None:
                 return unserved_failure

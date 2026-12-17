@@ -83,6 +83,15 @@ CONTRACT_ISSUE_CODES: frozenset[str] = frozenset({
     "template_domain_missing_in_bundle",
 })
 
+#: Contract issue codes caused purely by source-authored template or manifest files
+#: (rebuilding dist bundles cannot resolve these).
+SOURCE_CONTRACT_ISSUE_CODES: frozenset[str] = frozenset({
+    "manifest_missing",
+    "manifest_invalid",
+    "template_domain_undeclared",
+    "template_missing_shell_bundle",
+})
+
 #: Directory names excluded when walking frontend source trees for mtime freshness.
 _IGNORED_SOURCE_DIRS: frozenset[str] = frozenset({
     "node_modules",
@@ -236,6 +245,7 @@ __all__ = (
     "MISSING_ISSUE_CODES",
     "STALE_ISSUE_CODES",
     "CONTRACT_ISSUE_CODES",
+    "SOURCE_CONTRACT_ISSUE_CODES",
     "SKIP_CHECK_ENV",
     "STRICT_CHECK_ENV",
     "DEV_BUNDLES_ENV",
@@ -278,6 +288,7 @@ class BundleValidationReport:
     checked_bundles: tuple[str, ...] = ()
     skipped: bool = False
     skip_reason: str = ""
+    warnings: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -707,23 +718,6 @@ def _source_mtime_bounds_ns(
     return newest_non_future, newest_future
 
 
-def _newest_source_mtime_ns(
-    root: Path,
-    spec: FrontendBundleSpec,
-    extra_manifest_sources: Sequence[str] = (),
-) -> tuple[int, str] | None:
-    """Return ``(newest_mtime_ns, rel_path)`` across build-affecting sources for ``spec``."""
-    newest: tuple[int, str] | None = None
-    for path in _iter_bundle_source_files(root, spec, extra_manifest_sources=extra_manifest_sources):
-        try:
-            mtime_ns = path.stat().st_mtime_ns
-        except OSError:
-            continue
-        if newest is None or mtime_ns > newest[0]:
-            newest = (mtime_ns, _rel_posix(root, path))
-    return newest
-
-
 def _bundle_registers_domain(bundle_text: str, domain: str) -> bool:
     """Return True when built JS bundle text registers ``domain`` via ``registerDomain``."""
     for match in _REGISTER_DOMAIN_CALL_RE.finditer(bundle_text):
@@ -842,7 +836,7 @@ def _load_and_validate_app_shell_manifest(
         ]
 
     version = raw.get("version")
-    if type(version) is not int or version != 1:
+    if isinstance(version, bool) or not isinstance(version, (int, float)) or version != 1:
         return None, [], [
             BundleIssue(
                 bundle=spec.name,
@@ -1147,7 +1141,8 @@ def _validate_templates(
                         )
                     )
                 for domain in ref.init_domains:
-                    if manifest_domains is not None and domain not in manifest_domains:
+                    domain_undeclared = manifest_domains is not None and domain not in manifest_domains
+                    if domain_undeclared:
                         issues.append(
                             BundleIssue(
                                 bundle=app_shell_spec.name,
@@ -1173,6 +1168,11 @@ def _validate_templates(
                                     ),
                                 )
                             )
+                        continue
+
+                    # An undeclared domain cannot be produced by rebuilding dist;
+                    # template_domain_undeclared already reports the root cause.
+                    if domain_undeclared:
                         continue
 
                     # Skip bundle-content mismatch when a loaded bundle is itself missing
@@ -1217,6 +1217,7 @@ def validate_frontend_bundles(
     check_templates: bool = True,
     exclude_bundles: Sequence[str] = (),
     exclude_freshness_bundles: Sequence[str] = (),
+    now_ns: int | None = None,
 ) -> BundleValidationReport:
     """Validate dist presence, source freshness, and template/manifest contracts.
 
@@ -1231,8 +1232,11 @@ def validate_frontend_bundles(
         When True, require every bundle's required dist files (and entrypoint assets)
         to exist and be non-empty.
     check_freshness:
-        When True, flag bundles whose build-affecting source inputs are newer than
-        their oldest existing required dist output.
+        When True, flag bundles whose non-future build-affecting source inputs
+        (``mtime_ns <= clock_now_ns``) are newer than their oldest existing required
+        dist output. Sources carrying future timestamps ahead of the system clock
+        emit non-blocking warnings instead of blocking ``stale_bundle`` issues so
+        clock skew cannot deadlock rebuilds, strict preflight, or storage restarts.
     check_templates:
         When True, verify ``frontend/app-shell/domain-sources.json`` and HTML
         templates referencing built dist assets / ``data-init-domain`` attributes.
@@ -1241,6 +1245,9 @@ def validate_frontend_bundles(
     exclude_freshness_bundles:
         Bundle names skipped only from source-vs-dist mtime freshness checks
         (used by dev mode for bundles currently served live by Vite).
+    now_ns:
+        Optional reference wall-clock timestamp in nanoseconds (defaults to
+        ``time.time_ns()``) used to separate ordinary sources from future-clock files.
     """
     if is_frozen:
         return BundleValidationReport(
@@ -1251,11 +1258,13 @@ def validate_frontend_bundles(
             skip_reason="frozen",
         )
 
+    clock_now_ns = time.time_ns() if now_ns is None else now_ns
     excluded = set(exclude_bundles)
     excluded_freshness = excluded | set(exclude_freshness_bundles)
     checked = tuple(name for name in BUNDLE_NAMES if name not in excluded)
 
     issues: list[BundleIssue] = []
+    warnings: list[str] = []
     bundle_text_cache: dict[Path, str] = {}
     manifest_domains: dict[str, object] | None = None
     manifest_extra_sources: list[str] = []
@@ -1279,19 +1288,29 @@ def validate_frontend_bundles(
             oldest_output = _oldest_required_output_mtime_ns(root, spec)
             if oldest_output is not None:
                 extra_sources = manifest_extra_sources if spec.name == "app-shell" else ()
-                newest_source = _newest_source_mtime_ns(root, spec, extra_manifest_sources=extra_sources)
-                if newest_source is not None and newest_source[0] > oldest_output[0]:
+                newest_non_future, newest_future = _source_mtime_bounds_ns(
+                    root,
+                    spec,
+                    clock_now_ns=clock_now_ns,
+                    extra_manifest_sources=extra_sources,
+                )
+                if newest_non_future is not None and newest_non_future[0] > oldest_output[0]:
                     issues.append(
                         BundleIssue(
                             bundle=spec.name,
                             code="stale_bundle",
                             path=oldest_output[1],
                             summary=(
-                                f"{spec.name} dist bundle is stale: source {newest_source[1]} "
+                                f"{spec.name} dist bundle is stale: source {newest_non_future[1]} "
                                 f"is newer than dist {oldest_output[1]}"
                             ),
                             detail=f"Rebuild frontend dist with {rebuild_command_hint()}.",
                         )
+                    )
+                elif newest_future is not None and newest_future[0] > oldest_output[0]:
+                    warnings.append(
+                        f"{spec.name} source {newest_future[1]} has a future mtime ahead of the "
+                        "system clock; ignoring future timestamp in freshness check"
                     )
 
     if check_templates:
@@ -1310,6 +1329,7 @@ def validate_frontend_bundles(
         issues=tuple(issues),
         checked_bundles=checked,
         skipped=False,
+        warnings=tuple(warnings),
     )
 
 
@@ -1454,7 +1474,13 @@ def format_launcher_warning_banner(
     for item in format_bundle_issues(report):
         lines.append(f"  * {item}")
     lines.append("-" * 60)
-    lines.append(f"  Fix: run `{hint}` in the repository root to rebuild frontend dist bundles.")
+    if report.issues and all(issue.code in SOURCE_CONTRACT_ISSUE_CODES for issue in report.issues):
+        lines.append(
+            "  Fix: check and fix templates/*.html or frontend/app-shell/domain-sources.json "
+            "(rebuilding dist cannot resolve source contract mismatches)."
+        )
+    else:
+        lines.append(f"  Fix: run `{hint}` in the repository root to rebuild frontend dist bundles.")
     if strict:
         lines.append(
             f"  Startup aborted because {STRICT_CHECK_ENV}=1 is enabled. "
