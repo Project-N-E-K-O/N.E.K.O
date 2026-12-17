@@ -1580,7 +1580,8 @@
                     notice = Object.assign({}, notice, copies);
                 }
                 // Returning to the source is not a completed migration. No cleanup action.
-                if (!migration.status && (copies.retained_hobby_paths.length || copies.unverified_hobby_paths.length)) {
+                if ((!migration.status || migration.status === 'failed')
+                    && (copies.retained_hobby_paths.length || copies.unverified_hobby_paths.length)) {
                     applyCompletionNotice(Object.assign({ copiesOnly: true }, copies));
                     return true;
                 }

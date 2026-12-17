@@ -2344,7 +2344,9 @@ async def _post_storage_location_select_locked(
                     }
 
                 def _recover_from_failed_migration() -> dict[str, Any]:
-                    delete_storage_migration(config_manager, anchor_root=anchor_root)
+                    delete_storage_migration(
+                        config_manager, anchor_root=anchor_root, recovering_original_root=True,
+                    )
                     recovered_policy = save_storage_policy(
                         config_manager,
                         selected_root=current_root,
@@ -2713,7 +2715,10 @@ async def _post_storage_location_restart_locked(
             }
 
         def _rebind_to_selected_root() -> None:
-            delete_storage_migration(config_manager, anchor_root=anchor_root, keep_malformed_on_rebind=True)
+            delete_storage_migration(
+                config_manager, anchor_root=anchor_root,
+                recovering_original_root=True, keep_malformed_on_rebind=True,
+            )
             save_storage_policy(
                 config_manager,
                 selected_root=normalized_selected_root,

@@ -733,7 +733,7 @@ def hobby_launch_roots(tmp_path, monkeypatch, storage_launch_environment):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("boundary", ["published", "backed_up"])
+@pytest.mark.parametrize("boundary", ["published", "backed_up", "sync_error"])
 def test_hobby_rollback_launcher_reports_preserved_work_before_reselect(
     tmp_path, monkeypatch, hobby_launch_roots, boundary,
 ):
@@ -803,9 +803,15 @@ def test_hobby_rollback_launcher_reports_preserved_work_before_reselect(
             # The user already archived this copy. Do not advertise a stale path.
             kept.rename(tmp_path / "archived")
             assert not api.get("/api/storage/location/bootstrap").json()["migration"]["retained_hobby_paths"]
+        checkpoint_path = get_storage_migration_path(manager)
+        if boundary == "sync_error":
+            original_record = checkpoint_path.read_bytes()
+            monkeypatch.setattr(migration, "_fsync_directory", Mock(side_effect=OSError("sync failed")))
         selected = api.post("/api/storage/location/select", json=selection).json()
         assert selected["result"] == "continue_current_session"
         assert api.get("/api/storage/location/status").json()["ready"]
+        if boundary == "sync_error":
+            assert checkpoint_path.read_bytes() == original_record
     assert not start()["attempted"]
     assert (source / _BOOK).read_bytes() == original
     assert (target / _BOOK).read_bytes() == previous
@@ -3821,7 +3827,7 @@ def test_hobby_handoff_unreadable_checkpoint_is_not_discarded(tmp_path, monkeypa
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("checkpoint", ["absent", "with_copy", "broken", "non_object"])
+@pytest.mark.parametrize("checkpoint", ["absent", "with_copy", "sync_error", "broken", "non_object", "too_deep"])
 def test_storage_location_restart_rebinds_original_root_without_creating_migration_checkpoint(
     tmp_path, monkeypatch, checkpoint,
 ):
@@ -3837,11 +3843,13 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     reloaded_manager = _make_real_config_manager(tmp_path)
     unavailable_selected_root.mkdir(parents=True, exist_ok=True)
     migration_path = get_storage_migration_path(reloaded_manager)
-    if checkpoint in {"broken", "non_object"}:
-        original = b'{"broken"' if checkpoint == "broken" else b'["old"]'
+    if checkpoint in {"broken", "non_object", "too_deep"}:
+        original = {
+            "broken": b'{"broken"', "non_object": b'["old"]', "too_deep": b"[" * 12000 + b"]" * 12000,
+        }[checkpoint]
         migration_path.parent.mkdir(parents=True, exist_ok=True)
         migration_path.write_bytes(original)
-    if checkpoint == "with_copy":
+    if checkpoint in {"with_copy", "sync_error"}:
         target = tmp_path / "other" / "N.E.K.O"
         kept = target / "companion" / "hobbies.neko-kept-123456789abc"
         kept.mkdir(parents=True)
@@ -3849,6 +3857,10 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
             "status": "failed", "source_root": str(unavailable_selected_root),
             "target_root": str(target), "retained_hobby_paths": [str(kept)],
         })
+        if checkpoint == "sync_error":
+            from utils import storage_migration as migration
+            original = migration_path.read_bytes()
+            monkeypatch.setattr(migration, "_fsync_directory", Mock(side_effect=OSError("sync failed")))
     shutdown_calls = {"count": 0}
     monkeypatch.setattr(
         storage_location_bootstrap_module,
@@ -3886,7 +3898,9 @@ def test_storage_location_restart_rebinds_original_root_without_creating_migrati
     assert restart_payload["result"] == "restart_initiated"
     assert restart_payload["restart_mode"] == "rebind_only"
     assert shutdown_calls["count"] == 1
-    if checkpoint in {"broken", "non_object"}:
+    if checkpoint == "sync_error":
+        assert migration_path.read_bytes() == original
+    elif checkpoint in {"broken", "non_object", "too_deep"}:
         assert migration_path.read_bytes() == original
         assert not reloaded_manager.load_raw_root_state().get("last_hobby_handoff")
     else:

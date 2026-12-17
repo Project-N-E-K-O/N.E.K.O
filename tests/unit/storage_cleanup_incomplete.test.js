@@ -225,11 +225,11 @@ test('a completed migration shows retained works on the existing card alongside 
   assert.ok(!env.requests.some((url) => url.endsWith('/cleanup')));
 });
 
-test('recovered copies can be located without claiming the failed migration succeeded', async () => {
+for (const status of ['', 'failed']) test('recovered copies are shown when ready without claiming success: ' + status, async () => {
   const copy = '/other/companion/hobbies.neko-kept-111111111111';
   const env = loadStorageLocation(null, {
     '/api/storage/location/status': { ok: true, ready: true, effective_root: '/original',
-      completion_notice: { completed: false }, migration: { status: '', retained_hobby_paths: [copy] } },
+      completion_notice: { completed: false }, migration: { status, retained_hobby_paths: [copy] } },
   });
   env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
   await env.window.appStorageLocation.refreshCompletionNotice();

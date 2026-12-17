@@ -776,7 +776,7 @@ def _move_entry_keeping_mode(
     *,
     overwrite: bool = True,
     reserved: Callable[[os.stat_result], None] | None = None,
-    verify_moved: Callable[[], object] | None = None,
+    verify_moved: Callable[[], None] | None = None,
 ) -> None:
     """Move an entry to another parent directory, keeping its mode.
 
@@ -1508,21 +1508,22 @@ def _move_hobby_directory(
         # The fallback mkdir belongs to this restore, not the earlier publish.
         checkpoint(restoring_hobby={**before, "reservation": _hobby_identity(directory)})
 
-    def verify_retained() -> dict[str, Any]:
-        # Check the moved object before restoring a borrowed mode or accepting a path.
-        # Only a live rename may fall back to the same single-link file object.
+    verified: dict[str, Any] | None = None
+
+    def verify_retained() -> None:
+        # Capture the first verified identity. Only this live move can use a
+        # file witness when the volume changes the directory number.
+        nonlocal verified
         current = _hobby_directory_info(destination)
-        if _same_hobby_directory(current, before):
-            return before
-        if not _same_hobby_file(destination, witness):
+        if not _same_hobby_directory(current, before) and not _same_hobby_file(destination, witness):
             raise OSError("Cannot identify the moved work directory")
-        return _hobby_identity(current) if current.st_ino else {"file": witness}
+        verified = _hobby_identity(current) if current.st_ino else {"file": witness}
 
     try:
         _move_entry_keeping_mode(
             source, destination, overwrite=slot == "withdraw",
             reserved=record_reservation if slot == "restore" else None,
-            verify_moved=verify_retained if borrowed and retaining else None,
+            verify_moved=verify_retained if retaining else None,
         )
     except OSError as exc:
         if slot == "restore" and isinstance(exc, FileExistsError):
@@ -1537,10 +1538,17 @@ def _move_hobby_directory(
             if stat.S_IMODE(current.st_mode) == stat.S_IMODE(info.st_mode):
                 checkpoint(retaining_hobby={})
         raise
+    if retaining:
+        if verified is None:
+            raise OSError("Missing verification for the moved work directory")
+        # Persist the evidence before any further lookup. The confirmation
+        # step still checks for a replacement before it can release backups.
+        receipt["verified"] = verified
+        checkpoint(retaining_hobby=receipt)
     if not _path_is_absent(source):
         raise OSError("Work directory still present after rename")
-    if retaining:
-        return verify_retained()
+    if verified is not None:
+        return verified
     after = _hobby_identity(_hobby_directory_info(destination))
     if slot == "restore" and before != after:
         checkpoint(restoring_hobby=after)
@@ -1666,12 +1674,6 @@ def _keep_hobby_copy(
                 )
             except FileExistsError:
                 continue
-            # The live rename is the last point where a file witness can
-            # establish a new directory number. Keep this evidence pending
-            # until both the destination and confirmation are synced.
-            pending = {**payload["retaining_hobby"], "verified": receipt}
-            payload["retaining_hobby"] = pending
-            checkpoint(retaining_hobby=pending)
             confirm(destination, receipt)
             return
         raise FileExistsError("No available work retention destination")
@@ -4828,6 +4830,7 @@ def delete_storage_migration(
     *,
     anchor_root: Path | str | None = None,
     keep_malformed_on_rebind: bool = False,
+    recovering_original_root: bool = False,
 ) -> None:
     from utils.root_state_lock import root_state_transaction
 
@@ -4841,7 +4844,7 @@ def delete_storage_migration(
                 raise ValueError("Invalid migration checkpoint")
         except FileNotFoundError:
             return
-        except ValueError:
+        except (ValueError, RecursionError):
             # A verified original root is usable independently of a malformed
             # historical record. Leave the exact bytes and transaction in place.
             if keep_malformed_on_rebind:
@@ -4855,7 +4858,14 @@ def delete_storage_migration(
                 if key in payload
             }
             config_manager.save_root_state(state)
-            _fsync_directory(Path(config_manager.root_state_path).parent)
+            try:
+                _fsync_directory(Path(config_manager.root_state_path).parent)
+            except OSError:
+                # The location record is auxiliary. Keep its original checkpoint
+                # if durability is uncertain, without vetoing a verified root.
+                if recovering_original_root:
+                    return
+                raise
         _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
         with suppress(FileNotFoundError):
             os.unlink(migration_path)

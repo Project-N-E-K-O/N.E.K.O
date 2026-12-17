@@ -808,7 +808,7 @@ def test_kept_work_does_not_overwrite_an_existing_folder(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("event", ["occupied", "failed", "interrupted", "withdrawal"])
+@pytest.mark.parametrize("event", ["occupied", "failed", "interrupted", "withdrawal", "changed", "zero"])
 def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeypatch, event):
     """Exercise a filesystem that requires a writable directory for this move."""
     manager = _make_config_manager(tmp_path)
@@ -825,11 +825,25 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
     lstat = Path.lstat
     publish = migration._publish_without_overwrite
     attempts = []
+    reads = []
+    directory_info = migration._hobby_directory_info
+
+    def inspect_moved(path):
+        if event in {"changed", "zero"} and path in attempts:
+            reads.append(path)
+            if len(reads) == 2:
+                raise OSError("transient failure after the first successful verification")
+        return directory_info(path)
+
+    monkeypatch.setattr(migration, "_hobby_directory_info", inspect_moved)
 
     def read_mode(path):
         info = lstat(path)
         if path not in modes:
             return info
+        if event in {"changed", "zero"} and path in attempts:
+            new_ino = 0 if event == "zero" else info.st_ino + 1
+            return os.stat_result((stat.S_IFDIR | modes[path], new_ino, *info[2:]))
         return os.stat_result((stat.S_IFDIR | modes[path], *info[1:]))
 
     def record_mode(path, mode):
@@ -867,6 +881,12 @@ def test_retain_read_only_hobbies_preserves_mode_and_originals(tmp_path, monkeyp
     if event in ("interrupted", "withdrawal"):
         with pytest.raises(_PowerLoss):
             migration.run_pending_storage_migration(manager)
+    elif event in {"changed", "zero"}:
+        refusal = migration.run_pending_storage_migration(manager)
+        assert refusal["error_code"] == "migration_hobby_keep_failed"
+        assert (transaction / "hobby-handoff.pending").exists()
+        assert len(reads) >= 2 and len(attempts) == 1
+        assert modes[attempts[0]] == 0o550
     elif event == "failed":
         refusal = migration.run_pending_storage_migration(manager)
         assert refusal["error_code"] == "migration_hobby_keep_failed"
