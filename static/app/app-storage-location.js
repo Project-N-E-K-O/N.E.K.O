@@ -56,6 +56,7 @@
         completionNoticeDeferredKey: '',
         completionCard: null,
         completionTitle: null,
+        completionPaths: null,
         completionTarget: null,
         completionRetained: null,
         completionRetainedLabel: null,
@@ -153,8 +154,8 @@
         } catch (_) {}
     }
 
-    function retainedHobbyPaths(migration) {
-        var paths = migration && migration.retained_hobby_paths;
+    function retainedHobbyPaths(migration, key) {
+        var paths = migration && migration[key || 'retained_hobby_paths'];
         if (!Array.isArray(paths)) return [];
         return Array.from(new Set(paths.filter(function (path) {
             return typeof path === 'string' && path.trim();
@@ -163,9 +164,13 @@
 
     function withRetainedHobbyPaths(message, migration) {
         var paths = retainedHobbyPaths(migration);
-        if (!paths.length) return message;
-        return [message, translate('storage.retainedHobbyPaths',
-            '继续前请记下作品副本的位置。确认使用原目录后，这条提示会消失，副本仍会保留。副本不会随数据迁移，也不会自动备份或删除。请保留原件，核对后再决定是否手动清理副本。'), ...paths].filter(Boolean).join('\n');
+        var locations = retainedHobbyPaths(migration, 'unverified_hobby_paths');
+        var lines = [message];
+        if (paths.length) lines.push(translate('storage.retainedHobbyPaths',
+            '请记下这些位置，核对作品并单独备份。副本不会随数据迁移，也不会自动备份或删除。'), ...paths);
+        if (locations.length) lines.push(translate('storage.unverifiedHobbyPaths',
+            '以下是上次记录的位置，无法确认当前目录是否仍是原副本。请先核对内容，再单独备份。'), ...locations);
+        return lines.filter(Boolean).join('\n');
     }
 
     function buildCompletionNoticeDismissKey(notice) {
@@ -192,6 +197,8 @@
         }
         var copies = retainedHobbyPaths(notice);
         if (copies.length) parts.push(copies);
+        var locations = retainedHobbyPaths(notice, 'unverified_hobby_paths');
+        if (locations.length) parts.push({ unverified: locations });
         return JSON.stringify(parts);
     }
 
@@ -201,7 +208,7 @@
     }
 
     function dismissCompletionNotice() {
-        if (state.completionNotice && state.completionNotice.completed === true) {
+        if (state.completionNotice && (state.completionNotice.completed || state.completionNotice.copiesOnly)) {
             writeStorageItem(
                 STORAGE_COMPLETION_NOTICE_DISMISSED_KEY,
                 buildCompletionNoticeDismissKey(state.completionNotice)
@@ -1385,6 +1392,7 @@
 
         state.completionCard = card;
         state.completionTitle = title;
+        state.completionPaths = pathList;
         state.completionRetainedLabel = retainedItem.children[0];
         state.completionOpenTargetButton = openTargetButton;
         state.completionOpenRetainedButton = openRetainedButton;
@@ -1467,7 +1475,8 @@
     function applyCompletionNotice(notice) {
         state.completionNotice = notice && typeof notice === 'object' ? notice : null;
         var targetAccepted = state.completionNotice && state.completionNotice.accepted_existing_target === true;
-        if (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists)) {
+        var copiesOnly = state.completionNotice && state.completionNotice.copiesOnly;
+        if (!copiesOnly && (!state.completionNotice || state.completionNotice.completed !== true || (!targetAccepted && !state.completionNotice.retained_root_exists))) {
             if (state.completionCard) {
                 state.completionCard.hidden = true;
             }
@@ -1493,6 +1502,15 @@
         }
 
         var card = buildCompletionNoticeCard();
+        state.completionPaths.hidden = !!copiesOnly;
+        if (copiesOnly) {
+            state.completionTitle.textContent = translate('storage.retainedHobbyTitle', '另存的作品副本');
+            state.completionSkipped.textContent = withRetainedHobbyPaths('', state.completionNotice);
+            state.completionSkipped.hidden = false;
+            state.completionCleanupButton.hidden = true;
+            card.hidden = false;
+            return;
+        }
         state.completionTitle.textContent = targetAccepted
             ? translate('storage.acceptTargetCompleted', '已使用目标目录的现有数据')
             : translate('storage.completionTitle', '存储迁移已完成');
@@ -1553,10 +1571,19 @@
             if (generation !== state.completionPollGeneration) return false;
             if (statusPayload && statusPayload.ready === true) {
                 var notice = statusPayload.completion_notice;
-                if (notice && statusPayload.migration && statusPayload.migration.status === 'completed') {
-                    notice = Object.assign({}, notice, {
-                        retained_hobby_paths: retainedHobbyPaths(statusPayload.migration)
-                    });
+                var migration = statusPayload.migration || {};
+                var copies = {
+                    retained_hobby_paths: retainedHobbyPaths(migration),
+                    unverified_hobby_paths: retainedHobbyPaths(migration, 'unverified_hobby_paths')
+                };
+                if (notice && migration.status === 'completed') {
+                    notice = Object.assign({}, notice, copies);
+                }
+                // Returning to the source is not a completed migration. No cleanup action.
+                if ((!migration.status || migration.status === 'failed')
+                    && (copies.retained_hobby_paths.length || copies.unverified_hobby_paths.length)) {
+                    applyCompletionNotice(Object.assign({ copiesOnly: true }, copies));
+                    return true;
                 }
                 applyCompletionNotice(notice);
                 return !!(
@@ -1759,6 +1786,7 @@
                     canContinue: true,
                     reason: 'continue_current_session',
                 });
+                scheduleCompletionNoticePolling();
                 return;
             }
 
@@ -2560,6 +2588,7 @@
         }
         state.completionCard = null;
         state.completionTitle = null;
+        state.completionPaths = null;
         state.completionTarget = null;
         state.completionRetained = null;
         state.completionRetainedLabel = null;

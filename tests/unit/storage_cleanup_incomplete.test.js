@@ -225,6 +225,62 @@ test('a completed migration shows retained works on the existing card alongside 
   assert.ok(!env.requests.some((url) => url.endsWith('/cleanup')));
 });
 
+for (const status of ['', 'failed']) test('recovered copies are shown when ready without claiming success: ' + status, async () => {
+  const copy = '/other/companion/hobbies.neko-kept-111111111111';
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true, effective_root: '/original',
+      completion_notice: { completed: false }, migration: { status, retained_hobby_paths: [copy] } },
+  });
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  await env.window.appStorageLocation.refreshCompletionNotice();
+  const note = env.created.find(el => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.textContent, [messages.storage.retainedHobbyPaths, copy].join('\n'));
+  assert.ok(env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+  assert.ok(!env.created.some(el => el.textContent === messages.storage.completionTitle));
+  assert.ok(env.created.find(el => el.textContent === messages.storage.cleanupRetainedRoot).hidden);
+  assert.deepStrictEqual(env.requests, ['/api/storage/location/status']);
+});
+
+test('a remounted volume only shows a location to check, without claiming the original is there', async () => {
+  const copy = '/volume/companion/hobbies.neko-kept-111111111111';
+  const env = loadStorageLocation(null, {
+    '/api/storage/location/status': { ok: true, ready: true,
+      migration: { status: '', retained_hobby_paths: [], unverified_hobby_paths: [copy] } },
+  });
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  const app = env.window.appStorageLocation;
+  await app.refreshCompletionNotice();
+  const note = env.created.find(el => el.className === 'storage-location-completion-skipped');
+  assert.strictEqual(note.textContent, [messages.storage.unverifiedHobbyPaths, copy].join('\n'));
+  assert.notStrictEqual(app.buildCompletionNoticeDismissKey({ retained_hobby_paths: [copy] }),
+    app.buildCompletionNoticeDismissKey({ unverified_hobby_paths: [copy] }));
+  assert.ok(env.created.find(el => el.textContent === messages.storage.cleanupRetainedRoot).hidden);
+});
+
+test('continuing at the original root fetches retained work without a reload and waits for the tutorial', async () => {
+  const copies = ['/volume/companion/hobbies.neko-kept-111111111111'];
+  const env = loadStorageLocation(null, {
+    '/api/system/status': { ok: true, ready: false, status: 'migration_required' },
+    '/api/storage/location/bootstrap': { current_root: '/original', recovery_required: true,
+      blocking_reason: 'recovery_required', migration: { status: 'failed' } },
+    '/api/storage/location/select': { ok: true, result: 'continue_current_session' },
+    '/api/storage/location/status': { ok: true, ready: true,
+      migration: { status: '', retained_hobby_paths: copies } },
+  });
+  const queued = [];
+  env.window.setTimeout = (callback, delay) => { if (delay === 0) queued.push(callback); return 1; };
+  env.window.appStorageLocation.init();
+  await new Promise(setImmediate);
+  const button = env.created.find(el => el.textContent === messages.storage.useCurrent);
+  button.listeners.click[0]();
+  await new Promise(setImmediate);
+  for (const tick of queued) await tick();
+  assert.ok(env.requests.includes('/api/storage/location/status'));
+  assert.ok(!env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+  env.windowListeners['neko:startup-greeting-release'][0]({ detail: { released: true } });
+  assert.ok(env.created.some(el => el.textContent === messages.storage.retainedHobbyTitle));
+});
+
 for (const fromStatus of [false, true]) {
   test(`unreadable root during ${fromStatus ? 'maintenance' : 'bootstrap'} offers retry instead of root selection`, async () => {
     const blocked = { ok: true, ready: false, recovery_required: true, blocking_reason: 'recovery_required',

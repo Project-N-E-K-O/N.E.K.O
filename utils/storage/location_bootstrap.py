@@ -29,6 +29,7 @@ from .migration import (
     is_retained_root_cleanup_available,
     is_storage_migration_pending,
     load_storage_migration,
+    matches_retained_hobby,
     migration_transaction_root,
     root_has_user_content,
 )
@@ -116,13 +117,14 @@ def derive_storage_blocking_reason(
     return ""
 
 
-def _visible_retained_hobbies(checkpoint: dict[str, Any]) -> list[str]:
+def _visible_retained_hobbies(checkpoint: dict[str, Any]) -> dict[str, list[str]]:
     """A missing or unavailable display path cannot block choosing the original root."""
+    result: dict[str, list[str]] = {"retained_hobby_paths": [], "unverified_hobby_paths": []}
     paths = checkpoint.get("retained_hobby_paths")
     if not isinstance(paths, list):
-        return []
+        return result
     parent = Path(str(checkpoint.get("target_root") or "")) / "companion"
-    visible = []
+    receipts = checkpoint.get("retained_hobby_receipts")
     for value in paths:
         if not isinstance(value, str):
             continue
@@ -130,12 +132,19 @@ def _visible_retained_hobbies(checkpoint: dict[str, Any]) -> list[str]:
         if path.parent != parent or not path.name.startswith("hobbies.neko-kept-"):
             continue
         try:
-            if path.is_dir():
-                visible.append(value)
+            if not path.is_dir():
+                continue
+            # A remount may change the reported numbers. Offer the historical
+            # location for inspection without treating it as the original object.
+            receipt = receipts.get(value) if isinstance(receipts, dict) else None
+            if isinstance(receipt, dict) and matches_retained_hobby(path, receipt):
+                result["retained_hobby_paths"].append(value)
+            else:
+                result["unverified_hobby_paths"].append(value)
         except OSError:
             # Keep the confirmed receipt. The next status poll can try again.
             continue
-    return visible
+    return result
 
 
 def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_migration_result: str) -> dict[str, Any]:
@@ -166,7 +175,7 @@ def _build_migration_payload(migration_checkpoint: dict[str, Any] | None, last_m
         # prefix>) that holds the original data after a publish conflict.
         "txid": str(checkpoint.get("txid") or "").strip(),
         "transaction_root": migration_transaction_root(checkpoint),
-        "retained_hobby_paths": _visible_retained_hobbies(checkpoint),
+        **_visible_retained_hobbies(checkpoint),
         "can_accept_target": can_accept_paused_migration_target(checkpoint),
         "error_message": error_message,
         "last_error": error_message or _extract_last_error(last_migration_result),
@@ -337,6 +346,9 @@ def build_storage_location_bootstrap_payload(
         migration_checkpoint,
         last_migration_result,
     )
+    previous = root_state.get("last_hobby_handoff")
+    if not migration_checkpoint and isinstance(previous, dict):
+        migration_payload.update(_visible_retained_hobbies(previous))
     last_error_summary = migration_payload.get("last_error", "")
     legacy_cleanup_pending = _derive_legacy_cleanup_pending(
         root_state=root_state,

@@ -422,13 +422,6 @@ def _restore_state_file_from_preimage(path: Path, preimage: dict[str, Any]) -> N
 
 
 def _restore_storage_mutation_state(
-    config_manager, snapshot: dict[str, Any], *, anchor_root: Path,
-) -> None:
-    with root_state_transaction():
-        _restore_storage_mutation_state_locked(config_manager, snapshot, anchor_root=anchor_root)
-
-
-def _restore_storage_mutation_state_locked(
     config_manager,
     snapshot: dict[str, Any],
     *,
@@ -453,58 +446,59 @@ def _restore_storage_mutation_state_locked(
     ``_run_locked_storage_job``, which waits for the worker to finish before it
     propagates cancellation.
     """
-    # Empty snapshots mean writing never started; nonempty snapshots require byte pre-images, with missing fields never implying absent files.
-    if not snapshot:
-        logger.warning("skipping storage mutation rollback: snapshot was never taken")
-        return
+    with root_state_transaction():
+        # Empty snapshots mean writing never started; nonempty snapshots require byte pre-images, with missing fields never implying absent files.
+        if not snapshot:
+            logger.warning("skipping storage mutation rollback: snapshot was never taken")
+            return
 
-    failures: list[tuple[str, Path, BaseException]] = []
+        failures: list[tuple[str, Path, BaseException]] = []
 
-    for step, path_fn in (
-        ("migration", partial(get_storage_migration_path, anchor_root=anchor_root)),
-        ("policy", get_storage_policy_path),
-    ):
-        if not snapshot.get(f"include_{step}", True):
-            continue
-        state_path = path_fn(config_manager)
-        preimage = snapshot.get(f"{step}_preimage")
-        try:
-            if not isinstance(preimage, dict):
-                raise RuntimeError(f"missing {step} pre-image")
-            _restore_state_file_from_preimage(state_path, preimage)
-        except Exception as exc:
-            logger.exception("failed to restore %s, continuing remaining storage restores: %s", step, state_path)
-            failures.append((step, Path(state_path), exc))
-
-    # ---- Step three: root_state ----
-    previous_root_state = snapshot.get("root_state")
-    if isinstance(previous_root_state, dict):
-        # root_state uses loaded-value comparison instead of byte snapshots because rollback restores synthesized state
-        # reflecting original-path unavailability. Skip when disk already equals the snapshot,
-        # as in _restore_state_file_from_preimage: avoiding writes avoids failure.
-        # The shared recovery entry already holds root_state_transaction across reading and restoration writes.
-        root_state_path = Path(getattr(config_manager, "root_state_path", ""))
-        try:
+        for step, path_fn in (
+            ("migration", partial(get_storage_migration_path, anchor_root=anchor_root)),
+            ("policy", get_storage_policy_path),
+        ):
+            if not snapshot.get(f"include_{step}", True):
+                continue
+            state_path = path_fn(config_manager)
+            preimage = snapshot.get(f"{step}_preimage")
             try:
-                current_root_state = config_manager.load_raw_root_state(tolerate_replace=True)
-            except Exception:
-                current_root_state = None
-            if current_root_state == previous_root_state or (
-                "root_state_raw" in snapshot and current_root_state == snapshot["root_state_raw"]
-            ):
-                logger.info("[storage_location] root_state 已是快照内容，跳过回滚写入")
-            else:
-                config_manager.save_root_state(previous_root_state)
-        except Exception as exc:
-            logger.exception(
-                "[storage_location] 回滚 root_state 失败: %s",
-                root_state_path,
-            )
-            failures.append(("root_state", root_state_path, exc))
+                if not isinstance(preimage, dict):
+                    raise RuntimeError(f"missing {step} pre-image")
+                _restore_state_file_from_preimage(state_path, preimage)
+            except Exception as exc:
+                logger.exception("failed to restore %s, continuing remaining storage restores: %s", step, state_path)
+                failures.append((step, Path(state_path), exc))
 
-    # Attempt all three steps, then raise an aggregate error if any failed; return silently on full success.
-    if failures:
-        raise _StorageRollbackPartialError(failures)
+        # ---- Step three: root_state ----
+        previous_root_state = snapshot.get("root_state")
+        if isinstance(previous_root_state, dict):
+            # root_state uses loaded-value comparison instead of byte snapshots because rollback restores synthesized state
+            # reflecting original-path unavailability. Skip when disk already equals the snapshot,
+            # as in _restore_state_file_from_preimage: avoiding writes avoids failure.
+            # The shared recovery entry already holds root_state_transaction across reading and restoration writes.
+            root_state_path = Path(getattr(config_manager, "root_state_path", ""))
+            try:
+                try:
+                    current_root_state = config_manager.load_raw_root_state(tolerate_replace=True)
+                except Exception:
+                    current_root_state = None
+                if current_root_state == previous_root_state or (
+                    "root_state_raw" in snapshot and current_root_state == snapshot["root_state_raw"]
+                ):
+                    logger.info("[storage_location] root_state 已是快照内容，跳过回滚写入")
+                else:
+                    config_manager.save_root_state(previous_root_state)
+            except Exception as exc:
+                logger.exception(
+                    "[storage_location] 回滚 root_state 失败: %s",
+                    root_state_path,
+                )
+                failures.append(("root_state", root_state_path, exc))
+
+        # Attempt all three steps, then raise an aggregate error if any failed; return silently on full success.
+        if failures:
+            raise _StorageRollbackPartialError(failures)
 
 
 async def _run_locked_storage_job(job: Callable[[], Any]) -> Any:
@@ -2344,7 +2338,9 @@ async def _post_storage_location_select_locked(
                     }
 
                 def _recover_from_failed_migration() -> dict[str, Any]:
-                    delete_storage_migration(config_manager, anchor_root=anchor_root)
+                    delete_storage_migration(
+                        config_manager, anchor_root=anchor_root, recovering_original_root=True,
+                    )
                     recovered_policy = save_storage_policy(
                         config_manager,
                         selected_root=current_root,
@@ -2713,7 +2709,10 @@ async def _post_storage_location_restart_locked(
             }
 
         def _rebind_to_selected_root() -> None:
-            delete_storage_migration(config_manager, anchor_root=anchor_root)
+            delete_storage_migration(
+                config_manager, anchor_root=anchor_root,
+                recovering_original_root=True, keep_malformed_on_rebind=True,
+            )
             save_storage_policy(
                 config_manager,
                 selected_root=normalized_selected_root,

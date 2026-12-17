@@ -229,7 +229,7 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
 
 @pytest.mark.parametrize(
     "layout,area",
-    [(layout, "backup") for layout in ("absent", "present", "removed", "replaced", "pending", "pending_empty")]
+    [(layout, "backup") for layout in ("absent", "present", "removed", "replaced", "pending", "pending_empty", "handoff", "handoff_late")]
     + [
         (layout, area)
         for area in ("backup", "trash", "stage")
@@ -257,6 +257,7 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout, area):
     out = tmp_path / "backups"
     out.mkdir()
     work = state / "companion" / "hobbies" / "drawing.txt"
+    handoff = layout in ("handoff", "handoff_late")
     published = layout in ("published", "published_empty", "late")
     pending = published or layout in ("pending", "pending_empty")
     empty = layout in ("pending_empty", "published_empty")
@@ -264,7 +265,7 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout, area):
         work.parent.mkdir(parents=True)
         if not empty:
             work.write_bytes(b"original work")
-    if layout in ("removed", "replaced") or pending:
+    if layout in ("removed", "replaced") or pending or handoff:
         old = out / "neko-backup-sample-20200101T000000Z-1.tar.gz"
         with tarfile.open(old, "w:gz") as archive:
             archive.add(state, arcname=state.relative_to(home).as_posix())
@@ -282,6 +283,10 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout, area):
         if published:
             work.parent.mkdir()
             work.write_bytes(b"active work")
+    elif handoff:
+        tx.mkdir(parents=True)
+        if layout == "handoff":
+            (tx / "hobby-handoff.pending").mkdir()
     elif layout == "shell":
         # Only empty ancestors remain. Even an empty hobbies directory is still held.
         held.mkdir(parents=True)
@@ -296,6 +301,9 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout, area):
     # The script calls inspect between inventories even with --no-stop.
     wrapper = """
         docker() {
+            if [ "$LAYOUT" = handoff_late ]; then
+                mkdir "$state/.smtx/0123456789ab/hobby-handoff.pending" || return 1
+            fi
             if [ "$LAYOUT" = late ]; then
                 held="$state/.smtx/0123456789ab/$AREA/companion"
                 mv "$held/waiting" "$held/hobbies" || return 1
@@ -318,6 +326,12 @@ def test_backup_rechecks_hobbies_before_rotation(tmp_path, layout, area):
     )
     archives = list(out.glob("*.tar.gz"))
     assert retained.read_bytes() == b"save separately"
+    if handoff:
+        assert result.returncode != 0 and "迁移事务" in result.stderr
+        assert ("将打包:" in result.stdout) == (layout == "handoff_late")
+        assert archives == [old] and old.read_bytes() == before
+        assert work.read_bytes() == b"original work"
+        return
     if pending:
         assert (held / "hobbies").is_dir()
         if published:
