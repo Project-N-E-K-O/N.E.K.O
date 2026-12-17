@@ -814,6 +814,56 @@ def test_hobby_rollback_launcher_reports_preserved_work_before_reselect(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("other_visible", [False, True])
+def test_unavailable_retained_hobby_notice_does_not_block_original_root(
+    monkeypatch, hobby_launch_roots, other_visible,
+):
+    from launcher_core import runtime as launcher
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _interrupt_publish, _original
+
+    manager, source, target = hobby_launch_roots
+    original = _original(source, "journal")
+    previous = _original(target, "cover")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    result = launcher._resolve_storage_layout_for_launch()["migration_result"]
+    assert result["error_code"] == "migration_requires_newer_version"
+    manager = launcher.get_config_manager("N.E.K.O", migrate=False)
+    checkpoint = load_storage_migration(manager)
+    (saved,) = checkpoint["retained_hobby_paths"]
+    kept = Path(saved)
+    visible = []
+    if other_visible:
+        other = kept.with_name("hobbies.neko-kept-0123456789ab")
+        other.mkdir()
+        visible.append(str(other))
+        save_storage_migration(manager, {**checkpoint, "retained_hobby_paths": [saved, *visible]})
+
+    # Retention is complete. An unavailable notice must not prevent the
+    # next launch from showing other copies or resuming at the original root.
+    is_dir = Path.is_dir
+
+    def unavailable(path):
+        if path == kept:
+            raise OSError("retained directory temporarily unavailable")
+        return is_dir(path)
+
+    monkeypatch.setattr(Path, "is_dir", unavailable)
+    assert not launcher._resolve_storage_layout_for_launch()["migration_result"]["attempted"]
+    with _build_client(launcher.get_config_manager("N.E.K.O", migrate=False)) as api:
+        for endpoint in ("bootstrap", "status"):
+            response = api.get(f"/api/storage/location/{endpoint}")
+            assert response.status_code == 200
+            assert response.json()["blocking_reason"] == "recovery_required"
+            assert response.json()["migration"]["retained_hobby_paths"] == visible
+        selection = {"selected_root": str(source), "selection_source": "recovered"}
+        result = api.post("/api/storage/location/select", json=selection)
+        assert result.status_code == 200 and result.json()["result"] == "continue_current_session"
+        assert api.get("/api/storage/location/status").json()["ready"]
+    assert (kept / _BOOK.name).read_bytes() == (source / _BOOK).read_bytes() == original
+    assert (target / _BOOK).read_bytes() == previous
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("scenario", "selection", "reader_error", "writer_error"),
     [
