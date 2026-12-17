@@ -35,7 +35,7 @@
 - 它和 `/api/icebreaker/context` 是分开的：后者写的是喂给模型的临时会话上下文，前者是独立的持久留存。
 - 选项里的 `node_id` 是不透明的字符串，不当结构键用，也不假设顺序。
 - **`ICEBREAKER` 租约基于 `last_activity` 的安全空闲 TTL**：
-  - 破冰前端没有定时心跳，只靠新手引导交互轮次请求推进。`utils/takeover_lease.py` 定义默认保守空闲 TTL `ICEBREAKER_IDLE_TTL_SECONDS = 1800.0`（30 分钟），兼顾慢读用户不被误踢与崩溃/断连遗留标签页自愈；需要无上限的场景可通过 `acquire(..., ttl_seconds=None)` 或 `activate_icebreaker_route(..., ttl_seconds=None)` 显式关闭。
+  - 破冰前端没有定时心跳，只靠新手引导交互轮次请求推进。`utils/takeover_lease.py` 定义默认保守空闲 TTL `ICEBREAKER_IDLE_TTL_SECONDS = 1800.0`（30 分钟），兼顾慢读用户不被误踢与崩溃/断连遗留标签页自愈；需要无上限的场景可通过 `acquire(..., ttl_seconds=None)` 或 `activate_icebreaker_route(..., ttl_seconds=None)` 显式关闭。`acquire()` 与 `activate_icebreaker_route()` 均在任何锁操作与既有租约撤销前前置校验显式 `ttl_seconds`（拒绝 `bool` / `NaN` / `inf` / 负数并抛 `ValueError`，保留 `0.0` 契约）；兼容字典内若出现畸形 `_idle_ttl_seconds` 则安全回退到 `ICEBREAKER_IDLE_TTL_SECONDS`，绝不产生永生僵尸租约。
   - 内部以单调时钟 `_last_activity_monotonic` 对齐 `TakeoverLease.last_refreshed_at`（与公开墙钟 `last_activity` 分离，防止系统时间跳变误驱逐）。
   - 所有活跃交互轮次接口（`/api/icebreaker/context` 含去重重试、`/free-text/interpret`、`/choice`、`/speak`）成功时均经 `touch_icebreaker_route()` 续期；只读 `GET /api/icebreaker/route/state` 不续期，超时后触发惰性驱逐。
   - 超时驱逐在注册表查询、`_IcebreakerRouteStatesView` 读取、竞争路由写入与 `sweep_expired()` 路径统一惰性触发，标记 `LeasePhase.EXPIRED`、同步清空兼容状态字典，并在**锁外**执行 `_on_release_hooks`（含 `bind_session_manager_takeover_lease` 绑定的 `TakeoverToken` 释放），确保角色永不永久锁死或永久静音。

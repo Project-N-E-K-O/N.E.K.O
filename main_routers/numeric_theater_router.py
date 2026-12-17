@@ -144,6 +144,29 @@ _memory_operation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDicti
 # so requests refresh/release by handle generation and stay isolated from legacy
 # theater_activity mutations when carrying a claim_id.
 _theater_activity_leases: dict[tuple[str, str], TakeoverLease] = {}
+# Preserve actively-fenced retired handles overwritten in _theater_activity_leases
+# when another character under the same claim reuses a retired name.
+_fenced_theater_handles: dict[str, list[TakeoverLease]] = {}
+
+
+def _archive_fenced_theater_handle(claim_id: str, lease: TakeoverLease) -> None:
+    """Retain an actively-fenced handle overwritten by same-claim name reuse."""
+    if not claim_id:
+        return
+    bucket = _fenced_theater_handles.setdefault(claim_id, [])
+    if any(existing.lease_id == lease.lease_id for existing in bucket):
+        return
+    bucket.append(lease)
+
+
+def _has_archived_theater_fence(registry, claim_id: str) -> bool:
+    """Return True if any archived handle for ``claim_id`` still fences an external lease."""
+    if not claim_id:
+        return False
+    return any(
+        _is_active_revoked_fence(registry, (handle.lanlan_name, claim_id), handle)
+        for handle in _fenced_theater_handles.get(claim_id, ())
+    )
 
 
 def _is_active_revoked_fence(
@@ -187,6 +210,16 @@ def _prune_dead_theater_leases() -> None:
         if registry.resolve_owned_theater_lease(lease) is not None:
             continue
         _theater_activity_leases.pop(lease_key, None)
+    for claim_id, archived in list(_fenced_theater_handles.items()):
+        kept = [
+            handle
+            for handle in archived
+            if _is_active_revoked_fence(registry, (handle.lanlan_name, claim_id), handle)
+        ]
+        if kept:
+            _fenced_theater_handles[claim_id] = kept
+        else:
+            _fenced_theater_handles.pop(claim_id, None)
 
 
 def _parse_theater_activity_payload(response: Any) -> tuple[str, str, str, int, Any] | None:
@@ -301,7 +334,15 @@ def _record_theater_session_activity(response: Any, *, activity_claim_id: str = 
     except TakeoverConflictError:
         _prune_dead_theater_leases()
         return False
+    prev_tracked = _theater_activity_leases.get(lease_key)
     _theater_activity_leases[lease_key] = lease
+    if (
+        activity_claim_id
+        and prev_tracked is not None
+        and prev_tracked is not lease
+        and _is_active_revoked_fence(registry, lease_key, prev_tracked)
+    ):
+        _archive_fenced_theater_handle(activity_claim_id, prev_tracked)
     _release_renamed_session_aliases(
         registry,
         catgirl_name=catgirl_name,
@@ -1623,12 +1664,14 @@ async def release_numeric_session_activity(request: Request):
                 registry, lease_key, _theater_activity_leases[lease_key]
             )
         }
+        has_archived_fence = _has_archived_theater_fence(registry, claim)
         tracked = _theater_activity_leases.get((catgirl_name, claim)) if catgirl_name else None
-        if fenced_keys:
+        if fenced_keys or has_archived_fence:
             if catgirl_name:
-                if (catgirl_name, claim) in fenced_keys:
-                    pass
-                elif tracked is not None:
+                target_names = {catgirl_name} | set(
+                    registry.resolve_theater_rename_targets(catgirl_name, owner_id=claim)
+                )
+                if tracked is not None and (catgirl_name, claim) not in fenced_keys:
                     released = registry.release_theater_claim(
                         catgirl_name,
                         activity_claim_id=claim,
@@ -1642,40 +1685,33 @@ async def release_numeric_session_activity(request: Request):
                         and _theater_activity_leases.get((catgirl_name, claim)) is tracked
                     ):
                         _theater_activity_leases.pop((catgirl_name, claim), None)
-                else:
-                    # Target name may be either:
-                    # - the post-rename name of a non-fenced router peer still indexed
-                    #   under its pre-rename name, or
-                    # - a retired pre-rename name whose router peer already moved to
-                    #   its post-rename name in _theater_activity_leases.
-                    target_names = {catgirl_name}
-                    renamed_target = registry.resolve_theater_rename_target(
-                        catgirl_name, owner_id=claim
-                    )
-                    if renamed_target:
-                        target_names.add(renamed_target)
-                    for peer_key in tracked_keys:
-                        if peer_key in fenced_keys:
-                            continue
-                        peer_tracked = _theater_activity_leases.get(peer_key)
-                        if peer_tracked is None:
-                            continue
-                        owned = registry.resolve_owned_theater_lease(peer_tracked)
-                        if owned is not None and owned.lanlan_name in target_names:
-                            released = registry.release_theater_claim(
-                                peer_key[0],
-                                activity_claim_id=claim,
-                                expected_lease=peer_tracked,
-                                scope="character",
-                                include_isolated=True,
-                                follow_rename_lineage=True,
-                            )
-                            if (
-                                released
-                                and _theater_activity_leases.get(peer_key) is peer_tracked
-                            ):
-                                _theater_activity_leases.pop(peer_key, None)
-                            break
+                # Target name may also be:
+                # - the post-rename name of a non-fenced router peer still indexed
+                #   under its pre-rename name, or
+                # - a retired pre-rename name whose router peer(s) already moved to
+                #   post-rename target(s) (possibly multiple active lineages after
+                #   same-claim name reuse).
+                for peer_key in tracked_keys:
+                    if peer_key in fenced_keys:
+                        continue
+                    peer_tracked = _theater_activity_leases.get(peer_key)
+                    if peer_tracked is None:
+                        continue
+                    owned = registry.resolve_owned_theater_lease(peer_tracked)
+                    if owned is not None and owned.lanlan_name in target_names:
+                        released = registry.release_theater_claim(
+                            peer_key[0],
+                            activity_claim_id=claim,
+                            expected_lease=peer_tracked,
+                            scope="character",
+                            include_isolated=True,
+                            follow_rename_lineage=True,
+                        )
+                        if (
+                            released
+                            and _theater_activity_leases.get(peer_key) is peer_tracked
+                        ):
+                            _theater_activity_leases.pop(peer_key, None)
             else:
                 for peer_key in tracked_keys:
                     if peer_key in fenced_keys:
@@ -1708,15 +1744,17 @@ async def release_numeric_session_activity(request: Request):
             if released:
                 for lease_key in tracked_keys:
                     _theater_activity_leases.pop(lease_key, None)
+                _fenced_theater_handles.pop(claim, None)
             elif not any(
                 _is_active_revoked_fence(
                     registry, lease_key, _theater_activity_leases[lease_key]
                 )
                 for lease_key in tracked_keys
                 if lease_key in _theater_activity_leases
-            ):
+            ) and not _has_archived_theater_fence(registry, claim):
                 for lease_key in tracked_keys:
                     _theater_activity_leases.pop(lease_key, None)
+                _fenced_theater_handles.pop(claim, None)
                 registry.release_theater_claim(
                     "",
                     activity_claim_id=claim,
@@ -1726,6 +1764,7 @@ async def release_numeric_session_activity(request: Request):
         else:
             for lease_key in tracked_keys:
                 _theater_activity_leases.pop(lease_key, None)
+            _fenced_theater_handles.pop(claim, None)
             registry.release_theater_claim(
                 "",
                 activity_claim_id=claim,

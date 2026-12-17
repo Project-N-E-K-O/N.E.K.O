@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import MutableMapping
-import math
 import time
 from typing import Any, Dict
 
 from utils.takeover_lease import (
     ICEBREAKER_IDLE_TTL_SECONDS,
+    _validate_optional_ttl_seconds,
     get_takeover_lease_registry,
 )
 
@@ -87,15 +87,7 @@ def activate_icebreaker_route(
     resolved_ttl: float | None = ICEBREAKER_IDLE_TTL_SECONDS
     has_explicit_ttl = ttl_seconds is not _DEFAULT_TTL
     if has_explicit_ttl:
-        if ttl_seconds is None:
-            resolved_ttl = None
-        else:
-            val = float(ttl_seconds)
-            if not math.isfinite(val) or val < 0:
-                raise ValueError(
-                    f"ttl_seconds must be a finite non-negative float or None, got {ttl_seconds!r}"
-                )
-            resolved_ttl = val
+        resolved_ttl = _validate_optional_ttl_seconds(ttl_seconds, allow_none=True)
 
     wall_now = time.time()
     mono_now = time.monotonic() if now is None else float(now)

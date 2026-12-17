@@ -58,10 +58,11 @@ SDK 的用法和状态机见 `static/game/sdk/README.md`。README 之外需要�
 
 定义在 `utils/takeover_lease.py`（L1 纯同步注册表）与 `main_routers/numeric_theater_router.py`（路由句柄追踪），改动时必须守住以下不变量：
 
-- **重放墓碑（Replay Tombstone）与改名谱系（Rename Lineage）彻底解耦**：`_theater_released_claims` / `_theater_released_char_claims`（5×TTL）只用于拦截迟到响应重放，到期自动清理；改名谱系 `_theater_claim_lineages`（及每个迁移后继的 `_migrated_from_ids`）锚定在活跃后继租约 / claim 上。旧名墓碑过期绝不能删掉指向存活后继的谱系，否则长会话改名后会被旧路由句柄击穿围栏；仅当后继真正结束、过期或被 claim 级释放后才回收谱系。
+- **重放墓碑（Replay Tombstone）与改名谱系（Rename Lineage）彻底解耦且按句柄隔离**：`_theater_released_claims` / `_theater_released_char_claims`（5×TTL）只用于拦截迟到响应重放，到期自动清理；改名谱系 `_theater_claim_lineages[(origin_char, claim_id)]` 维护**句柄级多条目列表**（附带 `source_lease_id` / `source_generation` 与迁移后继的 `_migrated_from_ids`），锚定在活跃后继租约 / claim 上。旧名墓碑过期绝不能删掉指向存活后继的谱系，同 claim 内其他角色复用已退役旧名（`Lan -> Lan2` 后 `Mika -> Lan`）或改回原名后重新获取新句柄 `L2` 也绝不能覆盖或劫持既有句柄谱系；仅当后继真正结束、过期或被 claim 级释放后才回收谱系。
 - **多角色同 claim 存在活跃围栏时禁止回退到 claim 级释放**：同一 `activity_claim_id` 下既有外部接任围栏角色（如 `Lan`），又有路由自有伴随角色（如 `Mika` 或改名后的 `Mika2`）时：
+  - 若同 claim 角色名复用导致 `_theater_activity_leases[(name, claim)]` 被新路由句柄覆盖，路由必须把被覆盖的活跃围栏句柄归档进 `_fenced_theater_handles[claim]`，直至其外部后继结束再由 `_prune_dead_theater_leases()` 清理；
   - 省略角色名的关闭请求必须逐一以 `scope="character"` + `follow_rename_lineage=True` 释放所有非围栏的路由自有角色（含改名后继），同时完整保留受围栏角色与围栏条目；
-  - 带旧名（`"Mika"`）或新名（`"Mika2"`）关闭已改名伴随角色时，通过 `resolve_owned_theater_lease` / `follow_rename_lineage=True` 定位并精确释放后继，绝不误杀围栏角色，也不误杀已被外部接任的伴随角色；
+  - 带旧名（`"Mika"` / 复用过的 `"Lan"`）或新名（`"Mika2"`）关闭已改名伴随角色时，通过 `resolve_theater_rename_targets`（多目标展开）与 `resolve_owned_theater_lease` / `follow_rename_lineage=True` 定位并精确释放所有路由自有后继，绝不误杀围栏角色，也不误杀已被外部接任的伴随角色；
   - `_prune_dead_theater_leases()` 必须保留「仍构成活跃围栏」或「仍拥有存活改名后继」的句柄，避免跨窗口请求过早清掉索引。
 - **改名迁移按实际写入槽位预清理 + 兼容有效期不缩短 + 改回原名按谱系精准解墓碑**：
   - `release_character_theater_leases(..., renamed_to=...)` 仅预清理本次确实要迁移的目标槽位；目标角色上无关槽位若存在对抗性自重装过期钩子，不得阻塞健康槽位迁移，只有实际目标槽位超轮次上限时才对该槽位 fail-closed；

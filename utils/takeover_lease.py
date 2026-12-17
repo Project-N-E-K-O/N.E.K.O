@@ -37,14 +37,22 @@ Design invariants:
   its internal ``threading.Lock`` and never imports L2+ packages.
 - Isolated release hooks: ``_on_release_hooks`` are always popped under the
   lock and executed after the lock is released, each wrapped in ``try/except``.
-- Decoupled theater rename lineage vs. replay tombstones: 5x-TTL replay
-  tombstones (``_theater_released_claims`` / ``_theater_released_char_claims``)
-  only guard against delayed response replays and expire on their own schedule.
-  Rename lineage (``_theater_claim_lineages``) is anchored to the tracked
-  successor lease / live claim so long-lived renamed successors keep their
-  generation fences intact even after the retired name's replay tombstone
-  expires, and per-character rename-back tombstones lift by confirmed lineage
-  ownership without being blocked by unrelated live companion characters.
+- Decoupled handle-scoped theater rename lineage vs. replay tombstones: 5x-TTL
+  replay tombstones (``_theater_released_claims`` /
+  ``_theater_released_char_claims``) only guard against delayed response replays
+  and expire on their own schedule. Each ``(origin_char, claim_id)`` stores a
+  list of handle-scoped ``_TheaterClaimLineage`` entries in
+  ``_theater_claim_lineages`` anchored to the tracked successor lease / live
+  claim so long-lived renamed successors keep their generation fences intact
+  even after the retired name's replay tombstone expires, reusing a retired name
+  under the same claim (``Lan -> Lan2``, then ``Mika -> Lan``) or re-acquiring a
+  fresh handle after rename-back never clobbers unrelated handle lineages, and
+  per-character rename-back tombstones lift by confirmed lineage ownership
+  without being blocked by unrelated live companion characters.
+- Upfront finite non-negative TTL validation: ``acquire()`` and
+  ``activate_icebreaker_route()`` validate explicit ``ttl_seconds`` (rejecting
+  ``bool``, ``NaN``, ``inf``, and negative values with ``ValueError`` before
+  mutating any existing live lease, while preserving ``ttl_seconds=0.0``).
 - Slot-scoped rename pre-flush and non-shortening compat migration: renaming a
   character only pre-flushes target slots that will actually be written, and
   never shortens the validity of an existing unexpired compat-view timestamp
@@ -60,6 +68,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterator, Mapping, MutableMapping, MutableSet
 from dataclasses import dataclass, field
 from enum import Enum
+import math
 import threading
 import time
 from typing import Any, Callable, Optional
@@ -77,6 +86,28 @@ THEATER_ACTIVITY_TTL_SECONDS = 120.0
 # TakeoverToken instead of locking the character indefinitely.
 ICEBREAKER_IDLE_TTL_SECONDS = 1800.0
 _DEFAULT_TTL: Any = object()
+
+
+def _validate_optional_ttl_seconds(
+    ttl_seconds: Any,
+    *,
+    allow_none: bool = True,
+) -> float | None:
+    """Validate an explicit TTL duration (finite non-negative float; rejects bool/NaN/inf/<0)."""
+    if ttl_seconds is None:
+        if allow_none:
+            return None
+        raise ValueError("ttl_seconds must be a finite non-negative float, got None")
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)):
+        raise ValueError(
+            f"ttl_seconds must be a finite non-negative float or None, got {ttl_seconds!r}"
+        )
+    val = float(ttl_seconds)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(
+            f"ttl_seconds must be a finite non-negative float or None, got {ttl_seconds!r}"
+        )
+    return val
 
 
 class TakeoverKind(str, Enum):
@@ -310,6 +341,7 @@ class TakeoverLeaseRegistry:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._generation = 0
+        self._reset_min_generation = 0
 
         # Active explicit BARRIER leases (via acquire) and legacy name-scoped BARRIER
         # leases (via begin_character_mutation / _mutating_characters), tracked separately
@@ -324,10 +356,11 @@ class TakeoverLeaseRegistry:
         self._theater_activity_claims: dict[str, dict[str, float]] = {}
         self._theater_released_claims: dict[str, float] = {}
         self._theater_released_char_claims: dict[tuple[str, str], float] = {}
-        # Decoupled rename lineage table (anchored to successor lease / live claim,
-        # never dropped solely because a 5x-TTL replay tombstone expired).
-        self._theater_claim_lineages: dict[tuple[str, str], _TheaterClaimLineage] = {}
-        # Synchronized projection {pair: lineage.current_char} kept for compat inspection.
+        # Decoupled handle-scoped rename lineage table (anchored to successor
+        # lease / live claim, never dropped solely because a 5x-TTL replay
+        # tombstone expired or because another character reused origin_char).
+        self._theater_claim_lineages: dict[tuple[str, str], list[_TheaterClaimLineage]] = {}
+        # Synchronized projection {pair: most recent non-self current_char} for compat inspection.
         self._theater_rename_retired_char_claims: dict[tuple[str, str], str] = {}
         self._theater_legacy_rename_targets: dict[str, tuple[str, int | None, float]] = {}
         self._theater_claim_sessions: dict[str, tuple[str, str, int]] = {}
@@ -371,7 +404,14 @@ class TakeoverLeaseRegistry:
     def _resolve_icebreaker_state_ttl_locked(state: dict | None) -> float | None:
         if isinstance(state, dict) and "_idle_ttl_seconds" in state:
             raw = state["_idle_ttl_seconds"]
-            return None if raw is None else float(raw)
+            if raw is None:
+                return None
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                return ICEBREAKER_IDLE_TTL_SECONDS
+            val = float(raw)
+            if not math.isfinite(val) or val < 0.0:
+                return ICEBREAKER_IDLE_TTL_SECONDS
+            return val
         return ICEBREAKER_IDLE_TTL_SECONDS
 
     @staticmethod
@@ -382,7 +422,9 @@ class TakeoverLeaseRegistry:
         if isinstance(state, dict):
             raw_mono = state.get("_last_activity_monotonic")
             if isinstance(raw_mono, (int, float)) and not isinstance(raw_mono, bool):
-                return float(raw_mono)
+                val = float(raw_mono)
+                if math.isfinite(val):
+                    return val
         return default_monotonic
 
     def _is_icebreaker_state_expired_locked(self, state: dict, current: float) -> bool:
@@ -392,7 +434,10 @@ class TakeoverLeaseRegistry:
         raw_mono = state.get("_last_activity_monotonic")
         if not isinstance(raw_mono, (int, float)) or isinstance(raw_mono, bool):
             return False
-        return (current - float(raw_mono)) >= ttl
+        val = float(raw_mono)
+        if not math.isfinite(val):
+            return False
+        return (current - val) >= ttl
 
     def _is_expired_locked(self, lease: TakeoverLease, current: float) -> bool:
         if lease.ttl_seconds is None or not lease.is_live:
@@ -867,23 +912,60 @@ class TakeoverLeaseRegistry:
         _run_release_hooks(hooks)
         return state
 
-    def _set_claim_lineage_locked(
+    def _sync_claim_lineage_compat_locked(self, pair: tuple[str, str]) -> None:
+        entries = self._theater_claim_lineages.get(pair)
+        if not entries:
+            self._theater_claim_lineages.pop(pair, None)
+            self._theater_rename_retired_char_claims.pop(pair, None)
+            return
+        origin_char = pair[0]
+        projected: str | None = None
+        for entry in reversed(entries):
+            if entry.current_char and entry.current_char != origin_char:
+                projected = entry.current_char
+                break
+        if projected is not None:
+            self._theater_rename_retired_char_claims[pair] = projected
+        else:
+            self._theater_rename_retired_char_claims.pop(pair, None)
+
+    def _add_claim_lineage_locked(
         self,
         pair: tuple[str, str],
         lineage: _TheaterClaimLineage,
     ) -> None:
-        self._theater_claim_lineages[pair] = lineage
-        if lineage.current_char and lineage.current_char != pair[0]:
-            self._theater_rename_retired_char_claims[pair] = lineage.current_char
-        else:
-            self._theater_rename_retired_char_claims.pop(pair, None)
+        entries = self._theater_claim_lineages.setdefault(pair, [])
+        if lineage.source_lease_id is not None:
+            entries[:] = [
+                entry for entry in entries if entry.source_lease_id != lineage.source_lease_id
+            ]
+        elif lineage.origin_expired:
+            entries[:] = [
+                entry
+                for entry in entries
+                if not (entry.origin_expired and entry.current_char == lineage.current_char)
+            ]
+        entries.append(lineage)
+        self._sync_claim_lineage_compat_locked(pair)
 
-    def _pop_claim_lineage_locked(
+    def _remove_claim_lineages_locked(
         self,
         pair: tuple[str, str],
-    ) -> _TheaterClaimLineage | None:
-        self._theater_rename_retired_char_claims.pop(pair, None)
-        return self._theater_claim_lineages.pop(pair, None)
+        predicate: Callable[[_TheaterClaimLineage], bool] | None = None,
+    ) -> None:
+        if predicate is None:
+            self._theater_claim_lineages.pop(pair, None)
+            self._theater_rename_retired_char_claims.pop(pair, None)
+            return
+        entries = self._theater_claim_lineages.get(pair)
+        if not entries:
+            return
+        kept = [entry for entry in entries if not predicate(entry)]
+        if kept:
+            self._theater_claim_lineages[pair] = kept
+        else:
+            self._theater_claim_lineages.pop(pair, None)
+        self._sync_claim_lineage_compat_locked(pair)
 
     def _clear_claim_lineages_locked(self) -> None:
         self._theater_claim_lineages.clear()
@@ -919,28 +1001,42 @@ class TakeoverLeaseRegistry:
         ttl_seconds: float = THEATER_ACTIVITY_TTL_SECONDS,
     ) -> None:
         """Prune rename lineages only when neither their successor nor replay tombstone remains live."""
-        for pair, lineage in list(self._theater_claim_lineages.items()):
+        for pair in list(self._theater_claim_lineages.keys()):
             _origin_char, claim_id = pair
             if claim_id in self._theater_released_claims:
-                self._pop_claim_lineage_locked(pair)
+                self._remove_claim_lineages_locked(pair)
+                continue
+            entries = self._theater_claim_lineages.get(pair)
+            if not entries:
+                self._remove_claim_lineages_locked(pair)
                 continue
             has_tombstone = pair in self._theater_released_char_claims
-            if lineage.origin_expired:
-                if not has_tombstone:
-                    self._pop_claim_lineage_locked(pair)
-                continue
-            if self._has_live_theater_char_claim_at_locked(
-                lineage.current_char, claim_id, current, ttl_seconds
-            ):
-                continue
-            # Successor on current_char has expired or ended. Keep an
-            # expired-origin stub only while the origin replay tombstone still
-            # exists (supporting A -> B (expires) -> A rename-back lifting).
-            if has_tombstone:
-                lineage.origin_expired = True
-                lineage.successor_lease = None
+            kept: list[_TheaterClaimLineage] = []
+            seen_expired_targets: set[str] = set()
+            for lineage in entries:
+                if lineage.origin_expired:
+                    if has_tombstone and lineage.current_char not in seen_expired_targets:
+                        seen_expired_targets.add(lineage.current_char)
+                        kept.append(lineage)
+                    continue
+                if self._has_live_theater_char_claim_at_locked(
+                    lineage.current_char, claim_id, current, ttl_seconds
+                ):
+                    kept.append(lineage)
+                    continue
+                # Successor on current_char has expired or ended. Keep an
+                # expired-origin stub only while the origin replay tombstone still
+                # exists (supporting A -> B (expires) -> A rename-back lifting).
+                if has_tombstone and lineage.current_char not in seen_expired_targets:
+                    lineage.origin_expired = True
+                    lineage.successor_lease = None
+                    seen_expired_targets.add(lineage.current_char)
+                    kept.append(lineage)
+            if kept:
+                self._theater_claim_lineages[pair] = kept
             else:
-                self._pop_claim_lineage_locked(pair)
+                self._theater_claim_lineages.pop(pair, None)
+            self._sync_claim_lineage_compat_locked(pair)
 
     def _record_released_claim_locked(
         self,
@@ -955,7 +1051,7 @@ class TakeoverLeaseRegistry:
             max(prev_expiry, new_expiry) if prev_expiry is not None else new_expiry
         )
         for pair in [p for p in self._theater_claim_lineages if p[1] == claim_id]:
-            self._pop_claim_lineage_locked(pair)
+            self._remove_claim_lineages_locked(pair)
 
     def _record_released_char_claim_locked(
         self,
@@ -976,12 +1072,18 @@ class TakeoverLeaseRegistry:
             max(prev_expiry, new_expiry) if prev_expiry is not None else new_expiry
         )
         if rename_lineage is not None:
-            self._set_claim_lineage_locked(pair, rename_lineage)
+            self._add_claim_lineage_locked(pair, rename_lineage)
         else:
-            self._pop_claim_lineage_locked(pair)
-            for retired_pair, lineage in list(self._theater_claim_lineages.items()):
-                if lineage.current_char == char_key and retired_pair[1] == claim_id:
-                    self._pop_claim_lineage_locked(retired_pair)
+            # Only remove lineages currently pointing at char_key (including any
+            # self-loop on (char_key, claim_id)); preserve lineages on
+            # (char_key, claim_id) pointing at another still-live character when
+            # char_key was later reused by a companion.
+            for retired_pair in list(self._theater_claim_lineages.keys()):
+                if retired_pair[1] == claim_id:
+                    self._remove_claim_lineages_locked(
+                        retired_pair,
+                        lambda entry, target=char_key: entry.current_char == target,
+                    )
 
     def _is_claim_released_locked(self, char_key: str, claim_id: str) -> bool:
         if not claim_id:
@@ -1828,11 +1930,12 @@ class TakeoverLeaseRegistry:
             key = self._theater_key(lanlan_name)
             if not key:
                 raise ValueError("lanlan_name must be non-empty")
-            eff_ttl = (
-                THEATER_ACTIVITY_TTL_SECONDS
-                if (ttl_seconds is _DEFAULT_TTL or ttl_seconds is None)
-                else float(ttl_seconds)
-            )
+            if ttl_seconds is _DEFAULT_TTL or ttl_seconds is None:
+                eff_ttl = THEATER_ACTIVITY_TTL_SECONDS
+            else:
+                validated_ttl = _validate_optional_ttl_seconds(ttl_seconds, allow_none=False)
+                assert validated_ttl is not None
+                eff_ttl = validated_ttl
             self._preflush_expired_theater_slot(
                 key,
                 owner_id,
@@ -1906,16 +2009,13 @@ class TakeoverLeaseRegistry:
         if resolved_kind is TakeoverKind.ICEBREAKER:
             if ttl_seconds is _DEFAULT_TTL:
                 resolved_ttl = ICEBREAKER_IDLE_TTL_SECONDS
-            elif ttl_seconds is None:
+            else:
+                resolved_ttl = _validate_optional_ttl_seconds(ttl_seconds, allow_none=True)
+        else:
+            if ttl_seconds is _DEFAULT_TTL:
                 resolved_ttl = None
             else:
-                resolved_ttl = float(ttl_seconds)
-        else:
-            resolved_ttl = (
-                None
-                if (ttl_seconds is _DEFAULT_TTL or ttl_seconds is None)
-                else float(ttl_seconds)
-            )
+                resolved_ttl = _validate_optional_ttl_seconds(ttl_seconds, allow_none=True)
         key = (
             self._icebreaker_key(lanlan_name)
             if resolved_kind is TakeoverKind.ICEBREAKER
@@ -2806,13 +2906,17 @@ class TakeoverLeaseRegistry:
             if claim:
                 if key:
                     candidate_chars = [key]
-                    lineage = self._theater_claim_lineages.get((key, claim))
-                    if (
-                        lineage is not None
-                        and lineage.current_char
-                        and lineage.current_char not in candidate_chars
-                    ):
-                        candidate_chars.append(lineage.current_char)
+                    for lineage in self._theater_claim_lineages.get((key, claim), ()):
+                        if (
+                            not lineage.origin_expired
+                            and lineage.current_char
+                            and lineage.current_char not in candidate_chars
+                            and (
+                                lineage.source_generation is None
+                                or lineage.source_generation >= after_generation
+                            )
+                        ):
+                            candidate_chars.append(lineage.current_char)
                     pairs = [(char_key, claim) for char_key in candidate_chars]
                 else:
                     pairs = [
@@ -2878,13 +2982,17 @@ class TakeoverLeaseRegistry:
             return None
         if lease.owner_id:
             candidate_chars = [lease.lanlan_name]
-            lineage = self._theater_claim_lineages.get((lease.lanlan_name, lease.owner_id))
-            if (
-                lineage is not None
-                and lineage.current_char
-                and lineage.current_char not in candidate_chars
-            ):
-                candidate_chars.append(lineage.current_char)
+            for lineage in self._theater_claim_lineages.get((lease.lanlan_name, lease.owner_id), ()):
+                if (
+                    not lineage.origin_expired
+                    and lineage.current_char
+                    and lineage.current_char not in candidate_chars
+                    and (
+                        lineage.source_lease_id is None
+                        or lineage.source_lease_id == lease.lease_id
+                    )
+                ):
+                    candidate_chars.append(lineage.current_char)
             for cand_char in candidate_chars:
                 cur = self._theater_claim_leases.get((cand_char, lease.owner_id))
                 if cur is None or not cur.is_live:
@@ -2934,8 +3042,12 @@ class TakeoverLeaseRegistry:
         """Return ``lease`` if still live/current, or its untouched rename-migrated successor."""
         if lease.kind is not TakeoverKind.THEATER:
             return None
+        if lease._registry is not None and lease._registry is not self:
+            return None
         current = time.monotonic() if now is None else now
         with self._lock:
+            if lease.generation <= self._reset_min_generation:
+                return None
             if lease.is_live and self._is_current_holder_locked(lease):
                 if lease.owner_id:
                     claims = self._theater_activity_claims.get(lease.lanlan_name)
@@ -2954,22 +3066,41 @@ class TakeoverLeaseRegistry:
                 return None
             return self._resolve_migrated_theater_successor_locked(lease, current, ttl_seconds)
 
+    def resolve_theater_rename_targets(
+        self,
+        lanlan_name: Any,
+        *,
+        owner_id: str = "",
+    ) -> tuple[str, ...]:
+        """Return all active non-expired rename target character names for ``(lanlan_name, owner_id)``."""
+        key = self._theater_key(lanlan_name)
+        claim = str(owner_id or "").strip()
+        if not key or not claim:
+            return ()
+        with self._lock:
+            entries = self._theater_claim_lineages.get((key, claim))
+            if not entries:
+                return ()
+            targets: list[str] = []
+            for lineage in entries:
+                if (
+                    not lineage.origin_expired
+                    and lineage.current_char
+                    and lineage.current_char != key
+                    and lineage.current_char not in targets
+                ):
+                    targets.append(lineage.current_char)
+            return tuple(targets)
+
     def resolve_theater_rename_target(
         self,
         lanlan_name: Any,
         *,
         owner_id: str = "",
     ) -> str | None:
-        """Return the current target character name for a retired rename lineage, if any."""
-        key = self._theater_key(lanlan_name)
-        claim = str(owner_id or "").strip()
-        if not key or not claim:
-            return None
-        with self._lock:
-            lineage = self._theater_claim_lineages.get((key, claim))
-            if lineage is None or lineage.origin_expired or not lineage.current_char:
-                return None
-            return lineage.current_char
+        """Return the most recent active rename target character name for a retired lineage, if any."""
+        targets = self.resolve_theater_rename_targets(lanlan_name, owner_id=owner_id)
+        return targets[-1] if targets else None
 
     def is_theater_handle_fenced(
         self,
@@ -2982,11 +3113,17 @@ class TakeoverLeaseRegistry:
         """Return True while a retired THEATER handle still fences a live higher-generation lease.
 
         Covers both directly ``REVOKED`` handles (including after rename past
-        the retired name's replay tombstone window) and rename-migrated handles
-        whose migrated successor was later externally ``REVOKED``.
+        the retired name's replay tombstone window and after same-claim name
+        reuse) and rename-migrated handles whose migrated successor was later
+        externally ``REVOKED``.
         """
         if lease.kind is not TakeoverKind.THEATER:
             return False
+        if lease._registry is not None and lease._registry is not self:
+            return False
+        with self._lock:
+            if lease.generation <= self._reset_min_generation:
+                return False
         if lease.phase is LeasePhase.REVOKED:
             return self.has_newer_live_theater_lease(
                 lease.lanlan_name,
@@ -3000,31 +3137,38 @@ class TakeoverLeaseRegistry:
             current = time.monotonic() if now is None else now
             excluded = set(exclude_lease_ids) if exclude_lease_ids else set()
             with self._lock:
-                lineage = self._theater_claim_lineages.get((lease.lanlan_name, lease.owner_id))
-                if (
-                    lineage is None
-                    or lineage.source_lease_id != lease.lease_id
-                    or lineage.successor_lease is None
-                    or lineage.successor_lease.phase is not LeasePhase.REVOKED
-                ):
+                if lease.generation <= self._reset_min_generation:
                     return False
-                revoked_gen = lineage.successor_lease.generation
-                cur = self._theater_claim_leases.get((lineage.current_char, lease.owner_id))
-                if (
-                    cur is None
-                    or not cur.is_live
-                    or cur.generation <= revoked_gen
-                    or cur.lease_id in excluded
-                ):
+                entries = self._theater_claim_lineages.get((lease.lanlan_name, lease.owner_id))
+                if not entries:
                     return False
-                claims = self._theater_activity_claims.get(lineage.current_char)
-                stamp = (
-                    claims.get(lease.owner_id, cur.last_refreshed_at)
-                    if claims is not None
-                    else cur.last_refreshed_at
-                )
-                eff_ttl = cur.ttl_seconds if cur.ttl_seconds is not None else ttl_seconds
-                return (current - stamp) < eff_ttl
+                for lineage in entries:
+                    if (
+                        lineage.origin_expired
+                        or lineage.source_lease_id != lease.lease_id
+                        or lineage.successor_lease is None
+                        or lineage.successor_lease.phase is not LeasePhase.REVOKED
+                    ):
+                        continue
+                    revoked_gen = lineage.successor_lease.generation
+                    cur = self._theater_claim_leases.get((lineage.current_char, lease.owner_id))
+                    if (
+                        cur is None
+                        or not cur.is_live
+                        or cur.generation <= revoked_gen
+                        or cur.lease_id in excluded
+                    ):
+                        continue
+                    claims = self._theater_activity_claims.get(lineage.current_char)
+                    stamp = (
+                        claims.get(lease.owner_id, cur.last_refreshed_at)
+                        if claims is not None
+                        else cur.last_refreshed_at
+                    )
+                    eff_ttl = cur.ttl_seconds if cur.ttl_seconds is not None else ttl_seconds
+                    if (current - stamp) < eff_ttl:
+                        return True
+                return False
         return False
 
     def _release_legacy_theater_locked(
@@ -3520,17 +3664,6 @@ class TakeoverLeaseRegistry:
                             target_pair = (target_key, cid)
                             self._theater_released_char_claims.pop(target_pair, None)
                             self._theater_released_char_claim_expiries.pop(target_pair, None)
-                            prior_target_lineage = self._theater_claim_lineages.get(target_pair)
-                            if (
-                                prior_target_lineage is not None
-                                and prior_target_lineage.current_char == key
-                                and prior_target_lineage.successor_lease is not None
-                                and prior_target_lineage.successor_lease.phase is LeasePhase.REVOKED
-                            ):
-                                prior_target_lineage.current_char = target_key
-                                self._set_claim_lineage_locked(target_pair, prior_target_lineage)
-                            else:
-                                self._pop_claim_lineage_locked(target_pair)
                             target_existing = self._theater_claim_leases.get(target_pair)
                             if target_existing is None or not target_existing.is_live:
                                 target_claims_existing = self._theater_activity_claims.get(
@@ -3607,39 +3740,23 @@ class TakeoverLeaseRegistry:
                                 existing,
                                 None if preserved_target_compat else migrated_lease,
                             )
-                        prior_source_lineage = self._theater_claim_lineages.get((key, cid))
-                        if (
-                            can_migrate_claim
-                            and prior_source_lineage is not None
-                            and prior_source_lineage.current_char == key
-                            and prior_source_lineage.successor_lease is not None
-                            and prior_source_lineage.successor_lease.phase is LeasePhase.REVOKED
-                        ):
-                            live_lineage = _TheaterClaimLineage(
+                        live_lineage = (
+                            _TheaterClaimLineage(
                                 current_char=target_key,
-                                source_lease_id=prior_source_lineage.source_lease_id,
-                                source_generation=prior_source_lineage.source_generation,
-                                successor_lease=prior_source_lineage.successor_lease,
+                                source_lease_id=(
+                                    existing.lease_id if existing is not None else None
+                                ),
+                                source_generation=(
+                                    existing.generation if existing is not None else None
+                                ),
+                                successor_lease=(
+                                    None if preserved_target_compat else migrated_lease
+                                ),
                                 origin_expired=False,
                             )
-                        else:
-                            live_lineage = (
-                                _TheaterClaimLineage(
-                                    current_char=target_key,
-                                    source_lease_id=(
-                                        existing.lease_id if existing is not None else None
-                                    ),
-                                    source_generation=(
-                                        existing.generation if existing is not None else None
-                                    ),
-                                    successor_lease=(
-                                        None if preserved_target_compat else migrated_lease
-                                    ),
-                                    origin_expired=False,
-                                )
-                                if can_migrate_claim
-                                else None
-                            )
+                            if can_migrate_claim
+                            else None
+                        )
                         self._record_released_char_claim_locked(
                             key,
                             cid,
@@ -3651,45 +3768,69 @@ class TakeoverLeaseRegistry:
                         if terminated or popped_claim:
                             released += 1
                     if should_migrate:
-                        for pair, lineage in list(self._theater_claim_lineages.items()):
-                            if lineage.current_char != key:
-                                continue
+                        for pair in list(self._theater_claim_lineages.keys()):
                             pair_char, pair_cid = pair
                             if pair_cid in self._theater_released_claims:
-                                self._pop_claim_lineage_locked(pair)
+                                self._remove_claim_lineages_locked(pair)
                                 continue
-                            if pair_char == target_key:
-                                if pair_cid not in blocked_target_slots:
+                            entries = self._theater_claim_lineages.get(pair)
+                            if not entries:
+                                continue
+                            kept_entries: list[_TheaterClaimLineage] = []
+                            for lineage in entries:
+                                if lineage.current_char != key:
+                                    kept_entries.append(lineage)
+                                    continue
+                                if pair_cid in blocked_target_slots:
+                                    continue
+                                if pair_char == target_key:
                                     # Confirmed rename-back along this character's own lineage:
                                     # lift the per-character tombstone regardless of unrelated
                                     # live peer characters sharing pair_cid.
                                     self._theater_released_char_claims.pop(pair, None)
                                     self._theater_released_char_claim_expiries.pop(pair, None)
-                                self._pop_claim_lineage_locked(pair)
-                            elif pair_cid in blocked_target_slots:
-                                self._pop_claim_lineage_locked(pair)
-                            else:
-                                lineage.current_char = target_key
-                                migrated_info = migrated_source_leases.get(pair_cid)
-                                if migrated_info is not None:
-                                    old_src, new_succ = migrated_info
+                                    migrated_info = migrated_source_leases.get(pair_cid)
                                     if (
                                         lineage.successor_lease is not None
-                                        and lineage.successor_lease is old_src
+                                        and lineage.successor_lease.phase is LeasePhase.REVOKED
+                                        and migrated_info is not None
                                     ):
-                                        lineage.successor_lease = new_succ
+                                        lineage.current_char = target_key
+                                        kept_entries.append(lineage)
+                                    elif (
+                                        migrated_info is not None
+                                        and lineage.successor_lease is not None
+                                        and lineage.successor_lease is migrated_info[0]
+                                        and migrated_info[1] is not None
+                                    ):
+                                        lineage.current_char = target_key
+                                        lineage.successor_lease = migrated_info[1]
+                                        kept_entries.append(lineage)
                                 else:
-                                    if (
-                                        lineage.successor_lease is None
-                                        or lineage.successor_lease.phase is not LeasePhase.REVOKED
-                                    ):
+                                    lineage.current_char = target_key
+                                    migrated_info = migrated_source_leases.get(pair_cid)
+                                    if migrated_info is not None:
+                                        old_src, new_succ = migrated_info
+                                        if (
+                                            lineage.successor_lease is not None
+                                            and lineage.successor_lease is old_src
+                                        ):
+                                            lineage.successor_lease = new_succ
+                                    else:
                                         lineage.origin_expired = True
                                         lineage.successor_lease = None
-                                self._set_claim_lineage_locked(pair, lineage)
+                                    kept_entries.append(lineage)
+                            if kept_entries:
+                                self._theater_claim_lineages[pair] = kept_entries
+                            else:
+                                self._theater_claim_lineages.pop(pair, None)
+                            self._sync_claim_lineage_compat_locked(pair)
                     else:
-                        for pair, lineage in list(self._theater_claim_lineages.items()):
-                            if lineage.current_char == key:
-                                self._pop_claim_lineage_locked(pair)
+                        for pair in list(self._theater_claim_lineages.keys()):
+                            self._remove_claim_lineages_locked(
+                                pair,
+                                lambda entry, target=key: entry.current_char == target,
+                            )
 
                     existing_legacy = self._theater_legacy_leases.get(key)
                     legacy_stamp = self._theater_last_activity.get(key)
@@ -4195,6 +4336,7 @@ class TakeoverLeaseRegistry:
             self._theater_released_claim_expiries.clear()
             self._theater_released_char_claim_expiries.clear()
             self._theater_ended_session_expiries.clear()
+            self._reset_min_generation = self._generation
         _run_release_hooks(hooks)
         return released
 
@@ -4786,6 +4928,7 @@ class TakeoverLeaseRegistry:
             self._theater_released_claim_expiries.clear()
             self._theater_released_char_claim_expiries.clear()
             self._theater_ended_session_expiries.clear()
+            self._reset_min_generation = self._generation
         _run_release_hooks(hooks)
 
     # ------------------------------------------------------------------
