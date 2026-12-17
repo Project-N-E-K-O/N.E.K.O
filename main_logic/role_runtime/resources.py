@@ -24,6 +24,7 @@ WINDOW_SECONDS = 3600
 _EXTERNAL_QUOTAS = {
     "proactive": "proactive_round",
     "watch_live": "watch_scene",
+    "research": "research_session",
 }
 
 
