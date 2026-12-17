@@ -4034,7 +4034,16 @@ def run_pending_storage_migration(
                 source_manifest = _snapshot_path(source_entry)
                 source_snapshots[entry_name] = source_manifest
                 target_manifest = _snapshot_path(target_entry)
-                if target_manifest != source_manifest:
+                # Reusing an existing workbench must not make an empty config
+                # directory authoritative. Even an empty subdirectory or a
+                # zero-byte file rules out this exact scaffold.
+                empty_workbench_config = (
+                    entry_name == "config"
+                    and "companion/hobbies" in target_entries_before_staging
+                    and source_manifest["kind"] == "dir"
+                    and target_manifest == _manifest_from_records("dir", [("", "dir", 0, "")])
+                )
+                if target_manifest != source_manifest and not empty_workbench_config:
                     # Existing legacy/recovered entries are authoritative. They
                     # do not prove the source copy and are not cleanup-safe.
                     reused_target_entries.add(entry_name)
@@ -4050,9 +4059,9 @@ def run_pending_storage_migration(
                     }
                     identical_target_fingerprints[entry_name] = _metadata_fingerprint(target_entry)
                     continue
-                # An identical config still carries workshop paths bound to the
-                # source: stage and publish it like any copy so they are rebased
-                # (the target's own copy goes to the backup as usual).
+                # Stage the source config over an empty scaffold or an identical
+                # config (its workshop paths may still need rebasing). Recheck
+                # the target manifest before publishing in either case.
                 reused_target_manifests[entry_name] = target_manifest
             staged_entry = stage_root / entry_name
             source_manifest, widened_modes[entry_name] = _copy_and_verify_entry(
@@ -4360,9 +4369,8 @@ def run_pending_storage_migration(
                 if reused_manifest is not None and (
                     not target_existed or _snapshot_path(target_entry) != reused_manifest
                 ):
-                    # The reused target's own config was staged only because
-                    # it matched the source; changed or gone since (a sync
-                    # client), it must not be replaced by the staged copy.
+                    # An empty or identical config changed or disappeared
+                    # after staging. Do not replace it with the staged copy.
                     raise StorageMigrationError(
                         "target_changed_during_migration",
                         f"沿用的目标在迁移期间被改动，已停止迁移: {entry_name}",

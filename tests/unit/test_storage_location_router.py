@@ -910,17 +910,20 @@ def test_unavailable_retained_hobby_notice_does_not_block_original_root(
 @pytest.mark.unit
 @pytest.mark.parametrize("selection", ["legacy", "recovered"])
 @pytest.mark.parametrize("has_config", [False, True], ids=["empty-config", "user-config"])
+@pytest.mark.parametrize("writer", [False, True], ids=["reader", "writer"])
 def test_recovery_launcher_distinguishes_hobby_confirmation_from_config_reuse(
-    monkeypatch, hobby_launch_roots, selection, has_config,
+    monkeypatch, hobby_launch_roots, selection, has_config, writer,
 ):
     from launcher_core import runtime as launcher
     from tests.unit.test_hobby_migration_recovery import _BOOK, _ENTRY, _original
     from utils import storage_migration as migration
 
-    # Keep exercising the recovery-only release after the writer ships.
-    reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
-    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
+    # Keep exercising the recovery-only release alongside the real writer.
+    if not writer:
+        reader = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
+        monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", reader)
     manager, source, target = hobby_launch_roots
+    source_work = _original(source, "journal") if writer else None
     config = Path("config/characters.json")
     current = b'{"current":"A"}'
     previous = b'{"current":"B"}'
@@ -948,6 +951,50 @@ def test_recovery_launcher_distinguishes_hobby_confirmation_from_config_reuse(
     assert (target / config).read_bytes() == (previous if has_config else current)
     assert (target / _BOOK).read_bytes() == work
     assert (source / config).read_bytes() == current
+    if writer:
+        assert (source / _BOOK).read_bytes() == source_work
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("occupant", ["empty-file", "empty-subdir", "arriving-file"])
+def test_reusing_hobbies_never_replaces_a_nonempty_config(hobby_launch_roots, monkeypatch, occupant):
+    from tests.unit.test_hobby_migration_recovery import _BOOK, _original
+    from utils import storage_migration as migration
+
+    manager, source, target = hobby_launch_roots
+    current = source / "config/characters.json"
+    current.write_bytes(b'{"current":"A"}')
+    work = _original(target, "cover")
+    marker = target / "config/marker"
+    marker.parent.mkdir()
+    if occupant == "arriving-file":
+        copy = migration._copy_and_verify_entry
+
+        def fill_during_copy(original, staged, **kwargs):
+            result = copy(original, staged, **kwargs)
+            if original == current.parent:
+                marker.write_bytes(b"arrived")
+            return result
+
+        monkeypatch.setattr(migration, "_copy_and_verify_entry", fill_during_copy)
+    elif occupant == "empty-subdir":
+        marker.mkdir()
+    else:
+        marker.touch()
+
+    create_pending_storage_migration(
+        manager, source_root=source, target_root=target,
+        selection_source="legacy", confirmed_existing_target_content=True,
+    )
+    result = run_pending_storage_migration(manager)
+    if occupant == "arriving-file":
+        assert result["error_code"] == "target_changed_during_migration"
+        assert marker.read_bytes() == b"arrived"
+    else:
+        assert result["completed"] and marker.exists()
+    assert not (target / "config/characters.json").exists()
+    assert (target / _BOOK).read_bytes() == work
+    assert current.read_bytes() == b'{"current":"A"}'
 
 
 @pytest.mark.unit
