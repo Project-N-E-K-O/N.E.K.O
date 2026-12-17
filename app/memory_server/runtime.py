@@ -84,6 +84,7 @@ from .lifecycle_gate import (
     CharacterWriteMode,
     character_write_policy,
 )
+from .loop_scheduler import default_loop_scheduler
 
 
 class ContinueStorageStartupRequest(BaseModel):
@@ -110,6 +111,10 @@ _CHARACTER_REQUEST_DRAIN_TIMEOUT_SECONDS = 2.0
 lifecycle_gate = CharacterLifecycleGate.bind_memory_server(
     runtime_module=sys.modules[__name__],
 )
+# Process-wide background polling loop scheduler coordinating startup tracking,
+# strong task references, observability, and graceful shutdown cancellation.
+loop_scheduler = default_loop_scheduler
+_SHUTDOWN_LOOP_STOP_TIMEOUT_SECONDS = 2.0
 # Shutdown waits for the queued final stats save only until this long after it
 # began, below the launcher's 12 s Memory budget (graceful_shutdown_timeout and
 # the merged coordinator alike). Past it the wait stops; the save is not
@@ -1351,33 +1356,81 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         if not _memory_background_tasks_started:
             from services.chat_sync.recent_wake import forward_recent_memory_changes
             _recent_sync_wake_task = _spawn_background_task(forward_recent_memory_changes())
-            _spawn_background_task(evidence_loops._periodic_rebuttal_loop())
-            _spawn_background_task(evidence_loops._periodic_auto_promote_loop())
-            _spawn_background_task(evidence_loops._periodic_idle_maintenance_loop())
+            loop_scheduler.track_task(
+                "rebuttal",
+                _spawn_background_task(evidence_loops._periodic_rebuttal_loop()),
+            )
+            loop_scheduler.track_task(
+                "auto_promote",
+                _spawn_background_task(evidence_loops._periodic_auto_promote_loop()),
+            )
+            loop_scheduler.track_task(
+                "idle_maintenance",
+                _spawn_background_task(evidence_loops._periodic_idle_maintenance_loop()),
+            )
             if EVIDENCE_SIGNAL_CHECK_ENABLED:
-                _spawn_background_task(signal_extraction._periodic_signal_extraction_loop())
-            _spawn_background_task(received_extraction._periodic_received_extraction_loop())
+                loop_scheduler.track_task(
+                    "signal_extraction",
+                    _spawn_background_task(signal_extraction._periodic_signal_extraction_loop()),
+                )
+            loop_scheduler.track_task(
+                "received_extraction",
+                _spawn_background_task(received_extraction._periodic_received_extraction_loop()),
+            )
             from memory import organizer
             from . import long_term_sync
             # Organizer-only engine work asks this before it runs.
             organizer.set_gate(long_term_sync.organizes)
-            _spawn_background_task(long_term_sync._periodic_organizer_loop())
-            _spawn_background_task(evidence_loops._periodic_archive_sweep_loop())
+            loop_scheduler.track_task(
+                "organizer",
+                _spawn_background_task(long_term_sync._periodic_organizer_loop()),
+            )
+            loop_scheduler.track_task(
+                "archive_sweep",
+                _spawn_background_task(evidence_loops._periodic_archive_sweep_loop()),
+            )
             # events.ndjson applied-history pruning; first round 300 s after startup.
-            _spawn_background_task(evidence_loops._periodic_event_log_compact_loop())
+            loop_scheduler.track_task(
+                "event_log_compact",
+                _spawn_background_task(evidence_loops._periodic_event_log_compact_loop()),
+            )
             # Habitual-phrase avoid list: local mining only, idle-gated, about daily per character.
-            _spawn_background_task(habitual_phrase_loop._periodic_habitual_phrase_loop())
-            _spawn_background_task(routes._periodic_new_dialog_qps_log_loop())
+            loop_scheduler.track_task(
+                "habitual_phrases",
+                _spawn_background_task(habitual_phrase_loop._periodic_habitual_phrase_loop()),
+            )
+            loop_scheduler.track_task(
+                "new_dialog_qps_log",
+                _spawn_background_task(routes._periodic_new_dialog_qps_log_loop()),
+            )
             if MEMORY_RECHECK_ENABLED:
-                _spawn_background_task(evidence_loops._periodic_slow_memory_recheck_loop())
+                loop_scheduler.track_task(
+                    "slow_memory_recheck",
+                    _spawn_background_task(evidence_loops._periodic_slow_memory_recheck_loop()),
+                )
             # Phase A-4 / A-5: MemoryRefineEngine cron integration.
-            _spawn_background_task(refine_loops._periodic_persona_refine_loop())
-            _spawn_background_task(refine_loops._periodic_reflection_refine_loop())
-            _spawn_background_task(refine_loops._periodic_reflection_synthesis_loop())
+            loop_scheduler.track_task(
+                "persona_refine",
+                _spawn_background_task(refine_loops._periodic_persona_refine_loop()),
+            )
+            loop_scheduler.track_task(
+                "reflection_refine",
+                _spawn_background_task(refine_loops._periodic_reflection_refine_loop()),
+            )
+            loop_scheduler.track_task(
+                "reflection_synthesis",
+                _spawn_background_task(refine_loops._periodic_reflection_synthesis_loop()),
+            )
             # Group-memory series 5/7: lightweight scoped refine cron.
-            _spawn_background_task(refine_loops._periodic_scoped_refine_loop())
+            loop_scheduler.track_task(
+                "scoped_refine",
+                _spawn_background_task(refine_loops._periodic_scoped_refine_loop()),
+            )
             # Weekly introspection over the injected persona block.
-            _spawn_background_task(refine_loops._periodic_introspection_loop())
+            loop_scheduler.track_task(
+                "introspection",
+                _spawn_background_task(refine_loops._periodic_introspection_loop()),
+            )
             # Keyed-write auxiliary data: expired staged leftovers and tombstones (key records retained permanently).
             # Background work does not block startup.
             from . import idempotency
@@ -1564,6 +1617,7 @@ async def internal_reset_confirmed_at():
 @app.on_event("shutdown")
 async def shutdown_event_handler():
     """Cleanup at application shutdown"""
+    global _memory_background_tasks_started, _recent_sync_wake_task
     logger.info("Memory server正在关闭...")
     save_wait_deadline = asyncio.get_running_loop().time() + _SHUTDOWN_SAVE_WAIT_DEADLINE_SECONDS
     # Queue the final save before the first cleanup wait: it runs on the save
@@ -1578,9 +1632,13 @@ async def shutdown_event_handler():
         pass  # Best-effort final flush; atexit retries any unpersisted deltas.
     from .long_term_sync import close as close_long_term_sync
     await close_long_term_sync()
+    await loop_scheduler.stop_all(timeout=_SHUTDOWN_LOOP_STOP_TIMEOUT_SECONDS)
+    _memory_background_tasks_started = False
     if _recent_sync_wake_task is not None:
-        _recent_sync_wake_task.cancel()
-        await asyncio.gather(_recent_sync_wake_task, return_exceptions=True)
+        wake_task = _recent_sync_wake_task
+        _recent_sync_wake_task = None
+        wake_task.cancel()
+        await asyncio.gather(wake_task, return_exceptions=True)
     if _pending_reload_reconcile_tasks:
         pending_reconciles = list(_pending_reload_reconcile_tasks)
         _pending_reload_reconcile_tasks.clear()
