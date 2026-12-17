@@ -4040,6 +4040,21 @@ test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564264 & pc=4955564282): app-s
         );
         assert.equal(receiverStorage.get('subtitleInteractionPassthrough'), 'false');
 
+        // pc=4956134854: cold boot must preserve explicit subtitleInteractionPassthrough='false' even when subtitlePanelLocked='true'!
+        const coldReload = createSubtitleR15Window({ pathname: '/subtitle', storage: receiverStorage });
+        coldReload.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        assert.equal(coldReload.win.nekoSubtitleShared.getSettings().subtitlePanelLocked, true);
+        assert.equal(
+            coldReload.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough,
+            false,
+            'pc=4956134854: cold boot must keep explicit subtitleInteractionPassthrough=false when locked=true',
+        );
+        // Positive control: when subtitleInteractionPassthrough is absent, cold boot still derives it from subtitlePanelLocked.
+        const derivedOnlyStorage = new Map([['subtitlePanelLocked', 'true']]);
+        const derivedReload = createSubtitleR15Window({ pathname: '/subtitle', storage: derivedOnlyStorage });
+        derivedReload.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        assert.equal(derivedReload.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough, true);
+
         // Reset lock back to false via remote Bus @ 510.
         sender.win.nekoCrossWindowBus.publish('settings-sync', {
             kind: 'subtitle-settings',
@@ -4081,6 +4096,83 @@ test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564264 & pc=4955564282): app-s
             localWin.win.nekoSubtitleShared.getSettings().subtitleInteractionPassthrough,
             true,
             'positive control: local lock toggle must still couple subtitleInteractionPassthrough',
+        );
+    }
+
+    // (3) pc=4956134863: danmaku persist:false preview MUST NOT cancel pending subtitleOpacity atomic meta retry!
+    {
+        const storage = new Map([
+            ['subtitleOpacity', '50'],
+            ['neko_subtitle_sync_meta_v1:subtitleOpacity', JSON.stringify({
+                version: 1,
+                token: { writeId: 100, writerId: 'INITIAL' },
+                value: '50',
+            })],
+        ]);
+        const timers = [];
+        let failOpacityMetaOnce = true;
+        let failAllOpacity = false;
+        const winBox = createSubtitleR15Window({ pathname: '/subtitle', storage });
+        const origSetItem = winBox.win.localStorage.setItem;
+        winBox.win.localStorage.setItem = (k, v) => {
+            if (failAllOpacity && (k === 'subtitleOpacity' || k === 'neko_subtitle_sync_meta_v1:subtitleOpacity')) {
+                throw new Error('QuotaExceededError');
+            }
+            if (k === 'neko_subtitle_sync_meta_v1:subtitleOpacity' && failOpacityMetaOnce) {
+                failOpacityMetaOnce = false;
+                throw new Error('QuotaExceededError');
+            }
+            return origSetItem(k, v);
+        };
+        winBox.sandbox.localStorage = winBox.win.localStorage;
+        winBox.sandbox.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+        winBox.sandbox.clearTimeout = () => {};
+        winBox.sandbox.console = { log() {}, warn() {}, error() {} };
+        winBox.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+
+        // User changes opacity 50 -> 80: legacy writes '80', atomic meta fails transiently and queues retry.
+        winBox.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 80 }, { source: 'subtitle-ui' });
+        assert.equal(storage.get('subtitleOpacity'), '80');
+        assert.equal(JSON.parse(storage.get('neko_subtitle_sync_meta_v1:subtitleOpacity')).value, '50');
+        assert.equal(timers.length, 1, 'failed atomic meta write must schedule retry');
+
+        // Danmaku preview temporarily sets in-memory opacity to 0 with persist:false before retry fires.
+        winBox.win.nekoSubtitleShared.updateSettings(
+            { subtitleOpacity: 0 },
+            { persist: false, source: 'subtitle-web-danmaku-maintain' },
+        );
+        assert.equal(winBox.win.nekoSubtitleShared.getSettings().subtitleOpacity, 0);
+        assert.equal(storage.get('subtitleOpacity'), '80');
+
+        // Storage recovers -> retry runs during danmaku preview and MUST commit '80' into atomic meta!
+        timers.shift()();
+        assert.equal(
+            JSON.parse(storage.get('neko_subtitle_sync_meta_v1:subtitleOpacity')).value,
+            '80',
+            'pc=4956134863: danmaku persist:false preview must not cancel pending opacity meta retry',
+        );
+
+        // Close danmaku (persist:false restore) + cold reload -> reads committed 80!
+        winBox.win.nekoSubtitleShared.updateSettings(
+            { subtitleOpacity: 80 },
+            { persist: false, source: 'subtitle-web-danmaku-restore' },
+        );
+        const reloaded = createSubtitleR15Window({ pathname: '/subtitle', storage });
+        reloaded.run(SUBTITLE_SHARED_SRC, 'subtitle-shared.js');
+        assert.equal(reloaded.win.nekoSubtitleShared.getSettings().subtitleOpacity, 80);
+
+        // Negative control: a newer committed write (persist:true) that fails disk write must STILL cancel stale retry!
+        failOpacityMetaOnce = true;
+        winBox.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 90 }, { source: 'subtitle-ui' });
+        assert.equal(timers.length, 1);
+        failAllOpacity = true;
+        winBox.win.nekoSubtitleShared.updateSettings({ subtitleOpacity: 60 }, { source: 'subtitle-ui' });
+        failAllOpacity = false;
+        timers.shift()();
+        assert.equal(
+            JSON.parse(storage.get('neko_subtitle_sync_meta_v1:subtitleOpacity')).value,
+            '80',
+            'negative control: newer committed write must cancel stale retry for 90 instead of overwriting with stale token',
         );
     }
 });

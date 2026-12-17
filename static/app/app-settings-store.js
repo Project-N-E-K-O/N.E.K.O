@@ -661,6 +661,7 @@
             && entry.gen === providerGeneration
             && entry.opSeq === (keySeqCounters.get('screenshotLocalSave') || 0)
             && entry.epoch === (externalSyncKeyEpochs.get('screenshotLocalSave') || 0)
+            && entry.reqSeq === screenshotLocalSaveCache.refreshSeq
         );
     }
 

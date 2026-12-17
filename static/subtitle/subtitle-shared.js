@@ -115,6 +115,7 @@
     };
 
     var settingsState = null;
+    var committedSettingsState = null;
     var renderState = null;
 
     function clonePanelPosition(position) {
@@ -344,9 +345,8 @@
             var storedPassthrough = readBootRaw('subtitleInteractionPassthrough');
             if (storedLocked !== null) {
                 settingsState.subtitlePanelLocked = storedLocked === 'true';
-                settingsState.subtitleInteractionPassthrough = settingsState.subtitlePanelLocked;
-            } else if (storedPassthrough !== null) {
-                settingsState.subtitlePanelLocked = false;
+            }
+            if (storedPassthrough !== null) {
                 settingsState.subtitleInteractionPassthrough = storedPassthrough !== 'false';
             } else {
                 settingsState.subtitleInteractionPassthrough = settingsState.subtitlePanelLocked;
@@ -356,6 +356,7 @@
             settingsState.subtitleColorScheme = normalizeSubtitleColorScheme(readBootRaw('subtitleColorScheme'));
             seedSubtitleSyncMetaFromStorage(initialMeta);
         } catch (_) {}
+        committedSettingsState = clone(settingsState);
         return settingsState;
     }
 
@@ -621,6 +622,16 @@
         }
     }
 
+    function isTransientSubtitlePreviewUpdate(shouldPersist, source) {
+        if (shouldPersist) return false;
+        return source === 'subtitle-web-danmaku-maintain'
+            || source === 'subtitle-web-danmaku-layout'
+            || source === 'subtitle-web-danmaku-restore'
+            || source === 'subtitle-danmaku-maintain'
+            || source === 'subtitle-danmaku-avatar-layout'
+            || source === 'subtitle-danmaku-restore';
+    }
+
     function updateSettings(patch, options) {
         var current = ensureSettingsState();
         var next = clone(current);
@@ -780,6 +791,19 @@
                 }
                 if (!appSaveMetaEntries) appSaveMetaEntries = {};
                 appSaveMetaEntries[psKey] = normPsTok;
+            }
+        }
+
+        if (!isTransientSubtitlePreviewUpdate(shouldPersist, source)) {
+            if (!committedSettingsState) {
+                committedSettingsState = clone(current);
+            }
+            for (var ck = 0; ck < keys.length; ck += 1) {
+                var cKey = keys[ck];
+                if (!hasOwn(SETTINGS_KEYS, cKey)) continue;
+                if (hasOwn(effectivePatch, cKey) || changedKeys.indexOf(cKey) !== -1) {
+                    committedSettingsState[cKey] = cloneSubtitleSettingValue(cKey, next[cKey]);
+                }
             }
         }
 
@@ -1248,6 +1272,7 @@
         var keys = Object.keys(pendingSubtitleMetaRetries);
         if (!keys.length) return;
         var current = settingsState;
+        var committed = committedSettingsState || current;
         var currentMeta = readSubtitleSyncMetaFromStorage();
         var retryEntries = {};
         var retryExpected = {};
@@ -1269,7 +1294,7 @@
                 delete pendingSubtitleMetaRetries[key];
                 continue;
             }
-            if (!current || !hasOwn(current, key) || !sameSubtitleSettingValue(key, current[key], entry.expectedValue)) {
+            if (!committed || !hasOwn(committed, key) || !sameSubtitleSettingValue(key, committed[key], entry.expectedValue)) {
                 delete pendingSubtitleMetaRetries[key];
                 continue;
             }

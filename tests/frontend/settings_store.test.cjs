@@ -3884,4 +3884,50 @@ test('1B-B1c Round 15 (#4950 CodeRabbit R3 pc=4955564228/4955564241/4955564251):
         assert.equal(snap2.memoryAutoReview, false);
         assert.equal(h.clearedTimers.has(earlyTimerId), true, 'early completion must clear deadline timer without leaking');
     }
+
+    // (4) pc=4956134850: post-settle screenshot reconcile MUST NOT reuse an in-flight GET invalidated by POST refreshSeq++!
+    {
+        const h = createR15Harness();
+        await h.primeStore(false);
+        const setOp = h.store.set('screenshotLocalSave', true);
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotPost.length, 1);
+        const postReq = h.pendingByEndpoint.shotPost.shift();
+
+        // Peer A disables screenshotLocalSave -> deferred refresh recorded on B while POST is in flight.
+        h.deliverShotNotice(false, 'r16-stale-get-1', 801);
+        await h.flush();
+
+        // Popup triggers public refreshScreenshotLocalSave() while POST is still pending -> GET P captured at old refreshSeq.
+        const publicRefreshPromise = h.store.refreshScreenshotLocalSave();
+        await h.flush();
+        assert.equal(h.pendingByEndpoint.shotGet.length, 1);
+        const staleGetP = h.pendingByEndpoint.shotGet.shift();
+
+        // B's old POST resolves 200 -> commit increments refreshSeq (invalidating P), settle replays deferred notice.
+        postReq.resolve({ ok: true, status: 200, json: () => Promise.resolve({ success: true, enabled: true }) });
+        assert.deepEqual(plain(await setOp), { ok: true });
+        await h.flush();
+
+        assert.equal(
+            h.pendingByEndpoint.shotGet.length,
+            1,
+            'pc=4956134850: post-settle replay must launch a fresh GET instead of reusing refreshSeq-invalidated GET P',
+        );
+        const freshGetP2 = h.pendingByEndpoint.shotGet.shift();
+
+        // Stale P resolves 200 (rejected by reqSeq); fresh P2 resolves A's authoritative false -> converges + broadcasts!
+        staleGetP.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: true }) });
+        await publicRefreshPromise;
+        freshGetP2.resolve({ ok: true, status: 200, json: () => Promise.resolve({ available: true, enabled: false }) });
+        await h.flush();
+
+        assert.equal(h.store.get('screenshotLocalSave'), false, 'pc=4956134850: store must converge to authoritative false');
+        const shotBroadcasts = h.busPublishes.filter((e) => e.payload && e.payload.kind === 'screenshot-local-save');
+        assert.equal(
+            shotBroadcasts.length > 0 && shotBroadcasts[shotBroadcasts.length - 1].payload.enabled,
+            false,
+            'pc=4956134850: pending screenshot broadcast must flush with authoritative false',
+        );
+    }
 });
