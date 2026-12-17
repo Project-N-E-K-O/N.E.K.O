@@ -185,10 +185,12 @@ backup_item_present() {
 
 found=''
 missing=''
+hobbies_expected=0
 for item in $MUST_LIST; do
     [ -n "$item" ] || continue
     if backup_item_present "$item"; then
         found="$found $item"
+        if [ "$item" = "companion/hobbies" ]; then hobbies_expected=1; fi
     else
         missing="$missing $item"
     fi
@@ -449,6 +451,11 @@ for item in $MUST_LIST; do
         set -- "$@" ".local/share/N.E.K.O/$item"
     fi
 done
+# 首次盘点已确认的作品不能在打包前静默缺席，否则轮转会淘汰完整备份。
+if [ "$hobbies_expected" = 1 ] && [ "$include_hobbies" = 0 ]; then
+    echo "backup: companion/hobbies 在盘点后消失，中止备份并保留旧归档" >&2
+    exit 1
+fi
 for _scoped_state in "$state"/plugin_host_state.*.json "$state"/plugins.*.lock.json; do
     [ -e "$_scoped_state" ] || continue
     set -- "$@" ".local/share/N.E.K.O/$(basename -- "$_scoped_state")"

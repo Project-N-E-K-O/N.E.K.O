@@ -21,6 +21,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -223,6 +224,64 @@ def test_backup_only_includes_an_owned_hobby_directory(tmp_path, layout):
         assert "companion/hobbies" in result.stderr
         assert "将打包:" not in result.stdout
     assert not (tmp_path / "backups").exists()
+
+
+@pytest.mark.parametrize("remove_between_checks", [False, True])
+def test_backup_rechecks_hobbies_before_rotation(tmp_path, remove_between_checks):
+    """Run both inventories on private files. No Docker daemon is contacted."""
+    shell = shutil.which("sh")
+    if not shell or not shutil.which("stat") or subprocess.run(
+        ["stat", "-c", "%u", "."], cwd=tmp_path, capture_output=True
+    ).returncode:
+        pytest.skip("requires a POSIX shell and GNU stat")
+    if b"GNU tar" not in subprocess.run(
+        [shell, "-c", "tar --version"], cwd=tmp_path, capture_output=True
+    ).stdout:
+        pytest.skip("requires GNU tar")
+
+    shutil.copy(ROOT / "docker" / "backup.sh", tmp_path)
+    home = tmp_path / "neko-home"
+    state = home / ".local" / "share" / "N.E.K.O"
+    config = state / "config" / "profile.txt"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(b"settings")
+    out = tmp_path / "backups"
+    out.mkdir()
+    if remove_between_checks:
+        work = state / "companion" / "hobbies" / "drawing.txt"
+        work.parent.mkdir(parents=True)
+        work.write_bytes(b"original work")
+        old = out / "neko-backup-sample-20200101T000000Z-1.tar.gz"
+        with tarfile.open(old, "w:gz") as archive:
+            archive.add(state, arcname=state.relative_to(home).as_posix())
+        os.utime(old, (1, 1))
+        before = old.read_bytes()
+
+    # The script calls inspect between inventories even with --no-stop.
+    wrapper = """
+        docker() {
+            if [ -d "$state/companion/hobbies" ]; then
+                mv "$state/companion/hobbies" "$state/companion/parked" || return 1
+            fi
+            echo false
+        }
+        . ./backup.sh
+    """
+    result = subprocess.run(
+        [shell, "-c", wrapper, "./backup.sh", "--container", "sample", "--no-stop", "--keep", "1"],
+        cwd=tmp_path, env={**os.environ, "NEKO_BACKUP_LOCK_DIR": "./locks"},
+        capture_output=True, encoding="utf-8", timeout=30,
+    )
+    archives = list(out.glob("*.tar.gz"))
+    if remove_between_checks:
+        assert (work.parent.parent / "parked" / work.name).read_bytes() == b"original work"
+        assert result.returncode != 0 and "companion/hobbies" in result.stderr
+        assert archives == [old] and old.read_bytes() == before
+    else:
+        assert result.returncode == 0, result.stderr
+        assert len(archives) == 1
+        with tarfile.open(archives[0]) as archive:
+            assert config.relative_to(home).as_posix() in archive.getnames()
 
 
 def test_entrypoint_ssl_preserves_existing_certs_by_default():
