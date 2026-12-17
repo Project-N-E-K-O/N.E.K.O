@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from main_logic import desk_intent, hobby_preview
-from main_logic.hobby_ledger import CoverSample, HobbyLedger, Work, known_title, valid_preference
+from main_logic.hobby_ledger import CoverSample, HobbyLedger, LedgerBusy, Work, known_title, valid_preference
 
 from . import expression, install_work
 
@@ -28,7 +28,7 @@ _SHOW = {"show_work", "show_book", *desk_intent.LATEST_WORK, *desk_intent.PAIR_W
 
 
 class _CreditBusy(Exception):
-    """SQLite rolled back an interval. Nothing later may pass that interval."""
+    """The interval could not commit yet. Nothing later may pass it."""
 
 
 @dataclass(slots=True)
@@ -240,19 +240,20 @@ class Studio:
         def read():
             if not turn.current() or self._closed:
                 return None
+            active = self._worker is not None or self._retry is not None
             if scope:
                 if getattr(self.owner.manager, "session", None) is not session:
                     return None
                 if not typed and self._recent is None:
                     return None
-                status = "pending" if self.writing else "unavailable"
+                status = "pending" if active else "unavailable"
                 facts = {"completed_works": self._recent or {"status": status}}
                 return json.dumps(facts, ensure_ascii=False, separators=(",", ":"))
-            if self._queue and self._worker is None and self._retry is None:
+            if self._queue and not active:
                 # Retry budget exhausted. Do not present an old choice or palette
                 # as the result of a pending request. A new command can wake it.
                 return '{"studio":"unavailable"}'
-            facts = {"studio": self._outcome if not self.writing else "pending"}
+            facts = {"studio": "pending" if active else self._outcome}
             if self.work and known_title(self.work.kind, self.work.title):
                 facts.update(kind=self.work.kind, title=self.work.title,
                              stage=self.work.stage, complete=self.work.complete)
@@ -327,6 +328,8 @@ class Studio:
                         work_id, selection=selection, previous_seconds=previous,
                         seconds=min(change.seconds, 2700), credit_day=change.day, event_id=change.event_id,
                     )
+                except LedgerBusy as exc:
+                    raise _CreditBusy from exc
                 except sqlite3.OperationalError as exc:
                     code = getattr(exc, "sqlite_errorcode", 0) & 0xff
                     if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
@@ -445,12 +448,12 @@ class Studio:
                 change.receipt.set_result(_BUSY_CARD if change.command in _SHOW else False)
         if not self._closed:
             return
-        # Transfer only elapsed time that belongs to the same selection. A later
-        # uncommitted switch cannot tell us which draft subsequent time belongs to.
+        # An automatic visit resumes the unfinished draft. Carry only its
+        # bound time, never the visit itself or any uncommitted choice.
         work_id, selection, previous = self._queue[0].credit_for
         pending = []
         for change in self._queue:
-            if change.command in _CHOOSE or change.command == "visit":
+            if change.command in _CHOOSE:
                 break
             if change.command == "credit":
                 pending.append(replace(change, credit_for=(work_id, selection, previous)))
