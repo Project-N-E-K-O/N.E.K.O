@@ -306,6 +306,7 @@ def test_soccer_direct_open_language_change_wins_inflight_character_response():
 def test_game_llm_paths_do_not_send_temperature_kwarg():
     assert check_no_temperature.main([
         "main_routers/game_router",
+        "services/game",
         "main_logic/omni_offline_client",
     ]) == 0
 
