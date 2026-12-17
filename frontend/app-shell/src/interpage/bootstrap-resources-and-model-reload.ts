@@ -536,6 +536,8 @@ declare global {
         _modelReloadPromise?: Promise<any>;
         __nekoTemporaryAvatarOverrideActive?: boolean;
         __nekoTemporaryAvatarOverrideToken?: number;
+        __nekoDeferredVrmCheckAfterMainUIShow?: boolean;
+        checkAndLoadVRM?: () => any;
         _pendingModelReload?: {
             targetLanlanName: string;
             reloadOptions: Record<string, any>;
@@ -2850,6 +2852,14 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                 }
                 el.style.display = 'none';
             });
+            if (window.__nekoDeferredVrmCheckAfterMainUIShow) {
+                window.__nekoDeferredVrmCheckAfterMainUIShow = false;
+                if (typeof window.checkAndLoadVRM === 'function') {
+                    Promise.resolve(window.checkAndLoadVRM()).catch(function (vrmErr) {
+                        console.warn('[UI] 解除隐藏后补跑 VRM 检查失败:', vrmErr);
+                    });
+                }
+            }
         } catch (error) {
             console.error('[UI] 隐藏主界面失败:', error);
         }
@@ -3093,6 +3103,14 @@ export function initBootstrapResourcesAndModelReload(rt: InterpageRuntime): void
                     el.style.display = 'none';
                 }
             });
+            if (window.__nekoDeferredVrmCheckAfterMainUIShow) {
+                window.__nekoDeferredVrmCheckAfterMainUIShow = false;
+                if (typeof window.checkAndLoadVRM === 'function') {
+                    Promise.resolve(window.checkAndLoadVRM()).catch(function (vrmErr) {
+                        console.warn('[UI] 解除隐藏后补跑 VRM 检查失败:', vrmErr);
+                    });
+                }
+            }
         } catch (error) {
             console.error('[UI] 显示主界面失败:', error);
         }

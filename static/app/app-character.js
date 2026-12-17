@@ -2958,8 +2958,8 @@
             }
 
             // 切换完成 commit 点前：先经 AvatarRuntimeHost 卸载残留非目标运行时并立刻校验 stale，
-            // 保证 switchHasCommitted = true 之后的同步提交区段零 await 原子执行。
-            const mountedType = configuredRenderer(window.lanlan_config);
+            // 使用本次切换锁定的 effectiveModelType，避免加载 await 期间共享 lanlan_config 被教程预热改写导致提交错位。
+            const mountedType = normalizeAvatarKind(effectiveModelType) || configuredRenderer(window.lanlan_config);
             const commitHost = getAvatarHost();
             if (localModelPage && mountedType && commitHost && typeof commitHost.unmountOthers === 'function') {
                 try {
@@ -2981,6 +2981,15 @@
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
+            if (localModelPage && window.lanlan_config && mountedType) {
+                if (mountedType === 'mmd' || mountedType === 'vrm') {
+                    window.lanlan_config.model_type = 'live3d';
+                    window.lanlan_config.live3d_sub_type = mountedType;
+                } else {
+                    window.lanlan_config.model_type = mountedType;
+                    window.lanlan_config.live3d_sub_type = '';
+                }
+            }
             // A rollback before this point must keep the old pin and reopen URL.
             if (applyRename) applyRename();
             // IPC can publish the receipt high-water before this handler starts.

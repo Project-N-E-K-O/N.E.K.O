@@ -382,8 +382,8 @@
         var candidate;
         var failed = false;
         var loaded = false;
-        var prevTemporaryOverride = Boolean(window.__nekoTemporaryAvatarOverrideActive);
-        var prevTemporaryOverrideToken = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
+        var prevTemporaryOverride = false;
+        var prevTemporaryOverrideToken = 0;
         var ownedTemporaryOverrideToken = null;
         var enteredTemporaryReload = false;
         function ownsCurrentTemporaryOverride() {
@@ -397,6 +397,10 @@
             catch (_) { return; }
             candidate = value && value.candidate;
             if (!candidate || !isCurrentRole() || candidate.name !== name) return;
+            // 在真正发起临时重载的时刻快照覆盖状态与令牌，避免候选请求等待期间
+            // 已结束的教程覆盖把旧的 true 重新写回。
+            prevTemporaryOverride = Boolean(window.__nekoTemporaryAvatarOverrideActive);
+            prevTemporaryOverrideToken = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
             enteredTemporaryReload = true;
             await window.handleModelReload(name, { temporaryConfig: {
                 model_type: 'live2d', live3d_sub_type: '', model_path: candidate.path

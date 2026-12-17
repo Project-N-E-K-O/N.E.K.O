@@ -1197,6 +1197,7 @@ window.checkAndLoadVRM = async function () {
         if (!checkVrmManager._isInitialized || !checkVrmManager.scene || !checkVrmManager.camera || !checkVrmManager.renderer) {
             if (isHiddenByModelManager()) {
                 console.debug('[VRM Check] 主界面被模型管理器隐藏，推迟 VRM 冷初始化与渲染循环启动');
+                window.__nekoDeferredVrmCheckAfterMainUIShow = true;
                 return;
             }
             const lightingConfig = catgirlConfig.lighting || null;

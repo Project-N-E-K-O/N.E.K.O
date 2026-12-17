@@ -59,6 +59,7 @@
             this.clearViewportWatcher = normalizedOptions.clearViewportWatcher || noop;
             this.override = null;
             this.overridePromise = null;
+            this._deferredRestoreHold = false;
         }
 
         hasActiveOverride() {
@@ -67,11 +68,11 @@
 
         isProactiveRuntimeHeld() {
             // 头像层唯一的抑制信号：beginOverride 实际停掉运行时后为 true，
-            // restoreOverride 在模型恢复完成后复位。app-proactive 的
+            // restoreOverride 在模型恢复（含延期恢复）完成后复位。app-proactive 的
             // isHomeTutorialFeatureSuppressed 据此拦截触发面——覆盖
             // feature controller begin 之前的窗口，以及它的 end 先于模型
             // 恢复完成的 teardown 窗口（调度可以排，触发必须拦）。
-            return !!(this.override && this.override.proactiveRuntimeHold === true);
+            return !!(this.override && this.override.proactiveRuntimeHold === true) || this._deferredRestoreHold === true;
         }
 
         getPendingPromise() {
@@ -197,7 +198,25 @@
                     if (this.overridePromise === setupPromise) {
                         this.overridePromise = null;
                     }
-                    await this.restoreOverride();
+                    if (error && error.code === 'tutorial_reload_superseded') {
+                        // 临时教程重载已被更新的请求取代：跳过恢复重载（避免驱逐获胜请求），
+                        // 仅执行等价的本地状态清理。
+                        override.proactiveRuntimeHold = false;
+                        if (!this.isProactiveRuntimeHeld()) {
+                            dispatchTutorialSuppressionEvent(false);
+                        }
+                        this.revealPrepared();
+                        this.clearViewportWatcher();
+                        if (override.ownsTemporaryAvatarOverride
+                            && (override.temporaryAvatarOverrideToken == null
+                                || (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) === override.temporaryAvatarOverrideToken)) {
+                            window.__nekoTemporaryAvatarOverrideToken = (Number(window.__nekoTemporaryAvatarOverrideToken) || 0) + 1;
+                            window.__nekoTemporaryAvatarOverrideActive = false;
+                        }
+                        this.override = null;
+                    } else {
+                        await this.restoreOverride();
+                    }
                 }
                 console.warn('[TutorialAvatarReloadController] 临时切换 yui-lolita 模型失败:', error);
                 throw error;
@@ -282,8 +301,17 @@
                     // 再次恢复的重试调度；失败已记录，不能将此处视为恢复成功。
                     // app-proactive 监听后重排调度、为进行中的录音补挂视觉，
                     // 情境弹窗模块重放暂存提示。没有任何设置值需要恢复。
-                    override.proactiveRuntimeHold = false;
-                    dispatchTutorialSuppressionEvent(false);
+                    const willDeferRestore = Boolean(needsDeferredSwitchRestore && typeof window.setTimeout === 'function');
+                    if (willDeferRestore) {
+                        // 延期恢复尚未结束前继续保持运行时抑制，待延期任务终止时释放一次。
+                        this._deferredRestoreHold = true;
+                        override.proactiveRuntimeHold = false;
+                    } else {
+                        override.proactiveRuntimeHold = false;
+                        if (!this.isProactiveRuntimeHeld()) {
+                            dispatchTutorialSuppressionEvent(false);
+                        }
+                    }
                     this.revealPrepared();
                     this.clearViewportWatcher();
                     if (this.override === override) {
@@ -298,18 +326,34 @@
                     if (this.overridePromise === restorePromise) {
                         this.overridePromise = null;
                     }
-                    if (needsDeferredSwitchRestore && typeof window.setTimeout === 'function') {
+                    if (willDeferRestore) {
                         const retryTokenAfterFinally = Number(window.__nekoTemporaryAvatarOverrideToken) || 0;
                         const retryName = currentName;
                         const retrySnapshot = snapshotPayload || {};
                         const retrySelf = this;
+                        let holdReleased = false;
+                        const releaseDeferredHoldOnce = () => {
+                            if (holdReleased) return;
+                            holdReleased = true;
+                            retrySelf._deferredRestoreHold = false;
+                            if (!retrySelf.isProactiveRuntimeHeld()) {
+                                dispatchTutorialSuppressionEvent(false);
+                            }
+                        };
                         let attempts = 0;
                         const scheduleDeferredRestore = () => {
                             attempts += 1;
-                            if (attempts > 40) return;
+                            if (attempts > 40) {
+                                releaseDeferredHoldOnce();
+                                return;
+                            }
                             window.setTimeout(() => {
-                                if (retrySelf.override) return;
+                                if (retrySelf.override) {
+                                    releaseDeferredHoldOnce();
+                                    return;
+                                }
                                 if (window.lanlan_config?.lanlan_name && window.lanlan_config.lanlan_name !== retryName) {
+                                    releaseDeferredHoldOnce();
                                     return;
                                 }
                                 if (window.appState?.isSwitchingCatgirl) {
@@ -317,11 +361,22 @@
                                     return;
                                 }
                                 if ((Number(window.__nekoTemporaryAvatarOverrideToken) || 0) !== retryTokenAfterFinally) {
+                                    releaseDeferredHoldOnce();
                                     return;
                                 }
-                                Promise.resolve(retrySelf.reloadModel(retryName, retrySnapshot)).catch((retryErr) => {
-                                    console.warn('[TutorialAvatarReloadController] 角色切换结束后补恢复模型失败:', retryErr);
-                                });
+                                Promise.resolve(retrySelf.reloadModel(retryName, retrySnapshot))
+                                    .then((retryRes) => {
+                                        if (retryRes === false && typeof window.showCurrentModel === 'function') {
+                                            return Promise.resolve(window.showCurrentModel()).catch(() => {});
+                                        }
+                                    })
+                                    .catch((retryErr) => {
+                                        console.warn('[TutorialAvatarReloadController] 角色切换结束后补恢复模型失败:', retryErr);
+                                        if (typeof window.showCurrentModel === 'function') {
+                                            return Promise.resolve(window.showCurrentModel()).catch(() => {});
+                                        }
+                                    })
+                                    .finally(releaseDeferredHoldOnce);
                             }, 150);
                         };
                         scheduleDeferredRestore();
