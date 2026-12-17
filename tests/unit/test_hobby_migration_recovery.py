@@ -35,6 +35,38 @@ def _schedule(manager, source, target):
     )
 
 
+def _interrupt_publish(manager, source, target, monkeypatch, boundary):
+    save_storage_policy(manager, selected_root=source, selection_source="custom")
+
+    # Only the publishing list changes between these builds. Both sides use the
+    # real migration engine and its on-disk checkpoint, including the backup.
+    older = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
+    writer = (*older, _ENTRY)
+    publish = migration._publish_without_overwrite
+
+    def stop_before_publish(staged, destination, **kwargs):
+        if Path(destination) == target / _ENTRY:
+            raise _PowerLoss
+        return publish(staged, destination, **kwargs)
+
+    def stop_before_switch(*args, **kwargs):
+        assert Path(kwargs["selected_root"]) == target
+        raise _PowerLoss
+
+    with monkeypatch.context() as writing:
+        writing.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", writer)
+        scheduled = _schedule(manager, source, target)
+        if boundary == "backed_up":
+            writing.setattr(migration, "_publish_without_overwrite", stop_before_publish)
+        else:
+            writing.setattr(migration, "save_storage_policy", stop_before_switch)
+        with pytest.raises(_PowerLoss):
+            migration.run_pending_storage_migration(manager)
+
+    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", older)
+    return scheduled, writer
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize(
     ("boundary", "unavailable"),
@@ -67,32 +99,7 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
     for root, label in ((source, "A"), (target, "B")):
         (root / score).parent.mkdir(parents=True, exist_ok=True)
         (root / score).write_text(label, encoding="utf-8")
-    save_storage_policy(manager, selected_root=source, selection_source="custom")
-
-    # Only the publishing list changes between these builds. Both sides use the
-    # real migration engine and its on-disk checkpoint, including the backup.
-    older = tuple(name for name in migration.MIGRATED_RUNTIME_ENTRY_NAMES if name != _ENTRY)
-    writer = (*older, _ENTRY)
-    publish = migration._publish_without_overwrite
-
-    def stop_before_publish(staged, destination, **kwargs):
-        if Path(destination) == target / _ENTRY:
-            raise _PowerLoss
-        return publish(staged, destination, **kwargs)
-
-    def stop_before_switch(*args, **kwargs):
-        assert Path(kwargs["selected_root"]) == target
-        raise _PowerLoss
-
-    with monkeypatch.context() as writing:
-        writing.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", writer)
-        scheduled = _schedule(manager, source, target)
-        if boundary == "backed_up":
-            writing.setattr(migration, "_publish_without_overwrite", stop_before_publish)
-        else:
-            writing.setattr(migration, "save_storage_policy", stop_before_switch)
-        with pytest.raises(_PowerLoss):
-            migration.run_pending_storage_migration(manager)
+    scheduled, writer = _interrupt_publish(manager, source, target, monkeypatch, boundary)
 
     checkpoint = migration.load_storage_migration(manager)
     transaction = Path(migration.migration_transaction_root(checkpoint))
@@ -106,7 +113,6 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
         assert _ENTRY in checkpoint["published_entries"]
         assert (target / _BOOK).read_bytes() == a
 
-    monkeypatch.setattr(migration, "MIGRATED_RUNTIME_ENTRY_NAMES", older)
     if unavailable:
         location, _, native = unavailable.partition("-")
         parent = {
@@ -182,3 +188,62 @@ def test_older_reader_restores_both_roots_before_a_new_migration(tmp_path, monke
     assert Path(load_storage_policy(manager)["selected_root"]) == target
     assert (source / _BOOK).read_bytes() == (target / _BOOK).read_bytes() == a
     assert sibling.read_text(encoding="utf-8") == "stay"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("boundary", ["after_preflight", "after_withdrawal"])
+def test_recovery_retains_the_published_original_if_the_source_changes_mid_rollback(
+    tmp_path, monkeypatch, boundary,
+):
+    manager = _make_config_manager(tmp_path)
+    source = manager.app_docs_dir
+    target = tmp_path / "target" / "N.E.K.O"
+    a = _original(source, "journal A")
+    b = _original(target, "cover B")
+    _interrupt_publish(manager, source, target, monkeypatch, "published")
+    checkpoint = migration.load_storage_migration(manager)
+    transaction = Path(migration.migration_transaction_root(checkpoint))
+    backup = transaction / "backup" / _BOOK
+    withdrawn = transaction / "trash" / _BOOK
+    assert (target / _BOOK).read_bytes() == a and backup.read_bytes() == b
+    held = tmp_path / "sync-held.sqlite3"
+
+    check = migration._transaction_entries_diverged_from_source
+    move = migration._move_entry_keeping_mode
+
+    def change_after_check(**kwargs):
+        missing = check(**kwargs)
+        if not missing and not held.exists():
+            (source / _BOOK).rename(held)
+        return missing
+
+    def change_after_move(previous, destination):
+        move(previous, destination)
+        if Path(destination) == withdrawn.parent:
+            (source / _BOOK).rename(held)
+
+    with monkeypatch.context() as sync:
+        if boundary == "after_preflight":
+            sync.setattr(migration, "_transaction_entries_diverged_from_source", change_after_check)
+        else:
+            sync.setattr(migration, "_move_entry_keeping_mode", change_after_move)
+        refusal = migration.run_pending_storage_migration(manager)
+
+    assert held.read_bytes() == a and not (source / _BOOK).exists()
+    if boundary == "after_preflight":
+        assert (target / _BOOK).read_bytes() == a and backup.read_bytes() == b
+    else:
+        assert withdrawn.read_bytes() == a
+        original = backup if backup.exists() else target / _BOOK
+        assert original.read_bytes() == b
+    assert refusal["error_code"] == "migration_rollback_required"
+    assert migration.is_storage_migration_pending(refusal["payload"])
+    assert Path(load_storage_policy(manager)["selected_root"]) == source
+
+    # Returning the exact file lets this same recovery finish without double-restoring B.
+    held.rename(source / _BOOK)
+    retry = migration.run_pending_storage_migration(manager)
+    assert retry["error_code"] == "migration_requires_newer_version"
+    assert (source / _BOOK).read_bytes() == a
+    assert (target / _BOOK).read_bytes() == b
+    assert not transaction.exists()
