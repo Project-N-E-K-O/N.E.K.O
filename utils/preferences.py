@@ -844,12 +844,15 @@ def _global_for_update(
         hobby_key = WORK_COMPANION_KEYS["hobbies"]
         if hobby_key not in supplied:
             row[hobby_key] = True
+            # Materializing a setting changes the revision-zero snapshot even
+            # if the first writer only supplied a UI language or a local flag.
+            row[_CONVERSATION_SETTINGS_REVISION_KEY] = 1
     data.append(row)
     return row, True
 
 
 def _save_global_fields_unlocked(values: Dict[str, Any]) -> bool:
-    """Merge unversioned fields while preserving the conversation revision."""
+    """Merge unversioned fields without advancing an existing revision."""
     data = _load_preferences_data_for_write_unlocked()
     row, _ = _global_for_update(data, values, has_update=any(v is not None for v in values.values()))
     if row is None:

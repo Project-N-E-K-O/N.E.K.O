@@ -290,11 +290,19 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
     monkeypatch.setattr(preferences, "_config_manager", config)
     monkeypatch.setattr(preferences, "PREFERENCES_FILE", str(path))
     if profile in ("ui_first", "flags_first"):
+        before = preferences.load_global_conversation_settings_snapshot()
+        assert before.revision == 0 and "companionHobbies" not in before.settings
         if profile == "ui_first":
             assert preferences.save_ui_language_override("ja")
         else:
             assert preferences.save_global_entry_flags({"exampleLocalFlag": False})
-        assert preferences.load_global_conversation_settings_snapshot().revision == 0
+        seeded = preferences.load_global_conversation_settings_snapshot()
+        assert seeded.settings["companionHobbies"] is True
+        stale = preferences.save_global_conversation_settings_versioned(
+            {"companionHobbies": False}, expected_revision=before.revision,
+        )
+        assert stale.conflict and not stale.success
+        assert stale.snapshot == seeded and seeded.revision == 1
     patch = {"userLanguage": "zh-CN"}
     if profile in ("on", "off"):
         patch["companionHobbies"] = profile == "on"
@@ -307,6 +315,7 @@ async def test_first_global_save_keeps_the_work_choice_after_reopen(tmp_path, mo
             saved.setenv("NEKO_HOBBIES", "0")
         result = preferences.save_global_conversation_settings_versioned(patch)
     assert result.success
+    assert result.snapshot.revision == (2 if profile in ("ui_first", "flags_first") else 1)
     expected = profile in ("fresh", "model_only", "on", "ui_first", "flags_first", "invalid_hobby_with_language")
     drafts = []
     for _ in range(2):
@@ -393,11 +402,16 @@ def test_mixed_first_writes_preserve_the_original_choice_and_revision(tmp_path, 
     assert flags.get("companionHobbies") is expected
     assert flags["exampleLocalFlag"] is False and flags["uiLanguage"] == "ja"
     save = preferences.save_global_conversation_settings_versioned
-    assert save({"userLanguage": "en"}, expected_revision=0).snapshot.revision == 1
+    revision = 1 if initial is None else 0
+    assert preferences.load_global_conversation_settings_snapshot().revision == revision
+    saved = save({"userLanguage": "en"}, expected_revision=revision)
+    assert saved.success and saved.snapshot.revision == revision + 1
+    unchanged = save({"userLanguage": "en"}, expected_revision=revision + 1)
+    assert unchanged.success and unchanged.snapshot == saved.snapshot
     assert preferences.save_ui_language_override(None)
     assert preferences.save_global_entry_flags({"exampleLocalFlag": None})
     flags = preferences.load_global_entry_flags()
     assert "exampleLocalFlag" not in flags and "uiLanguage" not in flags
     assert flags.get("companionHobbies") is expected
-    assert preferences.load_global_conversation_settings_snapshot().revision == 1
+    assert preferences.load_global_conversation_settings_snapshot().revision == revision + 1
     assert sum(row.get("model_path") == GLOBAL_CONVERSATION_KEY for row in json.loads(path.read_bytes())) == 1
