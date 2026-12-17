@@ -13,6 +13,7 @@ from utils.language_utils import normalize_language_code
 
 from . import expression, game_handbook, game_hint, game_library
 from .partitions import Partition
+from .runtime import SessionScope, interrupt
 from .sessions import SessionError
 
 _GAME = Partition("game", priority=0, ttl=4, max_bytes=1024)
@@ -174,27 +175,67 @@ def install(owner) -> None:
         game_handbook.prime(_language(owner.manager))
 
 
-async def try_local_read(owner, text: str, *, on_dispatch_attempted=None) -> bool:
-    """Only whole, typed handbook commands may bypass a model request."""
+async def try_routed_text(owner, state, message: dict) -> bool:
+    """Game takeover claims composer text before the ordinary streaming handler."""
+    from services.chat_sync.source import is_chat_input_source
+
+    manager = owner.manager
+    interrupt(manager)
+    text = message.get("data")
+    session = getattr(manager, "session", None)
+    if (not isinstance(text, str) or not is_chat_input_source(message.get("source"))
+            or message.get("input_kind") not in (None, "", "text")
+            or message.get("memory_text") not in (None, "", text)
+            or message.get("sticker_items") or message.get("attachments")
+            or getattr(manager, "_pending_sticker_items", None)
+            or getattr(session, "_pending_images", None) or getattr(session, "_pending_plugin_images", None)
+            or not owner.current()):
+        return False
+    return await try_local_read(owner, text, route=state, request_id=message.get("request_id"))
+
+
+async def try_local_read(owner, text: str, *, on_dispatch_attempted=None, route=None, request_id=None) -> bool:
+    """Read local guides from either the game-owned or ordinary typed turn."""
     games = owner.component("games")
-    if games is None or not (op := game_library.action(text)):
+    if games is None:
         return False
     manager = owner.manager
     state = _live(manager.lanlan_name)
-    if not state or state["game_type"] not in ("badminton", "soccer"):
+    if (not state or state["game_type"] not in ("badminton", "soccer")
+            or (route is not None and route is not state)):
         return False
+    op = game_library.action(text)
+    if not op and (route is None or not game_hint.apply(owner, state, text)):
+        return False
+
     game = state["game_type"]
     activation = state["_route_activation_id"]
     language = _language(manager)
-    session = manager.session
-    revision = owner.input_revision
+    scope = SessionScope(owner)
+    revision, generation = owner.input_revision, owner.reload_generation
+    socket = getattr(manager, "websocket", None)
 
     def current():
-        return (owner.current() and owner.input_revision == revision and manager.session is session
+        return (scope.current(owner, revision, generation) and getattr(manager, "websocket", None) is socket
                 and _live(manager.lanlan_name) is state and state.get("game_type") == game
                 and state.get("_route_activation_id") == activation and _language(manager) == language)
 
-    await games.handbook.show(
-        owner, state, op, language, current, on_dispatch_attempted=on_dispatch_attempted,
-    )
+    if route is not None:
+        await manager.send_user_activity()
+        if not current():
+            return True
+    if op:
+        await games.handbook.show(
+            owner, state, op, language, current, on_dispatch_attempted=on_dispatch_attempted,
+        )
+    else:
+        from utils.locale_text import get_locale_text
+
+        label = await asyncio.to_thread(get_locale_text, language, "companionSession.gameHandbook.hintChoice", "")
+        if label and current():
+            await manager.send_status(label)
+
+    # Ordinary streaming closes its own user turn. System cards never start one.
+    if route is not None and current():
+        await manager._emit_agent_callback_turn_end(request_id)
     return True

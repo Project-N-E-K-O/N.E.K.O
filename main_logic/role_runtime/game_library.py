@@ -12,6 +12,7 @@ from utils.locale_text import get_locale_text
 
 from .game_hint import normalize
 from .install_life import profile
+from .runtime import SessionScope
 
 # The first page is the same public charging instruction used by the game's
 # existing guide. An explicit "study" or research request is a different task.
@@ -134,7 +135,8 @@ class Handbook:
             self.last = revision
             previous, self.shown = self.shown, None
             game = state["game_type"]
-            scope = game, state["_route_activation_id"], language
+            scope = game, state["_route_activation_id"], language, owner.reload_generation
+            socket = getattr(owner.manager, "websocket", None)
             status, text, mark = "unavailable", "", None
             try:
                 page = await asyncio.to_thread(_page, game, language)
@@ -147,7 +149,8 @@ class Handbook:
                     status = "open"
                 elif op == "save" and (not page or previous is None
                                        or previous[:3] != (revision - 1, scope, mark)
-                                       or previous[3]() is not owner.manager.session):
+                                       or not previous[3].current(owner, revision, owner.reload_generation)
+                                       or (previous[4]() if previous[4] else None) is not socket):
                     status = "needPage"
                 elif where and (page or op == "forget"):
                     status = await _ordered_bookmark(where, game, op, mark, current)
@@ -171,4 +174,4 @@ class Handbook:
                         await owner.manager.send_status(notice)
                     return
                 if sent and status == "open" and current():
-                    self.shown = revision, scope, mark, ref(owner.manager.session)
+                    self.shown = revision, scope, mark, SessionScope(owner), ref(socket) if socket is not None else None
