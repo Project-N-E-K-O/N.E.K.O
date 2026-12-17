@@ -35,6 +35,7 @@ from config import (
 
 from . import gates, review, runtime
 from ._shared import logger
+from .loop_scheduler import PollingLoopSpec, default_loop_scheduler
 from .rows import _extract_visible_timed_messages_from_rows
 from .task_registry import CharacterTaskKind
 from utils.language_utils import language_context
@@ -198,6 +199,36 @@ async def _run_persona_refine_for_character(character: str) -> None:
         )
 
 
+async def _sleep(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+async def _run_persona_refine_round() -> None:
+    if not await gates._ais_powerful_memory_enabled():
+        return
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[PersonaRefine] 加载角色列表失败: {e}")
+        return
+    for name in catgirl_names:
+        if not await review.ais_character_periodic_write_admitted(name):
+            continue
+        try:
+            ran, _ = await _run_tracked_refine_character(
+                name,
+                _run_persona_refine_for_character,
+                kind=CharacterTaskKind.PERSONA_REFINE,
+                verify_roster=True,
+            )
+            if ran and review.is_character_periodic_write_admitted(name):
+                from .long_term_sync import queue_capture
+                queue_capture(name)
+        except Exception as e:
+            logger.warning(f"[PersonaRefine] {name} cron 异常: {e}")
+
+
 async def _periodic_persona_refine_loop():
     """Run one PERSONA_REFINE round per character every N seconds.
 
@@ -205,35 +236,7 @@ async def _periodic_persona_refine_loop():
     skip makes "just reviewed" clusters zero-cost to skip, so high-frequency
     triggering doesn't waste LLM tokens. Initial delay staggered 100s from
     reflection refine."""
-    await asyncio.sleep(_INITIAL_DELAY_PERSONA_REFINE)
-    interval = MEMORY_REFINE_CRON_INTERVAL_SECONDS
-    while True:
-        if not await gates._ais_powerful_memory_enabled():
-            await asyncio.sleep(interval)
-            continue
-        try:
-            character_data = await runtime._config_manager.aload_characters()
-            catgirl_names = list(character_data.get('猫娘', {}).keys())
-        except Exception as e:
-            logger.debug(f"[PersonaRefine] 加载角色列表失败: {e}")
-            await asyncio.sleep(interval)
-            continue
-        for name in catgirl_names:
-            if not await review.ais_character_periodic_write_admitted(name):
-                continue
-            try:
-                ran, _ = await _run_tracked_refine_character(
-                    name,
-                    _run_persona_refine_for_character,
-                    kind=CharacterTaskKind.PERSONA_REFINE,
-                    verify_roster=True,
-                )
-                if ran and review.is_character_periodic_write_admitted(name):
-                    from .long_term_sync import queue_capture
-                    queue_capture(name)
-            except Exception as e:
-                logger.warning(f"[PersonaRefine] {name} cron 异常: {e}")
-        await asyncio.sleep(interval)
+    await default_loop_scheduler.run_loop("persona_refine")
 
 
 async def _run_reflection_refine_for_character(
@@ -433,38 +436,36 @@ async def _run_reflection_refine_with_subject_locales(character: str) -> None:
             )
 
 
+async def _run_reflection_refine_round() -> None:
+    if not await gates._ais_powerful_memory_enabled():
+        return
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[ReflectionRefine] 加载角色列表失败: {e}")
+        return
+    for name in catgirl_names:
+        if not await review.ais_character_periodic_write_admitted(name):
+            continue
+        try:
+            ran, _ = await _run_tracked_refine_character(
+                name,
+                _run_reflection_refine_with_subject_locales,
+                kind=CharacterTaskKind.REFLECTION_REFINE,
+                verify_roster=True,
+            )
+            if ran and review.is_character_periodic_write_admitted(name):
+                from .long_term_sync import queue_capture
+                queue_capture(name)
+        except Exception as e:
+            logger.warning(f"[ReflectionRefine] {name} cron 异常: {e}")
+
+
 async def _periodic_reflection_refine_loop():
     """Run one REFLECTION_REFINE round per character every N seconds. The candidate
     pool contains active reflections + absorbed facts of the same entity (facts read-only)."""
-    await asyncio.sleep(_INITIAL_DELAY_REFLECTION_REFINE)
-    interval = MEMORY_REFINE_CRON_INTERVAL_SECONDS
-    while True:
-        if not await gates._ais_powerful_memory_enabled():
-            await asyncio.sleep(interval)
-            continue
-        try:
-            character_data = await runtime._config_manager.aload_characters()
-            catgirl_names = list(character_data.get('猫娘', {}).keys())
-        except Exception as e:
-            logger.debug(f"[ReflectionRefine] 加载角色列表失败: {e}")
-            await asyncio.sleep(interval)
-            continue
-        for name in catgirl_names:
-            if not await review.ais_character_periodic_write_admitted(name):
-                continue
-            try:
-                ran, _ = await _run_tracked_refine_character(
-                    name,
-                    _run_reflection_refine_with_subject_locales,
-                    kind=CharacterTaskKind.REFLECTION_REFINE,
-                    verify_roster=True,
-                )
-                if ran and review.is_character_periodic_write_admitted(name):
-                    from .long_term_sync import queue_capture
-                    queue_capture(name)
-            except Exception as e:
-                logger.warning(f"[ReflectionRefine] {name} cron 异常: {e}")
-        await asyncio.sleep(interval)
+    await default_loop_scheduler.run_loop("reflection_refine")
 
 
 # In-process round-robin cursor for scoped refinement (paired with
@@ -582,6 +583,22 @@ async def _run_scoped_refine_round(
             break
 
 
+async def _run_scoped_refine_tick_when_enabled() -> None:
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[ScopedRefine] 加载角色列表失败: {e}")
+        return
+    await _run_scoped_refine_round(catgirl_names, verify_roster=True)
+
+
+async def _run_scoped_refine_tick() -> None:
+    if not await gates._ais_powerful_memory_enabled():
+        return
+    await _run_scoped_refine_tick_when_enabled()
+
+
 async def _periodic_scoped_refine_loop():
     """Run one globally cost-capped SCOPED_REFINE round every N seconds.
 
@@ -592,21 +609,12 @@ async def _periodic_scoped_refine_loop():
     the refine / dedup family — with it off the queue of mergeable entries
     just waits.
     """
-    await asyncio.sleep(_INITIAL_DELAY_SCOPED_REFINE)
-    interval = SCOPED_REFINE_CRON_INTERVAL_SECONDS
-    while True:
+    async def _tick() -> None:
         if not await gates._ais_powerful_memory_enabled():
-            await asyncio.sleep(interval)
-            continue
-        try:
-            character_data = await runtime._config_manager.aload_characters()
-            catgirl_names = list(character_data.get('猫娘', {}).keys())
-        except Exception as e:
-            logger.debug(f"[ScopedRefine] 加载角色列表失败: {e}")
-            await asyncio.sleep(interval)
-            continue
-        await _run_scoped_refine_round(catgirl_names, verify_roster=True)
-        await asyncio.sleep(interval)
+            return
+        await _run_scoped_refine_tick_when_enabled()
+
+    await default_loop_scheduler.run_loop("scoped_refine", tick_override=_tick)
 
 
 # ── Weekly introspection over the injected memory block ─────────────
@@ -1242,19 +1250,71 @@ async def _run_introspection_tick() -> None:
         return
 
 
+def _log_introspection_round_error(
+    _name: str,
+    exc: Exception,
+    _consecutive_failures: int,
+    _next_delay: float,
+) -> None:
+    logger.warning(f"[Introspection] 本轮异常: {exc}")
+
+
 async def _periodic_introspection_loop():
     """Weekly review of each character's injected memory (see
     ``memory.introspection``). Polls at the idle-check cadence so a character
     that has never been reviewed — every existing one right after the upgrade
     — is picked up at the first idle moment; gated on powerful_memory like
     the refine crons."""
-    await asyncio.sleep(_INITIAL_DELAY_INTROSPECTION)
-    while True:
+    await default_loop_scheduler.run_loop("introspection")
+
+
+async def _run_reflection_synthesis_round() -> None:
+    try:
+        character_data = await runtime._config_manager.aload_characters()
+        catgirl_names = list(character_data.get('猫娘', {}).keys())
+    except Exception as e:
+        logger.debug(f"[ReflectionSynth] 加载角色列表失败: {e}")
+        return
+    for name in catgirl_names:
+        if not await review.ais_character_periodic_write_admitted(name):
+            continue
         try:
-            await _run_introspection_tick()
+            results = []
+            try:
+                results += await run_with_character_prompt_locale(
+                    name,
+                    runtime.reflection_engine.synthesize_reflections,
+                    name,
+                )
+            except Exception as legacy_error:
+                # Two-pass isolation: persistent failures on the legacy side (for example, a manually edited fact without an id
+                # causing sorted(f['id']) to raise) must not starve the scoped side —
+                # otherwise that character's group/member reflections would never be produced.
+                logger.warning(
+                    f"[ReflectionSynth] {name} legacy 合成异常: {legacy_error}"
+                )
+            # Cost-bounded scoped pass: at most one ready group/member
+            # subject per maintenance tick. Legacy-private synthesis above
+            # keeps its original behaviour and cadence.
+            scoped_synth = getattr(
+                runtime.reflection_engine, 'synthesize_scoped_reflections', None,
+            )
+            if callable(scoped_synth):
+                results += await run_with_character_prompt_locale(
+                    name,
+                    scoped_synth,
+                    name,
+                    max_subjects=1,
+                    subject_locale_resolver=aget_subject_prompt_locale,
+                )
+            if results:
+                logger.info(
+                    f"[ReflectionSynth] {name}: 合成 {len(results)} 条新 reflection"
+                    "（legacy=pending / scoped=confirmed）"
+                )
         except Exception as e:
-            logger.warning(f"[Introspection] 本轮异常: {e}")
-        await asyncio.sleep(gates.IDLE_CHECK_INTERVAL)
+            # A failure for one character does not block other characters or the next retry
+            logger.warning(f"[ReflectionSynth] {name} 合成异常: {e}")
 
 
 async def _periodic_reflection_synthesis_loop():
@@ -1294,54 +1354,55 @@ async def _periodic_reflection_synthesis_loop():
     being off. That differs from refine / signal_extraction, and aligns with how
     the "history compression / review" subtasks in idle_maintenance are handled.
     """
-    await asyncio.sleep(_INITIAL_DELAY_REFLECTION_SYNTHESIS)
-    interval = MEMORY_REFLECTION_SYNTHESIS_INTERVAL_SECONDS
-    while True:
-        try:
-            character_data = await runtime._config_manager.aload_characters()
-            catgirl_names = list(character_data.get('猫娘', {}).keys())
-        except Exception as e:
-            logger.debug(f"[ReflectionSynth] 加载角色列表失败: {e}")
-            await asyncio.sleep(interval)
-            continue
-        for name in catgirl_names:
-            if not await review.ais_character_periodic_write_admitted(name):
-                continue
-            try:
-                results = []
-                try:
-                    results += await run_with_character_prompt_locale(
-                        name,
-                        runtime.reflection_engine.synthesize_reflections,
-                        name,
-                    )
-                except Exception as legacy_error:
-                    # Two-pass isolation: persistent failures on the legacy side (for example, a manually edited fact without an id
-                    # causing sorted(f['id']) to raise) must not starve the scoped side —
-                    # otherwise that character's group/member reflections would never be produced.
-                    logger.warning(
-                        f"[ReflectionSynth] {name} legacy 合成异常: {legacy_error}"
-                    )
-                # Cost-bounded scoped pass: at most one ready group/member
-                # subject per maintenance tick. Legacy-private synthesis above
-                # keeps its original behaviour and cadence.
-                scoped_synth = getattr(
-                    runtime.reflection_engine, 'synthesize_scoped_reflections', None,
-                )
-                if callable(scoped_synth):
-                    results += await run_with_character_prompt_locale(
-                        name,
-                        scoped_synth,
-                        name,
-                        max_subjects=1,
-                        subject_locale_resolver=aget_subject_prompt_locale,
-                    )
-                if results:
-                    logger.info(
-                        f"[ReflectionSynth] {name}: 合成 {len(results)} 条新 reflection"
-                        "（legacy=pending / scoped=confirmed）"
-                    )
-            except Exception as e:
-                # A failure for one character does not block other characters or the next retry
-                logger.warning(f"[ReflectionSynth] {name} 合成异常: {e}")
-        await asyncio.sleep(interval)
+    await default_loop_scheduler.run_loop("reflection_synthesis")
+
+
+for _loop_spec in (
+    PollingLoopSpec(
+        name="persona_refine",
+        tick=lambda: _run_persona_refine_round(),
+        initial_delay=lambda: _INITIAL_DELAY_PERSONA_REFINE,
+        interval=lambda: MEMORY_REFINE_CRON_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="PersonaRefine",
+        loop_factory=lambda: _periodic_persona_refine_loop(),
+    ),
+    PollingLoopSpec(
+        name="reflection_refine",
+        tick=lambda: _run_reflection_refine_round(),
+        initial_delay=lambda: _INITIAL_DELAY_REFLECTION_REFINE,
+        interval=lambda: MEMORY_REFINE_CRON_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="ReflectionRefine",
+        loop_factory=lambda: _periodic_reflection_refine_loop(),
+    ),
+    PollingLoopSpec(
+        name="scoped_refine",
+        tick=lambda: _run_scoped_refine_tick(),
+        initial_delay=lambda: _INITIAL_DELAY_SCOPED_REFINE,
+        interval=lambda: SCOPED_REFINE_CRON_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="ScopedRefine",
+        loop_factory=lambda: _periodic_scoped_refine_loop(),
+    ),
+    PollingLoopSpec(
+        name="introspection",
+        tick=lambda: _run_introspection_tick(),
+        initial_delay=lambda: _INITIAL_DELAY_INTROSPECTION,
+        interval=lambda: gates.IDLE_CHECK_INTERVAL,
+        sleep_fn=_sleep,
+        on_error=_log_introspection_round_error,
+        log_tag="Introspection",
+        loop_factory=lambda: _periodic_introspection_loop(),
+    ),
+    PollingLoopSpec(
+        name="reflection_synthesis",
+        tick=lambda: _run_reflection_synthesis_round(),
+        initial_delay=lambda: _INITIAL_DELAY_REFLECTION_SYNTHESIS,
+        interval=lambda: MEMORY_REFLECTION_SYNTHESIS_INTERVAL_SECONDS,
+        sleep_fn=_sleep,
+        log_tag="ReflectionSynth",
+        loop_factory=lambda: _periodic_reflection_synthesis_loop(),
+    ),
+):
+    default_loop_scheduler.register(_loop_spec, replace=True)

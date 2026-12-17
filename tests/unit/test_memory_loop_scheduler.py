@@ -1,0 +1,739 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit and integration tests for ``app.memory_server.loop_scheduler``."""
+
+import asyncio
+import gc
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import warnings
+import weakref
+
+import pytest
+
+from app.memory_server.loop_scheduler import (
+    BackoffPolicy,
+    BackgroundLoopScheduler,
+    PollingLoopSpec,
+    default_loop_scheduler,
+    get_default_scheduler,
+)
+
+
+def test_backoff_policy_exponential_growth_and_cap():
+    """BackoffPolicy grows exponentially with failures and clamps at max_seconds."""
+    policy = BackoffPolicy(base_seconds=5.0, factor=2.0, max_seconds=25.0)
+
+    assert policy.compute_delay(0, default_interval=60.0) == 60.0
+    assert policy.compute_delay(1, default_interval=60.0) == 5.0
+    assert policy.compute_delay(2, default_interval=60.0) == 10.0
+    assert policy.compute_delay(3, default_interval=60.0) == 20.0
+    assert policy.compute_delay(4, default_interval=60.0) == 25.0
+    assert policy.compute_delay(10_000, default_interval=60.0) == 25.0
+
+    # When base_seconds is omitted, default_interval acts as the base.
+    from_default = BackoffPolicy(base_seconds=None, factor=3.0, max_seconds=50.0)
+    assert from_default.compute_delay(1, default_interval=10.0) == 10.0
+    assert from_default.compute_delay(2, default_interval=10.0) == 30.0
+    assert from_default.compute_delay(3, default_interval=10.0) == 50.0
+
+
+def test_backoff_policy_rejects_invalid_parameters():
+    """BackoffPolicy validates factor, bounds, bools, and failure counts."""
+    with pytest.raises(ValueError):
+        BackoffPolicy(factor=0.5)
+    with pytest.raises(ValueError):
+        BackoffPolicy(base_seconds=-1.0)
+    with pytest.raises(ValueError):
+        BackoffPolicy(base_seconds=10.0, max_seconds=5.0)
+    with pytest.raises(TypeError):
+        BackoffPolicy(base_seconds=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        BackoffPolicy(base_seconds=float("nan"))
+
+    policy = BackoffPolicy(base_seconds=2.0, factor=2.0, max_seconds=20.0)
+    with pytest.raises(ValueError):
+        policy.compute_delay(-1, default_interval=10.0)
+
+
+@pytest.mark.asyncio
+async def test_register_duplicate_replace_and_unregister_guard():
+    """Duplicate names require replace=True and running loops cannot be unregistered."""
+    scheduler = BackgroundLoopScheduler()
+    gate = asyncio.Event()
+
+    async def _tick() -> None:
+        await gate.wait()
+
+    spec_v1 = PollingLoopSpec(name="alpha", tick=_tick, interval=1.0)
+    spec_v2 = PollingLoopSpec(name="alpha", tick=_tick, interval=2.0)
+
+    scheduler.register(spec_v1)
+    assert scheduler.registered_names() == ("alpha",)
+
+    with pytest.raises(ValueError):
+        scheduler.register(spec_v2)
+
+    scheduler.register(spec_v2, replace=True)
+    assert scheduler.get_spec("alpha") is spec_v2
+
+    with pytest.raises(ValueError):
+        PollingLoopSpec(name="  ", tick=_tick, interval=1.0)
+    with pytest.raises(ValueError):
+        PollingLoopSpec(name="bad_interval", tick=_tick, interval=-5.0)
+    with pytest.raises(TypeError):
+        PollingLoopSpec(name="bool_delay", tick=_tick, interval=True)  # type: ignore[arg-type]
+
+    task = scheduler.start_loop("alpha")
+    assert task is not None
+    await asyncio.sleep(0)
+
+    with pytest.raises(RuntimeError):
+        scheduler.unregister("alpha")
+
+    await scheduler.stop_loop("alpha", timeout=1.0)
+    scheduler.unregister("alpha")
+    assert scheduler.registered_names() == ()
+
+
+@pytest.mark.asyncio
+async def test_start_loop_and_start_all_idempotency_disabled_and_spawner_failure():
+    """start_loop is idempotent, skips disabled loops, and closes leaked coroutines on error."""
+    scheduler = BackgroundLoopScheduler()
+    gate = asyncio.Event()
+    disabled_hits: list[str] = []
+
+    async def _tick() -> None:
+        await gate.wait()
+
+    scheduler.register(PollingLoopSpec(name="enabled_loop", tick=_tick, interval=10.0))
+    scheduler.register(
+        PollingLoopSpec(
+            name="disabled_loop",
+            tick=_tick,
+            interval=10.0,
+            enabled=lambda: False,
+            on_disabled=lambda: disabled_hits.append("disabled"),
+        )
+    )
+
+    started = scheduler.start_all()
+    assert list(started.keys()) == ["enabled_loop"]
+    assert disabled_hits == ["disabled"]
+
+    same_task = scheduler.start_loop("enabled_loop")
+    assert same_task is started["enabled_loop"]
+
+    await scheduler.stop_all(timeout=1.0)
+
+    def _broken_spawner(_coro):
+        raise RuntimeError("spawner failed")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        with pytest.raises(RuntimeError, match="spawner failed"):
+            scheduler.start_loop("enabled_loop", spawn_fn=_broken_spawner)
+        gc.collect()
+    assert not any("was never awaited" in str(w.message) for w in caught)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_holds_strong_reference_preventing_gc_until_stop():
+    """Strong task reference prevents GC mid-flight and is released once stopped."""
+    scheduler = BackgroundLoopScheduler()
+    release_tick = asyncio.Event()
+    tick_done = asyncio.Event()
+
+    async def _tick() -> None:
+        await release_tick.wait()
+        tick_done.set()
+
+    scheduler.register(PollingLoopSpec(name="gc_guarded", tick=_tick, interval=60.0))
+
+    def _spawn_and_drop_caller_ref() -> weakref.ReferenceType[asyncio.Task]:
+        task = scheduler.start_loop("gc_guarded")
+        assert task is not None
+        return weakref.ref(task)
+
+    task_ref = _spawn_and_drop_caller_ref()
+    await asyncio.sleep(0)
+
+    for _ in range(3):
+        gc.collect()
+    assert task_ref() is not None
+    assert scheduler.active_tasks().get("gc_guarded") is task_ref()
+
+    release_tick.set()
+    await asyncio.wait_for(tick_done.wait(), timeout=1.0)
+    stats = scheduler.get_stats("gc_guarded")
+    assert stats is not None and stats.ticks_succeeded == 1
+
+    stopped = await scheduler.stop_loop("gc_guarded", timeout=1.0)
+    assert stopped is True
+    assert scheduler.active_tasks() == {}
+    # Allow the event loop to drain scheduled done callbacks holding the task handle.
+    await asyncio.sleep(0)
+    for _ in range(3):
+        gc.collect()
+    assert task_ref() is None
+
+
+@pytest.mark.asyncio
+async def test_track_task_tolerates_none_and_guards_identity_on_replacement():
+    """track_task tolerates None and an older task's completion cannot evict its replacement."""
+    scheduler = BackgroundLoopScheduler()
+    assert scheduler.track_task("noop", None) is None
+
+    old_gate = asyncio.Event()
+    new_gate = asyncio.Event()
+    entered_old = asyncio.Event()
+    entered_new = asyncio.Event()
+
+    async def _wait_old() -> None:
+        entered_old.set()
+        await old_gate.wait()
+
+    async def _wait_new() -> None:
+        entered_new.set()
+        await new_gate.wait()
+
+    scheduler.register(PollingLoopSpec(name="slot", tick=_wait_old, interval=10.0))
+    old_task = asyncio.create_task(scheduler.run_loop("slot"))
+    scheduler.track_task("slot", old_task)
+    await entered_old.wait()
+
+    new_task = asyncio.create_task(scheduler.run_loop("slot", tick_override=_wait_new))
+    scheduler.track_task("slot", new_task)
+    await entered_new.wait()
+
+    await asyncio.gather(old_task, return_exceptions=True)
+    await asyncio.sleep(0)
+
+    assert old_task.cancelled()
+    assert scheduler.active_tasks().get("slot") is new_task
+    slot_stats = scheduler.get_stats("slot")
+    assert slot_stats is not None and slot_stats.running is True and slot_stats.cancelled is False
+
+    await scheduler.stop_loop("slot", timeout=1.0)
+    assert scheduler.active_tasks().get("slot") is None
+    slot_stats = scheduler.get_stats("slot")
+    assert slot_stats is not None and slot_stats.running is False and slot_stats.cancelled is True
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_inside_tick_propagates_and_marks_snapshot():
+    """Cancellation inside tick propagates cleanly without counting as a tick failure."""
+    scheduler = BackgroundLoopScheduler()
+    entered_tick = asyncio.Event()
+    on_error_calls: list[tuple] = []
+
+    async def _blocking_tick() -> None:
+        entered_tick.set()
+        await asyncio.Event().wait()
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="cancel_in_tick",
+            tick=_blocking_tick,
+            interval=5.0,
+            on_error=lambda *args: on_error_calls.append(args),
+        )
+    )
+
+    task = asyncio.create_task(scheduler.run_loop("cancel_in_tick"))
+    await entered_tick.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(1.0):
+            await task
+
+    snap = scheduler.get_stats("cancel_in_tick")
+    assert snap is not None
+    assert snap.cancelled is True
+    assert snap.running is False
+    assert snap.ticks_failed == 0
+    assert on_error_calls == []
+
+
+@pytest.mark.asyncio
+async def test_cancelled_error_inside_sleep_propagates_and_marks_snapshot():
+    """Cancellation while awaiting sleep propagates cleanly and marks snapshot cancelled."""
+    scheduler = BackgroundLoopScheduler()
+    entered_sleep = asyncio.Event()
+    ticks = 0
+
+    async def _fast_tick() -> None:
+        nonlocal ticks
+        ticks += 1
+
+    async def _blocking_sleep(_delay: float) -> None:
+        entered_sleep.set()
+        await asyncio.Event().wait()
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="cancel_in_sleep",
+            tick=_fast_tick,
+            interval=30.0,
+            sleep_fn=_blocking_sleep,
+        )
+    )
+
+    task = asyncio.create_task(scheduler.run_loop("cancel_in_sleep"))
+    await entered_sleep.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(1.0):
+            await task
+
+    snap = scheduler.get_stats("cancel_in_sleep")
+    assert snap is not None
+    assert ticks == 1
+    assert snap.ticks_succeeded == 1
+    assert snap.cancelled is True
+    assert snap.running is False
+
+
+@pytest.mark.asyncio
+async def test_stop_all_cancels_concurrently_respects_timeout_and_propagates_caller_cancel():
+    """stop_all drains tasks concurrently, bounds stuck tasks, and never swallows caller cancel."""
+    scheduler = BackgroundLoopScheduler()
+    started_a = asyncio.Event()
+    started_b = asyncio.Event()
+
+    async def _wait_a() -> None:
+        started_a.set()
+        await asyncio.Event().wait()
+
+    async def _wait_b() -> None:
+        started_b.set()
+        await asyncio.Event().wait()
+
+    scheduler.register(PollingLoopSpec(name="a", tick=_wait_a, interval=10.0))
+    scheduler.register(PollingLoopSpec(name="b", tick=_wait_b, interval=10.0))
+    scheduler.start_all()
+    await asyncio.gather(started_a.wait(), started_b.wait())
+
+    count = await scheduler.stop_all(timeout=1.0)
+    assert count == 2
+    assert scheduler.active_tasks() == {}
+    all_snaps = scheduler.snapshot()
+    assert all_snaps["a"].cancelled is True
+    assert all_snaps["b"].cancelled is True
+    # Subsequent stop_all is a fast no-op.
+    assert await scheduler.stop_all(timeout=1.0) == 0
+
+    # Timeout bounding on a task that delays cleanup after cancel.
+    entered_stubborn = asyncio.Event()
+    allow_exit = asyncio.Event()
+
+    async def _stubborn_coro() -> None:
+        entered_stubborn.set()
+        while not allow_exit.is_set():
+            try:
+                await allow_exit.wait()
+            except asyncio.CancelledError:
+                if allow_exit.is_set():
+                    raise
+
+    stubborn_task = asyncio.create_task(_stubborn_coro())
+    scheduler.track_task("stubborn", stubborn_task)
+    await entered_stubborn.wait()
+
+    timed_out_count = await scheduler.stop_all(timeout=0.05)
+    assert timed_out_count == 1
+    assert not stubborn_task.done()
+
+    # Caller cancellation during stop_all must propagate to the caller.
+    stopper = asyncio.create_task(scheduler.stop_all(timeout=5.0))
+    await asyncio.sleep(0.02)
+    stopper.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stopper
+
+    # Release stubborn task cleanly so no pending task warning occurs.
+    allow_exit.set()
+    await asyncio.gather(stubborn_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_tick_exception_isolated_with_exponential_backoff_and_reset_on_success():
+    """Backoff escalates exponentially on consecutive failures, caps, and resets on success."""
+
+    class _Stop(Exception):
+        pass
+
+    scheduler = BackgroundLoopScheduler()
+    outcomes = [
+        RuntimeError("err-1"),
+        RuntimeError("err-2"),
+        RuntimeError("err-3"),
+        "ok",
+        ValueError("err-4"),
+    ]
+    call_idx = 0
+    sleeps: list[float] = []
+    error_events: list[tuple[str, str, int, float]] = []
+
+    async def _flaky_tick() -> str:
+        nonlocal call_idx
+        item = outcomes[call_idx]
+        call_idx += 1
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if len(sleeps) >= len(outcomes) + 1:
+            raise _Stop()
+
+    def _on_error(name: str, exc: Exception, streak: int, next_delay: float) -> None:
+        error_events.append((name, type(exc).__name__, streak, next_delay))
+        if streak == 2:
+            raise RuntimeError("callback bug must not crash loop")
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="flaky",
+            tick=_flaky_tick,
+            interval=60.0,
+            initial_delay=3.0,
+            backoff=BackoffPolicy(base_seconds=5.0, factor=2.0, max_seconds=15.0),
+            on_error=_on_error,
+            sleep_fn=_fake_sleep,
+        )
+    )
+
+    with pytest.raises(_Stop):
+        await scheduler.run_loop("flaky")
+
+    # Initial delay=3, then fail(5), fail(10), fail(15 cap), ok(60 reset), fail(5 reset).
+    assert sleeps == [3.0, 5.0, 10.0, 15.0, 60.0, 5.0]
+    assert error_events == [
+        ("flaky", "RuntimeError", 1, 5.0),
+        ("flaky", "RuntimeError", 2, 10.0),
+        ("flaky", "RuntimeError", 3, 15.0),
+        ("flaky", "ValueError", 1, 5.0),
+    ]
+
+    snap = scheduler.get_stats("flaky")
+    assert snap is not None
+    assert snap.ticks_total == 5
+    assert snap.ticks_succeeded == 1
+    assert snap.ticks_failed == 4
+    assert snap.consecutive_failures == 1
+    assert snap.last_error_type == "ValueError"
+    assert snap.last_error_message == "err-4"
+    assert snap.next_backoff_seconds == 5.0
+    assert snap.last_delay_seconds == 5.0
+
+
+@pytest.mark.asyncio
+async def test_backoff_without_reset_on_success_retains_failure_streak():
+    """reset_on_success=False preserves consecutive_failures across a passing tick."""
+    scheduler = BackgroundLoopScheduler()
+    outcomes: list[object] = [RuntimeError("f1"), "ok", RuntimeError("f2")]
+    idx = 0
+
+    async def _tick() -> object:
+        nonlocal idx
+        val = outcomes[idx]
+        idx += 1
+        if isinstance(val, Exception):
+            raise val
+        return val
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="sticky_backoff",
+            tick=_tick,
+            interval=60.0,
+            backoff=BackoffPolicy(
+                base_seconds=2.0,
+                factor=3.0,
+                max_seconds=30.0,
+                reset_on_success=False,
+            ),
+        )
+    )
+
+    await scheduler.run_tick("sticky_backoff")
+    snap = scheduler.get_stats("sticky_backoff")
+    assert snap is not None and snap.next_backoff_seconds == 2.0
+
+    assert await scheduler.run_tick("sticky_backoff") == "ok"
+    snap = scheduler.get_stats("sticky_backoff")
+    assert snap is not None and snap.consecutive_failures == 1
+
+    await scheduler.run_tick("sticky_backoff")
+    snap = scheduler.get_stats("sticky_backoff")
+    assert snap is not None
+    assert snap.consecutive_failures == 2
+    assert snap.next_backoff_seconds == 6.0
+
+
+@pytest.mark.asyncio
+async def test_sleep_first_mode_respects_initial_delay_and_backoff():
+    """sleep_first=True sleeps before every tick and applies backoff before retry ticks."""
+
+    class _Stop(Exception):
+        pass
+
+    scheduler = BackgroundLoopScheduler()
+    sleeps: list[float] = []
+    attempts = 0
+
+    async def _tick() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("boom")
+
+    async def _fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        if len(sleeps) >= 3:
+            raise _Stop()
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="sleep_first_loop",
+            tick=_tick,
+            interval=30.0,
+            initial_delay=None,
+            sleep_first=True,
+            backoff=BackoffPolicy(base_seconds=4.0, factor=2.0, max_seconds=20.0),
+            sleep_fn=_fake_sleep,
+        )
+    )
+
+    with pytest.raises(_Stop):
+        await scheduler.run_loop("sleep_first_loop")
+
+    # Sleep 1 (before tick 1): 30.0; tick 1 fails -> backoff 4.0;
+    # Sleep 2 (before tick 2): 4.0; tick 2 succeeds -> interval 30.0;
+    # Sleep 3 (before tick 3): 30.0 -> _Stop.
+    assert sleeps == [30.0, 4.0, 30.0]
+
+
+@pytest.mark.asyncio
+async def test_run_tick_executes_without_sleeping_and_never_swallows_cancel():
+    """run_tick triggers one tick deterministically without touching sleep_fn."""
+    scheduler = BackgroundLoopScheduler()
+    sleep_called = False
+
+    async def _forbidden_sleep(_delay: float) -> None:
+        nonlocal sleep_called
+        sleep_called = True
+
+    mode = "ok"
+
+    async def _tick() -> str:
+        if mode == "fail":
+            raise RuntimeError("tick error")
+        if mode == "cancel":
+            raise asyncio.CancelledError()
+        return "done"
+
+    scheduler.register(
+        PollingLoopSpec(
+            name="single_tick",
+            tick=_tick,
+            interval=15.0,
+            sleep_fn=_forbidden_sleep,
+        )
+    )
+
+    assert await scheduler.run_tick("single_tick") == "done"
+    assert sleep_called is False
+    snap = scheduler.get_stats("single_tick")
+    assert snap is not None and snap.ticks_succeeded == 1
+
+    mode = "fail"
+    assert await scheduler.run_tick("single_tick", reraise=False) is None
+    snap = scheduler.get_stats("single_tick")
+    assert snap is not None and snap.ticks_failed == 1
+    with pytest.raises(RuntimeError, match="tick error"):
+        await scheduler.run_tick("single_tick", reraise=True)
+
+    mode = "cancel"
+    with pytest.raises(asyncio.CancelledError):
+        await scheduler.run_tick("single_tick", reraise=False)
+    snap = scheduler.get_stats("single_tick")
+    assert snap is not None and snap.cancelled is True
+    assert sleep_called is False
+
+
+def test_all_16_memory_server_periodic_loops_registered_and_facade_identical():
+    """All 16 process-scoped periodic loops register on default_loop_scheduler and keep facade identity."""
+    import app.memory_server as memory_server
+    from app.memory_server import (
+        evidence_loops,
+        habitual_phrase_loop,
+        long_term_sync,
+        received_extraction,
+        refine_loops,
+        routes,
+        runtime,
+        signal_extraction,
+    )
+
+    assert get_default_scheduler() is default_loop_scheduler
+    assert memory_server.default_loop_scheduler is default_loop_scheduler
+    assert runtime.loop_scheduler is default_loop_scheduler
+
+    expected_loops = {
+        "rebuttal",
+        "auto_promote",
+        "idle_maintenance",
+        "slow_memory_recheck",
+        "archive_sweep",
+        "event_log_compact",
+        "habitual_phrases",
+        "persona_refine",
+        "reflection_refine",
+        "scoped_refine",
+        "introspection",
+        "reflection_synthesis",
+        "organizer",
+        "signal_extraction",
+        "received_extraction",
+        "new_dialog_qps_log",
+    }
+    registered = set(default_loop_scheduler.registered_names())
+    assert expected_loops.issubset(registered), f"missing loops: {expected_loops - registered}"
+
+    # Verify package facade identity for every re-exported periodic loop.
+    facade_pairs = [
+        (memory_server._periodic_rebuttal_loop, evidence_loops._periodic_rebuttal_loop),
+        (memory_server._periodic_auto_promote_loop, evidence_loops._periodic_auto_promote_loop),
+        (memory_server._periodic_idle_maintenance_loop, evidence_loops._periodic_idle_maintenance_loop),
+        (memory_server._periodic_slow_memory_recheck_loop, evidence_loops._periodic_slow_memory_recheck_loop),
+        (memory_server._periodic_archive_sweep_loop, evidence_loops._periodic_archive_sweep_loop),
+        (memory_server._periodic_event_log_compact_loop, evidence_loops._periodic_event_log_compact_loop),
+        (memory_server._periodic_habitual_phrase_loop, habitual_phrase_loop._periodic_habitual_phrase_loop),
+        (memory_server._periodic_persona_refine_loop, refine_loops._periodic_persona_refine_loop),
+        (memory_server._periodic_reflection_refine_loop, refine_loops._periodic_reflection_refine_loop),
+        (memory_server._periodic_introspection_loop, refine_loops._periodic_introspection_loop),
+        (memory_server._periodic_reflection_synthesis_loop, refine_loops._periodic_reflection_synthesis_loop),
+        (memory_server._periodic_signal_extraction_loop, signal_extraction._periodic_signal_extraction_loop),
+        (memory_server._periodic_new_dialog_qps_log_loop, routes._periodic_new_dialog_qps_log_loop),
+    ]
+    for facade_fn, submodule_fn in facade_pairs:
+        assert facade_fn is submodule_fn
+
+    # Verify every registered loop spec exposes a callable late-bound loop_factory.
+    for loop_name in expected_loops:
+        spec = default_loop_scheduler.get_spec(loop_name)
+        assert spec is not None
+        assert callable(spec.tick)
+        assert callable(spec.loop_factory)
+    assert callable(refine_loops._periodic_scoped_refine_loop)
+    assert callable(long_term_sync._periodic_organizer_loop)
+    assert callable(received_extraction._periodic_received_extraction_loop)
+
+
+@pytest.mark.asyncio
+async def test_run_tick_works_on_registered_memory_server_loop(monkeypatch):
+    """default_loop_scheduler.run_tick dispatches late-bound into registered memory_server loops."""
+    from app.memory_server import evidence_loops
+
+    compact_mock = AsyncMock()
+    monkeypatch.setattr(evidence_loops, "_acompact_event_logs_once", compact_mock)
+
+    await default_loop_scheduler.run_tick("event_log_compact")
+    compact_mock.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_runtime_shutdown_event_handler_cancels_scheduler_loops_and_resets_flag(monkeypatch):
+    """runtime.shutdown_event_handler cancels and drains active scheduler loops and resets startup flag."""
+    from app.memory_server import knowledge_routes, runtime
+    from utils.token_tracker import TokenTracker
+
+    scheduler = BackgroundLoopScheduler()
+    entered_a = asyncio.Event()
+    entered_b = asyncio.Event()
+
+    async def _loop_a() -> None:
+        entered_a.set()
+        await asyncio.Event().wait()
+
+    async def _loop_b() -> None:
+        entered_b.set()
+        await asyncio.Event().wait()
+
+    scheduler.register(PollingLoopSpec(name="test_loop_a", tick=_loop_a, interval=60.0))
+    scheduler.register(PollingLoopSpec(name="test_loop_b", tick=_loop_b, interval=60.0))
+    task_a = scheduler.start_loop("test_loop_a")
+    task_b = scheduler.start_loop("test_loop_b")
+    assert task_a is not None and task_b is not None
+    await asyncio.gather(entered_a.wait(), entered_b.wait())
+
+    call_order: list[str] = []
+
+    monkeypatch.setattr(runtime, "loop_scheduler", scheduler)
+    monkeypatch.setattr(runtime, "_memory_background_tasks_started", True)
+    monkeypatch.setattr(
+        TokenTracker,
+        "get_instance",
+        classmethod(
+            lambda cls: SimpleNamespace(
+                submit_save=lambda report_timeout=1.0: call_order.append("submit_save")
+            )
+        ),
+    )
+
+    async def _fake_close_long_term_sync() -> None:
+        call_order.append("close_long_term_sync")
+
+    monkeypatch.setattr(
+        "app.memory_server.long_term_sync.close",
+        _fake_close_long_term_sync,
+    )
+    monkeypatch.setattr(
+        knowledge_routes,
+        "stop_knowledge_runtime",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(runtime, "embedding_warmup_worker", None)
+    monkeypatch.setattr(
+        "memory.embeddings.release_embedding_service",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "utils.http.pool_utils.is_loop_pool_cleanup_deferred",
+        lambda: True,
+    )
+
+    orig_stop_all = scheduler.stop_all
+
+    async def _recording_stop_all(*, timeout=5.0):
+        call_order.append("stop_all")
+        return await orig_stop_all(timeout=timeout)
+
+    monkeypatch.setattr(scheduler, "stop_all", _recording_stop_all)
+
+    await runtime.shutdown_event_handler()
+
+    assert task_a.cancelled()
+    assert task_b.cancelled()
+    assert scheduler.active_tasks() == {}
+    assert runtime._memory_background_tasks_started is False
+    # Token save and long_term_sync close still happen before scheduler stop_all.
+    assert call_order[:3] == ["submit_save", "close_long_term_sync", "stop_all"]
